@@ -190,7 +190,12 @@ export function FileCard({
           ? FileSpreadsheet
           : FileText;
   async function run(
-    cmd: "accept_file" | "cancel_file" | "reveal" | "save_copy",
+    cmd:
+      | "accept_file"
+      | "cancel_file"
+      | "reveal"
+      | "save_copy"
+      | "retry_group_file",
     saveAs = false,
   ) {
     if (busy) return;
@@ -259,6 +264,16 @@ export function FileCard({
             取消
           </Button>
         )}
+        {!outgoing && !active && item.group_share && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => run("retry_group_file")}
+          >
+            {stage === "completed" ? "再次接收" : "重试接收"}
+          </Button>
+        )}
         {!thread.startsWith("room:") &&
           !active &&
           !item.folder &&
@@ -317,7 +332,10 @@ export function FileCard({
       {!outgoing && stage === "failed" && retained > 0 && (
         <div className="file-resume">
           <History aria-hidden="true" size={13} />
-          <span>已保留 {formatSize(retained)}，重发后选原目录续传。</span>
+          <span>
+            已保留 {formatSize(retained)}，
+            {item.group_share ? "重试接收时" : "重发后"}选原目录续传。
+          </span>
         </div>
       )}
       {outgoing && !groupUpload && item.folder && stage === "failed" && (

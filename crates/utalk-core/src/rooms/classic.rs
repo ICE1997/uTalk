@@ -42,7 +42,7 @@ impl Command {
     pub(super) fn classic(&self) -> bool {
         let id = match self {
             Self::Edit(Edit::Save { id, .. } | Edit::Join { id } | Edit::Leave { id }) => id,
-            Self::Send(post, _) | Self::SendFolder(post, _) => &post.room,
+            Self::Send(post, _) | Self::Bundle(post, _) => &post.room,
             Self::Recall { room, .. } => {
                 return room.as_ref().is_some_and(|id| id.starts_with("nwt:"));
             }
@@ -110,6 +110,13 @@ fn update_members(seat: &mut Seat, info: Info, code: u32) -> Option<()> {
 }
 
 impl Engine {
+    pub(crate) fn share_peer(&self, room: &str, member: &str) -> Result<Addr> {
+        let seat = self.rooms.seats.get(room).ok_or(Error::Inactive)?;
+        check(current(seat) && seat.room.joined(member))?;
+        self.group_peer(member)
+            .map(|p| p.addr)
+            .ok_or(Error::Offline)
+    }
     fn group_peer(&self, uid: &str) -> Option<&Peer> {
         if self.policy.require_secure || uid == self.rooms.me {
             return None;
@@ -352,12 +359,20 @@ impl Engine {
                 revise(&mut s);
                 self.remember(s);
             }
-            Command::Send(post, file) => return self.publish_classic(post, file, None).await,
-            Command::SendFolder(post, tree) => {
-                return self
-                    .publish_classic(post, Some((tree.root.clone(), false)), Some(&tree))
-                    .await;
+            Command::Send(post, file) => {
+                let files = file
+                    .into_iter()
+                    .map(|(p, image)| {
+                        if image {
+                            Attachment::Image(p)
+                        } else {
+                            Attachment::File(p)
+                        }
+                    })
+                    .collect();
+                return self.publish_classic(post, files).await;
             }
+            Command::Bundle(post, files) => return self.publish_classic(post, files).await,
             Command::Recall { .. } => return Err(Error::Room("内网通原生群不支持撤回")),
         }
         Ok(())
@@ -529,29 +544,14 @@ impl Engine {
         let mut author = s.room.member(&uid).unwrap().clone();
         author.nick = peer.nick;
         let addr = peer.addr;
-        let images: Vec<_> = parts
-            .iter()
-            .filter_map(|p| {
-                if let Part::Image(o) = p {
-                    Some(o)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let count = parts.iter().filter(|p| !matches!(p, Part::Text(_))).count();
         let port = self.native_route(addr, &uid).ok().map(|(_, p)| p);
-        let share_port = match parts.as_slice() {
-            [Part::Share(offer)] => self.share_port(addr, &uid, offer),
-            _ => None,
-        };
-        let admit = if matches!(parts.as_slice(), [Part::Share(_)]) {
-            share_port.is_some()
-        } else {
-            images.is_empty()
-                || (port.is_some()
-                    && self.pool.has_capacity(images.len())
-                    && images.iter().all(|o| !self.active_native_id(addr, o)))
-        };
+        let admit = self.pool.has_capacity(count)
+            && parts.iter().all(|part| match part {
+                Part::Text(_) => true,
+                Part::Image(o) => port.is_some() && !self.active_native_id(addr, o),
+                Part::Share(o) => self.share_port(addr, &uid, o).is_some(),
+            });
         // Classic counters can restart. Use the document UUID if present,
         // otherwise distinguish documents by body. This is a storage key only.
         let identity = mid.unwrap_or_else(|| format!("{parts:?}"));
@@ -578,12 +578,9 @@ impl Engine {
             let (text, file) = match part {
                 Part::Text(text) => (text, None),
                 Part::Share(offer) => {
-                    let item = self.incoming_share(
-                        addr,
-                        uid.clone(),
-                        share_port.expect("admitted share"),
-                        offer,
-                    );
+                    let share_port = self.share_port(addr, &uid, &offer).expect("admitted share");
+                    let item =
+                        self.incoming_share(addr, uid.clone(), share_port, offer, &s.room.id, &id);
                     self.room_files
                         .insert(item.uid.clone(), (s.room.id.clone(), uid.clone()));
                     let kind = if item.folder { "文件夹" } else { "文件" };
@@ -611,48 +608,49 @@ impl Engine {
             });
         }
     }
-    async fn publish_classic(
-        &mut self,
-        mut post: Post,
-        file: Option<(PathBuf, bool)>,
-        tree: Option<&Folder>,
-    ) -> Result<()> {
+    async fn publish_classic(&mut self, post: Post, files: Vec<Attachment>) -> Result<()> {
         let seat = self.classic_seat(&post.room)?;
         check(current(&seat))?;
-        if let Some((path, image)) = &file {
-            let kind = if *image {
-                "图片"
-            } else if tree.is_some() {
-                "文件夹"
+        let mut author = seat.room.member(&seat.me).unwrap().clone();
+        author.nick = self.cfg.nick.clone();
+        let mut rows = Vec::new();
+        let mut header = vec![];
+        if !post.text.trim().is_empty() || files.is_empty() {
+            check(post.valid(&seat.room))?;
+            let text = if let Some(q) = &post.reply {
+                format!("「{}：{}」\n{}", q.name, q.excerpt, post.text)
             } else {
-                "文件"
+                post.text.clone()
             };
-            post.text = format!(
+            if !valid_text(&text) {
+                return Err(Error::Room("原生群文字须为 1 至 4096 字，包含引用"));
+            }
+            header.push(serde_json::json!({"txt":{"t":"normal","v":text}}));
+            rows.push((post.clone(), None, Vec::new()));
+        }
+        let offset = rows.len();
+        for f in &files {
+            let (kind, path) = match f {
+                Attachment::File(path) => ("文件", path),
+                Attachment::Image(path) => ("图片", path),
+                Attachment::Folder(tree) => ("文件夹", &tree.root),
+            };
+            let mut p = post.clone();
+            p.text = format!(
                 "[{kind}] {}",
                 path.file_name()
                     .and_then(|v| v.to_str())
                     .ok_or(Error::File)?
             );
-        }
-        check(post.valid(&seat.room))?;
-        let mut author = seat.room.member(&seat.me).unwrap().clone();
-        author.nick = self.cfg.nick.clone();
-        let text = if let Some(q) = &post.reply {
-            format!("「{}：{}」\n{}", q.name, q.excerpt, post.text)
-        } else {
-            post.text.clone()
-        };
-        if !valid_text(&text) {
-            return Err(Error::Room("原生群文字须为 1 至 4096 字，包含引用"));
+            if !rows.is_empty() {
+                p.id = new_id();
+                p.mentions.clear();
+                p.reply = None;
+            }
+            check(p.valid(&seat.room))?;
+            rows.push((p, None, vec![]));
         }
         let packet = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
-        let bytes = group::message(
-            &post.room,
-            packet,
-            serde_json::json!({"txt":{"t":"normal","v":text}}),
-        );
-        let mut deliveries = Vec::new();
-        let mut first = None;
         let mut sent = false;
         for m in seat
             .room
@@ -668,45 +666,108 @@ impl Engine {
             };
             if let Some(addr) = self.group_peer(&m.id).map(|p| p.addr) {
                 d.status = "failed".into();
-                if let Some((path, image)) = &file {
-                    let offered = if *image {
-                        self.group_image(addr, m.id.clone(), path.clone(), &post.room)
-                            .await
-                    } else {
-                        self.group_share(addr, m.id.clone(), path.clone(), tree, &post.room)
-                            .await
-                    };
-                    if let Ok(item) = offered {
-                        d.uid = Some(item.uid.clone());
+                let mut parts = header.clone();
+                let mut items = vec![];
+                // Resolve the entire document before handing anything to ENet.
+                let send = async {
+                    if !self.pool.has_capacity(files.len()) {
+                        return Err(Error::Capacity);
+                    }
+                    for (i, f) in files.iter().enumerate() {
+                        let p = &rows[offset + i].0;
+                        let t = match f {
+                            Attachment::Image(path) => {
+                                self.group_image(addr, m.id.clone(), path.clone(), &mut parts)
+                                    .await?
+                            }
+                            Attachment::File(path) => {
+                                self.group_share(
+                                    addr,
+                                    m.id.clone(),
+                                    path.clone(),
+                                    None,
+                                    p,
+                                    &mut parts,
+                                )
+                                .await?
+                            }
+                            Attachment::Folder(tree) => {
+                                self.group_share(
+                                    addr,
+                                    m.id.clone(),
+                                    tree.root.clone(),
+                                    Some(tree),
+                                    p,
+                                    &mut parts,
+                                )
+                                .await?
+                            }
+                        };
+                        items.push(t);
+                    }
+                    // Windows shows only the file card when file2 shares a
+                    // document with text/images. Queue distinct ordered 3011s.
+                    let frames = parts
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, part)| {
+                            let task = i.checked_sub(offset).map(|idx| items[idx].packet);
+                            (
+                                task,
+                                group::message(&post.room, task.unwrap_or(packet), part),
+                            )
+                        })
+                        .collect();
+                    self.native
+                        .as_ref()
+                        .and_then(|n| n.service(*addr.ip(), &m.id))
+                        .ok_or(Error::Offline)?
+                        .group(*addr.ip(), &m.id, frames)
+                }
+                .await;
+                if send.is_ok() {
+                    sent = true;
+                    if offset == 1 {
+                        d.status = "sent".into();
+                        rows[0].2.push(d.clone());
+                    }
+                    for (item, (_, first, deliveries)) in items.into_iter().zip(&mut rows[offset..])
+                    {
                         self.room_files
                             .insert(item.uid.clone(), (post.room.clone(), m.id.clone()));
-                        first.get_or_insert_with(|| Box::new(item));
+                        d.uid = Some(item.uid.clone());
                         d.status = "pending".into();
-                        sent = true;
+                        deliveries.push(d.clone());
+                        first.get_or_insert_with(|| Box::new(item));
                     }
-                } else if self.group_send(&m.id, bytes.clone()).is_ok() {
-                    d.status = "sent".into();
-                    sent = true;
+                    continue;
                 }
+                self.discard_unsent(items);
             }
-            deliveries.push(d);
+            for (_, _, list) in &mut rows {
+                list.push(d.clone());
+            }
         }
         if !sent {
-            return Err(Error::Room("没有可接收的在线群成员，或发送队列已满"));
+            return Err(Error::Room(
+                "没有可接收整条消息的在线成员，请检查附件、端口和队列",
+            ));
         }
-        self.room_event(Update::Message {
-            seat,
-            packet,
-            text: post.text,
-            details: Box::new(Details {
-                id: post.id,
-                author,
-                mentions: post.mentions,
-                reply: post.reply,
-                deliveries,
-            }),
-            file: first,
-        });
+        for (p, file, deliveries) in rows {
+            self.room_event(Update::Message {
+                seat: seat.clone(),
+                packet,
+                text: p.text,
+                details: Box::new(Details {
+                    id: p.id,
+                    author: author.clone(),
+                    mentions: p.mentions,
+                    reply: p.reply,
+                    deliveries,
+                }),
+                file,
+            });
+        }
         Ok(())
     }
 }

@@ -160,6 +160,7 @@ pub(crate) async fn send_image(
     peer: utalk_core::Peer,
     data: String,
     room: Option<crate::rooms::Target>,
+    caption: Option<String>,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
     if data.len() > IMAGE_LIMIT.div_ceil(3) * 4 {
@@ -182,7 +183,11 @@ pub(crate) async fn send_image(
         file.flush().await.map_err(error)?;
         drop(file);
         if let Some(room) = room {
-            handle.post(room.post(), Some((path.clone(), true))).await
+            let mut post = room.post();
+            if post.room.starts_with("nwt:") {
+                post.text = caption.unwrap_or_default();
+            }
+            handle.post(post, Some((path.clone(), true))).await
         } else {
             handle.offer_for(&peer, path.clone(), true).await
         }
@@ -241,6 +246,27 @@ pub(crate) async fn accept_file(
         handle.accept(uid, dir).await.map_err(error)
     }
 }
+#[tauri::command]
+pub(crate) async fn retry_group_file(
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    uid: String,
+    recipient: Option<String>,
+) -> Result<(), String> {
+    // Only history IDs cross IPC. Paths, tickets and original room come from SQLite.
+    let mut t = db.transfer(&uid).await.map_err(error)?;
+    let link = t.group_share.as_ref().ok_or("此附件没有原生群下载信息")?;
+    if db.transfer_peer(&uid).await.map_err(error)?.0 != format!("room:{}", link.room) {
+        return Err("原群消息已失效".into());
+    }
+    if t.outgoing {
+        t.uid = recipient.ok_or("请选择原收件人")?;
+    } else if recipient.is_some() {
+        return Err("接收任务不支持转发".into());
+    }
+    node(&state).await?.retry_group(t).await.map_err(error)
+}
+
 #[tauri::command]
 pub(crate) async fn cancel_file(state: State<'_, Connection>, uid: String) -> Result<(), String> {
     node(&state).await?.cancel(uid).await.map_err(error)

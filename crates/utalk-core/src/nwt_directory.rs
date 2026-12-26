@@ -24,6 +24,7 @@ pub(super) struct NativeEvent {
     pub payload: Payload,
 }
 enum Command {
+    Group(Ipv4Addr, String, Vec<(Option<u64>, Vec<u8>)>),
     Observe(Ipv4Addr, String, Ipv4Addr),
     Send {
         ip: Ipv4Addr,
@@ -145,6 +146,17 @@ impl Worker {
             bytes,
         })
     }
+    pub fn group(
+        &self,
+        ip: Ipv4Addr,
+        uid: &str,
+        frames: Vec<(Option<u64>, Vec<u8>)>,
+    ) -> Result<()> {
+        if frames.len() > 33 || frames.iter().any(|(_, bytes)| bytes.len() > codec::LIMIT) {
+            return Err(Error::Full);
+        }
+        self.queue(Command::Group(ip, uid.into(), frames))
+    }
     pub fn message(&self, ip: Ipv4Addr, uid: &str, id: u64, text: &str) -> Result<()> {
         self.send(
             ip,
@@ -231,6 +243,17 @@ impl Directory {
             Command::Forget(ip) => {
                 self.close(ip, false);
                 self.contacts.remove(&ip);
+            }
+            Command::Group(ip, uid, frames) => {
+                for (id, bytes) in frames {
+                    self.process(Command::Send {
+                        ip,
+                        uid: uid.clone(),
+                        id,
+                        file: id.is_some(),
+                        bytes,
+                    });
+                }
             }
             Command::Hold(ip, held) => {
                 if let Some(c) = self.contacts.get_mut(&ip) {

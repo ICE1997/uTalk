@@ -758,6 +758,37 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
             .is_some()
     );
     assert_eq!(db.threads().await.unwrap()[0].unread, 1);
+    // A repeated transfer after restart keeps the original card and unread count.
+    use utalk_core::{Stage, Transfer};
+    let mut attachment = post(&remote);
+    let Event::Space(update) = &mut attachment else {
+        unreachable!()
+    };
+    let Update::Message { file, details, .. } = update.as_mut() else {
+        unreachable!()
+    };
+    details.id = new_id();
+    let mut item:Transfer=serde_json::from_value(serde_json::json!({
+        "uid":"repeat","addr":peer(2425).addr,"packet":42,"file":{"id":17,"name":"表格.csv","size":20,"modified":0,"image":false},
+        "stage":"waiting","done":0,"outgoing":false,
+        "group_share":{"room":seat.room.id,"member":remote.id,"ticket":new_id(),"post":details.id}
+    })).unwrap();
+    *file = Some(Box::new(item.clone()));
+    journal.push(attachment).await.unwrap();
+    for stage in [Stage::Completed, Stage::Waiting, Stage::Completed] {
+        if stage == Stage::Waiting {
+            journal = Journal::new(db.clone(), None);
+        }
+        item.stage = stage;
+        let notice = journal
+            .push(Event::Transfer { item: item.clone() })
+            .await
+            .unwrap();
+        assert!(matches!(notice,Some(Notice::Transfer{key:ref actual,..}) if *actual==key));
+    }
+    let threads = db.threads().await.unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].unread, 2);
 }
 
 #[tokio::test]

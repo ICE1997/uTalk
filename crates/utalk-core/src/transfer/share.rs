@@ -1,4 +1,4 @@
-//! A Classic group share lives only as long as its member's transfer.
+//! A Classic group share is scoped to one member and a bounded retry window.
 //! The wire request has no room ID. Never look up files by name or path.
 use super::*;
 use crate::nwt_codec::{
@@ -10,8 +10,136 @@ fn ticket() -> u64 {
     (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61)
 }
 
+impl Pool {
+    pub(crate) fn invalidate_shares(&mut self, revoked: impl Fn(&GroupShare) -> bool) {
+        self.replay
+            .retain(|a| a.item.group_share.as_deref().is_some_and(|s| !revoked(s)));
+    }
+    // Keep the original open file or immutable tree, never reopen an arbitrary path.
+    pub(super) fn remember_share(&mut self, mut a: Active) {
+        if self.replay.len() >= 64 {
+            self.replay.pop_front();
+        }
+        a.item.stage = Stage::Waiting;
+        a.item.done = 0;
+        a.item.bps = 0;
+        a.item.resumed = 0;
+        a.count = Default::default();
+        a.since = Instant::now();
+        a.native.as_mut().unwrap().fid = 0;
+        self.replay.push_back(a);
+    }
+}
+impl Handle {
+    /// Retry an invitation previously stored by the local journal.
+    pub async fn retry_group(&self, item: Transfer) -> Result<()> {
+        self.request(Action::RetryGroup(Box::new(item))).await
+    }
+}
 impl Engine {
-    fn attach_share(&mut self, item: &Transfer, device: String, port: u16, id: String) {
+    fn rearm(&mut self, index: usize) -> Result<Transfer> {
+        let a = &self.pool.replay[index];
+        let link = a.item.group_share.as_ref().ok_or(Error::Inactive)?;
+        let addr = self.share_peer(&link.room, &link.member)?;
+        let (service, port) = self.native_endpoint(addr, &link.member, a.item.folder)?;
+        if addr != a.item.addr
+            || port != a.native.as_ref().unwrap().port
+            || a.since.elapsed() >= TTL
+            || !self.pool.has_capacity(1)
+        {
+            return Err(Error::Inactive);
+        }
+        service.hold(*addr.ip(), true);
+        let mut a = self.pool.replay.remove(index).unwrap();
+        a.since = Instant::now();
+        let item = a.item.clone();
+        let link = item.group_share.as_ref().unwrap();
+        self.room_files
+            .insert(item.uid.clone(), (link.room.clone(), link.member.clone()));
+        self.pool.active.insert(item.uid.clone(), a);
+        (self.emit)(Event::Transfer { item: item.clone() });
+        Ok(item)
+    }
+
+    pub(crate) fn retry_group(&mut self, old: Transfer) -> Result<()> {
+        let link = old.group_share.as_ref().ok_or(Error::Inactive)?;
+        if self.pool.active.contains_key(&old.uid) {
+            return Err(Error::Inactive);
+        }
+        let addr = self.share_peer(&link.room, &link.member)?;
+        if old.outgoing {
+            let index = self
+                .pool
+                .replay
+                .iter()
+                .position(|a| {
+                    a.item.uid == old.uid
+                        && a.item.group_share.as_ref().is_some_and(|actual| {
+                            actual.room == link.room && actual.post == link.post
+                        })
+                })
+                .ok_or(Error::Room("原附件已失效，请重新选择发送"))?;
+            let item = self.rearm(index)?;
+            let actual = item.group_share.as_ref().unwrap();
+            let offer = Attachment {
+                id: actual.ticket.clone(),
+                name: item.file.name.clone(),
+                size: item.file.size,
+                folder: item.folder,
+            };
+            if let Err(e) = self
+                .native_endpoint(item.addr, &actual.member, item.folder)?
+                .0
+                .file(
+                    *item.addr.ip(),
+                    &actual.member,
+                    Some(item.packet),
+                    group::message(&actual.room, item.packet, offer.part()),
+                )
+            {
+                self.end(&item.uid, Stage::Failed, Some(e.to_string()));
+                return Err(e);
+            }
+            return Ok(());
+        }
+        let id = utalk_protocol::nwt::device_id(link.ticket.as_bytes()).ok_or(Error::Inactive)?;
+        old.file.validate()?;
+        let offer = Attachment {
+            id,
+            name: old.file.name,
+            size: old.file.size,
+            folder: old.folder,
+        };
+        let port = self
+            .share_port(addr, &link.member, &offer)
+            .ok_or(Error::Inactive)?;
+        let mut item = self.incoming_share(
+            addr,
+            link.member.clone(),
+            port,
+            offer,
+            &link.room,
+            &link.post,
+        );
+        let mut a = self.pool.active.remove(&item.uid).unwrap();
+        item.uid = old.uid;
+        a.item = item.clone();
+        self.pool.active.insert(item.uid.clone(), a);
+        self.room_files
+            .insert(item.uid.clone(), (link.room.clone(), link.member.clone()));
+        (self.emit)(Event::Transfer { item });
+        Ok(())
+    }
+
+    fn attach_share(
+        &mut self,
+        item: &mut Transfer,
+        device: String,
+        port: u16,
+        id: String,
+        room: &str,
+        post: &str,
+    ) {
         if let Some(service) = self
             .native
             .as_ref()
@@ -19,7 +147,15 @@ impl Engine {
         {
             service.hold(*item.addr.ip(), true);
         }
-        self.pool.active.get_mut(&item.uid).unwrap().native = Some(native::Native {
+        item.group_share = Some(Box::new(GroupShare {
+            ticket: id.clone(),
+            room: room.into(),
+            post: post.into(),
+            member: device.clone(),
+        }));
+        let a = self.pool.active.get_mut(&item.uid).unwrap();
+        a.item = item.clone();
+        a.native = Some(native::Native {
             share: Some(id),
             device,
             port,
@@ -34,7 +170,8 @@ impl Engine {
         device: String,
         path: PathBuf,
         tree: Option<&Folder>,
-        room: &str,
+        post: &rooms::Post,
+        parts: &mut Vec<serde_json::Value>,
     ) -> Result<Transfer> {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
@@ -45,7 +182,7 @@ impl Engine {
             let source = Source::open(path, false).await?;
             (source.meta, Some((source.file, source.path)))
         };
-        let (service, port) = self.native_endpoint(addr, &device, tree.is_some())?;
+        let (_, port) = self.native_endpoint(addr, &device, tree.is_some())?;
         let offer = Attachment {
             id: Uuid::new_v4().simple().to_string(),
             name: meta.name.clone(),
@@ -53,20 +190,31 @@ impl Engine {
             folder: tree.is_some(),
         };
         let packet = ticket();
-        service.file(
-            *addr.ip(),
-            &device,
-            Some(packet),
-            group::message(room, packet, offer.part()),
-        )?;
+        parts.push(offer.part());
         let mut item = self.invite(addr, packet, meta, source, None);
         if let Some(tree) = tree {
             item = self.mark_folder(item, Some(tree.clone()));
         }
-        self.attach_share(&item, device, port, offer.id);
+        self.attach_share(&mut item, device, port, offer.id, &post.room, &post.id);
         Ok(item)
     }
 
+    pub(crate) fn discard_unsent(&mut self, items: Vec<Transfer>) {
+        for t in items {
+            self.pool.active.remove(&t.uid);
+            if !self
+                .pool
+                .active
+                .values()
+                .any(|a| a.item.addr == t.addr && a.native.is_some())
+                && let Some(peer) = self.peers.get(&t.addr)
+                && let Some(id) = &peer.0.nwt_uid
+                && let Ok((service, _)) = self.native_endpoint(t.addr, id, t.folder)
+            {
+                service.hold(*t.addr.ip(), false);
+            }
+        }
+    }
     pub(crate) fn share_port(&self, addr: Addr, device: &str, offer: &Attachment) -> Option<u16> {
         if !self.pool.has_capacity(1)
             || self.pool.active.values().any(|a| {
@@ -87,6 +235,8 @@ impl Engine {
         device: String,
         port: u16,
         offer: Attachment,
+        room: &str,
+        post: &str,
     ) -> Transfer {
         // Classic echoes REQ_ID as a small positive integer.
         let request = loop {
@@ -99,7 +249,7 @@ impl Engine {
         if offer.folder {
             item = self.mark_folder(item, None);
         }
-        self.attach_share(&item, device, port, offer.id);
+        self.attach_share(&mut item, device, port, offer.id, room, post);
         item
     }
 
@@ -110,6 +260,19 @@ impl Engine {
             Control::Folder { .. } => true,
             Control::Failure { folder, .. } => *folder,
         };
+        if let Control::Request { id, .. } = &control
+            && let Some(index) = self.pool.replay.iter().position(|a| {
+                a.item.addr == addr
+                    && a.item.folder == folder
+                    && a.item
+                        .group_share
+                        .as_ref()
+                        .is_some_and(|s| s.member == device && &s.ticket == id)
+            })
+            && self.rearm(index).is_err()
+        {
+            return;
+        }
         let Ok((service, port)) = self.native_endpoint(addr, device, folder) else {
             return;
         };

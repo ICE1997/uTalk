@@ -124,6 +124,7 @@ export function peerInfo({
   };
 }
 export type Transfer = {
+  group_share?: { room: string; member: string; post: string };
   folder?: boolean;
   uid: string;
   file: { name: string; size: number; image: boolean };
@@ -316,6 +317,7 @@ type Session = {
   unreadJump: number;
   tab: Tab;
   peers: Record<string, Contact>;
+  progressByMember: Record<string, Transfer>;
   transfers: TransferRecord[];
   directory: string;
   setDirectory: (action?: "choose" | "reset") => Promise<void>;
@@ -532,6 +534,7 @@ export const useSession = create<Session>((set, get) => ({
   selected: "",
   tab: "contacts",
   peers: {},
+  progressByMember: {},
   transfers: [],
   directory: "下载 / uTalk",
   async setDirectory(action) {
@@ -828,6 +831,9 @@ export const useSession = create<Session>((set, get) => ({
       const active = s.selected === key;
       if (event.type === "revised") {
         const m = event.message;
+        const progressByMember = { ...s.progressByMember };
+        for (const d of m.details?.deliveries ?? [])
+          if (d.uid && d.status !== "pending") delete progressByMember[d.uid];
         const refresh = (old: Message) =>
           old.id === m.id
             ? m
@@ -835,6 +841,7 @@ export const useSession = create<Session>((set, get) => ({
               ? { ...old, quote: { ...old.quote, target: null } }
               : old;
         return {
+          progressByMember,
           peers: {
             ...s.peers,
             [key]: { ...current, last: current.last && refresh(current.last) },
@@ -881,6 +888,9 @@ export const useSession = create<Session>((set, get) => ({
         const apply = (m: Message): Message =>
           m.transfer?.uid === item.uid ? { ...m, transfer: item } : m;
         return {
+          ...(item.outgoing && key.startsWith("room:")
+            ? { progressByMember: { ...s.progressByMember, [item.uid]: item } }
+            : {}),
           transfers: s.transfers.map((r) =>
             r.item.uid === item.uid ? { ...r, item } : r,
           ),

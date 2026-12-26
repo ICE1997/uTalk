@@ -33,7 +33,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, interval},
 };
-pub use transfer::{Stage, Transfer};
+pub use transfer::{GroupShare, Stage, Transfer};
 use utalk_protocol::{Body, Codec, IpMsg, MAX_PACKET, Packet, Presence};
 pub use utalk_protocol::{Charset, Client, Quote, encodable};
 
@@ -199,6 +199,7 @@ enum Action {
     NativeOffer(Addr, String, Box<transfer::Source>, Option<[u8; 16]>),
     Accept(String, std::path::PathBuf, Option<String>),
     Cancel(String),
+    RetryGroup(Box<Transfer>),
     Stop,
 }
 struct Request {
@@ -1194,6 +1195,7 @@ impl Engine {
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
                         Action::Accept(uid,dir,name)=>self.accept_file(uid,dir,name),
+                        Action::RetryGroup(item)=>self.retry_group(*item),
                         Action::Cancel(uid)=>self.cancel_file(&uid).await,
                         Action::Stop=>break Some(reply)
                     };

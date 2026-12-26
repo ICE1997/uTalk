@@ -837,6 +837,7 @@ const labels: Record<string, string> = {
 export function DeliveryInfo({ m }: { m: Message }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
+  const progress = useSession((s) => s.progressByMember);
   const list = m.details!.deliveries;
   const sent = list.filter(
     (d) => d.status === "delivered" || d.status === "sent",
@@ -865,30 +866,63 @@ export function DeliveryInfo({ m }: { m: Message }) {
             </DialogDescription>
           </DialogHeader>
           <div className="room-list">
-            {list.map((d) => (
-              <div key={d.member.id} className="room-row">
-                <span className="mini-face">{d.member.nick[0]}</span>
-                <span className="flex-1 truncate">{d.member.nick}</span>
-                <span>
-                  {d.uid && d.status === "delivered"
-                    ? "已发送"
-                    : (labels[d.status] ?? d.status)}
-                </span>
-                {d.uid && d.status === "pending" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      invoke("cancel_file", { uid: d.uid }).catch((e) =>
-                        setError(String(e)),
-                      )
-                    }
-                  >
-                    取消
-                  </Button>
-                )}
-              </div>
-            ))}
+            {list.map((d) => {
+              const current = d.uid ? progress[d.uid] : undefined;
+              return (
+                <div key={d.member.id} className="room-row">
+                  <span className="mini-face">{d.member.nick[0]}</span>
+                  <span className="flex-1 truncate">{d.member.nick}</span>
+                  <span>
+                    {current &&
+                    d.status === "pending" &&
+                    current.stage === "transferring"
+                      ? Math.min(
+                          99,
+                          Math.floor(
+                            (current.done * 100) /
+                              Math.max(1, current.file.size),
+                          ),
+                        ) +
+                        "% · " +
+                        formatSize(current.bps ?? 0) +
+                        "/s"
+                      : d.uid && d.status === "delivered"
+                        ? "已发送"
+                        : (labels[d.status] ?? d.status)}
+                  </span>
+                  {d.uid &&
+                    m.transfer?.group_share &&
+                    ["failed", "delivered"].includes(d.status) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setError("");
+                          invoke("retry_group_file", {
+                            uid: m.transfer!.uid,
+                            recipient: d.uid,
+                          }).catch((e) => setError(String(e)));
+                        }}
+                      >
+                        {d.status === "failed" ? "重试" : "再发一次"}
+                      </Button>
+                    )}
+                  {d.uid && d.status === "pending" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        invoke("cancel_file", { uid: d.uid }).catch((e) =>
+                          setError(String(e)),
+                        )
+                      }
+                    >
+                      取消
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
           </div>
           {error && <p className="file-error">{error}</p>}
         </DialogContent>

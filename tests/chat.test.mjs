@@ -1654,12 +1654,14 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   ]) {
     await click(label);
     await dialog.getByText(/请保持在线/).waitFor();
+    await dialog.getByPlaceholder(/添加说明/).fill("附件说明 " + token);
     if (token === "folder-token") await shot("native-group-folder");
     await click("确认发送");
     await dialog.waitFor({ state: "hidden" });
     const args = await page.evaluate(
       () => window.calls.filter((c) => c.cmd === "send_files").at(-1).args,
     );
+    assert.equal(args.caption, "附件说明 " + token);
     assert.equal(args.room.id, create.id);
     assert.equal(args.room.version, create.version + 1);
     assert.deepEqual(args.tokens, [token]);

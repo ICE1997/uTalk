@@ -118,11 +118,11 @@ impl Engine {
         addr: Addr,
         device: String,
         path: PathBuf,
-        room: &str,
+        parts: &mut Vec<serde_json::Value>,
     ) -> Result<Transfer> {
         let mut source = Source::open(path, true).await?;
         let digest = tcp::image_digest(&mut source.file, source.meta.size).await?;
-        self.queue_native(addr, device, source, Some(digest), Some(room))
+        self.queue_native(addr, device, source, Some(digest), Some(parts))
     }
     fn queue_native(
         &mut self,
@@ -130,7 +130,7 @@ impl Engine {
         device: String,
         source: Source,
         digest: Option<[u8; 16]>,
-        room: Option<&str>,
+        parts: Option<&mut Vec<serde_json::Value>>,
     ) -> Result<Transfer> {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
@@ -159,14 +159,16 @@ impl Engine {
             size: source.meta.size,
             digest,
         };
-        service.file(
-            *addr.ip(),
-            &device,
-            Some(task),
-            if let (Some(room),Some(digest))=(room,digest) {
-            codec::group::message(room,task,serde_json::json!({"img":{"t":"feihu","v":format!("{}|{}",fid,hex::encode(digest))}}))
-        }else{codec::offer(&offer, source.meta.modified)},
-        )?;
+        if let (Some(parts), Some(digest)) = (parts, digest) {
+            parts.push(serde_json::json!({"img":{"t":"feihu","v":format!("{}|{}",fid,hex::encode(digest))}}));
+        } else {
+            service.file(
+                *addr.ip(),
+                &device,
+                Some(task),
+                codec::offer(&offer, source.meta.modified),
+            )?;
+        }
         let item = self.invite(
             addr,
             task,
@@ -391,7 +393,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn serve_native(&mut self, stream: TcpStream, fid: u64) {
+    pub(super) async fn serve_native(&mut self, stream: TcpStream, fid: u64) {
         if fid == 0 {
             return;
         }
@@ -413,8 +415,19 @@ impl Engine {
         }
         let uid = a.item.uid.clone();
         let a = self.pool.active.get_mut(&uid).unwrap();
-        let Some(source) = a.source.take() else {
-            return;
+        let source = if a.item.group_share.is_some() {
+            let Some(file) = a.source.as_ref() else {
+                return;
+            };
+            match file.try_clone().await {
+                Ok(f) => f,
+                Err(e) => return self.end(&uid, Stage::Failed, Some(e.to_string())),
+            }
+        } else {
+            let Some(file) = a.source.take() else {
+                return;
+            };
+            file
         };
         let size = a.item.file.size;
         let modified = a.item.file.modified;
@@ -470,6 +483,9 @@ impl Engine {
         }
     }
     pub(crate) fn stop_native_files(&mut self, target: Option<Addr>) {
+        self.pool
+            .replay
+            .retain(|a| target.is_some_and(|addr| addr != a.item.addr));
         let keys: Vec<_> = self
             .pool
             .active

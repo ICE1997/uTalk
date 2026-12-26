@@ -329,15 +329,6 @@ fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
         return None;
     }
     let parts = body["dt"].as_array()?;
-    if parts.iter().any(|p| p.get("file2").is_some()) {
-        if !group {
-            return None;
-        }
-        return Some(Payload::Message {
-            message: id,
-            parts: vec![Part::Share(share::attachment(parts)?)],
-        });
-    }
     if !(1..=256).contains(&parts.len()) {
         return None;
     }
@@ -358,7 +349,27 @@ fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
         Some(())
     };
     let links = ["lnk", "link", "href", "url", "hyperlink"];
-    for part in parts {
+    let mut shares = std::collections::HashSet::new();
+    for (index, part) in parts.iter().enumerate() {
+        if group && part.get("file2").is_some() {
+            let offer = share::attachment(part)?;
+            if !shares.insert(offer.id.clone()) || shares.len() > 32 {
+                return None;
+            }
+            flush(&mut text, &mut output)?;
+            output.push(Part::Share(offer));
+            continue;
+        }
+        // Only suppress an upgrade hint adjacent to the card it describes.
+        if group
+            && part.as_object()?.len() == 1
+            && part["txt"]["t"] == "compatible"
+            && parts
+                .get(index + 1)
+                .is_some_and(|next| next.get("file2").is_some())
+        {
+            continue;
+        }
         if ["file", "file2", "retrieve"]
             .iter()
             .any(|k| part.get(*k).is_some())

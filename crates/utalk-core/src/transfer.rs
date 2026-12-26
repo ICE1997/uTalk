@@ -31,7 +31,16 @@ pub enum Stage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupShare {
+    pub room: String,
+    pub member: String,
+    pub ticket: String,
+    pub post: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transfer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_share: Option<Box<GroupShare>>,
     pub uid: String,
     pub addr: Addr,
     pub packet: u64,
@@ -153,6 +162,7 @@ pub(super) struct Pool {
     pub listener: Option<TcpListener>,
     pub jobs: JoinSet<Job>,
     active: HashMap<String, Active>,
+    replay: VecDeque<Active>,
     // Hold back further invitations until the recipient handles a previous one.
     offers: VecDeque<(String, Vec<u8>)>,
     // Uploads and accepted downloads share a single bounded set of TCP workers.
@@ -259,6 +269,7 @@ impl Engine {
             file,
             outgoing: source.is_some(),
             folder: false,
+            group_share: None,
             image_acknowledged: false,
             done: 0,
             resumed: 0,
@@ -514,7 +525,7 @@ impl Engine {
             }
             Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
             Job::NativeHeader(Ok((stream, nwt_streams::Request::File(fid)))) => {
-                self.serve_native(stream, fid)
+                self.serve_native(stream, fid).await
             }
             Job::NativeHeader(Ok((stream, nwt_streams::Request::Folder(hello)))) => {
                 self.folder_stream(stream, hello)
@@ -579,35 +590,43 @@ impl Engine {
     }
 
     fn end(&mut self, uid: &str, stage: Stage, detail: Option<String>) {
-        let Some(a) = self.pool.active.remove(uid) else {
+        let Some(mut a) = self.pool.active.remove(uid) else {
             return;
         };
         self.room_files.remove(uid);
         self.pool.offers.retain(|(key, _)| key != uid);
         self.pool.ready.retain(|(key, _)| key != uid);
-        if let Some(task) = a.task {
+        if let Some(task) = a.task.take() {
             task.abort()
         }
-        let mut item = a.item;
+        let mut item = a.item.clone();
         item.done = a.count.done();
         item.resumed = a.count.resumed();
         item.retained = a.count.retained();
         item.bps = 0;
         item.stage = stage;
         item.detail = detail;
-        if let Some(n) = a.native {
-            self.native_finished(&item, &n);
+        if let Some(n) = &a.native {
+            self.native_finished(&item, n);
             // A TCP disconnect alone can leave Classic's sender waiting.
             // Close the failed receive task with 1011 (OP=1) so it can retry.
             let failed_download =
                 stage == Stage::Failed && !item.outgoing && !a.detached && n.digest.is_none();
             if failed_download || (item.folder && matches!(stage, Stage::Failed | Stage::Expired)) {
-                self.signal_file(&item, &n, Some(1))
+                self.signal_file(&item, n, Some(1))
             } else if stage == Stage::Completed && !item.outgoing {
-                self.signal_file(&item, &n, None)
+                self.signal_file(&item, n, None)
             }
         } else if item.outgoing {
             self.pending.remove(&(item.addr, item.packet));
+        }
+        if item.outgoing
+            && item.group_share.is_some()
+            && !a.detached
+            && matches!(stage, Stage::Completed | Stage::Failed)
+            && a.item.stage == Stage::Transferring
+        {
+            self.pool.remember_share(a);
         }
         (self.emit)(Event::Transfer { item });
     }
@@ -624,6 +643,9 @@ impl Engine {
         stage: Stage,
         legacy: bool,
     ) {
+        if !legacy {
+            self.pool.replay.retain(|a| !filter(&a.item));
+        }
         let keys: Vec<_> = self
             .pool
             .active
@@ -636,6 +658,7 @@ impl Engine {
         }
     }
     pub(super) fn peer_left(&mut self, addr: Addr) {
+        self.pool.replay.retain(|a| a.item.addr != addr);
         // UDP EXIT can overtake the tail of an accepted TCP download. Let the
         // existing stream finish or time out; never signal a new owner of this IP.
         self.terminate(
@@ -698,6 +721,7 @@ impl Engine {
         Ok(())
     }
     pub(super) fn progress(&mut self) {
+        self.pool.replay.retain(|a| a.since.elapsed() < TTL);
         let mut expired = vec![];
         for a in self.pool.active.values_mut() {
             let done = a.count.done();

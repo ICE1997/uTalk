@@ -242,6 +242,40 @@ impl Journal {
                 }
             }
             Event::Transfer { item } => {
+                // A repeated group download updates the original card. Never let
+                // a stale group transfer fall through to direct-message creation.
+                if let Some(link) = &item.group_share
+                    && item.stage == Stage::Waiting
+                {
+                    let key = format!("room:{}", link.room);
+                    if item.outgoing {
+                        let row:i64=sqlx::query_scalar("SELECT m.id FROM messages m JOIN message_context x ON m.id=x.id WHERE m.thread=? AND m.status IS NOT NULL AND json_extract(x.details,'$.id')=? AND x.recalled=0")
+                            .bind(&key).bind(&link.post).fetch_one(&self.db.0).await?;
+                        let original = self.db.get_message(&key, row).await?;
+                        let index = original
+                            .details
+                            .as_ref()
+                            .and_then(|d| {
+                                d.deliveries.iter().position(|d| {
+                                    d.uid.as_ref() == Some(&item.uid) && d.member.id == link.member
+                                })
+                            })
+                            .ok_or(Error::Missing)?;
+                        let message = self
+                            .db
+                            .delivered_to(&key, row, index, "pending", Some(&item))
+                            .await?;
+                        self.uploads
+                            .insert(item.uid.clone(), (key.clone(), row, index));
+                        return Ok(Some(Notice::Revised { key, message }));
+                    }
+                    if self.db.transfer_peer(&item.uid).await?.0 != key {
+                        return Err(Error::Missing);
+                    }
+                    self.db.finish_file(&item).await?;
+                    self.transfers.insert(item.uid.clone(), key.clone());
+                    return Ok(Some(Notice::Transfer { key, item }));
+                }
                 if let Some((key, row, index)) = self.uploads.get(&item.uid).cloned() {
                     let status = match item.stage {
                         Stage::Completed => "delivered",
@@ -256,6 +290,9 @@ impl Journal {
                         .delivered_to(&key, row, index, status, Some(&item))
                         .await?;
                     return Ok(Some(Notice::Revised { key, message }));
+                }
+                if item.group_share.is_some() && !self.transfers.contains_key(&item.uid) {
+                    return Ok(None);
                 }
                 if self.echo.is_some_and(|a| a != item.addr) {
                     return Ok(None);

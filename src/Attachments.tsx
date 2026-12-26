@@ -17,6 +17,7 @@ import {
   X,
   Files,
 } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -99,12 +100,16 @@ export function Composer({
   const textOnly = !canFiles(contact);
   const folders = canFolders(contact);
   const nativeRoom = !!contact.seat?.native;
+  const [caption, setCaption] = useState("");
+  const [pictures, setPictures] = useState<string[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [snipping, setSnipping] = useState(false);
   function close() {
     setDraft(null);
+    setCaption("");
+    setPictures([]);
     setError("");
   }
   async function prepare(action: () => Promise<Draft | null>) {
@@ -193,6 +198,7 @@ export function Composer({
         await invoke("send_image", {
           peer,
           data: draft.url.split(",")[1],
+          caption: nativeRoom ? caption : undefined,
           room: target(contact.seat),
         });
       else {
@@ -201,6 +207,8 @@ export function Composer({
           {
             peer,
             room: target(contact.seat),
+            caption: nativeRoom ? caption : undefined,
+            pictures: nativeRoom ? pictures : undefined,
             tokens: draft.map((f) => f.token),
           },
         );
@@ -367,6 +375,25 @@ export function Composer({
                         {formatSize(f.size)}
                       </small>
                     </div>
+                    {nativeRoom &&
+                      !f.items &&
+                      /\.(png|jpg|jpeg|gif|webp|bmp)$/i.test(f.name) && (
+                        <label className="flex items-center gap-1 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={pictures.includes(f.token)}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setPictures(
+                                e.target.checked
+                                  ? [...pictures, f.token]
+                                  : pictures.filter((id) => id !== f.token),
+                              )
+                            }
+                          />
+                          作为图片
+                        </label>
+                      )}
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -383,6 +410,17 @@ export function Composer({
                   </div>
                 ))}
               </div>
+            )}
+            {nativeRoom && (
+              <Textarea
+                aria-label="群附件说明"
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                placeholder="添加说明（可选），将先发送文字，再按顺序发送附件"
+                maxLength={4096}
+                disabled={busy}
+                className="min-h-16 max-h-32"
+              />
             )}
             {Array.isArray(draft) && draft.length > 1 && (
               <p className="hint">每项单独邀请对方接收，最多同时传输 3 个。</p>

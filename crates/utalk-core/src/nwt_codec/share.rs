@@ -33,12 +33,7 @@ impl Attachment {
             {"file2":{"a":"false","i":self.id,"s":size.to_string(),"t":kind,"v":format!("C:\\{}",self.name)}}])
     }
 }
-pub(super) fn attachment(parts: &[Value]) -> Option<Attachment> {
-    let item = match parts {
-        [one] => one,
-        [hint, one] if hint["txt"]["t"] == "compatible" && hint.as_object()?.len() == 1 => one,
-        _ => return None,
-    };
+pub(super) fn attachment(item: &Value) -> Option<Attachment> {
     let f = &item["file2"];
     if item.as_object()?.len() != 1 || f["a"] != "false" {
         return None;
@@ -199,7 +194,17 @@ mod tests {
         }
         let mut mixed = part.clone();
         mixed[0]["txt"]["t"] = json!("normal");
-        assert!(read(packet(mixed)).is_empty());
+        mixed
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"img":{"t":"feihu","v":format!("29|{ID}")}}));
+        mixed
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"txt":{"t":"normal","v":"结尾"}}));
+        assert!(
+            matches!(read(packet(mixed)).as_slice(),[Payload::Group(frame)] if matches!(&frame.body,group::Body::Message(_,_,p) if matches!(p.as_slice(),[Part::Text(a),Part::Share(_),Part::Image(_),Part::Text(b)] if a=="请升级" && b=="结尾")))
+        );
         assert!(read(packet(json!([part[1], part[1]]))).is_empty());
     }
 

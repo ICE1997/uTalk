@@ -191,7 +191,7 @@ impl Engine {
         let a = self.pool.active.get_mut(&uid).unwrap();
         let addr = a.item.addr;
         let port = a.native.as_ref().unwrap().port;
-        let Some(folder) = a.tree.take() else { return };
+        let Some(folder) = a.tree.clone() else { return };
         let count = a.count.clone();
         let bind = *self.cfg.bind.ip();
         let target = Addr::new(*addr.ip(), port);

@@ -466,6 +466,7 @@ fn main() {
             selection::send_files,
             files::file_page,
             files::retry_file,
+            files::retry_group_file,
             files::download_directory,
             files::save_copy,
             files::send_image,

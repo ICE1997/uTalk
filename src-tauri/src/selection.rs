@@ -195,6 +195,8 @@ pub async fn send_files(
     peer: utalk_core::Peer,
     tokens: Vec<String>,
     room: Option<crate::rooms::Target>,
+    caption: Option<String>,
+    pictures: Option<Vec<String>>,
 ) -> Result<Vec<Problem>, String> {
     let (handle, selected) = {
         let mut slot = state.lock().await;
@@ -204,6 +206,35 @@ pub async fn send_files(
             take_selected(&mut session.picked, &tokens)?,
         )
     };
+    if let Some(room) = room.as_ref().filter(|room| room.id.starts_with("nwt:")) {
+        use utalk_core::rooms::Attachment;
+        let mut post = room.clone().post();
+        post.text = caption.unwrap_or_default();
+        let pictures = pictures.unwrap_or_default();
+        let mut files = Vec::new();
+        for p in selected {
+            if let Some(tree) = p.folder {
+                files.push(Attachment::Folder(tree));
+                continue;
+            }
+            let meta = tokio::fs::symlink_metadata(&p.path)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !meta.is_file() || meta.len() != p.size || meta.modified().ok() != Some(p.modified) {
+                return Err("文件已变化，请重新选择".into());
+            }
+            files.push(if pictures.contains(&p.token) {
+                Attachment::Image(p.path)
+            } else {
+                Attachment::File(p.path)
+            });
+        }
+        handle
+            .post_bundle(post, files)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(vec![]);
+    }
     let mut failures = vec![];
     for p in selected {
         let result = p.send(&handle, &peer, room.as_ref()).await;
@@ -265,7 +296,7 @@ pub(crate) async fn verify_batch(
         return Err("drop token replay".into());
     }
     let selected = selected.into_iter().skip(1).map(|p| p.token).collect();
-    if !send_files(app.state(), peer.clone(), selected, None)
+    if !send_files(app.state(), peer.clone(), selected, None, None, None)
         .await?
         .is_empty()
     {

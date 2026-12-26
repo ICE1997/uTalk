@@ -46,11 +46,14 @@ async fn node(local: Addr, other: Addr, id: String) -> (Handle, Rx<Event>) {
     .await
 }
 async fn restore(local: Addr, other: Addr, book: Book) -> (Handle, Rx<Event>) {
+    cluster_node(local, vec![other], book).await
+}
+async fn cluster_node(local: Addr, targets: Vec<Addr>, book: Book) -> (Handle, Rx<Event>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let cfg = Config {
         bind: local,
         nwt: true,
-        targets: vec![other],
+        targets,
         nick: format!("用户{}", local.ip()),
         department: "研发".into(),
     };
@@ -117,6 +120,110 @@ async fn checkpoint(
     drop(file);
     let loss = std::io::ErrorKind::ConnectionReset;
     assert!(cache.finish::<()>(Err(loss.into())).await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires three loopback addresses with UDP 9011/9012"]
+async fn directory_loopback_independent_group_recipients() {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let [a, b, c] = [1, 2, 3].map(|n| Addr::new(Ipv4Addr::new(127, 0, 0, n), PORT));
+        let [x, y, z] = [new_id(), new_id(), new_id()];
+        let (owner, mut tx) = cluster_node(
+            a,
+            vec![b, c],
+            Book {
+                me: x,
+                ..Default::default()
+            },
+        )
+        .await;
+        let (one, mut first) = node(b, a, y.clone()).await;
+        let (two, mut second) = node(c, a, z.clone()).await;
+        for h in [&owner, &one, &two] {
+            h.discover().await.unwrap();
+        }
+        let mut online = std::collections::HashSet::new();
+        while online.len() < 2 {
+            if let Event::Online { peer } = tx.recv().await.unwrap()
+                && peer.native_chat
+                && peer.native_info.groups
+            {
+                online.insert(*peer.addr.ip());
+            }
+        }
+        live(&mut first).await;
+        live(&mut second).await;
+        let id = format!("nwt:{}", new_id());
+        owner
+            .edit_room(Edit::Save {
+                id: id.clone(),
+                name: "多人收件".into(),
+                version: 0,
+                announcement: String::new(),
+                members: vec![y.clone(), z.clone()],
+            })
+            .await
+            .unwrap();
+        let mut seat = roster(&mut tx).await;
+        for (receiver, rx, member) in [(&one, &mut first, &y), (&two, &mut second, &z)] {
+            assert_eq!(roster(rx).await.state, State::Invited);
+            receiver
+                .edit_room(Edit::Join { id: id.clone() })
+                .await
+                .unwrap();
+            while !seat.room.joined(member) {
+                seat = roster(&mut tx).await;
+            }
+        }
+        while !roster(&mut first).await.room.joined(&z) {}
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("同一附件.bin");
+        std::fs::write(&file, b"test").unwrap();
+        owner
+            .post(post(&seat, ""), Some((file, false)))
+            .await
+            .unwrap();
+        let Update::Message { details, .. } = next_room(&mut tx).await else {
+            panic!()
+        };
+        assert_eq!(details.deliveries.len(), 2);
+        assert_ne!(details.deliveries[0].uid, details.deliveries[1].uid);
+        let mut cards = Vec::new();
+        for rx in [&mut first, &mut second] {
+            loop {
+                if let Update::Message {
+                    file: Some(card), ..
+                } = next_room(rx).await
+                {
+                    cards.push(card);
+                    break;
+                }
+            }
+        }
+        one.cancel(cards[0].uid.clone()).await.unwrap();
+        for n in 0..2 {
+            if n == 1 {
+                two.retry_group(*cards[1].clone()).await.unwrap();
+            }
+            two.accept(cards[1].uid.clone(), dir.path().to_path_buf())
+                .await
+                .unwrap();
+            loop {
+                if let Event::Transfer { item } = second.recv().await.unwrap()
+                    && item.stage == Stage::Completed
+                {
+                    assert_eq!(item.uid, cards[1].uid);
+                    assert_eq!(std::fs::read(item.path.unwrap()).unwrap(), b"test");
+                    break;
+                }
+            }
+        }
+        for h in [&one, &two, &owner] {
+            h.stop().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
 }
 
 async fn roundtrip() {
@@ -227,6 +334,8 @@ async fn roundtrip() {
     .await;
     user.accept(file.uid.clone(), out.clone()).await.unwrap();
     owner.accept(folder.uid.clone(), out.clone()).await.unwrap();
+    let repeat = file.clone();
+    let repeat_tree = folder.clone();
     for (events, upload, download) in [(&mut left, sent, folder), (&mut right, tree_sent, file)] {
         let mut pending = std::collections::HashSet::from([upload.uid, download.uid]);
         while !pending.is_empty() {
@@ -254,10 +363,53 @@ async fn roundtrip() {
         data
     );
     assert!(out.join("设计 & 文档/空目录").is_dir());
+    // Download again from the original card, including after a journal roundtrip.
+    for (receiver, events, offer) in [
+        (&user, &mut right, &repeat),
+        (&owner, &mut left, &repeat_tree),
+    ] {
+        let saved = serde_json::to_vec(offer).unwrap();
+        receiver
+            .retry_group(serde_json::from_slice(&saved).unwrap())
+            .await
+            .unwrap();
+        assert!(receiver.retry_group(offer.clone()).await.is_err());
+        receiver
+            .accept(offer.uid.clone(), out.clone())
+            .await
+            .unwrap();
+        loop {
+            match events.recv().await.unwrap() {
+                Event::Transfer { item }
+                    if item.uid == offer.uid && item.stage == Stage::Completed =>
+                {
+                    let mut dest = item.path.unwrap();
+                    if item.folder {
+                        dest.push("记录.bin");
+                    }
+                    assert_eq!(std::fs::read(dest).unwrap(), data);
+                    break;
+                }
+                Event::Space(_) | Event::Incoming { .. } => panic!("repeat created a new message"),
+                _ => {}
+            }
+        }
+    }
     owner
-        .post(post(&joined, ""), Some((path, true)))
+        .post_bundle(
+            post(&joined, "组合发送"),
+            vec![
+                rooms::Attachment::Image(path),
+                rooms::Attachment::File(root.join("记录.bin")),
+            ],
+        )
         .await
         .unwrap();
+    for rx in [&mut left, &mut right] {
+        assert!(
+            matches!(next_room(rx).await,Update::Message{text,file:None,..} if text=="组合发送")
+        );
+    }
     assert!(matches!(
         next_room(&mut left).await,
         Update::Message { file: Some(_), .. }
@@ -266,6 +418,10 @@ async fn roundtrip() {
         panic!()
     };
     assert!(f.file.image);
+    let upload = room_file(&mut left, true, false).await;
+    let decline = room_file(&mut right, false, false).await;
+    user.cancel(decline.uid).await.unwrap();
+    owner.cancel(upload.uid).await.unwrap();
     user.accept(f.uid.clone(), dir.path().to_owned())
         .await
         .unwrap();
@@ -300,6 +456,7 @@ async fn roundtrip() {
     let removed = roster(&mut left).await;
     assert_eq!(roster(&mut right).await.state, State::Removed);
     assert!(user.accept(stale.uid, out).await.is_err());
+    assert!(user.retry_group(repeat).await.is_err());
     assert!(owner.cancel(revoked.uid).await.is_err());
     assert!(user.post(post(&active, "已移出"), None).await.is_err());
     owner

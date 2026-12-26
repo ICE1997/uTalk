@@ -197,10 +197,16 @@ pub enum Edit {
         id: String,
     },
 }
+#[derive(Clone)]
+pub enum Attachment {
+    File(PathBuf),
+    Image(PathBuf),
+    Folder(Folder),
+}
 pub(super) enum Command {
     Edit(Edit),
     Send(Post, Option<(PathBuf, bool)>),
-    SendFolder(Post, Box<Folder>),
+    Bundle(Post, Vec<Attachment>),
     Recall {
         room: Option<String>,
         target: String,
@@ -247,9 +253,24 @@ impl Handle {
         self.space(Command::Edit(edit)).await
     }
     pub async fn post_folder(&self, post: Post, tree: Folder) -> Result<()> {
-        check(post.room.starts_with("nwt:"))?;
-        tree.verify().await?;
-        self.space(Command::SendFolder(post, Box::new(tree))).await
+        self.post_bundle(post, vec![Attachment::Folder(tree)]).await
+    }
+    pub async fn post_bundle(&self, post: Post, files: Vec<Attachment>) -> Result<()> {
+        check(
+            post.room.starts_with("nwt:")
+                && (1..=32).contains(&files.len())
+                && files
+                    .iter()
+                    .filter(|f| matches!(f, Attachment::Image(_)))
+                    .count()
+                    <= 16,
+        )?;
+        for file in &files {
+            if let Attachment::Folder(tree) = file {
+                tree.verify().await?;
+            }
+        }
+        self.space(Command::Bundle(post, files)).await
     }
     pub async fn post(&self, post: Post, file: Option<(PathBuf, bool)>) -> Result<()> {
         self.space(Command::Send(post, file)).await
@@ -282,6 +303,8 @@ impl Engine {
                     || seat.native.as_ref().is_some_and(|n| !n.synced)
                     || !seat.room.joined(node))
         };
+        self.pool
+            .invalidate_shares(|link| revoked(&(link.room.clone(), link.member.clone())));
         let cancel: HashSet<_> = self
             .room_files
             .iter()
@@ -473,7 +496,7 @@ impl Engine {
                     Ok(())
                 }
             }
-            Command::SendFolder(..) => Err(Error::Folder("群文件夹仅支持内网通原生群")),
+            Command::Bundle(..) => Err(Error::Folder("群文件夹仅支持内网通原生群")),
             Command::Send(post, file) => self.publish(post, file).await,
             Command::Recall {
                 room,
