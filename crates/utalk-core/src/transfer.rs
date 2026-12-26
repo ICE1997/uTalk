@@ -594,7 +594,11 @@ impl Engine {
         item.detail = detail;
         if let Some(n) = a.native {
             self.native_finished(&item, &n);
-            if item.folder && matches!(stage, Stage::Failed | Stage::Expired) {
+            // A TCP disconnect alone can leave Classic's sender waiting.
+            // Close the failed receive task with 1011 (OP=1) so it can retry.
+            let failed_download =
+                stage == Stage::Failed && !item.outgoing && !a.detached && n.digest.is_none();
+            if failed_download || (item.folder && matches!(stage, Stage::Failed | Stage::Expired)) {
                 self.signal_file(&item, &n, Some(1))
             } else if stage == Stage::Completed && !item.outgoing {
                 self.signal_file(&item, &n, None)

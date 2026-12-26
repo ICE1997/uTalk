@@ -281,6 +281,57 @@ pub(super) async fn download(
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn resume_classic_single_file_upload_honors_windows_offset() -> io::Result<()> {
+        const OFFSET: u64 = 12 * 1024 * 1024;
+        const FID: u64 = 0x3000_0000_0000_0123;
+        let tail = b"single-file suffix";
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.bin");
+        let mut file = File::create(&path).await?;
+        file.seek(io::SeekFrom::Start(OFFSET)).await?;
+        file.write_all(tail).await?;
+        file.flush().await?;
+        drop(file);
+        let file = File::open(path).await?;
+        let stat = file.metadata().await?;
+        let modified = stat
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let size = stat.len();
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let mut peer = TcpStream::connect(listener.local_addr()?).await?;
+        let (stream, _) = listener.accept().await?;
+        let count = Counter::default();
+        let sender = tokio::spawn(upload(stream, file, FID, size, modified, count.clone()));
+        let hello = receive(&mut peer, 2, 108).await?;
+        assert_eq!(
+            (field(&hello, 52), field(&hello, 60), field(&hello, 68)),
+            (FID, size, modified)
+        );
+
+        // Windows Classic sends the exact saved length in a family 1 type 3
+        // request. Bytes beyond the offset can be nonzero and are not data.
+        let mut request = [0; 108];
+        request[..12].copy_from_slice(&[0, 0, 0, 108, 0, 0, 0, 1, 0, 0, 0, 3]);
+        request[52..60].copy_from_slice(&FID.to_be_bytes());
+        request[60..68].copy_from_slice(&OFFSET.to_be_bytes());
+        request[68..].fill(0x5a);
+        peer.write_all(&request).await?;
+        let block = receive(&mut peer, 4, 100 + tail.len()).await?;
+        assert_eq!(
+            (field(&block, 52), field(&block, 60), field(&block, 68)),
+            (FID, size, OFFSET)
+        );
+        assert_eq!(&block[76..80], &(tail.len() as u32).to_be_bytes());
+        assert_eq!(&block[100..], tail);
+        sender.await??;
+        assert_eq!((count.done(), count.resumed()), (size, OFFSET));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn resume_classic_single_file_validates_overlap_and_identity() {
         let ip = Ipv4Addr::LOCALHOST;
         let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();

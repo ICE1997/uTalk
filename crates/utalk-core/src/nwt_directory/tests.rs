@@ -355,6 +355,33 @@ async fn directory_loopback_standalone_without_ipmsg() {
         .unwrap();
 }
 
+// Send one complete Classic block and disconnect before the second block.
+// Construct the wire bytes independently of uTalk's uploader.
+async fn interrupted_single_file(listener: &TcpListener, fid: u64, bytes: &[u8], modified: u64) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, requested) = crate::nwt_streams::request(listener.accept().await.unwrap().0)
+        .await
+        .unwrap();
+    assert_eq!(requested, fid);
+    let mut hello = [0; 108];
+    hello[..12].copy_from_slice(&[0, 0, 0, 108, 0, 0, 0, 1, 0, 0, 0, 2]);
+    hello[52..60].copy_from_slice(&fid.to_be_bytes());
+    hello[60..68].copy_from_slice(&(bytes.len() as u64).to_be_bytes());
+    hello[68..76].copy_from_slice(&modified.to_be_bytes());
+    socket.write_all(&hello).await.unwrap();
+    let mut request = [0; 108];
+    socket.read_exact(&mut request).await.unwrap();
+    assert_eq!(request[11], 3);
+    assert_eq!(&request[60..68], &[0; 8]);
+    let mut block = vec![0; 100 + 32768];
+    block[..12].copy_from_slice(&[0, 0, 128, 100, 0, 0, 0, 1, 0, 0, 0, 4]);
+    block[52..68].copy_from_slice(&hello[52..68]);
+    block[76..80].copy_from_slice(&32768u32.to_be_bytes());
+    block[100..].copy_from_slice(&bytes[..32768]);
+    socket.write_all(&block).await.unwrap();
+    socket.shutdown().await.unwrap();
+}
+
 async fn native_files(standalone: bool) {
     use super::super::nwt_streams as tcp;
     use md5::{Digest, Md5};
@@ -573,9 +600,56 @@ async fn native_files(standalone: bool) {
             digest,
             name: r"C:\test\会议资料 & 样图.png".into(),
         };
+        if !image {
+            // Classic retries with a new task and file ID. The receiver must
+            // release the first task without discarding its checkpoint.
+            let first = codec::Offer {
+                task: 75,
+                fid: 18631,
+                ..offer.clone()
+            };
+            other
+                .file(
+                    a,
+                    &uid,
+                    Some(first.task),
+                    codec::offer(&first, sent.file.modified),
+                )
+                .unwrap();
+            let pending = transfer_event(&mut events, Stage::Waiting).await;
+            handle
+                .accept(pending.uid.clone(), dir.path().to_owned())
+                .await
+                .unwrap();
+            assert_eq!(
+                receive_event(&mut other).await,
+                Payload::Operation {
+                    task: first.task,
+                    op: 2,
+                    from_receiver: true
+                }
+            );
+            interrupted_single_file(&listener, first.fid, &bytes, sent.file.modified).await;
+            let failed = transfer_event(&mut events, Stage::Failed).await;
+            assert_eq!(failed.uid, pending.uid);
+            assert_eq!(failed.retained, 32768);
+            assert_eq!(
+                receive_event(&mut other).await,
+                Payload::Operation {
+                    task: first.task,
+                    op: 1,
+                    from_receiver: true
+                }
+            );
+        }
         for _ in 0..2 {
             other
-                .file(a, &uid, Some(task), codec::offer(&offer, 1))
+                .file(
+                    a,
+                    &uid,
+                    Some(task),
+                    codec::offer(&offer, sent.file.modified),
+                )
                 .unwrap();
         }
         let incoming = transfer_event(&mut events, Stage::Waiting).await;
@@ -625,6 +699,8 @@ async fn native_files(standalone: bool) {
         .unwrap();
         let done = transfer_event(&mut events, Stage::Completed).await;
         assert_eq!(done.uid, incoming.uid);
+        assert_eq!(done.resumed, if image { 0 } else { 32768 - 4096 });
+        assert_eq!(done.retained, 0);
         assert_eq!(done.file.size, size);
         let saved = done.path.unwrap();
         assert_ne!(saved, path);
