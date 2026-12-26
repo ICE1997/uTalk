@@ -62,8 +62,8 @@ export function OwnCard() {
       <summary className="cursor-pointer font-medium">我的内网通名片</summary>
       {card && (
         <fieldset disabled={busy} className="mt-3 space-y-3">
-          <div className="flex items-center gap-3">
-            <div className="flex size-12 items-center justify-center overflow-hidden rounded-xl bg-muted">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-muted">
               {card.avatar ? (
                 <img
                   alt="我的头像"
@@ -73,7 +73,7 @@ export function OwnCard() {
                 <UserRound />
               )}
             </div>
-            <label className="cursor-pointer text-primary inline-flex gap-1 items-center">
+            <label className="cursor-pointer whitespace-nowrap text-primary inline-flex gap-1 items-center focus-within:underline">
               <Camera size={16} />
               更换头像
               <input
@@ -96,13 +96,16 @@ export function OwnCard() {
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => setCard({ ...card, avatar: null })}
+                onClick={() => {
+                  setNotice("");
+                  setCard({ ...card, avatar: null });
+                }}
               >
                 移除头像
               </Button>
             )}
             <select
-              className="ml-auto rounded-lg border bg-background px-2 py-1"
+              className="ml-auto flex-1 basis-28 rounded-lg border bg-background px-2 py-1"
               aria-label="我的在线状态"
               value={card.status}
               onChange={(e) => {

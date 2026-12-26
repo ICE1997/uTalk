@@ -82,7 +82,10 @@ function desktop() {
   let seat;
   const announce = (event) => handlers["utalk-event"](event);
   window.receiveNwt = (raw) => {
-    const message = { ...msg(77, "1"), original_text: raw };
+    const message = {
+      ...msg(75 + messages.b.length, raw === "2" ? "2" : "1"),
+      original_text: raw,
+    };
     messages.b.push(message);
     announce({ type: "message", key: "b", message });
   };
@@ -222,7 +225,9 @@ function desktop() {
       peer: { ...peers.a, changed: true, fingerprint: "ef".repeat(32) },
     });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-    unregisterListener(event) { delete handlers[event]; },
+    unregisterListener(event) {
+      delete handlers[event];
+    },
   };
   window.__TAURI_INTERNALS__ = {
     transformCallback: (callback) => callback,
@@ -347,7 +352,21 @@ function desktop() {
         case "native_avatar":
           if (window.avatarError) throw "头像不可用";
           return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        case "adjacent_images":
+          return [null, null];
         case "preview":
+          if (args.uid === "zoom-test") {
+            const canvas = document.createElement("canvas");
+            canvas.width = 1440;
+            canvas.height = 900;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#0b766e";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "white";
+            ctx.font = "bold 54px sans-serif";
+            ctx.fillText("项目排期 · 第三周", 220, 200);
+            return canvas.toDataURL();
+          }
           return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
         case "edit_room": {
           const edit = args.edit;
@@ -542,8 +561,13 @@ function desktop() {
           for (const [k, peer] of Object.entries(peers))
             handlers["utalk-event"]({ type: "online", peer, key: k });
           return { bound: "127.0.0.1:2425", tcp: true, waiting: "" };
+        case "mark_unread":
+          return messages[key].findLast((item) => !item.status).id;
         case "mark_read":
-          return 0;
+          return (
+            messages[key]?.filter((m) => m.id <= args.through && !m.status)
+              .length ?? 0
+          );
         case "history":
           return {
             messages: (messages[key] ?? []).filter((m) =>
@@ -641,7 +665,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v014-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v015-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1192,6 +1216,60 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
     ),
     false,
   );
+});
+
+test("手动标记未读、首条未读定位和全部已读", async (t) => {
+  const { page, click, entry, shot } = await screen(t);
+  await click("会话设置");
+  await entry("标记未读");
+  await click("会话");
+  const all = page.getByRole("button", { name: "全部标为已读" });
+  await click("全部标为已读");
+  assert.equal(await all.isDisabled(), true);
+  await page.evaluate(() => {
+    window.receiveNwt("1");
+    window.receiveNwt("2");
+  });
+  await page.getByLabel("最近会话").getByText("陈松", { exact: true }).click();
+  await page.getByText("以下为未读消息").waitFor();
+  await click("跳到首条未读");
+  await shot("unread");
+});
+
+test("原生图片预览支持滚轮、拖拽和双击复位", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.evaluate(() =>
+    window.receiveNative("[图片]", {
+      uid: "zoom-test",
+      file: { name: "排期.png", size: 25000, image: true },
+      stage: "completed",
+      outgoing: false,
+      path: "D:/Files/排期.png",
+      done: 25000,
+    }),
+  );
+  await click("放大图片");
+  const view = page.locator(".picture-view");
+  await view.locator("img").waitFor();
+  await view.hover();
+  await page.mouse.wheel(0, -200);
+  await page.waitForFunction(() => {
+    const view = document.querySelector(".picture-view");
+    return view.scrollWidth > view.clientWidth;
+  });
+  const box = await view.boundingBox();
+  await page.mouse.down();
+  await page.mouse.move(box.x + 100, box.y + 100, { steps: 8 });
+  await page.mouse.up();
+  assert.ok(await view.evaluate((v) => v.scrollLeft > 0));
+  await shot("zoom");
+  await view.dblclick();
+  await page.waitForFunction(() => {
+    const view = document.querySelector(".picture-view");
+    return view.scrollWidth === view.clientWidth;
+  });
 });
 
 test("离线单聊单独确认待发送文字，可以取消", async (t) => {
@@ -1843,12 +1921,41 @@ test("网络偏好在断开后可以切换设备发现和部门，保留现有�
   await click("连接日志");
   await click("连接方式");
   await modal.getByText("我的内网通名片").click();
+  const png = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 164;
+    const context = c.getContext("2d");
+    context.fillStyle = "#0b766e";
+    context.fillRect(0, 0, c.width, c.height);
+    context.fillStyle = "white";
+    context.font = "bold 80px sans-serif";
+    context.fillText("林", 88, 112);
+    return c.toDataURL().split(",")[1];
+  });
+  await modal.getByLabel("更换头像").setInputFiles({
+    name: "card.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(png, "base64"),
+  });
+  const avatar = modal.getByAltText("我的头像");
+  await avatar.waitFor();
+  await avatar.evaluate((img) => img.decode());
+  assert.deepEqual(
+    await avatar.evaluate((img) => [img.naturalWidth, img.naturalHeight]),
+    [160, 160],
+  );
   await modal.getByLabel("个性签名").fill("正在测试名片");
   await modal.getByLabel("我的在线状态").selectOption("2");
   await click("保存名片");
   await modal.getByText("名片已保存").waitFor();
   assert.equal(await page.evaluate(() => window.ownCard.status), 2);
   await shot("native-card");
+  await click("移除头像");
+  assert.equal(await modal.getByText("名片已保存").count(), 0);
+  await click("保存名片");
+  await modal.getByText("名片已保存").waitFor();
+  assert.equal(await page.evaluate(() => window.ownCard.avatar), null);
   await modal.getByText("我的内网通名片").click();
   const dept = modal.getByLabel("我的部门");
   assert(await dept.isDisabled());
