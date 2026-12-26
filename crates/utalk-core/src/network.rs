@@ -13,7 +13,7 @@ pub struct Interface {
 }
 
 impl Interface {
-    fn broadcast(&self) -> Option<Ipv4Addr> {
+    pub(super) fn broadcast(&self) -> Option<Ipv4Addr> {
         (1..=30)
             .contains(&self.prefix)
             .then(|| Ipv4Addr::from(u32::from(self.ip) | (u32::MAX >> self.prefix)))
@@ -49,6 +49,8 @@ pub fn interfaces() -> io::Result<Vec<Interface>> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
+    pub nwt: bool,
+    pub department: String,
     pub adapter: String,
     pub manual: Vec<Ipv4Addr>,
     pub broadcast: bool,
@@ -58,6 +60,8 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            nwt: true,
+            department: String::new(),
             adapter: String::new(),
             manual: Vec::new(),
             broadcast: true,
@@ -68,6 +72,8 @@ impl Default for Preferences {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    pub nwt: bool,
+    pub department: String,
     pub bind: Addr,
     pub targets: Vec<Addr>,
     // Wildcard sockets must rebuild their self-address filter after DHCP changes.
@@ -76,6 +82,17 @@ pub struct Plan {
 
 impl Preferences {
     pub fn validate(&self, interfaces: &[Interface]) -> Result<(), String> {
+        if !self.department.is_empty()
+            && (self.department.chars().any(char::is_control)
+                || self.department.len() > 150
+                || self.department.split('/').count() > 3
+                || self
+                    .department
+                    .split('/')
+                    .any(|s| s.trim().is_empty() || s.chars().count() > 32))
+        {
+            return Err("部门最多三级，每级 1 至 32 个字符，用 / 分隔".into());
+        }
         if self.adapter.len() > 512 || self.manual.len() > 32 {
             return Err("最多保存 32 个定向地址".into());
         }
@@ -111,6 +128,14 @@ impl Preferences {
             local.extend(interfaces.iter().map(|i| i.ip));
             if self.broadcast {
                 targets.push(Addr::new(Ipv4Addr::BROADCAST, PORT));
+                // Windows may route the limited broadcast through only one adapter.
+                // Send one additional directed broadcast per distinct local subnet.
+                for ip in interfaces.iter().filter_map(Interface::broadcast) {
+                    let addr = Addr::new(ip, PORT);
+                    if !targets.contains(&addr) {
+                        targets.push(addr);
+                    }
+                }
             }
             Ipv4Addr::UNSPECIFIED
         } else {
@@ -131,6 +156,8 @@ impl Preferences {
         };
         targets.extend(self.manual.iter().map(|ip| Addr::new(*ip, PORT)));
         Ok(Plan {
+            nwt: self.nwt,
+            department: self.department.trim().to_owned(),
             bind: Addr::new(bind, PORT),
             targets,
             local,
@@ -141,6 +168,8 @@ impl Preferences {
 impl Plan {
     pub fn config(&self, nick: String) -> Config {
         Config {
+            nwt: self.nwt,
+            department: self.department.clone(),
             nick,
             bind: self.bind,
             targets: self.targets.clone(),
@@ -168,6 +197,7 @@ mod tests {
                 manual: vec!["192.0.2.123".parse().unwrap()],
                 broadcast: false,
                 auto_connect: false,
+                ..Default::default()
             };
             let plan = prefs.plan(&list).unwrap();
             assert!(
@@ -193,6 +223,49 @@ mod tests {
             ip: ip.parse().unwrap(),
             prefix: 23,
         }
+    }
+
+    #[test]
+    fn auto_includes_distinct_subnet_broadcasts_and_old_preferences_upgrade() {
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"adapter":"","broadcast":true,"manual":[],"autoConnect":false}"#,
+        )
+        .unwrap();
+        let plan = prefs
+            .plan(&[
+                iface("wired", "192.168.4.7"),
+                iface("wifi", "192.168.4.9"),
+                iface("virtual", "10.0.0.1"),
+            ])
+            .unwrap();
+        assert!(plan.nwt);
+        assert_eq!(
+            plan.targets
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            [
+                "255.255.255.255:2425",
+                "192.168.5.255:2425",
+                "10.0.1.255:2425"
+            ]
+        );
+        assert!(
+            Preferences {
+                department: "总务/行政/档案".into(),
+                ..Default::default()
+            }
+            .validate(&[])
+            .is_ok()
+        );
+        assert!(
+            Preferences {
+                department: "a//c".into(),
+                ..Default::default()
+            }
+            .validate(&[])
+            .is_err()
+        );
     }
 
     #[test]

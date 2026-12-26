@@ -25,6 +25,7 @@ pub struct Link {
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Status {
+    nwt: bool,
     bound: String,
     tcp: bool,
     waiting: String,
@@ -61,6 +62,7 @@ impl Link {
         Status {
             bound: s.node.addr().to_string(),
             tcp: s.node.files_enabled(),
+            nwt: s.node.nwt_enabled(),
             waiting: String::new(),
         }
     }
@@ -102,6 +104,8 @@ impl Link {
             && !wake
             && !session.node.needs_rebind()
             && old.local == plan.local
+            && old.nwt == plan.nwt
+            && old.department == plan.department
             && old.bind == plan.bind
         {
             let result = if old.targets != plan.targets {
@@ -203,6 +207,9 @@ pub async fn configure_network(
     prefs.validate(&interfaces)?;
     let mut slot = state.lock().await;
     let old = db.network().await.map_err(|e| e.to_string())?;
+    if slot.lan.is_some() && (prefs.nwt != old.nwt || prefs.department != old.department) {
+        return Err("修改内网通发现或部门前请断开局域网".into());
+    }
     if prefs.adapter != old.adapter {
         if slot.lan.is_some() {
             return Err("切换网卡前请先断开局域网连接".into());
@@ -246,6 +253,8 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
     let socket = UdpSocket::bind((ip, 0)).await.map_err(|e| e.to_string())?;
     let target = SocketAddrV4::new(ip, socket.local_addr().unwrap().port());
     let plan = Plan {
+        nwt: false,
+        department: String::new(),
         bind: SocketAddrV4::new(ip, 0),
         targets: vec![target],
         local: vec![ip],

@@ -1,5 +1,6 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
 pub mod network;
+mod nwt;
 pub mod rooms;
 pub mod secure;
 mod streams;
@@ -63,6 +64,8 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct Peer {
+    #[serde(default)]
+    pub discovery_only: bool,
     pub addr: Addr,
     pub nick: String,
     pub host: String,
@@ -144,6 +147,7 @@ struct Request {
 
 #[derive(Clone)]
 pub struct Handle {
+    nwt: bool,
     expected: Option<Option<String>>,
     addr: Addr,
     files: bool,
@@ -151,6 +155,9 @@ pub struct Handle {
     tx: mpsc::Sender<Request>,
 }
 impl Handle {
+    pub fn nwt_enabled(&self) -> bool {
+        self.nwt
+    }
     pub fn files_enabled(&self) -> bool {
         self.files
     }
@@ -217,6 +224,8 @@ struct Pending {
 }
 
 pub struct Config {
+    pub nwt: bool,
+    pub department: String,
     pub bind: Addr,
     pub targets: Vec<Addr>,
     pub nick: String,
@@ -228,6 +237,8 @@ impl Config {
     }
     pub fn lan(nick: String) -> Self {
         Self {
+            nwt: false,
+            department: String::new(),
             bind: Addr::new(Ipv4Addr::UNSPECIFIED, PORT),
             targets: vec![Addr::new(Ipv4Addr::BROADCAST, PORT)],
             nick,
@@ -235,6 +246,8 @@ impl Config {
     }
     pub fn local(nick: String) -> Self {
         Self {
+            nwt: false,
+            department: String::new(),
             bind: Addr::new(Ipv4Addr::LOCALHOST, 0),
             targets: vec![],
             nick,
@@ -243,6 +256,7 @@ impl Config {
 }
 
 struct Engine {
+    native: Option<nwt::Discovery>,
     identity: Option<secure::Identity>,
     policy: secure::Policy,
     secure_jobs: tokio::task::JoinSet<secure::Job>,
@@ -395,7 +409,22 @@ async fn launch(
     let (identity, policy) = security
         .map(|(id, policy)| (Some(id), policy))
         .unwrap_or_default();
+    let native = if cfg.nwt && (addr.port() == PORT || addr.ip().is_loopback()) {
+        match nwt::Discovery::bind(*addr.ip(), utalk_protocol::nwt::PORT).await {
+            Ok(n) => Some(n),
+            Err(e) => {
+                emit(Event::Warning {
+                    detail: format!("内网通发现端口 UDP 9011 不可用，继续使用 IPMsg 2425。{e}"),
+                });
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let nwt = native.is_some();
     let engine = Engine {
+        native,
         identity,
         policy,
         secure_jobs: Default::default(),
@@ -416,6 +445,7 @@ async fn launch(
     };
     tokio::spawn(engine.run(rx));
     Ok(Handle {
+        nwt,
         expected: None,
         addr,
         files,
@@ -449,7 +479,11 @@ impl Engine {
         Body::Online {
             kind,
             nick: self.cfg.nick.clone(),
-            group: "uTalk".into(),
+            group: if self.cfg.department.is_empty() {
+                "uTalk".into()
+            } else {
+                self.cfg.department.clone()
+            },
         }
     }
     fn packet(&mut self, body: &Body, charset: Charset) -> Result<(u64, Vec<u8>)> {
@@ -459,6 +493,19 @@ impl Engine {
     }
     async fn announce(&mut self, body: Body) -> Result<()> {
         let (_, bytes) = self.packet(&body, Charset::Gbk)?;
+        if matches!(
+            body,
+            Body::Online {
+                kind: Presence::Entry,
+                ..
+            }
+        ) && let Some(native) = &self.native
+            && let Err(e) = native.announce(&self.cfg.targets).await
+        {
+            (self.emit)(Event::Warning {
+                detail: format!("内网通发现发送失败。{e}"),
+            });
+        }
         let mut failed = Vec::new();
         for addr in &self.cfg.targets {
             if let Err(error) = self.socket.send_to(&bytes, addr).await {
@@ -645,6 +692,7 @@ impl Engine {
                         None
                     },
                     changed: false,
+                    discovery_only: false,
                 };
                 if self.policy.blocked(&peer) {
                     self.offline(addr);
@@ -749,6 +797,7 @@ impl Engine {
                         node: None,
                         fingerprint: None,
                         changed: false,
+                        discovery_only: false,
                     });
                 }
                 if !self.seen.contains_key(&(addr, id)) {
@@ -840,6 +889,7 @@ impl Engine {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut next_refresh = Instant::now() + REFRESH;
         let mut buf = [0u8; MAX_PACKET + 1];
+        let mut native_buf = [0; utalk_protocol::nwt::SIZE + 1];
         let stop = loop {
             tokio::select! {
                 req=rx.recv()=>{
@@ -869,6 +919,7 @@ impl Engine {
                 }
                 Some(Ok(job))=self.secure_jobs.join_next(),if !self.secure_jobs.is_empty()=>self.secure_job(job).await,
                 Some(Ok(job))=self.pool.jobs.join_next(), if !self.pool.jobs.is_empty()=>self.job(job),
+                Ok((n,SocketAddr::V4(from)))=async {self.native.as_ref().unwrap().socket.recv_from(&mut native_buf).await},if self.native.is_some()=>self.observe_nwt(from,&native_buf[..n]).await,
                 result=self.socket.recv_from(&mut buf)=>{
                     match result{
                         Ok((n,SocketAddr::V4(addr))) if !self.local.contains(&addr) && addr.port()!=0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast() && !addr.ip().is_broadcast()=>{

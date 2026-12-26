@@ -294,6 +294,7 @@ mod tests {
             node: None,
             fingerprint: None,
             changed: false,
+            discovery_only: false,
             clipboard: true,
         };
         journal.push(Event::Online { peer }).await.unwrap();

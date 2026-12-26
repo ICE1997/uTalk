@@ -23,6 +23,7 @@ fn peer(port: u16) -> Peer {
         node: None,
         fingerprint: None,
         changed: false,
+        discovery_only: false,
     }
 }
 

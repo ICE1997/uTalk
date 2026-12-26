@@ -90,6 +90,7 @@ impl Seat {
             node: None,
             fingerprint: None,
             changed: false,
+            discovery_only: false,
         }
     }
 }

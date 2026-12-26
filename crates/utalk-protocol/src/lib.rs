@@ -1,6 +1,7 @@
 //! Wire format and capability negotiation for IP Messenger compatible clients.
 //! All delimiters are parsed as bytes, before interpreting legacy text.
 mod files;
+pub mod nwt;
 use encoding_rs::GBK;
 pub use files::FileMeta;
 use serde::Serialize;
@@ -235,7 +236,7 @@ impl Codec for IpMsg {
         let mut next = || parts.next().ok_or(Error::Invalid);
         let client = match next()? {
             b"1" => Client::IpMsg,
-            b"1@shiyeline" => Client::Nwt,
+            tag if tag.eq_ignore_ascii_case(b"1@shiyeline") => Client::Nwt,
             _ => return Err(Error::Unsupported),
         };
         let id = number(next()?)?;

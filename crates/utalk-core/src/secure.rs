@@ -65,7 +65,10 @@ pub struct Policy {
 fn matches_device(old: &Peer, p: &Peer) -> bool {
     old.addr == p.addr
         || (old.node.is_some() && p.node == old.node)
-        || (old.host == p.host && old.user == p.user && (p.node.is_none() || old.node.is_none()))
+        || (!old.host.is_empty()
+            && old.host == p.host
+            && old.user == p.user
+            && (p.node.is_none() || old.node.is_none()))
 }
 impl Policy {
     pub fn blocked(&self, p: &Peer) -> bool {
@@ -255,6 +258,9 @@ impl Engine {
     }
     pub(super) fn route(&self, to: Addr) -> Result<Option<(Identity, String)>> {
         let p = &self.peers.get(&to).ok_or(Error::Offline)?.0;
+        if p.discovery_only {
+            return Err(Error::Room("仅发现内网通设备，请让对方开启飞鸽/飞秋互通"));
+        }
         if p.changed || self.policy.blocked(p) {
             return Err(Error::Identity);
         }
