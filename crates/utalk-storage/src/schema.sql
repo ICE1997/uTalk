@@ -83,3 +83,8 @@ SELECT m.*,a.data,b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt,x.device
 FROM messages m LEFT JOIN attachments a ON a.message_id=m.id
 LEFT JOIN bookmarks b ON b.id=m.id LEFT JOIN replies r ON r.id=m.id
 LEFT JOIN message_context x ON x.id=m.id;
+
+CREATE TABLE IF NOT EXISTS nwt_contacts (
+    addr TEXT PRIMARY KEY NOT NULL,
+    peer_json TEXT NOT NULL
+);

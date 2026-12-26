@@ -14,6 +14,7 @@ const TABLES: &[(&str, &str)] = &[
     ("rooms", "id,data"),
     ("message_context", "id,device,details,recalled"),
     ("received_posts", "thread,author,post"),
+    ("nwt_contacts", "addr,peer_json"),
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -47,7 +48,7 @@ impl History {
         }
         tx.commit().await?;
         let data = serde_json::to_vec(&Archive {
-            version: 1,
+            version: 2,
             device,
             sequence,
             rows,
@@ -67,7 +68,13 @@ impl History {
         let me: String = sqlx::query_scalar("SELECT device FROM installation")
             .fetch_one(&mut *tx)
             .await?;
-        if archive.version != 1 || archive.device != me || archive.rows.len() != TABLES.len() {
+        // v1 predates the address book. A v1 restore clears the new table.
+        let supported = match archive.version {
+            1 => archive.rows.len() + 1 == TABLES.len(),
+            2 => archive.rows.len() == TABLES.len(),
+            _ => false,
+        };
+        if archive.device != me || !supported {
             return Err(Error::Archive);
         }
         for (name, _) in TABLES.iter().rev() {

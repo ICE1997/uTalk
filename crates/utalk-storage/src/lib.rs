@@ -14,7 +14,9 @@ use thiserror::Error;
 use utalk_core::{Peer, Stage, Transfer};
 
 mod archive;
+mod directory;
 pub use archive::MAX_ARCHIVE;
+pub use directory::{AddressCard, DirectoryEntry};
 mod chat;
 use chat::Extra;
 pub use chat::{Change, Hit, ReplyRef, Search};
@@ -40,6 +42,10 @@ pub enum Error {
     NoPeer,
     #[error("备注和分组最多各 32 个字符，不能含控制字符")]
     InvalidProfile,
+    #[error(
+        "名单须含有效且不重复的 IPv4、姓名和可选的三级部门。单次限 2048 人，通讯录限 4096 人。"
+    )]
+    InvalidCard,
     #[error("消息不存在或已删除")]
     Missing,
     #[error("请先处理待确认消息和未结束的文件传输")]

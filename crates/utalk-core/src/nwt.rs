@@ -107,10 +107,8 @@ impl Engine {
             || self.cfg.targets.is_empty()
             || !(self.cfg.targets.iter().any(|t| t.ip() == &ip)
                 || self.native.as_ref().is_some_and(|n| {
-                    self.cfg
-                        .targets
-                        .iter()
-                        .any(|t| t.ip().is_broadcast() || *t.ip() == n.network(ip))
+                    let subnet = n.network(ip);
+                    !subnet.is_broadcast() && self.cfg.targets.iter().any(|t| *t.ip() == subnet)
                 }))
         {
             return;

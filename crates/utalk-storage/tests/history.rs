@@ -868,3 +868,60 @@ async fn device_history_moves_and_restore_rolls_back_on_partial_failure() {
     other.close().await;
     db.close().await;
 }
+
+#[tokio::test]
+async fn nwt_directory_survives_without_chat_and_never_grants_online_status() {
+    use utalk_storage::AddressCard;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("directory.sqlite");
+    let db = History::open(&path).await.unwrap();
+    let card = |ip: &str| AddressCard {
+        ip: ip.parse().unwrap(),
+        name: "小王".into(),
+        department: "总部 / 财务".into(),
+    };
+    assert!(
+        db.import_nwt(vec![card("192.0.2.5"), card("127.0.0.1")])
+            .await
+            .is_err()
+    );
+    assert!(db.nwt_contacts().await.unwrap().is_empty());
+    db.import_nwt(vec![card("192.0.2.5")]).await.unwrap();
+    let addr = "192.0.2.5:2425".parse().unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let hint = online(&mut j, Peer::nwt_device(addr)).await;
+    let pending = db.nwt_contacts().await.unwrap().pop().unwrap();
+    assert!(pending.peer.discovery_only);
+    assert_eq!(pending.peer.nick, "小王");
+    assert_eq!(pending.peer.group, "总部/财务");
+    let mut p = peer(2425);
+    p.addr = addr;
+    p.group = "内网通联系人".into();
+    let key = online(&mut j, p.clone()).await;
+    assert_ne!(key, hint);
+    j.push(Event::Offline { addr }).await.unwrap();
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert!(db.threads().await.unwrap().is_empty());
+    let directory = db.nwt_contacts().await.unwrap();
+    assert_eq!(directory.len(), 1);
+    assert_eq!(directory[0].key, key);
+    assert_eq!(directory[0].peer.group, "总部/财务");
+    let snapshot = db.backup().await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    p.user = "different".into();
+    p.group.clear();
+    assert_ne!(online(&mut j, p).await, key);
+    assert!(db.nwt_contacts().await.unwrap()[0].peer.group.is_empty());
+    assert_eq!(db.clear_nwt().await.unwrap(), 1);
+    db.restore(&snapshot).await.unwrap();
+    assert_eq!(db.nwt_contacts().await.unwrap()[0].key, key);
+    let mut legacy: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+    legacy["version"] = 1.into();
+    legacy["rows"].as_array_mut().unwrap().pop();
+    db.restore(&serde_json::to_vec(&legacy).unwrap())
+        .await
+        .unwrap();
+    assert!(db.nwt_contacts().await.unwrap().is_empty());
+    db.close().await;
+}

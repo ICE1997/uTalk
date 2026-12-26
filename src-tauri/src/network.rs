@@ -298,3 +298,28 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[tauri::command]
+pub async fn nwt_contacts(
+    db: State<'_, History>,
+) -> Result<Vec<utalk_storage::DirectoryEntry>, String> {
+    db.nwt_contacts().await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn import_nwt(
+    db: State<'_, History>,
+    cards: Vec<utalk_storage::AddressCard>,
+) -> Result<usize, String> {
+    db.import_nwt(cards).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn clear_nwt(
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+) -> Result<u64, String> {
+    let slot = state.lock().await;
+    if slot.active() {
+        return Err("断开连接后可清空内网通通讯录".into());
+    }
+    db.clear_nwt().await.map_err(|e| e.to_string())
+}

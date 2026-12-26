@@ -155,6 +155,11 @@ impl Journal {
                 }
             },
             Event::Online { peer } => {
+                let peer = if self.echo.is_none() {
+                    self.db.remember_nwt(&peer).await?
+                } else {
+                    peer
+                };
                 let key = if let Some(echo) = self.echo {
                     if peer.addr != echo {
                         return Ok(None);
