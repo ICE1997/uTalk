@@ -105,6 +105,35 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
     {
         return Err("hidden chat lost its unread marker".into());
     }
+    // Exercise the real command handlers against the isolated DPAPI store.
+    let key = thread
+        .peer
+        .fingerprint
+        .as_deref()
+        .ok_or("unencrypted loopback")?;
+    if crate::security::device_action(
+        app.state(),
+        app.state(),
+        thread.peer.clone(),
+        "trust".into(),
+        "invalid!".into(),
+    )
+    .await
+    .is_ok()
+    {
+        return Err("invalid fingerprint accepted".into());
+    }
+    crate::security::device_action(
+        app.state(),
+        app.state(),
+        thread.peer.clone(),
+        "trust".into(),
+        key[56..].to_owned(),
+    )
+    .await?;
+    if app.state::<crate::security::Vault>().policy().trusted.len() != 1 {
+        return Err("missing verified device".into());
+    }
     crate::chat::reply_message(
         app.state(),
         db.clone(),
@@ -149,6 +178,14 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
     tokio::time::timeout(Duration::from_secs(8), check_room(app))
         .await
         .map_err(|_| "group echo timed out")??;
+    crate::security::set_privacy(app.clone(), true, 1, 0, String::new(), "781364".into()).await?;
+    if !crate::security::lock_status(app.state(), false, true)
+        || app.state::<crate::security::Vault>().preview()
+    {
+        return Err("application lock did not hide previews".into());
+    }
+    crate::security::unlock(app.clone(), "781364".into()).await?;
+    crate::security::set_privacy(app.clone(), false, 0, 0, "781364".into(), String::new()).await?;
     crate::shutdown(&app.state::<Connection>()).await?;
     crate::network::verify_recovery(app).await
 }

@@ -374,3 +374,34 @@ impl Engine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mismatched_responder_cannot_receive_an_application_frame() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let wrong = Identity::generate().unwrap().fingerprint();
+        let peer = Identity::generate().unwrap();
+        let local = Identity::generate().unwrap();
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            assert!(accept(stream, peer).await.is_err());
+        };
+        let client = async {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            assert!(
+                Channel::request(stream, &local, &wrong, b"unreleased")
+                    .await
+                    .is_err()
+            );
+        };
+        timeout(WAIT, async {
+            tokio::join!(server, client);
+        })
+        .await
+        .unwrap();
+    }
+}
