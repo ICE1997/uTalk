@@ -9,7 +9,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useSession, type Contact, type Details, categories } from "./session";
+import {
+  department,
+  useSession,
+  type Contact,
+  type Details,
+  categories,
+} from "./session";
 
 const empty: Details = {
   alias: "",
@@ -69,9 +75,14 @@ export function ContactEditor({ person }: { person: Contact }) {
                 {person.nick}
               </strong>
               <small className="block truncate" title={person.host}>
-                {person.host} ·{" "}
+                {person.host && person.host + " · "}
                 {person.key === "local:echo" ? "本机测试" : person.addr}
               </small>
+              {department(person) && (
+                <small className="block break-all">
+                  部门 · {department(person)}
+                </small>
+              )}
             </div>
           </div>
           <form

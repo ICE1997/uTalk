@@ -21,30 +21,33 @@ import {
 import { Input } from "@/components/ui/input";
 import { useSession, displayName, type NetworkPrefs } from "./session";
 
-const tabs = { network: "连接方式", addresses: "定向地址", logs: "网络诊断" };
+import { Directory } from "./Directory";
+import { validIp } from "./contactList";
+
+const tabs = {
+  network: "连接方式",
+  addresses: "定向地址",
+  directory: "通讯录",
+  logs: "网络诊断",
+};
 export type NetworkTab = keyof typeof tabs;
 
 function addressError(value: string, prefs: NetworkPrefs) {
-  const parts = value.split(".");
-  if (
-    parts.length !== 4 ||
-    parts.some((v) => !/^(0|[1-9]\d{0,2})$/.test(v) || Number(v) > 255) ||
-    [0, 127].includes(Number(parts[0])) ||
-    Number(parts[0]) >= 224
-  )
-    return "请输入有效的对端 IPv4 地址";
+  if (!validIp(value)) return "请输入有效的对端 IPv4 地址";
   if (prefs.manual.includes(value)) return "这个地址已添加";
   if (prefs.manual.length >= 32) return "最多保存 32 个定向地址";
 }
 
 export function NetworkPanel({ initial }: { initial: NetworkTab }) {
   const [tab, setTab] = useState(initial);
+  const [department, setDepartment] = useState<string>();
   const [ip, setIp] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [loading, setLoading] = useState(isTauri());
   const {
+    nwt: native,
     network,
     inspect,
     configure,
@@ -63,7 +66,8 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
   const disabled = pending || busy || loading || !network;
   const prefs = network?.prefs;
   const adapters = network?.interfaces ?? [];
-  const online = Object.values(peers).filter((p) => p.online);
+  const discovered = Object.values(peers).filter((p) => p.online && !p.seat);
+  const online = discovered.filter((p) => !p.discovery_only);
   const nwt = online.filter((p) => p.client === "内网通").length;
   const local = mode === "local";
   useEffect(() => {
@@ -170,6 +174,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
       <div className="network-nav" aria-label="网络选项">
         {(Object.keys(tabs) as NetworkTab[]).map((id) => (
           <button
+            disabled={pending}
             key={id}
             aria-pressed={tab === id}
             onClick={() => {
@@ -183,6 +188,16 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
         ))}
       </div>
       <div className="network-body">
+        {tab === "directory" && (
+          <Directory
+            disabled={disabled}
+            pending={setPending}
+            finish={(message, failed) => {
+              setError(failed ? message : "");
+              setNotice(failed ? "" : message);
+            }}
+          />
+        )}
         {tab === "network" && (
           <>
             <div className="network-heading">
@@ -256,6 +271,67 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                 <Switch.Thumb />
               </Switch.Root>
             </div>
+            <div className="preference">
+              <Radio aria-hidden />
+              <div>
+                <label htmlFor="nwt">内网通设备发现</label>
+                <p>
+                  通过 UDP 9011 发现设备。聊天需对方开启飞鸽/飞秋互通，允许 UDP
+                  2425。
+                </p>
+              </div>
+              <Switch.Root
+                className="setting-switch"
+                aria-label="内网通设备发现"
+                id="nwt"
+                checked={prefs?.nwt ?? true}
+                disabled={disabled || mode === "lan"}
+                onCheckedChange={(v) => void save({ nwt: v })}
+              >
+                <Switch.Thumb />
+              </Switch.Root>
+            </div>
+            <form
+              className="mt-4"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (
+                  department != null &&
+                  (await save(
+                    {
+                      department: department
+                        .split("/")
+                        .map((s) => s.trim())
+                        .join("/"),
+                    },
+                    "已保存我的部门",
+                  ))
+                )
+                  setDepartment(undefined);
+              }}
+            >
+              <label htmlFor="my-department">我的部门</label>
+              <div className="mt-2 flex gap-2">
+                <Input
+                  id="my-department"
+                  value={department ?? prefs?.department ?? ""}
+                  maxLength={98}
+                  disabled={disabled || mode === "lan"}
+                  placeholder="选填，如 总部/研发/平台"
+                  onChange={(e) => setDepartment(e.target.value)}
+                />
+                <Button
+                  type="submit"
+                  disabled={disabled || mode === "lan" || department == null}
+                >
+                  保存
+                </Button>
+              </div>
+              <p className="hint">
+                {mode === "lan" ? "断开连接后可更改设备发现和部门。" : ""}
+                上线时会向对端公开部门，最多三级。
+              </p>
+            </form>
             <button
               className="network-link"
               onClick={() => {
@@ -302,7 +378,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               </div>
             </form>
             <p className="hint">
-              支持可互通的不同网段。对方通过 2425 端口回应后会出现在联系人列表。
+              支持可互通的不同网段。需要批量添加离线联系人时，请使用“通讯录”。
             </p>
             <div className="network-heading mt-4">
               <strong>已保存地址 · {prefs?.manual.length ?? 0}/32</strong>
@@ -322,14 +398,19 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               <p className="network-blank">暂无定向地址</p>
             )}
             {prefs?.manual.map((addr) => {
-              const peer = online.find((p) => p.addr === addr + ":2425");
+              const peer = discovered.find((p) => p.addr === addr + ":2425");
               return (
                 <div className="network-row" key={addr}>
-                  <i data-active={!!peer} />
+                  <i
+                    data-active={!!peer && !peer.discovery_only}
+                    data-pending={peer?.discovery_only}
+                  />
                   <span>{addr}</span>
                   <small className="truncate">
                     {peer
-                      ? displayName(peer)
+                      ? peer.discovery_only
+                        ? "仅发现"
+                        : displayName(peer)
                       : mode === "lan" && !waiting
                         ? "未收到回应"
                         : "未连接"}
@@ -386,6 +467,17 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
             )}
             <p className="protocol-note">
               在线 {online.length}　内网通 {nwt}　IPMsg {online.length - nwt}
+              　仅发现 {discovered.length - online.length}
+            </p>
+            <p className="hint">
+              内网通发现 · UDP 9011{" "}
+              {prefs?.nwt === false
+                ? "已关闭"
+                : mode !== "lan" || waiting
+                  ? "未连接"
+                  : native
+                    ? "监听中"
+                    : "未启用，请检查端口占用和日志"}
             </p>
             <div className="network-heading">
               <strong>连接日志</strong>

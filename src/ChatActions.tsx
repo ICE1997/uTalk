@@ -267,6 +267,8 @@ export function ConfirmAction({
     (p) =>
       !p.seat &&
       p.online &&
+      !p.discovery_only &&
+      !p.changed &&
       p.key !== person.key &&
       [displayName(p), p.nick, p.addr].some((value) =>
         value.toLowerCase().includes(query.trim().toLowerCase()),
@@ -311,7 +313,8 @@ export function ConfirmAction({
           const peer = peers[key];
           for (const m of items) {
             try {
-              if (!peer?.online) throw Error("联系人已离线");
+              if (!peer?.online || peer.discovery_only || peer.changed)
+                throw Error("联系人暂时无法接收消息");
               if (m.transfer)
                 await invoke("forward_file", {
                   key: person.key,
@@ -499,7 +502,13 @@ export function ConfirmAction({
               disabled={
                 busy ||
                 (action === "forward" &&
-                  (!to.length || to.some((k) => !peers[k]?.online)))
+                  (!to.length ||
+                    to.some(
+                      (k) =>
+                        !peers[k]?.online ||
+                        peers[k].discovery_only ||
+                        peers[k].changed,
+                    )))
               }
               variant={dangerous ? "destructive" : "default"}
               onClick={confirm}

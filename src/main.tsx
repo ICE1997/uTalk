@@ -4,6 +4,7 @@ import { LockScreen } from "./LockScreen";
 import { App } from "./App";
 import "./styles.css";
 import "./security.css";
+import "./directory.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -1,0 +1,124 @@
+.contact-section {
+  min-width: 0;
+  flex: none;
+}
+.contact-section .person {
+  width: 100%;
+  min-height: 4rem;
+}
+.department-heading {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.46rem 0.5rem;
+  border-radius: 0.4rem;
+  text-align: left;
+  color: #4d6460;
+  font-size: 0.84rem;
+}
+.department-heading:enabled:hover {
+  background: var(--color-muted);
+}
+.department-heading[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.department-heading span {
+  margin-left: auto;
+  flex: none;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+i[data-pending="true"] {
+  background: #d89126;
+}
+.nwt-pending {
+  color: #77521d;
+  font-size: 0.9rem;
+  background: #fffbf0;
+}
+.directory textarea {
+  margin-block: 0.7rem 0.25rem;
+  resize: vertical;
+  width: 100%;
+  min-height: 5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  font-size: 0.87rem;
+}
+.directory textarea:focus,
+.directory-file:focus-within {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.directory .directory-file {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--color-primary);
+  cursor: pointer;
+  font-size: 0.86rem;
+}
+.directory-preview {
+  padding: 0.45rem 0.7rem;
+  background: var(--pane);
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+}
+.directory-preview div {
+  display: grid;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 1fr) auto;
+  gap: 0.45rem;
+  align-items: center;
+  padding: 0.25rem 0;
+}
+.directory-preview code {
+  font-size: 0.75rem;
+  color: var(--color-muted-foreground);
+}
+.directory-clear {
+  border-top: 1px solid var(--color-border);
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  font-size: 0.82rem;
+  color: var(--color-muted-foreground);
+}
+.directory-clear button:enabled:hover {
+  color: var(--color-destructive);
+}
+@media (max-width: 420px) {
+  .network-nav button {
+    font-size: 0.77rem;
+    padding-inline: 0;
+  }
+}
+
+.device-summary {
+  display: grid;
+  justify-items: center;
+  gap: 0.42rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  color: #516363;
+}
+.device-summary strong {
+  font-size: 1.1rem;
+  color: #1f3633;
+}
+.device-summary span {
+  display: grid;
+  place-items: center;
+  width: 3.8rem;
+  height: 3.8rem;
+  border-radius: 1.1rem;
+  background: #d7f3eb;
+  color: #166754;
+  margin-bottom: 0.4rem;
+}
+.device-summary small {
+  font-size: 0.82rem;
+  color: #647774;
+}

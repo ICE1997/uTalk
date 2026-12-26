@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 import {
+  Monitor,
   ArrowLeft,
   Reply,
   Ellipsis,
@@ -52,6 +53,7 @@ import { Input } from "@/components/ui/input";
 import {
   useSession,
   charset,
+  department,
   displayName,
   type Contact,
   type Message,
@@ -388,10 +390,12 @@ export function Conversation({
     !!text.trim() &&
     !incompatible &&
     p.online &&
+    !p.discovery_only &&
     !p.changed &&
     !sending &&
     !busy;
-  const canRetry = !!mode && p.online && !p.changed && !sending && !busy;
+  const canRetry =
+    !!mode && p.online && !p.discovery_only && !p.changed && !sending && !busy;
   async function resend() {
     if (!canRetry || !retry || retry.transfer || retry.status !== "timeout")
       return;
@@ -534,7 +538,10 @@ export function Conversation({
           </h2>
           <div className="peer-security">
             <p className="truncate">
-              <i data-active={p.online && !p.changed} />
+              <i
+                data-active={p.online && !p.changed && !p.discovery_only}
+                data-pending={p.online && !!p.discovery_only}
+              />
               {p.seat ? (
                 joined(p.seat).length +
                 " 位成员 · " +
@@ -542,12 +549,19 @@ export function Conversation({
                 " · 群聊未端到端加密"
               ) : (
                 <>
-                  {p.online ? p.client : "离线"} ·{" "}
-                  {p.key === "local:echo" ? "本机测试" : p.addr} · {charset(p)}
+                  {p.online
+                    ? p.discovery_only
+                      ? "内网通 · 仅发现"
+                      : p.client
+                    : "离线"}{" "}
+                  · {p.key === "local:echo" ? "本机测试" : p.addr}
+                  {!p.discovery_only && " · " + charset(p)}
                 </>
               )}
             </p>
-            {!p.seat && <DeviceBadge key={p.key} person={p} />}
+            {!p.seat && !p.discovery_only && (
+              <DeviceBadge key={p.key} person={p} />
+            )}
           </div>
         </div>
         {p.seat ? (
@@ -666,11 +680,30 @@ export function Conversation({
         )}
         {!page.messages.length && (
           <Empty>
-            {loading
-              ? "正在读取记录…"
-              : query
-                ? "没有匹配的聊天记录"
-                : "发送第一条消息"}
+            {loading ? (
+              "正在读取记录…"
+            ) : query ? (
+              "没有匹配的聊天记录"
+            ) : !p.seat && (p.discovery_only || (!p.online && p.remembered)) ? (
+              <div className="device-summary">
+                <span>
+                  <Monitor className="size-7" />
+                </span>
+                <strong>
+                  {p.online ? "正在等待互通应答" : "联系人已离线"}
+                </strong>
+                <p>
+                  {department(p) || "内网通"} · {p.addr.split(":")[0]}
+                </p>
+                {p.online && (
+                  <small>
+                    已收到 UDP 9011 设备公告，尚未收到 2425 互通资料。
+                  </small>
+                )}
+              </div>
+            ) : (
+              "发送第一条消息"
+            )}
           </Empty>
         )}
         {page.messages.map((m, i) => (
@@ -744,6 +777,10 @@ export function Conversation({
         (p.changed ? (
           <div className="offline-panel" role="alert">
             设备身份有变，已暂停收发。请先核对指纹。
+          </div>
+        ) : p.online && p.discovery_only ? (
+          <div className="offline-panel nwt-pending" role="status">
+            请让对方在内网通开启飞鸽/飞秋互通，确认 UDP 2425 可达后刷新联系人。
           </div>
         ) : p.online ? (
           <Composer

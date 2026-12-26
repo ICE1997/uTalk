@@ -15,13 +15,20 @@ import { listen } from "@tauri-apps/api/event";
 export type Mode = "local" | "lan";
 export type Tab = "recent" | "contacts" | "rooms";
 export type NetworkPrefs = {
+  nwt?: boolean;
+  department?: string;
   adapter: string;
   manual: string[];
   broadcast: boolean;
   autoConnect: boolean;
 };
 export type Adapter = { id: string; name: string; ip: string; prefix: number };
-type LinkStatus = { bound: string; tcp: boolean; waiting: string };
+type LinkStatus = {
+  bound: string;
+  tcp: boolean;
+  nwt?: boolean;
+  waiting: string;
+};
 export type NetworkInfo = {
   interfaces: Adapter[];
   prefs: NetworkPrefs;
@@ -36,6 +43,7 @@ export type Details = {
 };
 type Profile = Details & { key: string; peer: Peer };
 export type Peer = {
+  discovery_only?: boolean;
   fingerprint?: string | null;
   changed?: boolean;
   node?: string | null;
@@ -50,6 +58,7 @@ export type Peer = {
   replies?: boolean;
 };
 export function peerInfo({
+  discovery_only,
   fingerprint,
   changed,
   addr,
@@ -64,6 +73,7 @@ export function peerInfo({
   node,
 }: Peer): Peer {
   return {
+    discovery_only,
     fingerprint,
     changed,
     addr,
@@ -130,20 +140,46 @@ export type Contact = Peer & {
   seat?: Seat;
   key: string;
   online: boolean;
+  remembered?: boolean;
   hidden?: boolean;
   unread: number;
   last?: Message;
   details?: Details;
 };
 export const displayName = (p: Contact) => p.details?.alias || p.nick;
-export const categories = (peers: Record<string, Contact>) =>
-  Array.from(
-    new Set(
-      Object.values(peers)
-        .map((p) => p.details?.category || "")
-        .filter(Boolean),
-    ),
-  ).sort((a, b) => a.localeCompare(b, "zh"));
+export function department(p: Contact) {
+  const value = p.group?.trim();
+  if (!value || ["内网通联系人", "内网通", "uTalk", "未分组"].includes(value))
+    return "";
+  return value
+    .split("/")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join("/");
+}
+export const contactGroup = (p: Contact) =>
+  p.details?.category.trim() || department(p) || "未分组";
+export function belongsToGroup(p: Contact, name: string) {
+  const path = department(p);
+  return (
+    contactGroup(p) === name || path === name || path.startsWith(name + "/")
+  );
+}
+export function categories(peers: Record<string, Contact>) {
+  const result = new Set<string>();
+  for (const p of Object.values(peers)) {
+    if (p.seat || (!p.online && !p.details && !p.remembered)) continue;
+    if (p.details?.category) result.add(p.details.category);
+    const path = department(p);
+    if (path) {
+      const parts = path.split("/");
+      for (let i = 1; i <= Math.min(3, parts.length); i++)
+        result.add(parts.slice(0, i).join("/"));
+      result.add(path);
+    }
+  }
+  return Array.from(result).sort((a, b) => a.localeCompare(b, "zh"));
+}
 type Page = { messages: Message[]; more: boolean };
 type Notice =
   | { type: "room"; seat: Seat }
@@ -181,6 +217,7 @@ type Session = {
   bound: string;
   waiting: string;
   tcp: boolean;
+  nwt?: boolean;
   network?: NetworkInfo;
   inspect: () => Promise<void>;
   configure: (prefs: NetworkPrefs) => Promise<void>;
@@ -223,6 +260,7 @@ function offline(state: Session) {
   for (const contact of Object.values(state.peers)) {
     if (
       contact.seat ||
+      contact.remembered ||
       contact.last ||
       contact.details ||
       useDrafts.getState().entries[contact.key]
@@ -236,6 +274,7 @@ function offline(state: Session) {
     bound: "",
     waiting: "",
     tcp: false,
+    nwt: false,
     peers,
     selected: "",
     page: emptyPage,
@@ -360,6 +399,7 @@ export const useSession = create<Session>((set, get) => ({
   bound: "",
   waiting: "",
   tcp: false,
+  nwt: false,
   async inspect() {
     const network = await invoke<NetworkInfo>("network_info");
     set({ network });
@@ -538,7 +578,8 @@ export const useSession = create<Session>((set, get) => ({
   },
   async send(key, text, reply) {
     const p = get().peers[key];
-    if (!p?.online || p.changed || !get().mode) return false;
+    if (!p?.online || p.discovery_only || p.changed || !get().mode)
+      return false;
     set({ error: "" });
     try {
       if (p.seat) {
@@ -599,19 +640,48 @@ export const useSession = create<Session>((set, get) => ({
         ...event.peer,
         key,
         online: true,
+        remembered:
+          event.peer.client === "内网通" &&
+          !event.peer.changed &&
+          key !== "local:echo",
         unread: current?.unread ?? 0,
         last: current?.last,
         hidden: current?.hidden,
         details: current?.details,
       };
+      const peers = { ...get().peers, [key]: peer };
+      let follow = false;
+      // A 9011 placeholder can become a 2425 contact with a different key.
+      // Never move history, drafts or local aliases to a new identity.
+      if (peer.remembered) {
+        for (const old of Object.values(peers)) {
+          if (old.key === key || old.addr !== peer.addr || !old.remembered)
+            continue;
+          if (
+            old.last ||
+            old.details ||
+            useDrafts.getState().entries[old.key]
+          ) {
+            peers[old.key] = { ...old, remembered: false, online: false };
+          } else {
+            if (old.key === get().selected && !old.host && !old.user)
+              follow = true;
+            delete peers[old.key];
+          }
+        }
+      }
       set((s) => ({
-        peers: { ...s.peers, [key]: peer },
+        peers,
         log: addLog(
           s.log,
-          peer.addr + "  " + peer.client + " 上线 · " + charset(peer),
+          peer.addr +
+            (peer.discovery_only
+              ? "  已发现内网通设备，等待互通"
+              : "  " + peer.client + " 上线 · " + charset(peer)),
         ),
       }));
-      if (get().mode === "local" && !get().selected) get().select(key);
+      if (follow) get().select(key);
+      else if (get().mode === "local" && !get().selected) get().select(key);
       return;
     }
     if (!current) return;
@@ -628,6 +698,7 @@ export const useSession = create<Session>((set, get) => ({
       });
       if (event.type === "offline") {
         if (
+          !current.remembered &&
           !current.last &&
           !current.details &&
           !useDrafts.getState().entries[key] &&
@@ -735,10 +806,46 @@ function preferredTab(peers: Record<string, Contact>) {
     ? ("recent" as const)
     : ("contacts" as const);
 }
+type DirectoryEntry = { key: string; peer: Peer };
+const readDirectory = () => invoke<DirectoryEntry[]>("nwt_contacts");
+function mergeDirectory(
+  peers: Record<string, Contact>,
+  entries: DirectoryEntry[],
+) {
+  for (const { key, peer } of entries) {
+    const existing = peers[key];
+    if (existing?.online) {
+      peers[key] = {
+        ...existing,
+        remembered: true,
+        nick: existing.discovery_only ? peer.nick : existing.nick,
+        group: department(existing) ? existing.group : peer.group,
+      };
+    } else {
+      peers[key] = {
+        ...existing,
+        ...peer,
+        key,
+        remembered: true,
+        online: false,
+        unread: existing?.unread ?? 0,
+      };
+    }
+  }
+}
+export async function refreshDirectory() {
+  const entries = await readDirectory();
+  useSession.setState((s) => {
+    const peers = { ...s.peers };
+    mergeDirectory(peers, entries);
+    return { peers };
+  });
+}
 async function loadPeers() {
-  const [threads, profiles, rooms] = await Promise.all([
+  const [threads, profiles, directory, rooms] = await Promise.all([
     invoke<Thread[]>("threads"),
     invoke<Profile[]>("contact_profiles"),
+    readDirectory(),
     invoke<Seat[]>("room_list").catch(() => [] as Seat[]),
   ]);
   const peers: Record<string, Contact> = {};
@@ -757,6 +864,7 @@ async function loadPeers() {
       online: false,
       details: peers[key]?.details,
     };
+  mergeDirectory(peers, directory);
   for (const seat of rooms ?? []) {
     const key = "room:" + seat.room.id;
     peers[key] = asRoom(seat, null, peers[key]);

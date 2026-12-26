@@ -31,6 +31,7 @@ import {
   displayName,
   peerInfo,
   inProgress,
+  contactGroup as group,
   type Contact,
   type Message,
 } from "./session";
@@ -38,8 +39,10 @@ import { connected, joined, mention, states, type Seat } from "./rooms";
 import { formatSize } from "./Transfers";
 
 const live = (peers: Record<string, Contact>) =>
-  Object.values(peers).filter((p) => !p.seat && p.online);
-const group = (p: Contact) => p.details?.category || p.group || "未分组";
+  Object.values(peers).filter(
+    (p) => !p.seat && p.online && !p.discovery_only && !p.changed,
+  );
+
 type Picked = { token: string; name: string; size: number };
 type Report = { sent: number; failures: string[] };
 type Tracker = { p: Contact; messages: Message[]; report?: Report };

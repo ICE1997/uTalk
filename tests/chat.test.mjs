@@ -81,6 +81,38 @@ function desktop() {
   const handlers = {};
   let seat;
   const announce = (event) => handlers["utalk-event"](event);
+  window.presence = (state) => {
+    const addr = "192.0.2.13:2425";
+    if (state !== "device")
+      announce({
+        type: "offline",
+        key: state === "gone" ? "new-contact" : addr,
+      });
+    if (state !== "gone")
+      announce({
+        type: "online",
+        key: state === "device" ? addr : "new-contact",
+        peer: {
+          ...peers.b,
+          addr,
+          ...(state === "device"
+            ? {
+                discovery_only: true,
+                user: "",
+                host: "",
+                nick: "192.0.2.13",
+                group: "",
+              }
+            : {
+                user: "li",
+                host: "pc-c",
+                nick: "李川",
+                group: "总部/研发/平台",
+              }),
+        },
+      });
+  };
+  const directory = JSON.parse(localStorage.getItem("test-roster") || "[]");
   const me = { id: "d".repeat(32), nick: "uTalk", joined: true };
   const lin = { id: peers.a.node, nick: "林清", joined: true };
   const details = (id, author, deliveries = []) => ({
@@ -119,6 +151,14 @@ function desktop() {
   const muted = new Set(),
     hidden = new Set();
   const idle = { waiting: "", bound: "", tcp: false };
+  let prefs = {
+    adapter: "",
+    broadcast: true,
+    manual: [],
+    autoConnect: false,
+    nwt: true,
+    department: "",
+  };
   const calls = (window.calls = []);
   Object.defineProperty(navigator.clipboard, "writeText", {
     value: async (t) => {
@@ -188,15 +228,13 @@ function desktop() {
           return;
         case "download_directory":
           return "测试接收目录";
+        case "configure_network":
+          prefs = args.prefs;
+          return { status: idle, prefs, interfaces: [], startup: false };
         case "network_info":
           return {
             status: idle,
-            prefs: {
-              adapter: "",
-              broadcast: true,
-              manual: [],
-              autoConnect: false,
-            },
+            prefs,
             interfaces: [],
             startup: false,
           };
@@ -306,6 +344,29 @@ function desktop() {
             });
             return { sent: 2, failures: [] };
           });
+        case "nwt_contacts":
+          return structuredClone(directory);
+        case "import_nwt":
+          for (const card of args.cards) {
+            const addr = card.ip + ":2425";
+            directory.push({
+              key: addr,
+              peer: {
+                ...peers.b,
+                addr,
+                user: "",
+                host: "",
+                nick: card.name,
+                group: card.department,
+                discovery_only: true,
+              },
+            });
+          }
+          localStorage.setItem("test-roster", JSON.stringify(directory));
+          return args.cards.length;
+        case "clear_nwt":
+          localStorage.removeItem("test-roster");
+          return directory.splice(0).length;
         case "contact_profiles":
         case "recent_transfers":
           return [];
@@ -327,7 +388,9 @@ function desktop() {
           return 0;
         case "history":
           return {
-            messages: messages[key].filter((m) => m.text.includes(args.query)),
+            messages: (messages[key] ?? []).filter((m) =>
+              m.text.includes(args.query),
+            ),
             more: false,
           };
         case "around_message":
@@ -411,7 +474,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v09-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v091-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -794,4 +857,121 @@ test("小窗口设备指纹和隐私设置不溢出", async (t) => {
   assert.ok(
     await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
   );
+});
+
+test("仅发现的内网通设备不开放发送，互通后合并为一个联系人并按上级部门筛选", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  await page.evaluate(() => window.presence("device"));
+  await list.getByText("192.0.2.13", { exact: true }).click();
+  await page.getByText(/正在等待互通应答/).waitFor();
+  assert.equal(await page.getByLabel("输入消息").count(), 0);
+  await shot("device");
+  await page.evaluate(() => window.presence("ready"));
+  await page.getByLabel("输入消息").waitFor();
+  await list.getByText("李川").waitFor();
+  assert.equal(await list.locator(".person").count(), 3);
+  await list.locator(".department-heading").filter({ hasText: "总部" }).click();
+  assert.equal(await list.getByText("李川").count(), 0);
+  await page.getByLabel("按分组筛选").selectOption({ label: "总部/研发" });
+  await list.getByText("李川").waitFor();
+  assert.equal(await list.locator(".person").count(), 1);
+  await page.evaluate(() => window.presence("gone"));
+  await list.getByText(/离线 · 192.0.2.13/).waitFor();
+  await click("群聊");
+  await click("群发消息");
+  assert.equal(await page.getByRole("dialog").getByText("李川").count(), 0);
+});
+test("本机通讯录拒绝重复项、预览表格、导入后重新加载并确认清除", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  const modal = page.getByRole("dialog");
+  await click("添加联系人");
+  await click("通讯录");
+  const paste = page.getByLabel("导入内网通联系人");
+  await paste.fill("192.0.2.21,方倩,总部/财务\n192.0.2.21,潘琪");
+  await modal.getByText(/IP 重复/).waitFor();
+  assert(await modal.getByRole("button", { name: "确认导入" }).isDisabled());
+  await paste.fill("192.0.2.21,方倩,总部//财务");
+  await modal.getByText(/部门最多三级/).waitFor();
+  await paste.fill("姓名\tIP地址\t部门\n方倩\t192.0.2.21\t总部/财务");
+  await modal.getByText("方倩", { exact: true }).waitFor();
+  await page.getByLabel("选择通讯录文件").setInputFiles({
+    name: "示例.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      'IP,姓名,部门\r\n192.0.2.21,"方倩",总部/财务\r\n192.0.2.22,唐宁,总部/研发/平台',
+    ),
+  });
+  await modal.getByText("唐宁", { exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() => window.calls.some((c) => c.cmd === "import_nwt")),
+    false,
+  );
+  const confirmButton = modal.getByRole("button", { name: "确认导入 2 人" });
+  assert(
+    await confirmButton.evaluate(
+      (e) => getComputedStyle(e).color !== getComputedStyle(e).backgroundColor,
+    ),
+  );
+  await shot("import");
+  await page.setViewportSize({ width: 390, height: 680 });
+  assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("import-small");
+  await click("确认导入 2 人");
+  await modal.getByText(/已更新 2 人/).waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) =>
+        ["refresh", "send", "configure_network"].includes(c.cmd),
+      ),
+    ),
+    false,
+  );
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await list.getByText("唐宁").waitFor();
+  await page.evaluate(() => window.presence("device"));
+  await list.getByText("192.0.2.13", { exact: true }).click();
+  await page.getByText(/正在等待互通应答/).waitFor();
+  await page.setViewportSize({ width: 1080, height: 850 });
+  await list.getByText("192.0.2.13", { exact: true }).scrollIntoViewIfNeeded();
+  await shot("directory");
+  await page.reload({ waitUntil: "networkidle" });
+  await click("联系人");
+  await list.getByText("唐宁").waitFor();
+  await list.getByText(/离线 · 192.0.2.22/).waitFor();
+  await click("添加联系人");
+  await click("通讯录");
+  await click("清除本机内网通通讯录");
+  await click("确认清除");
+  await modal.getByText(/已清除 2 条/).waitFor();
+  await page.keyboard.press("Escape");
+  await click("联系人");
+  assert.equal(await list.getByText("唐宁").count(), 0);
+});
+
+test("网络偏好在断开后可以切换设备发现和部门，保留现有广播范围", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const modal = page.getByRole("dialog");
+  await click("连接日志");
+  await click("连接方式");
+  const dept = modal.getByLabel("我的部门");
+  assert(await dept.isDisabled());
+  await modal.getByRole("button", { name: "断开连接" }).click();
+  await dept.fill("总部 / 研发 / 平台");
+  await modal.getByRole("button", { name: "保存", exact: true }).click();
+  await modal.getByText("已保存我的部门").waitFor();
+  assert.equal(await dept.inputValue(), "总部/研发/平台");
+  await modal.getByRole("switch", { name: "内网通设备发现" }).click();
+  await modal.getByText("已保存", { exact: true }).waitFor();
+  const prefs = await page.evaluate(
+    () =>
+      window.calls.filter((c) => c.cmd === "configure_network").at(-1).args
+        .prefs,
+  );
+  assert.equal(prefs.nwt, false);
+  assert.equal(prefs.department, "总部/研发/平台");
+  assert.equal(prefs.broadcast, true);
+  await shot("network");
 });

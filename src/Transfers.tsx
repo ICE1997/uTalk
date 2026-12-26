@@ -78,8 +78,12 @@ function Retry({ item, thread }: { item: Transfer; thread: string }) {
       <Button
         size="sm"
         variant="outline"
-        disabled={!peer?.online}
-        title={peer?.online ? "重新发送" : "对方上线后可重发"}
+        disabled={!(peer?.online && !peer.discovery_only && !peer.changed)}
+        title={
+          peer?.online && !peer.discovery_only && !peer.changed
+            ? "重新发送"
+            : "对方上线后可重发"
+        }
         onClick={() => {
           setOpen(true);
           setError("");
@@ -98,7 +102,7 @@ function Retry({ item, thread }: { item: Transfer; thread: string }) {
           <DialogHeader>
             <DialogTitle>重新发送文件</DialogTitle>
             <DialogDescription className="wrap-anywhere">
-              {peer?.online
+              {peer?.online && !peer.discovery_only && !peer.changed
                 ? "将向 " +
                   displayName(peer) +
                   " 重新发送文件邀请，原记录会保留。"
@@ -121,7 +125,12 @@ function Retry({ item, thread }: { item: Transfer; thread: string }) {
             >
               取消
             </Button>
-            <Button disabled={busy || !peer?.online} onClick={retry}>
+            <Button
+              disabled={
+                busy || !(peer?.online && !peer.discovery_only && !peer.changed)
+              }
+              onClick={retry}
+            >
               确认重发
             </Button>
           </DialogFooter>
