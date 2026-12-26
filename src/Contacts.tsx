@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { RefreshCw, Search } from "lucide-react";
+import { ListFilter, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
@@ -27,6 +27,7 @@ export function Contacts({
   onSettings: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const { nick, mode, busy, peers, tab, selected, refresh } = useSession();
   const recent = tab === "recent";
   const hint = recent ? "搜索会话" : "搜索联系人或 IP";
@@ -34,6 +35,7 @@ export function Contacts({
     .filter(
       (p) =>
         (recent ? p.last : p.online) &&
+        (!unreadOnly || p.unread > 0) &&
         [p.nick, p.addr, p.host, p.group, recent ? p.last?.text : ""].some(
           (v) => v?.toLowerCase().includes(query.trim().toLowerCase()),
         ),
@@ -46,8 +48,19 @@ export function Contacts({
   return (
     <aside data-open={open}>
       <header>
-        <h2>{recent ? "会话" : "联系人"}</h2>
-        {!recent && (
+        <h2>{recent ? (unreadOnly ? "未读会话" : "会话") : "联系人"}</h2>
+        {recent ? (
+          <Button
+            variant={unreadOnly ? "default" : "outline"}
+            size="icon"
+            aria-label="只看未读"
+            title={unreadOnly ? "显示全部会话" : "只看未读"}
+            aria-pressed={unreadOnly}
+            onClick={() => setUnreadOnly((v) => !v)}
+          >
+            <ListFilter />
+          </Button>
+        ) : (
           <Button
             variant="outline"
             size="icon"
@@ -78,7 +91,9 @@ export function Contacts({
                 ? "未找到会话"
                 : "未找到联系人"
               : recent
-                ? "暂无会话"
+                ? unreadOnly
+                  ? "没有未读消息"
+                  : "暂无会话"
                 : "暂无在线联系人"}
           </Empty>
         ) : (

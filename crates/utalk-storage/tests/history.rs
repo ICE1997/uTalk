@@ -287,3 +287,39 @@ fn v03_peer_without_clipboard_capability_defaults_to_file_fallback() {
     let restored: Peer = serde_json::from_value(old).unwrap();
     assert_eq!(restored, peer(2425));
 }
+
+#[tokio::test]
+async fn overlapping_markers_only_remove_rendered_incoming_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("test.sqlite3"))
+        .await
+        .unwrap();
+    assert_eq!(db.unread_total().await.unwrap(), 0);
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(2425);
+    let b = peer(2426);
+    let key = online(&mut journal, a.clone()).await;
+    online(&mut journal, b.clone()).await;
+    for (i, addr) in [a.addr, a.addr, b.addr, a.addr].into_iter().enumerate() {
+        journal
+            .push(Event::Incoming {
+                addr,
+                id: i as u64,
+                text: "收到".into(),
+            })
+            .await
+            .unwrap();
+    }
+    let rows = db.page(&key, None, "").await.unwrap().messages;
+    assert_eq!(db.unread_total().await.unwrap(), 4);
+    assert_eq!(db.mark_read(&key, i64::MAX).await.unwrap(), 0);
+    let (first, second) = tokio::join!(
+        db.mark_read(&key, rows[0].id),
+        db.mark_read(&key, rows[1].id)
+    );
+    assert_eq!(first.unwrap() + second.unwrap(), 2);
+    assert_eq!(db.unread_total().await.unwrap(), 2);
+    assert_eq!(db.mark_read(&key, rows[2].id).await.unwrap(), 1);
+    assert_eq!(db.unread_total().await.unwrap(), 1);
+    db.close().await;
+}

@@ -149,11 +149,25 @@ export function Conversation({
     )
       return;
     function mark() {
-      if (last && document.hasFocus()) void read(p.key, last);
+      if (
+        last &&
+        !document.hidden &&
+        document.hasFocus() &&
+        !document.querySelector('[role="dialog"]')
+      )
+        void read(p.key, last);
     }
     mark();
     window.addEventListener("focus", mark);
-    return () => window.removeEventListener("focus", mark);
+    document.addEventListener("visibilitychange", mark);
+    // Attachment confirmation and image previews mount portals on the body.
+    const dialogs = new MutationObserver(mark);
+    dialogs.observe(document.body, { childList: true });
+    return () => {
+      dialogs.disconnect();
+      window.removeEventListener("focus", mark);
+      document.removeEventListener("visibilitychange", mark);
+    };
   }, [
     read,
     last,

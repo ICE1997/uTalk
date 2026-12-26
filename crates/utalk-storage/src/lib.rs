@@ -156,16 +156,41 @@ impl History {
         })
     }
 
-    pub async fn mark_read(&self, key: &str, through: i64) -> Result<()> {
-        sqlx::query(
-            "UPDATE conversations SET read_through=max(read_through,?2)
-            WHERE thread=?1 AND EXISTS (SELECT 1 FROM messages WHERE id=?2 AND thread=?1)",
+    pub async fn unread_total(&self) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT coalesce(sum((SELECT count(*) FROM messages m WHERE m.thread=c.thread
+             AND m.status IS NULL AND m.id>c.read_through)),0) FROM conversations c",
+        )
+        .fetch_one(&self.0)
+        .await?)
+    }
+
+    // Return only the newly read incoming rows. Concurrent markers may overlap,
+    // and messages arriving after the rendered page must keep their badges.
+    pub async fn mark_read(&self, key: &str, through: i64) -> Result<i64> {
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM messages m JOIN conversations c ON c.thread=m.thread
+             WHERE m.thread=?1 AND m.status IS NULL AND m.id>c.read_through AND m.id<=?2",
         )
         .bind(key)
         .bind(through)
-        .execute(&self.0)
+        .fetch_one(&mut *tx)
         .await?;
-        Ok(())
+        let result = sqlx::query(
+            "UPDATE conversations SET read_through=?2
+            WHERE thread=?1 AND read_through<?2 AND EXISTS (SELECT 1 FROM messages WHERE id=?2 AND thread=?1)",
+        )
+        .bind(key)
+        .bind(through)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(if result.rows_affected() == 0 {
+            0
+        } else {
+            count
+        })
     }
 
     async fn append(

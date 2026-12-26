@@ -114,6 +114,10 @@ async fn write_events(
                 detail: format!("本地记录写入失败，消息可能不完整。{e}"),
             },
         };
+        #[cfg(windows)]
+        if matches!(&notice, Notice::Message { message, .. } if message.status.is_none()) {
+            tray::refresh(&app, true).await;
+        }
         let _ = app.emit("utalk-event", notice);
     }
     journal.finish().await.map_err(|e| e.to_string())
@@ -224,8 +228,26 @@ async fn history(
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-async fn mark_read(db: State<'_, History>, key: String, through: i64) -> Result<(), String> {
-    db.mark_read(&key, through).await.map_err(|e| e.to_string())
+async fn mark_read(
+    window: tauri::Window,
+    db: State<'_, History>,
+    key: String,
+    through: i64,
+) -> Result<i64, String> {
+    // WebView focus events can lag a native hide/minimize operation.
+    #[cfg(windows)]
+    if !tray::foreground(window.hwnd().map_err(|e| e.to_string())?.0) {
+        return Ok(0);
+    }
+    let changed = db
+        .mark_read(&key, through)
+        .await
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if changed > 0 {
+        tray::refresh(window.app_handle(), false).await;
+    }
+    Ok(changed)
 }
 
 fn main() {
@@ -244,7 +266,10 @@ fn main() {
             let db = tauri::async_runtime::block_on(History::open(&dir.join("history.sqlite3")))?;
             app.manage(db);
             #[cfg(windows)]
-            tray::install(app.handle())?;
+            {
+                tray::install(app.handle())?;
+                tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

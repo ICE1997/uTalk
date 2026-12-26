@@ -150,7 +150,7 @@ export function App() {
     null,
   );
   const [drawer, setDrawer] = useState(false);
-  const { peers, selected, log, select, error, tab } = useSession();
+  const { peers, selected, log, select, error, tab, unreadJump } = useSession();
   const contact = peers[selected];
   const tasks = useSession(
     (s) => s.transfers.filter((r) => inProgress(r.item)).length,
@@ -236,7 +236,7 @@ export function App() {
         />
       )}
       <Contacts
-        key={tab}
+        key={tab + unreadJump}
         open={drawer}
         onSelect={choose}
         onSettings={() => setModal("settings")}
@@ -244,7 +244,7 @@ export function App() {
       <main>
         {contact ? (
           <Conversation
-            key={contact.key}
+            key={contact.key + ":" + unreadJump}
             contact={contact}
             onBack={() => choose("")}
             covered={!!modal || drawer}

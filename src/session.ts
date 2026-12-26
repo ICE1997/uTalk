@@ -64,6 +64,7 @@ type Session = {
   bound: string;
   error: string;
   selected: string;
+  unreadJump: number;
   tab: Tab;
   peers: Record<string, Contact>;
   transfers: TransferRecord[];
@@ -119,6 +120,7 @@ const merge = (older: Message[], latest: Message[]) => {
 };
 
 export const useSession = create<Session>((set, get) => ({
+  unreadJump: 0,
   mode: null,
   busy: false,
   bound: "",
@@ -171,11 +173,17 @@ export const useSession = create<Session>((set, get) => ({
   },
   async read(key, through) {
     try {
-      await invoke("mark_read", { key, through });
+      const changed = await invoke<number>("mark_read", { key, through });
+      if (!changed) return;
       set((s) => {
         const p = s.peers[key];
-        if (!p?.unread || p.last?.id !== through) return s;
-        return { peers: { ...s.peers, [key]: { ...p, unread: 0 } } };
+        if (!p?.unread) return s;
+        return {
+          peers: {
+            ...s.peers,
+            [key]: { ...p, unread: Math.max(0, p.unread - changed) },
+          },
+        };
       });
     } catch (e) {
       set({ error: String(e) });
@@ -382,10 +390,34 @@ async function initialize() {
     peers: restore(threads),
     tab: threads.length ? "recent" : "contacts",
   });
-  const stop = await listen<Notice>("utalk-event", (e) =>
-    useSession.getState().accept(e.payload),
-  );
-  if (import.meta.hot) import.meta.hot.dispose(stop);
+  const [stop, stopUnread] = await Promise.all([
+    listen<Notice>("utalk-event", (e) =>
+      useSession.getState().accept(e.payload),
+    ),
+    listen("utalk-unread", () => {
+      const state = useSession.getState();
+      const target = Object.values(state.peers)
+        .filter((p) => p.unread > 0)
+        .sort((a, b) => (b.last?.id ?? 0) - (a.last?.id ?? 0))[0];
+      if (!target) return;
+      useSession.setState({ tab: "recent" });
+      // A notification must never discard an editor draft or close a file prompt.
+      if (
+        document.querySelector('[role="dialog"]') ||
+        document.querySelector<HTMLTextAreaElement>(".conversation textarea")
+          ?.value
+      )
+        return;
+      state.select(target.key);
+      if (state.selected === target.key && state.query) void state.load("");
+      useSession.setState({ unreadJump: state.unreadJump + 1 });
+    }),
+  ]);
+  if (import.meta.hot)
+    import.meta.hot.dispose(() => {
+      stop();
+      stopUnread();
+    });
 }
 if (isTauri()) {
   ready = initialize();

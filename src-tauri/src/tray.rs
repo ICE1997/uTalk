@@ -5,10 +5,10 @@ use std::{
     ptr::null,
     sync::{
         LazyLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
 };
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -34,6 +34,10 @@ thread_local! {
 pub struct Tray {
     available: AtomicBool,
     close_to_tray: AtomicBool,
+    unread: AtomicI64,
+    refresh_lock: tokio::sync::Mutex<()>,
+    notifications: AtomicBool,
+    last_alert: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -72,6 +76,141 @@ fn register(hwnd: HWND, tray: &Tray) -> bool {
     }
 }
 
+pub fn foreground(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && GetForegroundWindow() == hwnd }
+}
+
+fn open_unread(app: &AppHandle) {
+    let _ = app.emit("utalk-unread", ());
+    show(app);
+}
+
+// Shell copies the HICON. Render the unread dot onto an independent 32-bit
+// BGRA buffer so neither the window nor the shared resource is modified.
+fn badged_icon(icon: &tauri::image::Image<'_>) -> HICON {
+    const SIDE: usize = 32;
+    let mut pixels = [0u8; SIDE * SIDE * 4];
+    let mask = [0u8; SIDE * SIDE / 8];
+    let width = icon.width() as usize;
+    let height = icon.height() as usize;
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let offset = 4 * ((y * height / SIDE) * width + x * width / SIDE);
+            let rgba = &icon.rgba()[offset..offset + 4];
+            let d = x.abs_diff(24).pow(2) + y.abs_diff(7).pow(2);
+            let color = match d {
+                0..=36 => [60, 61, 235, 255],
+                37..=60 => [255; 4],
+                _ => [rgba[2], rgba[1], rgba[0], rgba[3]],
+            };
+            let i = 4 * (y * SIDE + x);
+            pixels[i..i + 4].copy_from_slice(&color);
+        }
+    }
+    unsafe {
+        CreateIcon(
+            GetModuleHandleW(null()),
+            SIDE as i32,
+            SIDE as i32,
+            1,
+            32,
+            mask.as_ptr(),
+            pixels.as_ptr(),
+        )
+    }
+}
+
+fn should_alert(
+    last: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    count: i64,
+    incoming: bool,
+    enabled: bool,
+    focused: bool,
+) -> bool {
+    if !incoming
+        || count == 0
+        || !enabled
+        || focused
+        || last.is_some_and(|time| now.duration_since(time).as_secs() < 3)
+    {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+fn update(app: &AppHandle, count: i64, incoming: bool) -> bool {
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    let Ok(raw) = main.hwnd() else { return false };
+    let hwnd = raw.0;
+    let tray = app.state::<Tray>();
+    tray.unread.store(count, Ordering::Relaxed);
+    let title = format!("uTalk {}", app.package_info().version);
+    let label = if count == 0 {
+        title
+    } else {
+        format!("({count}) {title}")
+    };
+    let _ = main.set_title(&label);
+    if !tray.available.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut data = icon_data(hwnd);
+    data.uFlags = NIF_TIP | NIF_SHOWTIP;
+    data.szTip = wide(&label);
+    let enabled = tray.notifications.load(Ordering::Relaxed);
+    if should_alert(
+        &mut tray.last_alert.lock().unwrap_or_else(|e| e.into_inner()),
+        std::time::Instant::now(),
+        count,
+        incoming,
+        enabled,
+        foreground(hwnd),
+    ) {
+        data.uFlags |= NIF_INFO | NIF_REALTIME;
+        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        data.szInfoTitle = wide("uTalk · 新消息");
+        data.szInfo = wide(&format!("你有 {count} 条未读消息，点击查看。"));
+    } else if count == 0 || !enabled {
+        data.uFlags |= NIF_INFO; // empty text dismisses any outstanding alert
+    }
+    unsafe {
+        data.hIcon = if count > 0 {
+            app.default_window_icon()
+                .map(badged_icon)
+                .unwrap_or_default()
+        } else {
+            let id = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID;
+            LoadIconW(GetModuleHandleW(null()), id as usize as _)
+        };
+        if !data.hIcon.is_null() {
+            data.uFlags |= NIF_ICON;
+        }
+        let ok = Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
+        if count > 0 && !data.hIcon.is_null() {
+            DestroyIcon(data.hIcon);
+        }
+        ok
+    }
+}
+
+pub async fn refresh(app: &AppHandle, incoming: bool) {
+    // Order snapshots even if a read command races the journal writer. Never
+    // wait on the UI thread from the writer during shutdown.
+    let tray = app.state::<Tray>();
+    let _guard = tray.refresh_lock.lock().await;
+    let Ok(count) = app.state::<utalk_storage::History>().unread_total().await else {
+        return;
+    };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        update(&handle, count, incoming);
+    });
+}
+
 pub fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -89,6 +228,11 @@ fn menu(hwnd: HWND, app: &AppHandle) {
             return;
         }
         AppendMenuW(popup, MF_STRING, 1, w!("打开 uTalk"));
+        let unread = app.state::<Tray>().unread.load(Ordering::Relaxed);
+        if unread > 0 {
+            let label = wide::<64>(&format!("查看未读消息 ({unread})"));
+            AppendMenuW(popup, MF_STRING, 3, label.as_ptr());
+        }
         AppendMenuW(popup, MF_SEPARATOR, 0, null());
         AppendMenuW(popup, MF_STRING, 2, w!("退出 uTalk"));
         let mut pos = POINT::default();
@@ -110,6 +254,7 @@ fn menu(hwnd: HWND, app: &AppHandle) {
     match choice {
         1 => show(app),
         2 => app.exit(0),
+        3 => open_unread(app),
         _ => {}
     }
 }
@@ -134,11 +279,15 @@ unsafe extern "system" fn subclass(
                 match l as u32 & 0xffff {
                     // NIN_KEYSELECT = NIN_SELECT | NINF_KEY.
                     NIN_SELECT | KEY_SELECT | WM_LBUTTONUP => show(&app),
+                    NIN_BALLOONUSERCLICK => open_unread(&app),
                     WM_CONTEXTMENU | WM_RBUTTONUP => menu(hwnd, &app),
                     _ => {}
                 }
             } else if !register(hwnd, &app.state::<Tray>()) {
                 show(&app);
+            } else {
+                let count = app.state::<Tray>().unread.load(Ordering::Relaxed);
+                update(&app, count, false);
             }
         }
         return 0;
@@ -153,6 +302,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let hwnd = window.hwnd()?.0;
     let tray = app.state::<Tray>();
     tray.close_to_tray.store(true, Ordering::Relaxed);
+    tray.notifications.store(true, Ordering::Relaxed);
     if unsafe { SetWindowSubclass(hwnd, Some(subclass), ICON_ID as usize, 0) } == 0 {
         return Ok(());
     }
@@ -180,6 +330,30 @@ mod tests {
     use std::time::Duration;
     use tauri::{Builder, RunEvent, WebviewUrl};
 
+    #[test]
+    fn only_live_background_messages_trigger_rate_limited_alerts() {
+        let now = std::time::Instant::now();
+        let mut last = None;
+        for (n, incoming, enabled, focused) in [
+            (3, false, true, false),
+            (0, true, true, false),
+            (1, true, false, false),
+            (1, true, true, true),
+        ] {
+            assert!(!should_alert(&mut last, now, n, incoming, enabled, focused));
+        }
+        assert!(should_alert(&mut last, now, 1, true, true, false));
+        assert!(!should_alert(&mut last, now, 2, true, true, false));
+        assert!(should_alert(
+            &mut last,
+            now + Duration::from_secs(3),
+            3,
+            true,
+            true,
+            false
+        ));
+    }
+
     // Uses an isolated, blank WebView. No user data, LAN discovery or Run key.
     #[test]
     #[ignore = "requires an interactive Windows shell and WebView2"]
@@ -204,7 +378,12 @@ mod tests {
                 return;
             }
             let main = app.get_webview_window("main").unwrap();
-            if !app.state::<Tray>().available.load(Ordering::Relaxed) {
+            if !app.state::<Tray>().available.load(Ordering::Relaxed)
+                || !update(app, 7, false)
+                || !main.title().unwrap_or_default().starts_with("(7)")
+                || !update(app, 0, false)
+                || !main.title().unwrap_or_default().starts_with("uTalk")
+            {
                 app.exit(2);
                 return;
             }
