@@ -85,7 +85,7 @@ enum Action {
     Targets(Vec<Addr>),
     Send(Addr, String, Option<(String, String)>),
     Offer(Addr, String, String, Box<transfer::Source>),
-    Accept(String, std::path::PathBuf),
+    Accept(String, std::path::PathBuf, Option<String>),
     Cancel(String),
     Stop,
 }
@@ -386,6 +386,10 @@ impl Engine {
             return Err(Error::Full);
         }
         let (id, bytes) = self.packet(msg, charset)?;
+        self.dispatch(to, id, bytes).await?;
+        Ok(id)
+    }
+    async fn dispatch(&mut self, to: Addr, id: u64, bytes: Vec<u8>) -> Result<()> {
         self.socket.send_to(&bytes, to).await?;
         self.pending.insert(
             (to, id),
@@ -395,7 +399,7 @@ impl Engine {
                 retries: 2,
             },
         );
-        Ok(id)
+        Ok(())
     }
     fn update(&mut self, peer: Peer) {
         if self
@@ -454,7 +458,13 @@ impl Engine {
                     peer.client == Client::Nwt && peer.user == p.user && peer.host == p.host
                 }) {
                     self.terminate(
-                        |t| t.outgoing && t.addr == addr && t.packet == packet && t.file.id == file,
+                        |t| {
+                            t.outgoing
+                                && t.stage != Stage::Queued
+                                && t.addr == addr
+                                && t.packet == packet
+                                && t.file.id == file
+                        },
                         Stage::Rejected,
                     );
                 }
@@ -466,7 +476,12 @@ impl Engine {
                     .is_some_and(|(peer, _)| peer.user == p.user && peer.host == p.host)
                 {
                     self.terminate(
-                        |t| t.outgoing && t.addr == addr && t.packet == packet,
+                        |t| {
+                            t.outgoing
+                                && t.stage != Stage::Queued
+                                && t.addr == addr
+                                && t.packet == packet
+                        },
                         Stage::Rejected,
                     );
                 }
@@ -527,7 +542,7 @@ impl Engine {
                         });
                     }
                     for file in files {
-                        self.invite(addr, id, file, None);
+                        self.invite(addr, id, file, None, None);
                     }
                 }
                 // A lost receipt causes retransmission. ACK every copy, display only once.
@@ -549,6 +564,7 @@ impl Engine {
     }
     async fn maintain(&mut self) {
         self.progress();
+        self.promote().await;
         let now = Instant::now();
         self.seen
             .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
@@ -596,7 +612,7 @@ impl Engine {
                         },
                         Action::Send(to,text,expected)=>self.send(to,text,expected).await,
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source).await,
-                        Action::Accept(uid,dir)=>self.accept_file(uid,dir),
+                        Action::Accept(uid,dir,name)=>self.accept_file(uid,dir,name),
                         Action::Cancel(uid)=>self.cancel_file(&uid).await,
                         Action::Stop=>break Some(reply)
                     };

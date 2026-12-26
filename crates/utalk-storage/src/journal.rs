@@ -110,7 +110,9 @@ impl Journal {
                 if self.echo.is_some_and(|a| a != item.addr) {
                     return Ok(None);
                 }
-                if item.stage == Stage::Waiting {
+                if matches!(item.stage, Stage::Queued | Stage::Waiting)
+                    && !self.transfers.contains_key(&item.uid)
+                {
                     let (key, peer) = self.live.get(&item.addr).ok_or(Error::NoPeer)?;
                     let uid = item.uid.clone();
                     let kind = if item.file.image { "图片" } else { "文件" };
@@ -133,7 +135,10 @@ impl Journal {
                     }
                 } else {
                     // A transfer can report many progress events per second. Persist only terminal states.
-                    let key = if item.stage == Stage::Transferring {
+                    let key = if matches!(
+                        item.stage,
+                        Stage::Queued | Stage::Waiting | Stage::Transferring
+                    ) {
                         self.transfers
                             .get(&item.uid)
                             .cloned()

@@ -405,3 +405,119 @@ async fn clipboard_to_nwt_uses_regular_png_until_capability_is_advertised() {
     }
     a.stop().await.unwrap()
 }
+
+#[tokio::test]
+async fn batch_promotes_in_order_and_cancels_without_advertising() {
+    let (a, mut ra, b, mut rb, peer) = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut waiting = vec![];
+    let mut queued = vec![];
+    for i in 0..6 {
+        let name = format!("样本 {i}.txt");
+        let path = dir.path().join(&name);
+        fs::write(&path, name.as_bytes()).unwrap();
+        a.offer(peer.addr, peer.user.clone(), peer.host.clone(), path, false)
+            .await
+            .unwrap();
+        if i < 3 {
+            stage(&mut ra, Stage::Waiting).await;
+            waiting.push(stage(&mut rb, Stage::Waiting).await);
+        } else {
+            queued.push(stage(&mut ra, Stage::Queued).await);
+        }
+    }
+    a.cancel(queued[1].uid.clone()).await.unwrap();
+    assert_eq!(stage(&mut ra, Stage::Cancelled).await.uid, queued[1].uid);
+    assert!(
+        timeout(Duration::from_millis(220), rb.recv())
+            .await
+            .is_err()
+    );
+    b.cancel(waiting[0].uid.clone()).await.unwrap();
+    stage(&mut rb, Stage::Rejected).await;
+    stage(&mut ra, Stage::Rejected).await;
+    assert_eq!(stage(&mut ra, Stage::Waiting).await.uid, queued[0].uid);
+    assert_eq!(stage(&mut rb, Stage::Waiting).await.file.name, "样本 3.txt");
+    let destination = dir.path().join("改名.txt");
+    fs::write(&destination, "原件").unwrap();
+    b.accept_as(waiting[1].uid.clone(), destination.clone())
+        .await
+        .unwrap();
+    let saved = stage(&mut rb, Stage::Completed).await.path.unwrap();
+    assert_eq!(fs::read_to_string(destination).unwrap(), "原件");
+    assert_eq!(saved, dir.path().join("改名 (1).txt"));
+    assert_eq!(fs::read_to_string(saved).unwrap(), "样本 1.txt");
+    stage(&mut ra, Stage::Completed).await;
+    assert_eq!(stage(&mut ra, Stage::Waiting).await.uid, queued[2].uid);
+    assert_eq!(stage(&mut rb, Stage::Waiting).await.file.name, "样本 5.txt");
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_three_downloads_start_until_a_worker_is_free() {
+    let (a, mut events) = launch(Config::local("QA".into())).await;
+    let (tcp, udp) = loop {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
+            break (tcp, udp);
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ids = vec![];
+    let mut streams = vec![];
+    for i in 1..=5 {
+        let bytes = format!("1:{i}:u:h:2097440:\0{i}:file{i}.bin:10:0:1:\x07\0");
+        udp.send_to(bytes.as_bytes(), a.addr()).await.unwrap();
+        let offer = stage(&mut events, Stage::Waiting).await;
+        a.accept(offer.uid.clone(), dir.path().into())
+            .await
+            .unwrap();
+        if i <= 3 {
+            stage(&mut events, Stage::Transferring).await;
+            streams.push(
+                timeout(Duration::from_secs(2), tcp.accept())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .0,
+            );
+        } else {
+            stage(&mut events, Stage::Queued).await;
+            assert!(
+                a.accept(offer.uid.clone(), dir.path().into())
+                    .await
+                    .is_err()
+            );
+        }
+        ids.push(offer.uid);
+    }
+    assert!(
+        timeout(Duration::from_millis(200), tcp.accept())
+            .await
+            .is_err()
+    );
+    a.cancel(ids[4].clone()).await.unwrap();
+    assert_eq!(stage(&mut events, Stage::Cancelled).await.uid, ids[4]);
+    a.cancel(ids[0].clone()).await.unwrap();
+    stage(&mut events, Stage::Cancelled).await;
+    assert_eq!(stage(&mut events, Stage::Transferring).await.uid, ids[3]);
+    let (mut last, _) = timeout(Duration::from_secs(2), tcp.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    while last.read_u8().await.unwrap() != 0 {}
+    last.write_all(&[7; 8]).await.unwrap();
+    loop {
+        let item = stage(&mut events, Stage::Transferring).await;
+        if item.bps > 0 {
+            assert_eq!(item.done, 8);
+            break;
+        }
+    }
+    last.write_all(&[9; 8]).await.unwrap();
+    let done = stage(&mut events, Stage::Completed).await;
+    assert_eq!(done.uid, ids[3]);
+    a.stop().await.unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}

@@ -87,7 +87,10 @@ async fn loopback()
                 }
                 Event::Transfer { item }
                     if item.outgoing
-                        && !matches!(item.stage, Stage::Waiting | Stage::Transferring) =>
+                        && !matches!(
+                            item.stage,
+                            Stage::Queued | Stage::Waiting | Stage::Transferring
+                        ) =>
                 {
                     if let Some(path) = item.path {
                         let _ = tokio::fs::remove_file(path).await;
@@ -370,7 +373,7 @@ mod tests {
                         assert_eq!(std::fs::read(item.path.unwrap()).unwrap(), bytes);
                         break;
                     }
-                    Stage::Transferring => {}
+                    Stage::Queued | Stage::Transferring => {}
                     other => panic!("{other:?}"),
                 }
             }

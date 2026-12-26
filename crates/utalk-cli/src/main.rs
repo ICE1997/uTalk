@@ -137,7 +137,7 @@ async fn transfer(
                 }
                 println!("FILE {:?} {}/{}", item.stage, item.done, item.file.size);
                 match item.stage {
-                    Stage::Waiting | Stage::Transferring => {}
+                    Stage::Queued | Stage::Waiting | Stage::Transferring => {}
                     Stage::Completed => return Ok(()),
                     _ => {
                         return Err(item

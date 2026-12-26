@@ -318,14 +318,27 @@ async fn attachment_uses_one_message_survives_search_and_cancels_after_restart()
     online(&mut j, p.clone()).await;
     item.uid = "second".into();
     item.outgoing = true;
+    item.stage = Stage::Queued;
+    j.push(Event::Transfer { item: item.clone() })
+        .await
+        .unwrap();
     item.stage = Stage::Waiting;
+    assert!(matches!(
+        j.push(Event::Transfer { item: item.clone() })
+            .await
+            .unwrap(),
+        Some(Notice::Transfer { .. })
+    ));
+    item.uid = "third".into();
+    item.stage = Stage::Queued;
     j.push(Event::Transfer { item }).await.unwrap();
     drop(j);
     db.close().await;
     let db = History::open(&path).await.unwrap();
     let rows = db.recent_transfers().await.unwrap();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].item.stage, Stage::Cancelled);
+    assert_eq!(rows[1].item.stage, Stage::Cancelled);
     assert_eq!(db.transfer("first").await.unwrap().stage, Stage::Completed);
     assert_eq!(db.threads().await.unwrap()[0].unread, 1);
     db.close().await;

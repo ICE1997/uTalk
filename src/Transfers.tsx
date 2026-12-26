@@ -104,6 +104,7 @@ export function FileCard({
   const ask = stage === "waiting" && !outgoing;
   const percent = Math.min(99, Math.floor((100 * done) / file.size));
   const label = {
+    queued: "排队中",
     waiting: outgoing ? "等待对方接收" : "等待接收",
     transferring: (outgoing ? "发送中" : "接收中") + " " + percent + "%",
     completed: outgoing ? "已发送" : "已保存",

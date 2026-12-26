@@ -39,6 +39,7 @@ export type Transfer = {
   uid: string;
   file: { name: string; size: number; image: boolean };
   stage:
+    | "queued"
     | "waiting"
     | "transferring"
     | "completed"
@@ -48,12 +49,15 @@ export type Transfer = {
     | "failed";
   outgoing: boolean;
   done: number;
+  bps?: number;
   path: string | null;
   detail: string | null;
 };
 export type TransferRecord = { key: string; item: Transfer; at: number };
 export const inProgress = (item: Transfer) =>
-  item.stage === "waiting" || item.stage === "transferring";
+  item.stage === "queued" ||
+  item.stage === "waiting" ||
+  item.stage === "transferring";
 export type Message = {
   transfer?: Transfer | null;
   id: number;

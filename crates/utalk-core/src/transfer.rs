@@ -1,6 +1,6 @@
 use super::*;
 use serde::Deserialize;
-use std::{path::PathBuf, sync::atomic::Ordering};
+use std::{collections::VecDeque, path::PathBuf, pin::Pin, sync::atomic::Ordering};
 use tokio::{
     fs::File,
     net::{TcpListener, TcpStream},
@@ -9,12 +9,14 @@ use tokio::{
 use utalk_protocol::FileMeta;
 use uuid::Uuid;
 
+const PARALLEL: usize = 3;
 const MAX_OFFERS: usize = 128;
 const TTL: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Stage {
+    Queued,
     Waiting,
     Transferring,
     Completed,
@@ -32,6 +34,8 @@ pub struct Transfer {
     pub file: FileMeta,
     pub outgoing: bool,
     pub done: u64,
+    #[serde(default)]
+    pub bps: u64,
     pub stage: Stage,
     pub detail: Option<String>,
     pub path: Option<PathBuf>,
@@ -87,7 +91,19 @@ impl Handle {
     }
 
     pub async fn accept(&self, uid: String, dir: PathBuf) -> Result<()> {
-        self.request(Action::Accept(uid, dir)).await
+        self.request(Action::Accept(uid, dir, None)).await
+    }
+    pub async fn accept_as(&self, uid: String, destination: PathBuf) -> Result<()> {
+        let name = destination
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(Error::File)?
+            .to_owned();
+        let dir = destination.parent().ok_or(Error::File)?.to_owned();
+        if !dir.is_absolute() || name.contains(['/', '\\', ':']) {
+            return Err(Error::File);
+        }
+        self.request(Action::Accept(uid, dir, Some(name))).await
     }
     pub async fn cancel(&self, uid: String) -> Result<()> {
         self.request(Action::Cancel(uid)).await
@@ -98,6 +114,8 @@ struct Active {
     item: Transfer,
     detached: bool,
     since: Instant,
+    sample: u64,
+    save_as: Option<String>,
     source: Option<File>,
     count: streams::Counter,
     task: Option<AbortHandle>,
@@ -107,13 +125,21 @@ pub(super) enum Job {
     Header(io::Result<(TcpStream, Vec<u8>)>),
     Done(String, io::Result<Option<tempfile::TempPath>>),
 }
+type StreamJob = Pin<Box<dyn Future<Output = Job> + Send>>;
 #[derive(Default)]
 pub(super) struct Pool {
     pub listener: Option<TcpListener>,
     pub jobs: JoinSet<Job>,
     active: HashMap<String, Active>,
+    // Hold back further invitations until the recipient handles a previous one.
+    offers: VecDeque<(String, Vec<u8>)>,
+    // Uploads and accepted downloads share a single bounded set of TCP workers.
+    ready: VecDeque<(String, StreamJob)>,
 }
 impl Pool {
+    fn advertised(&self) -> usize {
+        self.active.values().filter(|a| a.item.outgoing).count() - self.offers.len()
+    }
     pub fn can_add(&self, n: usize) -> bool {
         self.listener.is_some() && self.active.len() + n <= MAX_OFFERS
     }
@@ -151,8 +177,19 @@ impl Engine {
             files: vec![meta],
             receipt: true,
         };
-        let id = self.send_packet(addr, &msg, peer.charset).await?;
-        self.invite(addr, id, source.meta, Some((source.file, source.path)));
+        let (id, deferred) = if self.pool.advertised() < PARALLEL && self.pool.offers.is_empty() {
+            (self.send_packet(addr, &msg, peer.charset).await?, None)
+        } else {
+            let (id, bytes) = self.packet(&msg, peer.charset)?;
+            (id, Some(bytes))
+        };
+        self.invite(
+            addr,
+            id,
+            source.meta,
+            Some((source.file, source.path)),
+            deferred,
+        );
         Ok(())
     }
 
@@ -162,6 +199,7 @@ impl Engine {
         packet: u64,
         file: FileMeta,
         source: Option<(File, PathBuf)>,
+        deferred: Option<Vec<u8>>,
     ) {
         let (source, path) = source.unzip();
         let item = Transfer {
@@ -171,10 +209,18 @@ impl Engine {
             file,
             outgoing: source.is_some(),
             done: 0,
-            stage: Stage::Waiting,
+            bps: 0,
+            stage: if deferred.is_some() {
+                Stage::Queued
+            } else {
+                Stage::Waiting
+            },
             detail: None,
             path,
         };
+        if let Some(bytes) = deferred {
+            self.pool.offers.push_back((item.uid.clone(), bytes));
+        }
         self.pool.active.insert(
             item.uid.clone(),
             Active {
@@ -182,6 +228,8 @@ impl Engine {
                 detached: false,
                 source,
                 since: Instant::now(),
+                sample: 0,
+                save_as: None,
                 count: Default::default(),
                 task: None,
             },
@@ -189,9 +237,90 @@ impl Engine {
         (self.emit)(Event::Transfer { item });
     }
 
-    pub(super) fn accept_file(&mut self, uid: String, dir: PathBuf) -> Result<()> {
+    pub(super) async fn promote(&mut self) {
+        while self.pool.advertised() < PARALLEL && self.pending.len() < 256 {
+            let Some((uid, bytes)) = self.pool.offers.pop_front() else {
+                break;
+            };
+            let t = &self.pool.active[&uid].item;
+            if let Err(e) = self.dispatch(t.addr, t.packet, bytes).await {
+                self.end(&uid, Stage::Failed, Some(e.to_string()));
+                continue;
+            }
+            let a = self.pool.active.get_mut(&uid).unwrap();
+            a.since = Instant::now();
+            a.item.stage = Stage::Waiting;
+            (self.emit)(Event::Transfer {
+                item: a.item.clone(),
+            });
+        }
+        self.schedule();
+    }
+
+    fn enqueue(&mut self, uid: String, job: impl Future<Output = Job> + Send + 'static) {
+        self.pool.ready.push_back((uid.clone(), Box::pin(job)));
+        self.schedule();
+        let a = self.pool.active.get_mut(&uid).unwrap();
+        if a.task.is_none() {
+            a.item.stage = Stage::Queued;
+            (self.emit)(Event::Transfer {
+                item: a.item.clone(),
+            });
+        }
+    }
+    fn schedule(&mut self) {
+        if self.pool.ready.is_empty() {
+            return;
+        }
+        let mut running = self
+            .pool
+            .active
+            .values()
+            .filter(|a| a.task.is_some())
+            .count();
+        while running < PARALLEL && !self.pool.ready.is_empty() {
+            // Give opened TCP requests priority. Reserve one worker for them
+            // when both peers have offers, so two full download queues cannot deadlock.
+            let upload = self
+                .pool
+                .ready
+                .iter()
+                .position(|(id, _)| self.pool.active[id].item.outgoing);
+            if upload.is_none()
+                && running == PARALLEL - 1
+                && self
+                    .pool
+                    .active
+                    .values()
+                    .any(|a| a.item.outgoing && a.item.stage == Stage::Waiting)
+                && !self
+                    .pool
+                    .active
+                    .values()
+                    .any(|a| a.item.outgoing && a.task.is_some())
+            {
+                break;
+            }
+            let (uid, job) = self.pool.ready.remove(upload.unwrap_or(0)).unwrap();
+            let a = self.pool.active.get_mut(&uid).unwrap();
+            a.item.stage = Stage::Transferring;
+            a.sample = a.item.done;
+            a.since = Instant::now();
+            a.task = Some(self.pool.jobs.spawn(job));
+            (self.emit)(Event::Transfer {
+                item: a.item.clone(),
+            });
+            running += 1;
+        }
+    }
+    pub(super) fn accept_file(
+        &mut self,
+        uid: String,
+        dir: PathBuf,
+        name: Option<String>,
+    ) -> Result<()> {
         let a = self.pool.active.get(&uid).ok_or(Error::Inactive)?;
-        if a.item.outgoing || a.task.is_some() {
+        if a.item.outgoing || a.item.stage != Stage::Waiting {
             return Err(Error::Inactive);
         }
         let addr = a.item.addr;
@@ -205,20 +334,17 @@ impl Engine {
             charset,
         )?;
         let a = self.pool.active.get_mut(&uid).unwrap();
-        a.item.stage = Stage::Transferring;
+        a.save_as = name;
         let size = a.item.file.size;
         let bind = *self.cfg.bind.ip();
         let count = a.count.clone();
-        a.task = Some(self.pool.jobs.spawn(async move {
+        self.enqueue(uid.clone(), async move {
             Job::Done(
                 uid,
                 streams::download(bind, addr, req, &dir, size, count)
                     .await
                     .map(Some),
             )
-        }));
-        (self.emit)(Event::Transfer {
-            item: a.item.clone(),
         });
         Ok(())
     }
@@ -238,6 +364,7 @@ impl Engine {
         let Some(a) = self.pool.active.values_mut().find(|a| {
             let t = &a.item;
             t.outgoing
+                && t.stage == Stage::Waiting
                 && t.addr.ip() == remote.ip()
                 && t.packet == packet
                 && t.file.id == file
@@ -254,21 +381,19 @@ impl Engine {
         };
         let t = &mut a.item;
         self.pending.remove(&(t.addr, packet));
-        t.stage = Stage::Transferring;
         t.done = offset;
         let uid = t.uid.clone();
         let size = t.file.size;
         let count = a.count.clone();
         count.store(offset, Ordering::Relaxed);
-        a.task = Some(self.pool.jobs.spawn(async move {
+        self.enqueue(uid.clone(), async move {
             Job::Done(
                 uid,
                 streams::upload(source, stream, offset, size, count)
                     .await
                     .map(|_| None),
             )
-        }));
-        (self.emit)(Event::Transfer { item: t.clone() });
+        });
     }
 
     pub(super) fn job(&mut self, job: Job) {
@@ -285,7 +410,10 @@ impl Engine {
                 };
                 let result = result.and_then(|tmp| {
                     if let Some(tmp) = tmp {
-                        a.item.path = Some(streams::publish(tmp, &a.item.file.name)?)
+                        a.item.path = Some(streams::publish(
+                            tmp,
+                            a.save_as.as_deref().unwrap_or(&a.item.file.name),
+                        )?)
                     }
                     Ok(())
                 });
@@ -301,11 +429,14 @@ impl Engine {
         let Some(a) = self.pool.active.remove(uid) else {
             return;
         };
+        self.pool.offers.retain(|(key, _)| key != uid);
+        self.pool.ready.retain(|(key, _)| key != uid);
         if let Some(task) = a.task {
             task.abort()
         }
         let mut item = a.item;
         item.done = a.count.load(Ordering::Relaxed);
+        item.bps = 0;
         item.stage = stage;
         item.detail = detail;
         if item.outgoing {
@@ -330,7 +461,7 @@ impl Engine {
         // UDP EXIT can overtake the tail of an accepted TCP download. Let the
         // existing stream finish or time out; never signal a new owner of this IP.
         self.terminate(
-            |t| t.addr == addr && (t.outgoing || t.stage == Stage::Waiting),
+            |t| t.addr == addr && (t.outgoing || t.stage != Stage::Transferring),
             Stage::Cancelled,
         );
         for a in self
@@ -346,7 +477,7 @@ impl Engine {
         let a = self.pool.active.get(uid).ok_or(Error::Inactive)?;
         let (addr, packet, outgoing) = (a.item.addr, a.item.packet, a.item.outgoing);
         let file = a.item.file.id;
-        let rejecting = !outgoing && a.task.is_none();
+        let rejecting = !outgoing && a.item.stage == Stage::Waiting;
         let detached = a.detached;
         self.end(
             uid,
@@ -387,13 +518,20 @@ impl Engine {
         let mut expired = vec![];
         for a in self.pool.active.values_mut() {
             let done = a.count.load(Ordering::Relaxed);
-            if a.item.done != done {
+            let previous = a.item.bps;
+            let elapsed = a.since.elapsed();
+            if a.task.is_some() && elapsed >= Duration::from_millis(500) {
+                a.item.bps = (done.saturating_sub(a.sample) as f64 / elapsed.as_secs_f64()) as u64;
+                a.sample = done;
+                a.since = Instant::now();
+            }
+            if a.item.done != done || previous != a.item.bps {
                 a.item.done = done;
                 (self.emit)(Event::Transfer {
                     item: a.item.clone(),
                 });
             }
-            if a.task.is_none() && a.since.elapsed() >= TTL {
+            if a.item.stage == Stage::Waiting && elapsed >= TTL {
                 expired.push(a.item.uid.clone())
             }
         }
