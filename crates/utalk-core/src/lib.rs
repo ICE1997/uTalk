@@ -203,6 +203,7 @@ enum Action {
     Offer(Addr, String, String, Box<transfer::Source>),
     OfferFolder(Addr, Option<String>, Box<Folder>),
     NativeOffer(Addr, String, Box<transfer::Source>, Option<[u8; 16]>),
+    ReceiveImage(String, String, std::path::PathBuf, u64),
     Pause(String, bool),
     Accept(
         String,
@@ -1207,6 +1208,7 @@ impl Engine {
                         Action::OfferFolder(addr,device,folder)=>self.offer_folder(addr,device,*folder).await,
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
+                        Action::ReceiveImage(uid,scope,dir,limit)=>self.auto_image(uid,scope,dir,limit),
                         Action::Pause(uid,paused)=>self.pause_file(&uid,paused),
                         Action::Accept(uid,dir,name,policy)=>self.accept_file(uid,dir,name,policy).await,
                         Action::RetryGroup(item)=>self.retry_group(*item),

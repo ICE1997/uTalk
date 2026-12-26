@@ -59,6 +59,20 @@ function Picture({
   const [box, setBox] = useState([0, 0]);
   const [size, setSize] = useState([0, 0]);
   const viewport = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      if (!e.deltaY) return;
+      e.preventDefault();
+      setZoom((v) =>
+        Math.min(12, Math.max(0.25, e.deltaY < 0 ? v * 1.25 : v / 1.25)),
+      );
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, []);
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
     let live = true;
@@ -125,7 +139,31 @@ function Picture({
         </DialogDescription>
       </DialogHeader>
       <div className="picture-frame">
-        <div className="picture-view" ref={viewport}>
+        <div
+          className="picture-view"
+          ref={viewport}
+          style={{ cursor: zoom > 1 ? "grab" : "default", touchAction: "none" }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            drag.current = {
+              id: e.pointerId,
+              x: e.clientX + e.currentTarget.scrollLeft,
+              y: e.clientY + e.currentTarget.scrollTop,
+            };
+          }}
+          onPointerMove={(e) => {
+            if (drag.current?.id === e.pointerId)
+              e.currentTarget.scrollTo(
+                drag.current.x - e.clientX,
+                drag.current.y - e.clientY,
+              );
+          }}
+          onLostPointerCapture={() => {
+            drag.current = null;
+          }}
+          onDoubleClick={() => setZoom((v) => (v === 1 ? 2 : 1))}
+        >
           {error ? (
             <p className="file-error m-auto">{error}</p>
           ) : url ? (

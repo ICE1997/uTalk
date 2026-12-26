@@ -23,6 +23,40 @@ pub(crate) async fn file_page(
     db.file_page(filter).await.map_err(error)
 }
 
+#[tauri::command]
+pub(crate) async fn image_policy(
+    db: State<'_, History>,
+    key: String,
+    scope: String,
+    mib: Option<u8>,
+) -> Result<u8, String> {
+    if scope.is_empty() || scope.len() > 80 || key.len() > 512 {
+        return Err("会话标识无效".into());
+    }
+    if let Some(mib) = mib {
+        if !matches!(mib, 0 | 1 | 2 | 4 | 8 | 16) {
+            return Err("图片大小限制无效".into());
+        }
+        db.set_image_rule(&key, &scope, mib).await.map_err(error)?;
+        return Ok(mib);
+    }
+    Ok(db
+        .image_rule(&key)
+        .await
+        .map_err(error)?
+        .filter(|(s, _)| s == &scope)
+        .map_or(0, |(_, n)| n))
+}
+pub(crate) async fn auto_image(app: &AppHandle, h: &utalk_core::Handle, key: &str, uid: String) {
+    let db = app.state::<History>();
+    if let Ok(Some((scope, mib))) = db.image_rule(key).await
+        && let Ok(dir) = download_root(app, &db).await
+    {
+        let _ = h
+            .receive_image(uid, scope, dir, u64::from(mib) * 1024 * 1024)
+            .await;
+    }
+}
 async fn download_root(app: &AppHandle, db: &History) -> Result<PathBuf, String> {
     match db.download_dir().await.map_err(error)? {
         Some(dir) => Ok(PathBuf::from(dir)),

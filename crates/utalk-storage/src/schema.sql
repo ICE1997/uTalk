@@ -99,3 +99,6 @@ CREATE TABLE IF NOT EXISTS nwt_contacts (
     peer_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS nwt_device_id ON nwt_contacts(json_extract(peer_json,'$.nwt_uid'));
+CREATE TABLE IF NOT EXISTS image_rules (
+    thread TEXT PRIMARY KEY, scope TEXT NOT NULL, mib INTEGER NOT NULL CHECK(mib BETWEEN 1 AND 16)
+);

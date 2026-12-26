@@ -28,6 +28,30 @@ pub enum FileStatus {
 const IMAGE_SQL: &str = "(NOT coalesce(json_extract(data,'$.folder'),0) AND (json_extract(data,'$.file.image') OR lower(substr(json_extract(data,'$.file.name'),-4)) IN ('.png','.jpg') OR lower(substr(json_extract(data,'$.file.name'),-5)) IN ('.jpeg','.webp')))";
 
 impl History {
+    pub async fn set_image_rule(&self, key: &str, scope: &str, mib: u8) -> Result<()> {
+        if mib == 0 {
+            sqlx::query("DELETE FROM image_rules WHERE thread=?")
+                .bind(key)
+                .execute(&self.0)
+                .await?;
+        } else {
+            sqlx::query("INSERT OR REPLACE INTO image_rules(thread,scope,mib) VALUES(?,?,?)")
+                .bind(key)
+                .bind(scope)
+                .bind(mib)
+                .execute(&self.0)
+                .await?;
+        }
+        Ok(())
+    }
+    pub async fn image_rule(&self, key: &str) -> Result<Option<(String, u8)>> {
+        Ok(
+            sqlx::query_as("SELECT scope,mib FROM image_rules WHERE thread=?")
+                .bind(key)
+                .fetch_optional(&self.0)
+                .await?,
+        )
+    }
     // Bound the result even for a thread with years of pictures. Do not mix
     // conversations when navigating from the global transfer center.
     pub async fn adjacent_images(&self, uid: &str) -> Result<[Option<utalk_core::Transfer>; 2]> {

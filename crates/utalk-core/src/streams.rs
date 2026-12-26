@@ -26,6 +26,7 @@ use utalk_protocol::MAX_PACKET;
 pub(crate) struct Counter {
     totals: Arc<Totals>,
     pub source: Option<resume::Source>,
+    pub image_limit: Option<u64>,
 }
 #[derive(Default)]
 struct Totals {

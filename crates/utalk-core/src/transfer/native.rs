@@ -24,6 +24,16 @@ impl codec::Offer {
     }
 }
 impl Handle {
+    pub async fn receive_image(
+        &self,
+        uid: String,
+        scope: String,
+        dir: PathBuf,
+        limit: u64,
+    ) -> Result<()> {
+        self.request(Action::ReceiveImage(uid, scope, dir, limit))
+            .await
+    }
     pub async fn offer_for(&self, peer: &Peer, path: PathBuf, image: bool) -> Result<()> {
         let handle = self.expecting(peer.fingerprint.clone());
         if peer.native_file_port.is_some() {
@@ -320,6 +330,33 @@ impl Engine {
         item
     }
 
+    pub(crate) fn auto_image(
+        &mut self,
+        uid: String,
+        scope: String,
+        dir: PathBuf,
+        limit: u64,
+    ) -> Result<()> {
+        let a = self.pool.active.get_mut(&uid).ok_or(Error::Inactive)?;
+        let n = a.native.clone().ok_or(Error::Inactive)?;
+        let identity = self
+            .room_files
+            .get(&uid)
+            .map(|(room, _)| room)
+            .unwrap_or(&n.device);
+        if &scope != identity
+            || n.digest.is_none()
+            || n.share.is_some()
+            || a.item.outgoing
+            || !a.item.file.image
+            || a.item.stage != Stage::Waiting
+            || !(1..=16 * 1024 * 1024).contains(&limit)
+        {
+            return Err(Error::Inactive);
+        }
+        a.count.image_limit = Some(limit);
+        self.accept_native(uid, dir, None, n)
+    }
     pub(super) fn accept_native(
         &mut self,
         uid: String,
@@ -375,7 +412,27 @@ impl Engine {
         };
         let bind = *self.cfg.bind.ip();
         let tcp_addr = Addr::new(*addr.ip(), port);
+        let cached = self
+            .pool
+            .image_cache
+            .iter()
+            .find(|(device, hash, path)| {
+                device == &n.device
+                    && Some(*hash) == n.digest
+                    && path.parent() == Some(dir.as_path())
+            })
+            .map(|(_, _, p)| p.clone());
         self.enqueue(uid.clone(), async move {
+            if let (Some(path), Some(limit)) = (cached, count.image_limit)
+                && let Ok(meta) = tokio::fs::symlink_metadata(&path).await
+                && meta.is_file()
+                && meta.len() <= limit
+                && let Ok(mut file) = File::open(&path).await
+                && let Ok(hash) = tcp::image_digest(&mut file, meta.len()).await
+                && Some(hash) == n.digest
+            {
+                return Job::CachedImage(uid, path, meta.len());
+            }
             Job::NativeDownload(
                 uid,
                 async {

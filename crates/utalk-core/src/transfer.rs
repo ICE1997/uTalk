@@ -205,6 +205,7 @@ struct Active {
 pub(super) enum Job {
     NativeHeader(io::Result<(TcpStream, nwt_streams::Request)>),
     FolderDownload(String, io::Result<nwt_folders::Download>),
+    CachedImage(String, PathBuf, u64),
     NativeDownload(String, io::Result<nwt_streams::Download>),
     Header(io::Result<(TcpStream, Vec<u8>)>),
     Done(String, io::Result<Option<tempfile::TempPath>>),
@@ -216,6 +217,7 @@ pub(super) struct Pool {
     pub jobs: JoinSet<Job>,
     active: HashMap<String, Active>,
     replay: VecDeque<Active>,
+    image_cache: VecDeque<(String, [u8; 16], PathBuf)>,
     // Hold back further invitations until the recipient handles a previous one.
     offers: VecDeque<(String, Vec<u8>)>,
     // Uploads and accepted downloads share a single bounded set of TCP workers.
@@ -644,6 +646,15 @@ impl Engine {
                     }
                 }
             }
+            Job::CachedImage(uid, path, size) => {
+                if let Some(a) = self.pool.active.get_mut(&uid) {
+                    a.item.file.name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    a.item.file.size = size;
+                    a.item.path = Some(path);
+                    a.count.advance(size);
+                    self.end(&uid, Stage::Completed, None);
+                }
+            }
             Job::NativeDownload(uid, result) => {
                 let Some(a) = self.pool.active.get_mut(&uid) else {
                     return;
@@ -707,6 +718,20 @@ impl Engine {
         item.stage = stage;
         item.detail = detail;
         if let Some(n) = &a.native {
+            if stage == Stage::Completed
+                && !item.outgoing
+                && a.count.image_limit.is_some()
+                && let Some(hash) = n.digest
+                && let Some(path) = &item.path
+            {
+                self.pool
+                    .image_cache
+                    .retain(|(id, d, _)| id != &n.device || *d != hash);
+                self.pool
+                    .image_cache
+                    .push_front((n.device.clone(), hash, path.clone()));
+                self.pool.image_cache.truncate(128);
+            }
             self.native_finished(&item, n);
             // A TCP disconnect alone can leave Classic's sender waiting.
             // Close the failed receive task with 1011 (OP=1) so it can retry.

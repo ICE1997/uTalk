@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, type ReactNode } from "react";
 import { isImage } from "./ImagePreview";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  ImageDown,
   Copy,
   Undo2,
   SmilePlus,
@@ -48,6 +49,7 @@ export type Action =
   | "hide"
   | "clear"
   | "export"
+  | "images"
   | "mute";
 export type MenuAt = { x: number; y: number; message?: Message };
 export type Prompt = {
@@ -59,12 +61,14 @@ export type Act = (action: Action, items: Message[]) => void;
 
 export function Popup({
   nativeRoom,
+  images,
   at,
   act,
   close,
   muted,
 }: {
   nativeRoom?: boolean;
+  images?: boolean;
   at: MenuAt;
   act: Act;
   close: () => void;
@@ -157,6 +161,7 @@ export function Popup({
         </>
       ) : (
         <>
+          {images && entry("images", "图片自动接收", <ImageDown />)}
           {entry("mute", muted ? "关闭免打扰" : "消息免打扰", <BellOff />)}
           {entry("export", "导出聊天记录", <FileDown />)}
           {entry("hide", "移除会话", <EyeOff />)}
@@ -165,6 +170,91 @@ export function Popup({
         </>
       )}
     </div>
+  );
+}
+
+export function ImagePolicy({
+  thread,
+  scope,
+  close,
+}: {
+  thread: string;
+  scope: string;
+  close: () => void;
+}) {
+  const [value, setValue] = useState<number>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let alive = true;
+    invoke<number>("image_policy", { key: thread, scope })
+      .then((n) => {
+        if (alive) setValue(n);
+      })
+      .catch((e) => {
+        if (alive) setError(String(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [thread, scope]);
+  async function save() {
+    setBusy(true);
+    try {
+      await invoke("image_policy", { key: thread, scope, mib: value });
+      close();
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(v) => {
+        if (!v) close();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>图片自动接收</DialogTitle>
+          <DialogDescription>
+            仅对当前
+            {scope.startsWith("nwt:") ? "群的所有成员" : "联系人的这台设备"}
+            生效。请只为可信来源开启，内网通的设备标识未经身份验证。
+          </DialogDescription>
+        </DialogHeader>
+        <label className="flex items-center justify-between gap-2 text-sm">
+          单张图片上限
+          <select
+            className="rounded-md border bg-background px-3 py-2"
+            aria-label="单张图片上限"
+            value={value ?? 0}
+            disabled={busy || value === undefined}
+            onChange={(e) => setValue(Number(e.target.value))}
+          >
+            <option value={0}>关闭，手动接收</option>
+            {[1, 2, 4, 8, 16].map((n) => (
+              <option key={n} value={n}>
+                {n} MiB
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="hint">
+          仅自动接收原生聊天图片，保存到文件接收目录。超限时停止下载，可能需要对方重发。普通文件和文件夹仍需手动接收。
+        </p>
+        {error && <p role="alert">{error}</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={close}>
+            取消
+          </Button>
+          <Button disabled={busy || value === undefined} onClick={save}>
+            保存设置
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

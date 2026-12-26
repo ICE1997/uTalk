@@ -228,6 +228,13 @@ pub(super) async fn download(
     count: Counter,
 ) -> io::Result<Download> {
     let (mut tcp, size, modified) = begin(bind, addr, fid).await?;
+    if let Some(limit) = count.image_limit
+        && (size > limit || digest.is_none())
+    {
+        return Err(io::Error::other(
+            "图片超过自动接收上限，未下载。请对方重新发送。",
+        ));
+    }
     if (digest.is_some() && size > IMAGE_MAX) || (digest.is_none() && size != expected) {
         return Err(invalid());
     }
@@ -282,6 +289,27 @@ pub(super) async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn oversized_auto_image_stops_before_requesting_content() -> io::Result<()> {
+        let ip = Ipv4Addr::LOCALHOST;
+        let dir = tempfile::tempdir()?;
+        let listener = tokio::net::TcpListener::bind((ip, 0)).await?;
+        let addr = Addr::new(ip, listener.local_addr()?.port());
+        let task = tokio::spawn(async move {
+            let (mut tcp, id) = request(listener.accept().await.unwrap().0).await.unwrap();
+            send(&mut tcp, &header(2, 108, &[id, 2048, 1]))
+                .await
+                .unwrap();
+            assert_eq!(tcp.read(&mut [0; 1]).await.unwrap_or(0), 0);
+        });
+        let mut count = Counter::default();
+        count.image_limit = Some(1024);
+        let result = download(ip, addr, dir.path(), 42, 0, Some([0; 16]), count).await;
+        assert!(result.err().unwrap().to_string().contains("上限"));
+        assert_eq!(dir.path().read_dir()?.count(), 0);
+        task.await.unwrap();
+        Ok(())
+    }
     #[tokio::test]
     async fn resume_classic_single_file_upload_honors_windows_offset() -> io::Result<()> {
         const OFFSET: u64 = 12 * 1024 * 1024;

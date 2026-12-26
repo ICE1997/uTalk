@@ -668,10 +668,19 @@ async fn native_files(standalone: bool) {
                 .await
                 .is_err()
         );
-        handle
-            .accept(incoming.uid.clone(), dir.path().to_owned())
-            .await
-            .unwrap();
+        let auto = |scope: String| {
+            handle.receive_image(incoming.uid.clone(), scope, dir.path().to_owned(), 1024)
+        };
+        assert!(auto("wrong".into()).await.is_err());
+        if image {
+            auto("b".repeat(32)).await.unwrap()
+        } else {
+            assert!(auto("b".repeat(32)).await.is_err());
+            handle
+                .accept(incoming.uid.clone(), dir.path().to_owned())
+                .await
+                .unwrap();
+        }
         if !image {
             assert_eq!(
                 receive_event(&mut other).await,
@@ -704,7 +713,25 @@ async fn native_files(standalone: bool) {
         assert_eq!(done.file.size, size);
         let saved = done.path.unwrap();
         assert_ne!(saved, path);
-        assert_eq!(std::fs::read(saved).unwrap(), bytes);
+        assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+        if image {
+            let again = codec::Offer {
+                task: 78,
+                fid: 78345,
+                ..offer.clone()
+            };
+            other
+                .file(a, &uid, Some(78), codec::offer(&again, sent.file.modified))
+                .unwrap();
+            let card = transfer_event(&mut events, Stage::Waiting).await;
+            assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 78 });
+            handle
+                .receive_image(card.uid, "b".repeat(32), dir.path().to_owned(), 1024)
+                .await
+                .unwrap();
+            let reused = transfer_event(&mut events, Stage::Completed).await;
+            assert_eq!(reused.path.as_ref(), Some(&saved));
+        }
     }
     // Multiple fragments are admitted as one message. A retransmission while
     // both images are still waiting must not add rows or acknowledge each part.
@@ -781,7 +808,7 @@ async fn native_files(standalone: bool) {
             .filter(|e| e.signal == Signal::FileCompleted)
             .map(|e| e.count)
             .sum::<u32>(),
-        4
+        5
     );
     assert!(!serde_json::to_string(&report).unwrap().contains("会议资料"));
     handle.offer_for(&peer, path, false).await.unwrap();

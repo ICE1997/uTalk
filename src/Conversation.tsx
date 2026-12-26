@@ -13,6 +13,7 @@ import { favoriteImage } from "./stickers";
 import { useDrafts } from "./drafts";
 import {
   Popup,
+  ImagePolicy,
   ConfirmAction,
   SelectionBar,
   type MenuAt,
@@ -283,6 +284,12 @@ export function Conversation({
     const id = setTimeout(() => setSaved(false), 2200);
     return () => clearTimeout(id);
   }, [saved]);
+  const imageScope = p.seat?.native
+    ? p.seat.room.id
+    : p.seat
+      ? undefined
+      : p.nwt_uid;
+  const [policy, setPolicy] = useState(false);
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
@@ -382,6 +389,10 @@ export function Conversation({
       const current = useDrafts.getState().entries[key];
       const fail = (error: unknown) =>
         useSession.setState({ error: String(error) });
+      if (action === "images") {
+        setPolicy(true);
+        return;
+      }
       if (action === "sticker") {
         void favoriteImage(items[0].transfer!.uid)
           .then(() => setSaved(true))
@@ -675,9 +686,17 @@ export function Conversation({
           群公告<span className="truncate">{p.seat.room.announcement}</span>
         </button>
       )}
+      {policy && imageScope && (
+        <ImagePolicy
+          thread={p.key}
+          scope={imageScope}
+          close={() => setPolicy(false)}
+        />
+      )}
       {menu && (
         <Popup
           nativeRoom={!!p.seat?.native}
+          images={!!imageScope}
           at={menu}
           act={act}
           close={closeMenu}

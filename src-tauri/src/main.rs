@@ -193,6 +193,7 @@ async fn loopback(
 
 async fn write_events(
     app: AppHandle,
+    handle: Handle,
     mut journal: Journal,
     mut rx: mpsc::UnboundedReceiver<Event>,
 ) -> Result<(), String> {
@@ -223,7 +224,15 @@ async fn write_events(
                     });
             tray::notify(&app, !muted, preview).await;
         }
-        let _ = app.emit("utalk-event", notice);
+        let _ = app.emit("utalk-event", &notice);
+        if let Notice::Message { key, message } = &notice
+            && let Some(t) = &message.transfer
+            && !t.outgoing
+            && t.file.image
+            && t.stage == utalk_core::Stage::Waiting
+        {
+            files::auto_image(&app, &handle, key, t.uid.clone()).await;
+        }
     }
     journal.finish().await.map_err(|e| e.to_string())
 }
@@ -310,7 +319,7 @@ async fn start_session(
         app.state::<History>().inner().clone(),
         echo.as_ref().map(Handle::addr),
     );
-    let writer = tokio::spawn(write_events(app.clone(), journal, rx));
+    let writer = tokio::spawn(write_events(app.clone(), node.clone(), journal, rx));
     let session = Session {
         node,
         echo,
@@ -473,6 +482,7 @@ fn main() {
             files::send_image,
             files::screen_clip,
             files::accept_file,
+            files::image_policy,
             files::pause_file,
             files::cancel_file,
             files::recent_transfers,

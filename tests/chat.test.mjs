@@ -435,6 +435,9 @@ function desktop() {
         case "send_image":
         case "accept_file":
           return;
+        case "image_policy":
+          if (args.mib !== undefined) window.imageRule = args.mib;
+          return window.imageRule ?? 0;
         case "choose_files":
           if (args?.folder)
             return [
@@ -1174,6 +1177,32 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
       window.calls.some((c) => c.cmd === "preview_image"),
     ),
     false,
+  );
+});
+
+test("内网通自动接收图片按会话和设备设置，默认关闭", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await click("会话设置");
+  await page.getByRole("menuitem", { name: "图片自动接收" }).click();
+  const select = page.getByLabel("单张图片上限");
+  assert.equal(await select.inputValue(), "0");
+  await select.selectOption("4");
+  await shot("auto-image");
+  await click("保存设置");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  const args = await page.evaluate(
+    () => window.calls.filter((c) => c.cmd === "image_policy").at(-1).args,
+  );
+  assert.equal(args.mib, 4);
+  assert.equal(args.scope, "a".repeat(32));
+  await click("会话设置");
+  await page.getByRole("menuitem", { name: "图片自动接收" }).click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('select[aria-label="单张图片上限"]')?.value ===
+      "4",
   );
 });
 
