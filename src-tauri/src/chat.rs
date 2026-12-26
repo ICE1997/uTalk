@@ -259,6 +259,73 @@ async fn write_export(db: &History, options: &Export, path: PathBuf) -> Result<E
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn export_pages_respect_snapshot_and_never_overwrite() {
+        use utalk_core::{Client, Event};
+        use utalk_storage::{PAGE_SIZE, journal::Journal};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = History::open(&dir.path().join("export.sqlite3"))
+            .await
+            .unwrap();
+        let addr = "127.0.0.1:4567".parse().unwrap();
+        let mut journal = Journal::new(db.clone(), Some(addr));
+        let peer = Peer {
+            addr,
+            user: "user".into(),
+            host: "pc".into(),
+            nick: "用户".into(),
+            group: String::new(),
+            client: Client::IpMsg,
+            charset: Charset::Utf8,
+            replies: true,
+            clipboard: true,
+        };
+        journal.push(Event::Online { peer }).await.unwrap();
+        let through = PAGE_SIZE + 5;
+        for id in 1..=through as u64 + 1 {
+            journal
+                .push(Event::Incoming {
+                    addr,
+                    id,
+                    text: format!("记录 <script> [{id}]"),
+                })
+                .await
+                .unwrap();
+        }
+        let mut opt = Export {
+            key: ECHO_KEY.to_owned(),
+            name: "<用户>".into(),
+            from: 0,
+            until: i64::MAX,
+            through,
+            html: true,
+            offset: 480,
+        };
+        let path = dir.path().join("记录.html");
+        std::fs::write(&path, "existing").unwrap();
+        let result = write_export(&db, &opt, path.clone()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "existing");
+        assert_ne!(result.path, path);
+        assert_eq!(result.count as i64, through);
+        let html = std::fs::read_to_string(result.path).unwrap();
+        assert!(html.contains("&lt;用户&gt;") && !html.contains("<script>"));
+        assert!(html.contains(&format!("&lt;script&gt; [{through}]")));
+        assert!(!html.contains(&format!("[{}]", through + 1)));
+        opt.html = false;
+        let txt = write_export(&db, &opt, dir.path().join("记录.txt"))
+            .await
+            .unwrap();
+        let content = std::fs::read_to_string(txt.path).unwrap();
+        assert!(content.contains("记录 <script> [1]"));
+        assert_eq!(content.matches("记录 <script>").count(), result.count);
+        opt.until = 1;
+        let empty = dir.path().join("空.txt");
+        assert!(write_export(&db, &opt, empty.clone()).await.is_err());
+        assert!(!empty.exists());
+        db.close().await;
+    }
+
     #[test]
     fn html_does_not_execute_messages_or_peer_names() {
         let opt = Export {

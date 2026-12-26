@@ -101,10 +101,45 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
         .ok_or("no thread")?;
     if thread.unread != 1
         || thread.last.text != "后台测试"
-        || crate::mark_read(main, db, thread.key, thread.last.id).await? != 0
+        || crate::mark_read(main, db.clone(), thread.key.clone(), thread.last.id).await? != 0
     {
         return Err("hidden chat lost its unread marker".into());
     }
+    crate::chat::reply_message(
+        app.state(),
+        db.clone(),
+        thread.key.clone(),
+        thread.peer.clone(),
+        thread.last.id,
+        "引用回复".into(),
+    )
+    .await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let page = db
+                .page(&thread.key, None, "")
+                .await
+                .map_err(|e| e.to_string())?;
+            if page.messages.len() >= 4 {
+                let replies = page
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        m.text == "引用回复"
+                            && m.quote.as_ref().and_then(|q| q.target) == Some(thread.last.id)
+                    })
+                    .count();
+                return if replies == 2 {
+                    Ok(())
+                } else {
+                    Err("reply targets did not round trip".to_owned())
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| "reply timeout")??;
     tokio::time::timeout(
         Duration::from_secs(12),
         crate::selection::verify_batch(app, thread.peer),
@@ -190,8 +225,8 @@ fn shell_icon_and_close_to_tray() {
     assert_eq!(code, 31);
     tauri::async_runtime::block_on(async {
         let db = History::open(&db_path).await.unwrap();
-        // One text, six returned files and one retry while hidden.
-        assert_eq!(db.unread_total().await.unwrap(), 8);
+        // One text, one reply, six returned files, one retry and one forward while hidden.
+        assert_eq!(db.unread_total().await.unwrap(), 10);
         db.close().await;
     });
 }

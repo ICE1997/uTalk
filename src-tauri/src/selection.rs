@@ -256,7 +256,7 @@ pub(crate) async fn verify_batch(
             let mut journal =
                 utalk_storage::journal::Journal::new(db.inner().clone(), Some(peer.addr));
             journal
-                .push(utalk_core::Event::Online { peer })
+                .push(utalk_core::Event::Online { peer: peer.clone() })
                 .await
                 .map_err(|e| e.to_string())?;
             failed.uid = Uuid::new_v4().to_string();
@@ -304,7 +304,42 @@ pub(crate) async fn verify_batch(
             {
                 return Err("modified file was retried".into());
             }
-            return Ok(());
+            // Exercise the desktop command with a real received file. A changed
+            // outgoing file or a row from another thread must never be sent.
+            let received = items.iter().find(|r| !r.item.outgoing).unwrap();
+            for (key, id) in [("other", received.id), (original.key.as_str(), original.id)] {
+                if crate::chat::forward_file(app.state(), db.clone(), key.into(), id, peer.clone())
+                    .await
+                    .is_ok()
+                {
+                    return Err("invalid forward source accepted".into());
+                }
+            }
+            crate::chat::forward_file(
+                app.state(),
+                db.clone(),
+                received.key.clone(),
+                received.id,
+                peer,
+            )
+            .await?;
+            loop {
+                let rows = db.recent_transfers().await.map_err(|e| e.to_string())?;
+                if rows.len() == 17
+                    && rows[0].item.stage == Stage::Waiting
+                    && !rows[0].item.outgoing
+                    && rows[1].item.stage == Stage::Completed
+                {
+                    if rows[0].item.file.name != received.item.file.name
+                        || rows[1].item.path != received.item.path
+                    {
+                        return Err("forwarded the wrong file".into());
+                    }
+                    crate::files::cancel_file(app.state(), rows[0].item.uid.clone()).await?;
+                    return Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }
