@@ -16,7 +16,7 @@ use std::{
 };
 use thiserror::Error;
 use tokio::{
-    net::UdpSocket,
+    net::{TcpListener, UdpSocket},
     sync::{mpsc, oneshot},
     time::{Instant, interval},
 };
@@ -260,6 +260,41 @@ fn identity() -> Result<IpMsg> {
     };
     Ok(IpMsg::new("utalk", host)?)
 }
+// Windows can reserve different ranges of more than 100 ports for UDP and
+// TCP. Its ephemeral TCP allocator often walks that range sequentially.
+// Alternate which socket gets an OS-selected port after a collision.
+async fn reserve_pair(
+    bind: Addr,
+    mut bind_udp: impl AsyncFnMut(SocketAddr) -> io::Result<UdpSocket>,
+) -> io::Result<(UdpSocket, TcpListener)> {
+    debug_assert_eq!(bind.port(), 0);
+    let mut tries = 32;
+    loop {
+        let error = if tries % 2 == 0 {
+            let tcp = TcpListener::bind(bind).await?;
+            match bind_udp(tcp.local_addr()?).await {
+                Ok(udp) => return Ok((udp, tcp)),
+                Err(e) => e,
+            }
+        } else {
+            let udp = bind_udp(bind.into()).await?;
+            match TcpListener::bind(udp.local_addr()?).await {
+                Ok(tcp) => return Ok((udp, tcp)),
+                Err(e) => e,
+            }
+        };
+        tries -= 1;
+        if tries == 0
+            || !matches!(
+                error.kind(),
+                io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+            )
+        {
+            return Err(error);
+        }
+    }
+}
+
 async fn launch(
     cfg: Config,
     codec: Option<Box<dyn Codec>>,
@@ -267,18 +302,9 @@ async fn launch(
 ) -> Result<Handle> {
     Config::validate_nick(&cfg.nick)?;
     check_targets(cfg.bind, &cfg.targets)?;
-    // Windows may exclude entire ranges for TCP but permit UDP there.
-    // In local mode let TCP choose the port and reserve both before announcing.
     let (socket, reserved) = if codec.is_none() && cfg.bind.port() == 0 {
-        let mut retries = 32;
-        loop {
-            let tcp = tokio::net::TcpListener::bind(cfg.bind).await?;
-            match UdpSocket::bind(tcp.local_addr()?).await {
-                Ok(udp) => break (udp, Some(tcp)),
-                Err(_) if retries > 0 => retries -= 1,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let (udp, tcp) = reserve_pair(cfg.bind, UdpSocket::bind).await?;
+        (udp, Some(tcp))
     } else {
         let udp = UdpSocket::bind(cfg.bind)
             .await
@@ -756,5 +782,26 @@ impl Engine {
         if let Some(reply) = stop {
             let _ = reply.send(result);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn udp_can_choose_the_port_when_tcp_picks_a_udp_exclusion() {
+        let mut denied = false;
+        let (udp, tcp) = reserve_pair(Addr::new(Ipv4Addr::LOCALHOST, 0), async |addr| {
+            if addr.port() != 0 {
+                denied = true;
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            UdpSocket::bind(addr).await
+        })
+        .await
+        .unwrap();
+        assert!(denied);
+        assert_eq!(udp.local_addr().unwrap(), tcp.local_addr().unwrap());
     }
 }

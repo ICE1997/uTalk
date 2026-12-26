@@ -256,7 +256,10 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
     };
     for wake in [false, true, false] {
         link.reconcile(app, Ok(plan.clone()), wake, false).await;
-        let session = link.session.as_ref().ok_or("没有恢复连接")?;
+        let session = link
+            .session
+            .as_ref()
+            .ok_or_else(|| format!("没有恢复连接（唤醒标记 {wake}）。{}", link.waiting))?;
         if !session.node.files_enabled() {
             return Err("文件服务没有恢复".into());
         }
