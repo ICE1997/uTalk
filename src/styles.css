@@ -374,6 +374,18 @@ main [role="alert"] {
 .line small[data-status="timeout"] {
   color: var(--color-destructive);
 }
+.retry-message {
+  font-weight: 600;
+  padding: 0 0.26rem;
+  color: var(--color-primary);
+}
+.retry-message:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.retry-message:disabled {
+  color: var(--hint);
+  cursor: default;
+}
 footer {
   background: white;
   border-top: 1px solid var(--color-border);

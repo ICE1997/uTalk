@@ -184,6 +184,22 @@ async fn lost_ack_retry_and_wrong_sender_cannot_confirm() {
         assert_eq!(receive(&sock).await.0, first)
     }
     assert!(matches!(event(&mut events).await,Event::Timeout{id:i,..} if i==id));
+    a.send_checked(addr(&sock), "u".into(), "h".into(), "消息".into())
+        .await
+        .unwrap();
+    let Event::Outgoing { id: new_id, .. } = event(&mut events).await else {
+        panic!()
+    };
+    assert_ne!(new_id, id);
+    assert_ne!(receive(&sock).await.0, first);
+    // A late ACK of the old packet must not confirm the new one.
+    sock.send_to(&ack, a.addr()).await.unwrap();
+    let new_ack = IpMsg::new("u", "h")
+        .unwrap()
+        .encode(6, &Body::Ack(new_id), Charset::Gbk)
+        .unwrap();
+    sock.send_to(&new_ack, a.addr()).await.unwrap();
+    assert!(matches!(event(&mut events).await,Event::Delivered{id:i,..} if i==new_id));
     a.stop().await.unwrap();
 }
 

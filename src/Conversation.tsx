@@ -11,6 +11,14 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import {
@@ -38,7 +46,15 @@ function dateLabel(at: number) {
     : d.toLocaleDateString("zh-CN");
 }
 
-function MessageRow({ m, query }: { m: Message; query: string }) {
+function MessageRow({
+  m,
+  query,
+  retry,
+}: {
+  m: Message;
+  query: string;
+  retry?: (m: Message) => void;
+}) {
   const latest = useSession((s) =>
     m.transfer
       ? s.transfers.find((r) => r.item.uid === m.transfer?.uid)?.item
@@ -77,6 +93,16 @@ function MessageRow({ m, query }: { m: Message; query: string }) {
           <>
             <Status />
             {status[m.status]}
+            {m.status === "timeout" && (
+              <button
+                className="retry-message"
+                disabled={!retry}
+                title={retry ? "重新发送这条消息" : "对方在线后可重发"}
+                onClick={() => retry?.(m)}
+              >
+                重发
+              </button>
+            )}
           </>
         )}
       </small>
@@ -95,6 +121,7 @@ export function Conversation({
 }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [retry, setRetry] = useState<Message | null>(null);
   const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState("");
   const [atBottom, setBottom] = useState(true);
@@ -105,6 +132,19 @@ export function Conversation({
   const last = page.messages.at(-1)?.id;
   const lastStage = page.messages.at(-1)?.transfer?.stage;
   const canSend = !!text.trim() && p.online && !sending && !busy;
+  const canRetry = !!mode && p.online && !sending && !busy;
+  async function resend() {
+    if (!canRetry || !retry || retry.transfer || retry.status !== "timeout")
+      return;
+    setSending(true);
+    // Keep the original receipt and the editor draft. The new packet has its own ID.
+    if (await send(p.key, retry.text)) {
+      if (searching) closeSearch();
+      jump();
+    }
+    setRetry(null);
+    setSending(false);
+  }
   async function submit() {
     if (!canSend) return;
     setSending(true);
@@ -278,10 +318,48 @@ export function Conversation({
             {(!i || dateLabel(m.at) !== dateLabel(page.messages[i - 1].at)) && (
               <time className="date-line">{dateLabel(m.at)}</time>
             )}
-            <MessageRow m={m} query={query} />
+            <MessageRow
+              m={m}
+              query={query}
+              retry={canRetry ? setRetry : undefined}
+            />
           </Fragment>
         ))}
       </div>
+      <Dialog
+        open={!!retry}
+        onOpenChange={(v) => {
+          if (!v && !sending) setRetry(null);
+        }}
+      >
+        {retry && (
+          <DialogContent className="grid-cols-[minmax(0,1fr)]">
+            <DialogHeader>
+              <DialogTitle>重新发送消息</DialogTitle>
+              <DialogDescription className="wrap-anywhere">
+                {p.online
+                  ? displayName(p) + " 可能已经收到原消息。确认后会再发送一次。"
+                  : "联系人已离线，暂时无法重发。"}
+              </DialogDescription>
+            </DialogHeader>
+            <blockquote className="max-h-[30dvh] overflow-auto rounded-lg bg-muted p-3 whitespace-pre-wrap wrap-anywhere">
+              {retry.text}
+            </blockquote>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                disabled={sending}
+                onClick={() => setRetry(null)}
+              >
+                取消
+              </Button>
+              <Button disabled={!canRetry} onClick={resend}>
+                确认重发
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
       {!atBottom && !searching && (
         <Button className="jump" variant="outline" size="sm" onClick={jump}>
           <ArrowDown data-icon="inline-start" />
