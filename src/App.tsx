@@ -89,6 +89,7 @@ export function App() {
   const [modal, setModal] = useState<
     "settings" | NetworkTab | "transfers" | null
   >(null);
+  const [fileKey, setFileKey] = useState("");
   const [drawer, setDrawer] = useState(false);
   const { peers, selected, select, error, tab, unreadJump } = useSession();
   const networkOpen =
@@ -144,7 +145,10 @@ export function App() {
           aria-label="文件传输"
           title="文件传输"
           aria-pressed={modal === "transfers"}
-          onClick={() => setModal("transfers")}
+          onClick={() => {
+            setFileKey("");
+            setModal("transfers");
+          }}
         >
           <ArrowDownUp />
           {tasks > 0 && <span className="nav-count">{tasks}</span>}
@@ -190,6 +194,10 @@ export function App() {
             key={contact.key + ":" + unreadJump}
             contact={contact}
             onBack={() => choose("")}
+            onFiles={() => {
+              setFileKey(contact.key);
+              setModal("transfers");
+            }}
             covered={!!modal || drawer}
           />
         ) : (
@@ -230,7 +238,7 @@ export function App() {
           }
         >
           {modal === "transfers" ? (
-            <Transfers />
+            <Transfers thread={fileKey} />
           ) : modal === "settings" ? (
             <Preferences
               close={() => setModal(null)}

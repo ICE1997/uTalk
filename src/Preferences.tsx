@@ -7,6 +7,7 @@ import {
   PanelBottomClose,
   ChevronRight,
   Network,
+  FolderDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -129,6 +130,54 @@ function DesktopOptions() {
   );
 }
 
+function DownloadFolder() {
+  const directory = useSession((s) => s.directory);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  async function update(action: "choose" | "reset") {
+    setError("");
+    setPending(true);
+    try {
+      await useSession.getState().setDirectory(action);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <section className="download-setting">
+      <div className="flex items-center gap-2">
+        <FolderDown className="size-4 text-primary" />
+        <strong className="mr-auto">文件接收目录</strong>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={pending || !isTauri()}
+          onClick={() => update("reset")}
+        >
+          恢复默认
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={pending || !isTauri()}
+          onClick={() => update("choose")}
+        >
+          更改目录
+        </Button>
+      </div>
+      <p className="hint wrap-anywhere mt-1" title={directory}>
+        {directory}
+      </p>
+      {error && (
+        <p className="file-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
 export function Preferences({
   close,
   openNetwork,
@@ -201,6 +250,7 @@ export function Preferences({
       </form>
       <Separator />
       <DesktopOptions />
+      <DownloadFolder />
       <button className="network-link" onClick={openNetwork}>
         <span>
           <Network />

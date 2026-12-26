@@ -1012,20 +1012,6 @@ mark {
 .setting-switch[data-checked] > span {
   transform: translateX(1.03rem);
 }
-.transfer-dialog[data-slot] {
-  max-width: min(28rem, calc(100% - 2rem));
-  grid-template-columns: minmax(0, 1fr);
-  max-height: 93dvh;
-}
-.task-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1.2rem;
-  overflow: auto;
-  max-height: 55vh;
-  min-height: 0;
-  padding-right: 0.25rem;
-}
 .task-list .file-card {
   width: 100%;
   border-radius: 0.75rem;
@@ -1125,4 +1111,206 @@ mark {
 }
 .draft-list .file-top + .file-top {
   border-top: 1px solid var(--color-border);
+}
+
+.transfer-dialog[data-slot] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+  max-width: min(36rem, calc(100% - 2rem));
+  height: min(41rem, 92dvh);
+  gap: 0.95rem;
+  padding: 1.35rem;
+}
+.archive-search {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.archive-search select {
+  min-width: 0;
+  max-width: 7.5rem;
+  background: white;
+  border: 1px solid var(--color-input);
+  border-radius: 0.55rem;
+  padding: 0.45rem;
+  height: 2.25rem;
+  font-size: 0.82rem;
+}
+.archive-filters {
+  min-width: 0;
+}
+.task-toggle {
+  border-bottom: 1px solid var(--color-border);
+  gap: 1.05rem;
+  flex-wrap: wrap;
+  margin-top: 0.85rem;
+  row-gap: 0.3rem;
+}
+.task-toggle button {
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--hint);
+  padding: 0.25rem 0.1rem 0.6rem;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+.task-toggle button[aria-pressed="true"] {
+  color: var(--selected);
+  border-color: var(--selected);
+  font-weight: 650;
+}
+.task-toggle button:hover {
+  color: var(--selected);
+}
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 0.35rem;
+  overscroll-behavior: contain;
+}
+.task-list > div {
+  min-width: 0;
+  flex: none;
+}
+.file-card .file-speed {
+  font-size: 0.75rem;
+  color: var(--selected);
+  margin-top: 0.45rem;
+}
+.file-icon[data-kind="archive"] {
+  background: #fff1d6;
+  color: #986015;
+}
+.file-icon[data-kind="document"] {
+  background: #e3effd;
+  color: #315e92;
+}
+.file-card .file-actions {
+  flex-wrap: wrap;
+  row-gap: 0.45rem;
+}
+.file-card .file-actions span {
+  max-width: 100%;
+}
+.file-card[data-stage="queued"] .file-meta span {
+  color: #895708;
+}
+.file-icon.thumbnail {
+  overflow: hidden;
+}
+.file-icon.thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.picture-dialog[data-slot] {
+  max-width: min(60rem, calc(100% - 2rem));
+  height: min(90dvh, 49rem);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.picture-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  min-height: 0;
+}
+.picture-frame {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.picture-view {
+  display: flex;
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: #f1f5f6;
+  border-radius: 0.55rem;
+  overscroll-behavior: contain;
+}
+.picture-canvas {
+  flex: none;
+  margin: auto;
+  position: relative;
+  overflow: hidden;
+}
+.picture-canvas img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+}
+.picture-frame button {
+  position: absolute;
+  top: 50%;
+  left: 0.55rem;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: #fffffff2;
+}
+.picture-frame button:last-child {
+  left: auto;
+  right: 0.55rem;
+}
+.picture-frame button:disabled {
+  opacity: 0;
+}
+.picture-tools {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-primary);
+}
+.picture-tools span {
+  font-size: 0.8rem;
+  min-width: 3.1rem;
+  text-align: center;
+}
+@media (max-width: 700px) {
+  .transfer-dialog[data-slot] {
+    padding: 1rem;
+  }
+  .task-toggle {
+    gap: 0.5rem;
+    row-gap: 0.2rem;
+  }
+  .task-toggle button {
+    font-size: 0.8rem;
+  }
+  .picture-tools {
+    gap: 0.2rem;
+  }
+  .conversation header {
+    gap: 0.2rem;
+    padding-inline: 0.4rem;
+  }
+  .conversation header button[data-slot] {
+    width: 2rem;
+    height: 2rem;
+  }
+  .archive-search select {
+    padding: 0.2rem;
+    width: 5.6rem;
+  }
+  .archive-search {
+    gap: 0.35rem;
+  }
+  .archive-search input {
+    font-size: 0.8rem;
+  }
+}
+.file-card .file-actions span {
+  flex: 1 0 8rem;
+  min-width: 0;
+}
+.line .file-actions span {
+  flex-basis: 100%;
+}
+.file-card .file-top [data-slot="button"] {
+  flex-shrink: 0;
 }

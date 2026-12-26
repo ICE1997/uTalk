@@ -53,7 +53,12 @@ export type Transfer = {
   path: string | null;
   detail: string | null;
 };
-export type TransferRecord = { key: string; item: Transfer; at: number };
+export type TransferRecord = {
+  id: number;
+  key: string;
+  item: Transfer;
+  at: number;
+};
 export const inProgress = (item: Transfer) =>
   item.stage === "queued" ||
   item.stage === "waiting" ||
@@ -109,6 +114,8 @@ type Session = {
   tab: Tab;
   peers: Record<string, Contact>;
   transfers: TransferRecord[];
+  directory: string;
+  setDirectory: (action?: "choose" | "reset") => Promise<void>;
   log: string[];
   page: Page;
   loading: boolean;
@@ -209,6 +216,11 @@ export const useSession = create<Session>((set, get) => ({
   tab: "contacts",
   peers: {},
   transfers: [],
+  directory: "下载 / uTalk",
+  async setDirectory(action) {
+    const directory = await invoke<string>("download_directory", { action });
+    set({ directory });
+  },
   log: [],
   page: emptyPage,
   loading: false,
@@ -406,7 +418,7 @@ export const useSession = create<Session>((set, get) => ({
           ...(m.transfer
             ? {
                 transfers: [
-                  { key, item: m.transfer, at: m.at },
+                  { id: m.id, key, item: m.transfer, at: m.at },
                   ...s.transfers,
                 ].filter((r, i) => i < 100 || inProgress(r.item)),
               }
@@ -543,6 +555,10 @@ async function initialize() {
   return network?.startup;
 }
 if (isTauri()) {
+  void useSession
+    .getState()
+    .setDirectory()
+    .catch((e) => useSession.setState({ error: String(e) }));
   const startup = initialize();
   ready = startup.then((auto) => {
     if (auto) void useSession.getState().connect("lan");

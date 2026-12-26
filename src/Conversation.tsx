@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  FolderClosed,
   CheckCheck,
   Clock,
   CircleAlert,
@@ -47,10 +48,12 @@ function dateLabel(at: number) {
 }
 
 function MessageRow({
+  thread,
   m,
   query,
   retry,
 }: {
+  thread: string;
   m: Message;
   query: string;
   retry?: (m: Message) => void;
@@ -70,7 +73,7 @@ function MessageRow({
   return (
     <div className="line" data-mine={m.status !== null}>
       {m.transfer ? (
-        <FileCard item={latest ?? m.transfer} />
+        <FileCard thread={thread} item={latest ?? m.transfer} />
       ) : (
         <div className="bubble">
           {index < 0 ? (
@@ -113,10 +116,12 @@ function MessageRow({
 export function Conversation({
   contact: p,
   onBack,
+  onFiles,
   covered,
 }: {
   contact: Contact;
   onBack: () => void;
+  onFiles: () => void;
   covered: boolean;
 }) {
   const [text, setText] = useState("");
@@ -250,6 +255,15 @@ export function Conversation({
         </div>
         <ContactEditor person={p} />
         <Button
+          variant="ghost"
+          size="icon"
+          title="聊天文件"
+          aria-label="聊天文件"
+          onClick={onFiles}
+        >
+          <FolderClosed />
+        </Button>
+        <Button
           size="icon"
           variant="ghost"
           aria-label={searching ? "关闭搜索" : "搜索聊天记录"}
@@ -319,6 +333,7 @@ export function Conversation({
               <time className="date-line">{dateLabel(m.at)}</time>
             )}
             <MessageRow
+              thread={p.key}
               m={m}
               query={query}
               retry={canRetry ? setRetry : undefined}
