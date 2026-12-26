@@ -26,8 +26,13 @@ pub(super) enum Payload {
         chat: bool,
         port: Option<u16>,
     },
+    Retrieve {
+        message: u64,
+        target: String,
+    },
     Message {
         message: u64,
+        document: Option<String>,
         parts: Vec<Part>,
     },
     Ack {
@@ -211,7 +216,7 @@ fn card_fields(name: &str, department: &str, card: &super::OwnCard) -> String {
     let (id, hash) = card
         .image
         .as_ref()
-        .map(|(id, hash, _)| (*id, hex::encode(hash)))
+        .map(|(id, hash, _)| (*id, hex::encode_upper(hash)))
         .unwrap_or_default();
     let status = card.status;
     format!(
@@ -262,13 +267,28 @@ pub(super) fn hello_card(
     ]
 }
 
-fn rich_text(part: Value) -> String {
+fn rich_text(part: Value, document: &str) -> String {
     let dt = if part.is_array() { part } else { json!([part]) };
-    let content = json!({"app":"shiyeline","type":"0","ver":"6.0","id":Uuid::new_v4().simple().to_string(),"dt":dt,"ft":{"n":"微软雅黑","s":"9","c":"0x000000","b":"0","i":"0","u":"0"}});
+    let control = dt
+        .as_array()
+        .is_some_and(|parts| parts.iter().any(|part| part.get("retrieve").is_some()));
+    let font = if control {
+        json!({"s":"10"})
+    } else {
+        json!({"n":"微软雅黑","s":"9","c":"0x000000","b":"0","i":"0","u":"0"})
+    };
+    let content = json!({"app":"shiyeline","type":if control{"4"}else{"0"},"ver":"6.0","id":document,"dt":dt,"ft":font});
     escape(&content.to_string()).replace(' ', "&nbsp;")
 }
 pub(super) fn message(id: u64, part: Value) -> Vec<u8> {
-    let body = rich_text(part);
+    direct_document(id, part, &Uuid::new_v4().simple().to_string())
+}
+pub(super) fn retrieve(target: &str) -> Value {
+    // 3.4.3055 accepts the v field alone. Do not echo the optional original message (m).
+    json!([{"txt":{"t":"compatible","v":"请使用新版客户端查看撤回提示"}},{"retrieve":{"v":target}}])
+}
+pub(super) fn direct_document(id: u64, part: Value, document: &str) -> Vec<u8> {
+    let body = rich_text(part, document);
     encode(
         1004,
         format!(
@@ -352,8 +372,10 @@ fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
         return None;
     }
     let body: Value = serde_json::from_str(field(root, "MSG")?).ok()?;
+    let recall = body["type"] == "4" || body["type"] == 4;
     if body["app"] != "shiyeline"
-        || !(matches!(body["type"].as_str(), Some("0" | "1"))
+        || !(recall
+            || matches!(body["type"].as_str(), Some("0" | "1"))
             || matches!(body["type"].as_u64(), Some(0 | 1)))
     {
         return None;
@@ -361,6 +383,43 @@ fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
     let parts = body["dt"].as_array()?;
     if !(1..=256).contains(&parts.len()) {
         return None;
+    }
+    let document = body["id"]
+        .as_str()
+        .and_then(|s| wire::device_id(s.as_bytes()));
+    if recall {
+        let control = match parts.as_slice() {
+            [control] => control,
+            [hint, control]
+                if hint.as_object()?.len() == 1
+                    && hint["txt"]["t"] == "compatible"
+                    && hint["txt"]["v"].is_string() =>
+            {
+                control
+            }
+            _ => return None,
+        };
+        let obj = control["retrieve"].as_object()?;
+        if control.as_object()?.len() != 1 || obj.keys().any(|k| k != "v" && k != "m") {
+            return None;
+        }
+        let target = wire::device_id(obj.get("v")?.as_str()?.as_bytes())?;
+        if document.as_ref()? == &target {
+            return None;
+        }
+        if let Some(original) = obj.get("m") {
+            let raw = original.as_str()?;
+            if !raw.is_empty() {
+                let msg: Value = serde_json::from_str(raw).ok()?;
+                if msg["id"].as_str()?.to_ascii_lowercase() != target {
+                    return None;
+                }
+            }
+        }
+        return Some(Payload::Retrieve {
+            message: id,
+            target,
+        });
     }
     let mut text = String::new();
     let mut output = vec![];
@@ -458,6 +517,7 @@ fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
     flush(&mut text, &mut output)?;
     (!output.is_empty()).then_some(Payload::Message {
         message: id,
+        document,
         parts: output,
     })
 }
@@ -765,6 +825,77 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn classic_document_fixtures_and_control_boundaries() {
+        let samples: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/nwt-3055-documents.json"))
+                .unwrap();
+        let mut session = Session {
+            chat: true,
+            sent: true,
+            ..Default::default()
+        };
+        let mut decode = |msg: &Value| {
+            let buf = encode(
+                1004,
+                format!(
+                    "<MSG_ID>14</MSG_ID><MSG>{}</MSG><HIDE_RECORD>0</HIDE_RECORD>",
+                    escape(&msg.to_string())
+                ),
+            );
+            session.receive("", buf).unwrap()
+        };
+        let target = "0123456789abcdef0123456789abcdef";
+        assert!(
+            matches!(&decode(&samples["direct"])[..],[Payload::Message{message:14,document:Some(doc),..}] if doc==target)
+        );
+        let mut msg = samples["retrieve"].clone();
+        assert_eq!(
+            retrieve(target)[1]["retrieve"]["v"],
+            msg["dt"][1]["retrieve"]["v"]
+        );
+        for original in [None, Some(samples["direct"].to_string())] {
+            if let Some(o) = original {
+                msg["dt"][1]["retrieve"]["m"] = json!(o);
+            }
+            assert!(
+                matches!(&decode(&msg)[..],[Payload::Retrieve{message:14,target:doc}] if doc==target)
+            );
+        }
+        for invalid in [
+            json!([{"retrieve":{"v":"14"}}]),
+            json!([{"retrieve":{"v":target,"m":samples["mention"].to_string()}}]),
+            json!([{"retrieve":{"v":target}},{"txt":"extra"}]),
+            json!([{"retrieve":{"v":target},"file2":{}}]),
+            json!([{"retrieve":{"v":target}},{"retrieve":{"v":target}}]),
+        ] {
+            msg["dt"] = invalid;
+            assert!(decode(&msg).is_empty());
+        }
+        msg = samples["retrieve"].clone();
+        msg["type"] = json!("0");
+        assert!(decode(&msg).is_empty());
+        let frame = group::document(
+            &format!("nwt:{}", "f".repeat(32)),
+            17,
+            samples["mention"]["dt"].clone(),
+            samples["mention"]["id"].as_str().unwrap(),
+        );
+        session.info.groups = true;
+        let recall = group::document(
+            &format!("nwt:{}", "f".repeat(32)),
+            18,
+            retrieve(target),
+            samples["retrieve"]["id"].as_str().unwrap(),
+        );
+        assert!(
+            matches!(&session.receive("",recall).unwrap()[..],[Payload::Group(g)] if matches!(&g.body,group::Body::Retrieve(id) if id==target))
+        );
+        assert!(
+            matches!(&session.receive("",frame).unwrap()[..],[Payload::Group(g)] if matches!(&g.body,group::Body::Message(17,Some(_),parts) if parts==&[Part::Text("@测试成员 QG015".into())]))
+        );
+    }
+
     // Structure observed in a disposable Classic 3.4.3055 profile with IPMsg
     // disabled. The fixture contains only synthetic identifiers and names.
     #[test]
@@ -948,6 +1079,7 @@ mod tests {
             .unwrap(),
             [Payload::Message {
                 message: 3,
+                document: None,
                 parts: vec![Part::Text("Hi \nhttps://test.local".into())]
             }]
         );

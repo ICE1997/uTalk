@@ -154,7 +154,8 @@ export function Popup({
           {m.transfer?.stage === "completed" &&
             isImage(m.transfer) &&
             entry("sticker", "收藏为表情", <SmilePlus />)}
-          {!nativeRoom &&
+          {(!nativeRoom ||
+            m.details?.deliveries.some((d) => d.status === "sent")) &&
             !!m.status &&
             !m.transfer &&
             (m.device || m.details) &&
@@ -477,7 +478,7 @@ export function ConfirmAction({
           <DialogTitle>{titles[action]}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {action === "recall"
-              ? "将请求在线的 uTalk 客户端撤回这条文字。对方可能已保存副本，离线设备和引用摘要不受影响。"
+              ? "将向在线设备发送撤回请求。对方可能已保存副本，离线设备和引用摘要不受影响。部分客户端无法确认撤回结果。"
               : action === "clear"
                 ? "清空与 " +
                   name +

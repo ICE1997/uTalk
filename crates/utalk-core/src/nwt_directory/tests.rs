@@ -159,7 +159,7 @@ async fn profile_then_chat() {
     };
     assert_eq!(text, body);
     assert!(
-        matches!(receive_event(&mut other).await,Payload::Message{message,parts} if message==id && parts==[codec::Part::Text(body.into())])
+        matches!(receive_event(&mut other).await,Payload::Message{message,parts,..} if message==id && parts==[codec::Part::Text(body.into())])
     );
     // An IPMsg receipt with the same number must not confirm a native message.
     let forged = format!("1@shiyeline:123:u:pc:33:{id}\0");
@@ -199,8 +199,11 @@ async fn profile_then_chat() {
     }
 
     let number = u64::MAX - 1;
+    let bytes = codec::message(number, serde_json::json!({"txt":{"t":"normal","v":"收到"}}));
     for _ in 0..2 {
-        other.message(a, &uid, number, "收到").unwrap();
+        other
+            .send(a, &uid, Some(number), false, bytes.clone())
+            .unwrap();
     }
     assert!(
         matches!(events.recv().await,Some(Event::Incoming{id,text,..}) if id==number && text=="收到")
@@ -232,7 +235,7 @@ async fn profile_then_chat() {
         panic!()
     };
     assert!(
-        matches!(receive_event(&mut other).await,Payload::Message{message,parts} if message==reply_id && parts==[codec::Part::Text("> 新内容\n好的".into())])
+        matches!(receive_event(&mut other).await,Payload::Message{message,parts,..} if message==reply_id && parts==[codec::Part::Text("> 新内容\n好的".into())])
     );
     // Do not send an IPMsg fallback after a missing ACK.
     assert!(matches!(events.recv().await,Some(Event::Timeout{id,..}) if id==reply_id));
@@ -544,7 +547,7 @@ async fn native_files(standalone: bool) {
         handle.set_targets(vec![addr]).await.unwrap();
         let invitation = match receive_event(&mut other).await {
             Payload::Offer(offer) if !image => offer,
-            Payload::Message { message, parts } if image && message == sent.packet => {
+            Payload::Message { message, parts, .. } if image && message == sent.packet => {
                 let [codec::Part::Image(offer)] = parts.as_slice() else {
                     panic!()
                 };

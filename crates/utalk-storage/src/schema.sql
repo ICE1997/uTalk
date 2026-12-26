@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS nwt_promotion (
     id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     visible_chars INTEGER NOT NULL CHECK(visible_chars>0)
 );
+CREATE INDEX IF NOT EXISTS classic_documents ON message_context(device) WHERE device IS NOT NULL;
 DROP VIEW IF EXISTS message_details;
 CREATE VIEW message_details AS
 SELECT m.id,m.thread,m.packet,

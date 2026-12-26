@@ -88,6 +88,20 @@ pub async fn recall_message(
     {
         return Err("只能撤回两分钟内自己发送的文字".into());
     }
+    if message.details.is_none()
+        && let Some((uid, doc)) = message
+            .device
+            .as_deref()
+            .and_then(|k| k.strip_prefix("nwt:"))
+            .and_then(|key| key.split_once(':'))
+    {
+        let addr = db.classic_endpoint(&key, uid).await.map_err(err)?;
+        return node(&state)
+            .await?
+            .recall_native(addr, uid.to_owned(), doc.to_owned())
+            .await
+            .map_err(err);
+    }
     let (room, target, peers) = if let Some(d) = message.details {
         let room = key.strip_prefix("room:").ok_or("会话不匹配")?.to_owned();
         (

@@ -81,7 +81,7 @@ impl Engine {
         }
         // Reserve the upper range for native messages, apart from IPMsg's u31 sequence.
         let id = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
-        service.message(*addr.ip(), uid, id, content)?;
+        let document = Some(service.message(*addr.ip(), uid, id, content)?);
         self.pending.insert(
             (addr, id),
             Pending {
@@ -95,6 +95,7 @@ impl Engine {
         );
         (self.emit)(if let Some(quote) = quote {
             Event::Reply {
+                document,
                 addr,
                 id,
                 text,
@@ -102,7 +103,12 @@ impl Engine {
                 outgoing: true,
             }
         } else {
-            Event::Outgoing { addr, id, text }
+            Event::Outgoing {
+                addr,
+                id,
+                text,
+                document,
+            }
         });
         Ok(())
     }

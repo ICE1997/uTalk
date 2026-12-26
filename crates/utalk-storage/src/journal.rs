@@ -88,7 +88,7 @@ impl Journal {
             event,
             Event::Outgoing { .. } | Event::Reply { outgoing: true, .. }
         );
-        let extra = match &event {
+        let mut extra = match &event {
             Event::Reply { quote, .. } => Some(Extra::Quote(quote.clone())),
             _ => None,
         };
@@ -154,13 +154,24 @@ impl Journal {
                         let Some((key, peer)) = self.live.get(&addr) else {
                             return Ok(None);
                         };
-                        let Some(node) = &peer.node else {
-                            return Ok(None);
-                        };
-                        if !outgoing && author != *node {
-                            return Ok(None);
+                        if let Some(uid) = author.strip_prefix("nwt:") {
+                            if !peer.native_chat
+                                || peer.changed
+                                || peer.nwt_uid.as_deref() != Some(uid)
+                                || peer.fingerprint.is_some()
+                            {
+                                return Ok(None);
+                            }
+                            (key.clone(), author)
+                        } else {
+                            let Some(node) = &peer.node else {
+                                return Ok(None);
+                            };
+                            if !outgoing && author != *node {
+                                return Ok(None);
+                            }
+                            (key.clone(), node.clone())
                         }
-                        (key.clone(), node.clone())
                     };
                     let Some(message) = self.db.redact(&key, &device, &target, outgoing).await?
                     else {
@@ -201,13 +212,47 @@ impl Journal {
                 }
                 Notice::Offline { key, last_seen }
             }
-            Event::Reply { addr, id, text, .. }
-            | Event::Outgoing { addr, id, text }
-            | Event::Incoming { addr, id, text } => {
+            Event::Reply {
+                addr,
+                id,
+                text,
+                document,
+                ..
+            }
+            | Event::Outgoing {
+                addr,
+                id,
+                text,
+                document,
+            }
+            | Event::Incoming {
+                addr,
+                id,
+                text,
+                document,
+            } => {
                 if self.echo.is_some_and(|a| a != addr) {
                     return Ok(None);
                 }
                 let (key, peer) = self.live.get(&addr).ok_or(Error::NoPeer)?;
+                // Existing device context carries an opaque Classic key so v2 archives
+                // retain the message UUID without changing the receipt packet number.
+                if let Some(doc) = document
+                    && let Some(uid) = peer.nwt_uid.as_deref()
+                    && peer.native_chat
+                {
+                    let scope = format!("nwt:{uid}:{doc}");
+                    if !outgoing && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM message_context c JOIN messages m ON m.id=c.id WHERE c.device=? AND m.thread=? AND m.status IS NULL)").bind(&scope).bind(key).fetch_one(&self.db.0).await?{
+                        return Ok(None);
+                    }
+                    extra = Some(Extra::Classic(
+                        scope,
+                        match extra {
+                            Some(Extra::Quote(q)) => Some(q),
+                            _ => None,
+                        },
+                    ));
+                }
                 let message = self.db.append(key, peer, id, text, outgoing, extra).await?;
                 if outgoing {
                     self.pending.insert((addr, id), (key.clone(), message.id));

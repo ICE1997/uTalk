@@ -1872,8 +1872,11 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   await dialog.getByText(/原生群文字无送达回执/).waitFor();
   await page.keyboard.press("Escape");
   await menu(11);
-  assert.equal(await page.getByRole("menuitem", { name: "撤回" }).count(), 0);
-  await page.keyboard.press("Escape");
+  await page.getByRole("menuitem", { name: "撤回" }).click();
+  await dialog.getByText(/部分客户端无法确认撤回结果/).waitFor();
+  await shot("native-recall");
+  await click("确认撤回");
+  await page.locator('.line[data-id="11"]').getByText(/撤回/).waitFor();
   await page.getByRole("button", { name: "截图", exact: true }).waitFor();
   await shot("native-group-chat");
   await click("提及成员");

@@ -161,14 +161,16 @@ impl Worker {
         }
         self.queue(Command::Group(ip, uid.into(), frames))
     }
-    pub fn message(&self, ip: Ipv4Addr, uid: &str, id: u64, text: &str) -> Result<()> {
+    pub fn message(&self, ip: Ipv4Addr, uid: &str, id: u64, text: &str) -> Result<String> {
+        let doc = uuid::Uuid::new_v4().simple().to_string();
         self.send(
             ip,
             uid,
             Some(id),
             false,
-            codec::message(id, serde_json::json!({"txt":{"t":"normal","v":text}})),
-        )
+            codec::direct_document(id, serde_json::json!({"txt":{"t":"normal","v":text}}), &doc),
+        )?;
+        Ok(doc)
     }
     pub fn ack(&self, ip: Ipv4Addr, uid: &str, id: u64) {
         let _ = self.send(ip, uid, None, false, codec::receipt(id));

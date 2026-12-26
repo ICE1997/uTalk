@@ -207,6 +207,11 @@ pub(super) enum Command {
     Edit(Edit),
     Send(Post, Option<(PathBuf, bool)>),
     Bundle(Post, Vec<Attachment>),
+    ClassicDirect {
+        addr: Addr,
+        uid: String,
+        target: String,
+    },
     Recall {
         room: Option<String>,
         target: String,
@@ -274,6 +279,10 @@ impl Handle {
     }
     pub async fn post(&self, post: Post, file: Option<(PathBuf, bool)>) -> Result<()> {
         self.space(Command::Send(post, file)).await
+    }
+    pub async fn recall_native(&self, addr: Addr, uid: String, target: String) -> Result<()> {
+        self.space(Command::ClassicDirect { addr, uid, target })
+            .await
     }
     pub async fn recall(
         &self,
@@ -496,6 +505,7 @@ impl Engine {
                     Ok(())
                 }
             }
+            Command::ClassicDirect { .. } => Err(Error::Inactive),
             Command::Bundle(..) => Err(Error::Folder("群文件夹仅支持内网通原生群")),
             Command::Send(post, file) => self.publish(post, file).await,
             Command::Recall {

@@ -43,6 +43,7 @@ impl Command {
         let id = match self {
             Self::Edit(Edit::Save { id, .. } | Edit::Join { id } | Edit::Leave { id }) => id,
             Self::Send(post, _) | Self::Bundle(post, _) => &post.room,
+            Self::ClassicDirect { .. } => return true,
             Self::Recall { room, .. } => {
                 return room.as_ref().is_some_and(|id| id.starts_with("nwt:"));
             }
@@ -54,6 +55,14 @@ impl Command {
 // Classic 3.4 sends @names as normal text. Only unambiguous, delimited
 // names are actionable. A disambiguating suffix matches the desktop picker.
 fn mentioned(room: &Room, text: &str) -> Vec<String> {
+    let text = text
+        .split_once('\n')
+        .filter(|(line, _)| {
+            line.starts_with('「')
+                && line.trim_end_matches('\r').ends_with('」')
+                && line.contains('：')
+        })
+        .map_or(text, |(_, body)| body);
     let mut ids = Vec::new();
     let boundary = |c: char| c.is_whitespace() || "，。！？、,!?：:；;（）()".contains(c);
     for (start, _) in text.match_indices('@') {
@@ -97,6 +106,9 @@ fn mentioned(room: &Room, text: &str) -> Vec<String> {
         }
     }
     ids
+}
+fn classic_packet() -> u64 {
+    (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61)
 }
 fn current(s: &Seat) -> bool {
     s.state == State::Active && s.native.as_ref().is_some_and(|n| n.synced) && s.room.joined(&s.me)
@@ -420,7 +432,67 @@ impl Engine {
                 return self.publish_classic(post, files).await;
             }
             Command::Bundle(post, files) => return self.publish_classic(post, files).await,
-            Command::Recall { .. } => return Err(Error::Room("内网通原生群不支持撤回")),
+            Command::ClassicDirect { addr, uid, target } => {
+                check(valid_id(&target) && valid_id(&uid))?;
+                let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
+                if !peer.native_chat
+                    || peer.client != Client::Nwt
+                    || peer.nwt_uid.as_ref() != Some(&uid)
+                    || peer.fingerprint.is_some()
+                    || peer.changed
+                    || self.policy.changed(peer)
+                    || self.policy.blocked(peer)
+                {
+                    return Err(Error::Identity);
+                }
+                let service = self
+                    .native
+                    .as_ref()
+                    .and_then(|n| n.service(*addr.ip(), &uid))
+                    .ok_or(Error::Offline)?;
+                let bytes = crate::nwt_codec::message(
+                    classic_packet(),
+                    crate::nwt_codec::retrieve(&target),
+                );
+                service.send(*addr.ip(), &uid, None, false, bytes)?;
+                self.room_event(Update::Recall {
+                    addr,
+                    room: None,
+                    author: format!("nwt:{uid}"),
+                    target,
+                    outgoing: true,
+                });
+            }
+            Command::Recall {
+                room,
+                target,
+                peers,
+            } => {
+                let seat = self.classic_seat(room.as_deref().ok_or(Error::Inactive)?)?;
+                check(current(&seat) && valid_id(&target))?;
+                let bytes = group::message(
+                    &seat.room.id,
+                    classic_packet(),
+                    crate::nwt_codec::retrieve(&target),
+                );
+                let mut sent = None;
+                for uid in peers {
+                    if uid != seat.me
+                        && seat.room.joined(&uid)
+                        && let Some(p) = self.group_peer(&uid)
+                        && self.group_send(&uid, bytes.clone()).is_ok()
+                    {
+                        sent = Some(p.addr);
+                    }
+                }
+                self.room_event(Update::Recall {
+                    addr: sent.ok_or(Error::Offline)?,
+                    room,
+                    author: seat.me,
+                    target,
+                    outgoing: true,
+                });
+            }
         }
         Ok(())
     }
@@ -567,6 +639,21 @@ impl Engine {
                 s.room.members.clear();
                 s
             }
+            Body::Retrieve(target) => {
+                if old
+                    .as_ref()
+                    .is_some_and(|s| current(s) && s.room.joined(uid) && uid != s.me)
+                {
+                    self.room_event(Update::Recall {
+                        addr: peer.addr,
+                        room: Some(id),
+                        author: uid.into(),
+                        target,
+                        outgoing: false,
+                    });
+                }
+                return;
+            }
             Body::Message(packet, mid, parts) => {
                 if let Some(s) = old.filter(|s| current(s) && s.room.joined(uid)) {
                     self.classic_message(s, peer, packet, mid, parts)
@@ -601,14 +688,16 @@ impl Engine {
             });
         // Classic counters can restart. Use the document UUID if present,
         // otherwise distinguish documents by body. This is a storage key only.
-        let identity = mid.unwrap_or_else(|| format!("{parts:?}"));
+        let sequence = if mid.is_some() { 0 } else { packet };
+        let single_text = matches!(parts.as_slice(), [Part::Text(_)]);
+        let identity = mid.clone().unwrap_or_else(|| format!("{parts:?}"));
         let scope = format!("{}:{uid}", s.room.id);
         match self
             .native
             .as_mut()
             .unwrap()
             .recent
-            .accept(&scope, packet, &identity, admit)
+            .accept(&scope, sequence, &identity, admit)
         {
             Some(true) => (),
             Some(false) => {
@@ -621,7 +710,11 @@ impl Engine {
             }
         }
         for (index, part) in parts.into_iter().enumerate() {
-            let id = hex::encode(Md5::digest(format!("{scope}:{packet}:{index}:{identity}")));
+            let id = mid.clone().filter(|_| single_text).unwrap_or_else(|| {
+                hex::encode(Md5::digest(format!(
+                    "{scope}:{sequence}:{index}:{identity}"
+                )))
+            });
             let (text, file) = match part {
                 Part::Text(text) => (text, None),
                 Part::Share(offer) => {
@@ -641,12 +734,7 @@ impl Engine {
                 }
             };
             let mentions = if file.is_none() {
-                mentioned(
-                    &s.room,
-                    text.split_once("」\n")
-                        .filter(|_| text.starts_with('「'))
-                        .map_or(text.as_str(), |(_, body)| body),
-                )
+                mentioned(&s.room, &text)
             } else {
                 vec![]
             };
@@ -707,7 +795,7 @@ impl Engine {
             check(p.valid(&seat.room))?;
             rows.push((p, None, vec![]));
         }
-        let packet = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
+        let packet = classic_packet();
         let mut sent = false;
         for m in seat
             .room
@@ -771,7 +859,11 @@ impl Engine {
                             let task = i.checked_sub(offset).map(|idx| items[idx].packet);
                             (
                                 task,
-                                group::message(&post.room, task.unwrap_or(packet), part),
+                                if let Some(task) = task {
+                                    group::message(&post.room, task, part)
+                                } else {
+                                    group::document(&post.room, packet, part, &post.id)
+                                },
                             )
                         })
                         .collect();
@@ -848,6 +940,8 @@ mod mention_tests {
         };
         assert_eq!(mentioned(&room, "@李川，收到 @李川"), ["112346"]);
         assert!(mentioned(&room, "example@李 @李川西").is_empty());
+        assert!(mentioned(&room, "「同事：你好 @李川 」\r\n收到").is_empty());
+        assert_eq!(mentioned(&room, "「同事：原话」\n@李川 收到"), ["112346"]);
         room.members.push(member("李川", "212347"));
         assert_eq!(mentioned(&room, "@李川 @李川·12347"), ["212347"]);
     }

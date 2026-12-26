@@ -226,6 +226,7 @@ impl Engine {
         addr: Addr,
         device: &str,
         id: u64,
+        document: Option<String>,
         parts: Vec<codec::Part>,
     ) {
         use codec::Part;
@@ -247,15 +248,29 @@ impl Engine {
         let Some(native) = self.native.as_mut() else {
             return;
         };
-        let Some(first) = native.recent.accept(device, id, &parts, admissible) else {
+        // Image retransmissions can regenerate the JSON UUID while reusing
+        // the transfer IDs. Keep the existing whole-offer receipt identity.
+        let document = document.filter(|_| matches!(parts.as_slice(), [Part::Text(_)]));
+        let admitted = if let Some(doc) = &document {
+            native.recent.accept(device, 0, doc, admissible)
+        } else {
+            native.recent.accept(device, id, &parts, admissible)
+        };
+        let Some(first) = admitted else {
             self.diagnostics.record(Signal::MessageDeferred);
             return;
         };
         if first {
+            let mut document = document;
             for part in parts {
                 match part {
                     Part::Share(_) => return,
-                    Part::Text(text) => (self.emit)(Event::Incoming { addr, id, text }),
+                    Part::Text(text) => (self.emit)(Event::Incoming {
+                        addr,
+                        id,
+                        text,
+                        document: document.take(),
+                    }),
                     Part::Image(offer) => self.enqueue_offer(
                         addr,
                         device.to_owned(),

@@ -613,8 +613,28 @@ impl Engine {
             Payload::Group(frame) if peer.native_chat && peer.native_info.groups => {
                 self.classic_receive(&uid, *frame)
             }
-            Payload::Message { message, parts } if peer.native_chat => {
-                self.receive_native(addr, &uid, message, parts)
+            Payload::Message {
+                message,
+                parts,
+                document,
+            } if peer.native_chat => self.receive_native(addr, &uid, message, document, parts),
+            Payload::Retrieve { message, target }
+                if peer.native_chat && !peer.changed && peer.fingerprint.is_none() =>
+            {
+                if let Some(service) = self
+                    .native
+                    .as_ref()
+                    .and_then(|n| n.service(*addr.ip(), &uid))
+                {
+                    service.ack(*addr.ip(), &uid, message);
+                    (self.emit)(Event::Space(Box::new(rooms::Update::Recall {
+                        addr,
+                        room: None,
+                        author: format!("nwt:{uid}"),
+                        target,
+                        outgoing: false,
+                    })));
+                }
             }
             Payload::Ack { ack } if peer.native_chat => self.native_receipt(addr, ack, true),
             Payload::Failed { failed } => {

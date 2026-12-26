@@ -74,7 +74,7 @@ fn report(event: &Event) {
             quote,
             ..
         } => println!("REPLY {addr} #{id} {:?}", quote.plain(text)),
-        Event::Incoming { addr, id, text } => println!("IN {addr} #{id} {text:?}"),
+        Event::Incoming { addr, id, text, .. } => println!("IN {addr} #{id} {text:?}"),
         Event::Outgoing { addr, id, .. } => println!("OUT {addr} #{id}"),
         Event::Delivered { addr, id } => println!("ACK {addr} #{id}"),
         Event::Timeout { addr, id } => println!("TIMEOUT {addr} #{id}"),

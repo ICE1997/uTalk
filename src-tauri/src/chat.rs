@@ -305,6 +305,7 @@ mod tests {
         for id in 1..=through as u64 + 1 {
             journal
                 .push(Event::Incoming {
+                    document: None,
                     addr,
                     id,
                     text: format!("记录 <script> [{id}]"),

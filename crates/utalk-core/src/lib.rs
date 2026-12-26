@@ -158,11 +158,15 @@ pub enum Event {
         last_seen: i64,
     },
     Incoming {
+        /// Classic single-text document UUID, independent of the receipt counter.
+        document: Option<String>,
         addr: Addr,
         id: u64,
         text: String,
     },
     Reply {
+        /// Classic single-text document UUID, independent of the receipt counter.
+        document: Option<String>,
         addr: Addr,
         id: u64,
         text: String,
@@ -170,6 +174,8 @@ pub enum Event {
         outgoing: bool,
     },
     Outgoing {
+        /// Classic single-text document UUID, independent of the receipt counter.
+        document: Option<String>,
         addr: Addr,
         id: u64,
         text: String,
@@ -775,6 +781,7 @@ impl Engine {
             };
             let id = self.send_packet(to, &msg, charset).await?;
             (self.emit)(Event::Reply {
+                document: None,
                 addr: to,
                 id,
                 text,
@@ -788,7 +795,12 @@ impl Engine {
             receipt: true,
         };
         let id = self.send_packet(to, &msg, charset).await?;
-        (self.emit)(Event::Outgoing { addr: to, id, text });
+        (self.emit)(Event::Outgoing {
+            document: None,
+            addr: to,
+            id,
+            text,
+        });
         Ok(())
     }
     async fn send_packet(&mut self, to: Addr, msg: &Body, charset: Charset) -> Result<u64> {
@@ -1082,6 +1094,7 @@ impl Engine {
                         && self.peers[&addr].0.folders;
                     if let Some(quote) = reply {
                         (self.emit)(Event::Reply {
+                            document: None,
                             addr,
                             id,
                             text: content,
@@ -1090,6 +1103,7 @@ impl Engine {
                         });
                     } else if !folder && !content.is_empty() {
                         (self.emit)(Event::Incoming {
+                            document: None,
                             addr,
                             id,
                             text: content,

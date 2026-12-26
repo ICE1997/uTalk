@@ -36,6 +36,7 @@ pub(crate) enum Body {
     Dismiss,
     Exit,
     Message(u64, Option<String>, Vec<Part>),
+    Retrieve(String),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Frame {
@@ -130,11 +131,13 @@ pub(super) fn parse(code: u32, root: Node) -> Option<Frame> {
         )?),
         3011 => {
             let mid = number(field(root, "MSG_ID")?)?;
-            let Payload::Message { parts, .. } = content(root, mid, true)? else {
-                return None;
-            };
-            let json: Value = serde_json::from_str(field(root, "MSG")?).ok()?;
-            Body::Message(mid, json["id"].as_str().and_then(uid), parts)
+            match content(root, mid, true)? {
+                Payload::Message {
+                    document, parts, ..
+                } => Body::Message(mid, document, parts),
+                Payload::Retrieve { target, .. } => Body::Retrieve(target),
+                _ => return None,
+            }
         }
         _ => return None,
     };
@@ -197,12 +200,15 @@ pub(crate) fn roster(code: u32, seat: &Seat) -> Vec<u8> {
     encode(code, body)
 }
 pub(crate) fn message(id: &str, number: u64, part: Value) -> Vec<u8> {
+    document(id, number, part, &Uuid::new_v4().simple().to_string())
+}
+pub(crate) fn document(id: &str, number: u64, part: Value, doc: &str) -> Vec<u8> {
     encode(
         3011,
         format!(
             "{}<MSG_ID>{number}</MSG_ID><MSG>{}</MSG><HIDE_RECORD>0</HIDE_RECORD>",
             identifier(id),
-            rich_text(part)
+            rich_text(part, doc)
         ),
     )
 }

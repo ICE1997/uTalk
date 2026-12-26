@@ -81,6 +81,18 @@ impl History {
         Ok(msg)
     }
 
+    pub async fn classic_endpoint(&self, key: &str, uid: &str) -> Result<std::net::SocketAddrV4> {
+        let data: String = sqlx::query_scalar("SELECT peer_json FROM conversations WHERE thread=?")
+            .bind(key)
+            .fetch_one(&self.0)
+            .await?;
+        let peer: Peer = serde_json::from_str(&data)?;
+        if peer.nwt_uid.as_deref() != Some(uid) || journal::peer_key(&peer)? != key {
+            return Err(Error::NoPeer);
+        }
+        Ok(peer.addr)
+    }
+
     pub(crate) async fn redact(
         &self,
         key: &str,
@@ -95,9 +107,14 @@ impl History {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let row:Option<i64>=sqlx::query_scalar("SELECT id FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2 AND sent_at>=?3 AND recalled=0 AND data IS NULL
             AND ((details IS NULL AND device=?4 AND packet=?5) OR
+            (details IS NULL AND ?4 LIKE 'nwt:%' AND device=(?4||':'||?5)) OR
             (json_extract(details,'$.author.id')=?4 AND json_extract(details,'$.id')=?5)) ORDER BY id DESC LIMIT 1")
             .bind(key).bind(outgoing).bind(now-120_000).bind(author).bind(target).fetch_optional(&mut *tx).await?;
         let Some(id) = row else { return Ok(None) };
+        sqlx::query("DELETE FROM nwt_promotion WHERE id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE messages SET body='消息已撤回' WHERE id=?")
             .bind(id)
             .execute(&mut *tx)

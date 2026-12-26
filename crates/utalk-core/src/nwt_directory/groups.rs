@@ -306,6 +306,33 @@ async fn directory_loopback_live_card_and_photo() {
     .await
     .unwrap();
 }
+#[tokio::test]
+#[ignore = "requires two loopback addresses with UDP 9011/9012"]
+async fn directory_loopback_direct_retrieve_both_directions() {
+    tokio::time::timeout(Duration::from_secs(15),async{
+        let a=Addr::new(Ipv4Addr::LOCALHOST,PORT);
+        let b=Addr::new(Ipv4Addr::new(127,0,0,2),PORT);
+        let (x,y)=(new_id(),new_id());
+        let (owner,mut left)=node(a,b,x.clone()).await;
+        let (user,mut right)=node(b,a,y.clone()).await;
+        owner.discover().await.unwrap();user.discover().await.unwrap();
+        live(&mut left).await;live(&mut right).await;
+        async fn check_direct(h:&Handle,tx:&mut Rx<Event>,rx:&mut Rx<Event>,addr:Addr,uid:&str){
+            h.native_text(addr,uid.into(),"仅供测试".into(),None).await.unwrap();
+            let doc=loop{if let Event::Outgoing{document:Some(d),..}=tx.recv().await.unwrap(){break d;}};
+            loop{if let Event::Incoming{document,..}=rx.recv().await.unwrap(){assert_eq!(document.as_ref(),Some(&doc));break;}}
+            assert!(h.recall_native(addr,new_id(),doc.clone()).await.is_err());
+            h.recall_native(addr,uid.into(),doc.clone()).await.unwrap();
+            for (events,mine) in [(tx,true),(rx,false)]{
+                 assert!(matches!(next_room(events).await,Update::Recall{target,room:None,outgoing,..} if target==doc && outgoing==mine));
+            }
+        }
+        check_direct(&owner,&mut left,&mut right,b,&y).await;
+        check_direct(&user,&mut right,&mut left,a,&x).await;
+        user.stop().await.unwrap();owner.stop().await.unwrap();
+    }).await.unwrap()
+}
+
 async fn roundtrip() {
     let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
     let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);
@@ -365,6 +392,16 @@ async fn roundtrip() {
         };
         assert_eq!(details.author.id, x);
         assert_eq!(text, "你好 & <原生群>");
+        let target = details.id.clone();
+        owner
+            .recall(Some(id.clone()), target.clone(), vec![y.clone()])
+            .await
+            .unwrap();
+        for (events, mine) in [(&mut left, true), (&mut right, false)] {
+            assert!(
+                matches!(next_room(events).await,Update::Recall{target:doc,room:Some(room),author,outgoing,..} if doc==target&&room==id&&author==x&&mine==outgoing)
+            );
+        }
     }
     user.post(post(&active, "回信"), None).await.unwrap();
     let _ = next_room(&mut right).await;

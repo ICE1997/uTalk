@@ -95,11 +95,12 @@ async fn unread_and_native_quotes_survive_reload_without_matching_ambiguous_text
     let key = online(&mut j, p.clone()).await;
     for (id, text) in [
         (1, "原文"),
-        (2, "> 原文\n是的"),
+        (2, "> 原文\r\n是的"),
         (3, "原文"),
         (4, "> 原文\n歧义"),
     ] {
         j.push(Event::Incoming {
+            document: None,
             addr: p.addr,
             id,
             text: text.into(),
@@ -130,6 +131,7 @@ async fn reopen_preserves_unread_order_and_ack_without_packet_collision() {
     assert!(db.threads().await.unwrap().is_empty());
     for p in [&a, &b] {
         j.push(Event::Outgoing {
+            document: None,
             addr: p.addr,
             id: 71,
             text: "发出".into(),
@@ -144,6 +146,7 @@ async fn reopen_preserves_unread_order_and_ack_without_packet_collision() {
     .await
     .unwrap();
     j.push(Event::Incoming {
+        document: None,
         addr: a.addr,
         id: u64::MAX,
         text: "你好：本地记录".into(),
@@ -182,6 +185,7 @@ async fn pages_with_literal_search_and_changing_user() {
     let key = online(&mut j, a.clone()).await;
     for i in 0..=PAGE_SIZE {
         j.push(Event::Incoming {
+            document: None,
             addr: a.addr,
             id: i as u64,
             text: format!("中文\\Alpha %_ ' {i}"),
@@ -244,6 +248,7 @@ async fn loopback_keeps_a_single_thread_across_ports_and_recovers_pending() {
         );
         assert_eq!(online(&mut j, a.clone()).await, ECHO_KEY);
         j.push(Event::Outgoing {
+            document: None,
             addr: a.addr,
             id: 1,
             text: "测试".into(),
@@ -431,6 +436,7 @@ async fn overlapping_markers_only_remove_rendered_incoming_rows() {
     for (i, addr) in [a.addr, a.addr, b.addr, a.addr].into_iter().enumerate() {
         journal
             .push(Event::Incoming {
+                document: None,
                 addr,
                 id: i as u64,
                 text: "收到".into(),
@@ -562,6 +568,7 @@ async fn migration_06_search_context_bookmarks_and_deletion_are_thread_safe() {
     let other = online(&mut j, peer(9000)).await;
     for id in 1..=120 {
         j.push(Event::Incoming {
+            document: None,
             addr: p.addr,
             id,
             text: format!("测试文档 {id}"),
@@ -633,6 +640,7 @@ async fn migration_06_search_context_bookmarks_and_deletion_are_thread_safe() {
         .is_empty()
     );
     j.push(Event::Incoming {
+        document: None,
         addr: p.addr,
         id: 600,
         text: "新消息".into(),
@@ -656,6 +664,7 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
     let key = online(&mut j, p.clone()).await;
     let addr = p.addr;
     j.push(Event::Incoming {
+        document: None,
         addr,
         id: 8,
         text: "同一条".into(),
@@ -663,6 +672,7 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
     .await
     .unwrap();
     j.push(Event::Outgoing {
+        document: None,
         addr,
         id: 8,
         text: "同一条".into(),
@@ -676,6 +686,7 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
     );
     j.push(Event::Delivered { addr, id: 8 }).await.unwrap();
     j.push(Event::Reply {
+        document: None,
         addr,
         id: 9,
         text: "回信".into(),
@@ -975,6 +986,7 @@ async fn direct_recall_requires_original_device_and_direction() {
     p.node = Some(author.clone());
     let key = online(&mut j, p).await;
     j.push(Event::Incoming {
+        document: None,
         addr,
         id: 1,
         text: "请撤回".into(),
@@ -982,6 +994,7 @@ async fn direct_recall_requires_original_device_and_direction() {
     .await
     .unwrap();
     j.push(Event::Outgoing {
+        document: None,
         addr,
         id: 1,
         text: "不撤回".into(),
@@ -1013,6 +1026,7 @@ async fn device_history_moves_and_restore_rolls_back_on_partial_failure() {
     p.fingerprint = Some("ad".repeat(32));
     let key = online(&mut j, p.clone()).await;
     j.push(Event::Incoming {
+        document: None,
         addr: p.addr,
         id: 71,
         text: "归档和搜索测试".into(),
@@ -1022,6 +1036,7 @@ async fn device_history_moves_and_restore_rolls_back_on_partial_failure() {
     p.addr.set_port(2426);
     assert_eq!(online(&mut j, p.clone()).await, key);
     j.push(Event::Outgoing {
+        document: None,
         addr: p.addr,
         id: 72,
         text: "未完成".into(),
@@ -1128,6 +1143,7 @@ async fn older_chat_seeds_last_nwt_user_once_and_clear_keeps_history() {
         p.user = user.into();
         online(&mut j, p.clone()).await;
         j.push(Event::Outgoing {
+            document: None,
             addr: p.addr,
             id,
             text: "保留".into(),
@@ -1166,6 +1182,7 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     let key = online(&mut journal, a.clone()).await;
     let raw = "1--我在用内网通，比飞鸽改进了很多，你看看。http://www.51nwt.com/feige.htm";
     let incoming = |addr, id| Event::Incoming {
+        document: None,
         addr,
         id,
         text: raw.into(),
@@ -1202,6 +1219,7 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     assert_eq!(exported[0].text, "1");
     let Some(Notice::Message { message: reply, .. }) = journal
         .push(Event::Reply {
+            document: None,
             addr: a.addr,
             id: 6,
             text: "知道了".into(),
@@ -1221,6 +1239,7 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     assert_eq!(reply.quote.unwrap().target, Some(id));
     journal
         .push(Event::Incoming {
+            document: None,
             addr: a.addr,
             id: 7,
             text: format!("甲☎\n{raw}"),
@@ -1242,6 +1261,7 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     for event in [
         incoming(b.addr, 8),
         Event::Outgoing {
+            document: None,
             addr: a.addr,
             id: 9,
             text: raw.into(),
@@ -1489,6 +1509,7 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     let id = (1u64 << 61) + 127;
     journal
         .push(Event::Outgoing {
+            document: None,
             addr,
             id,
             text: "原生聊天 🐈".into(),
@@ -1503,6 +1524,7 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     journal.push(Event::Delivered { addr, id }).await.unwrap();
     journal
         .push(Event::Incoming {
+            document: None,
             addr,
             id: u64::MAX,
             text: "好的\n下午见".into(),
@@ -1697,4 +1719,66 @@ async fn outbox_deadline_manual_claim_and_cancel_selection_are_atomic() {
             .is_none()
     );
     assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "expired");
+}
+#[tokio::test]
+async fn classic_documents_ignore_replay_and_only_author_can_recall() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("documents.sqlite");
+    let db = History::open(&path).await.unwrap();
+    let addr = "192.0.2.8:2425".parse().unwrap();
+    let mut card = Peer::nwt_device(addr);
+    let uid = "b".repeat(32);
+    card.nwt_uid = Some(uid.clone());
+    card.native_profile = true;
+    card.native_chat = true;
+    card.nwt_thread = true;
+    let mut j = Journal::new(db.clone(), None);
+    let key = online(&mut j, card.clone()).await;
+    let doc = "a".repeat(32);
+    let incoming = |id, doc: String| Event::Incoming {
+        addr,
+        id,
+        text: "内容相同".into(),
+        document: Some(doc),
+    };
+    let recall = |uid: &str, outgoing| {
+        Event::Space(Box::new(utalk_core::rooms::Update::Recall {
+            addr,
+            room: None,
+            target: doc.clone(),
+            author: format!("nwt:{uid}"),
+            outgoing,
+        }))
+    };
+    j.push(incoming(7, doc.clone())).await.unwrap();
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    online(&mut j, card).await;
+    assert!(j.push(incoming(77, doc.clone())).await.unwrap().is_none());
+    assert!(j.push(incoming(7, "c".repeat(32))).await.unwrap().is_some());
+    assert_eq!(db.threads().await.unwrap()[0].unread, 2);
+    assert!(
+        j.push(recall(&"d".repeat(32), false))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(j.push(recall(&uid, true)).await.unwrap().is_none());
+    assert!(
+        matches!(j.push(recall(&uid,false)).await.unwrap(),Some(Notice::Revised{message,..}) if message.recalled&&message.text=="消息已撤回")
+    );
+    assert!(j.push(recall(&uid, false)).await.unwrap().is_none());
+    assert!(j.push(incoming(80, doc.clone())).await.unwrap().is_none());
+    assert_eq!(db.classic_endpoint(&key, &uid).await.unwrap(), addr);
+    let output = Event::Outgoing {
+        addr,
+        id: 7,
+        text: "自己的文字".into(),
+        document: Some(doc.clone()),
+    };
+    j.push(output).await.unwrap();
+    assert!(
+        matches!(j.push(recall(&uid,true)).await.unwrap(),Some(Notice::Revised{message,..}) if message.recalled)
+    );
 }

@@ -351,6 +351,7 @@ impl History {
         extra: Option<Extra>,
     ) -> Result<Message> {
         let mut details = None;
+        let mut device = peer.node.clone();
         let mut text = text;
         let (transfer, mut reference) = match extra {
             Some(Extra::Room(data, file)) => {
@@ -358,6 +359,10 @@ impl History {
                 (file, None)
             }
             Some(Extra::File(file)) => (Some(file), None),
+            Some(Extra::Classic(scope, quote)) => {
+                device = Some(scope);
+                (None, quote)
+            }
             Some(Extra::Quote(quote)) => (None, Some(quote)),
             None => (None, None),
         };
@@ -373,6 +378,7 @@ impl History {
             && let Some((line, body)) = text.split_once('\n')
             && !body.trim().is_empty()
         {
+            let line = line.strip_suffix('\r').unwrap_or(line);
             if let Some(d) = details.as_mut()
                 && key.starts_with("room:nwt:")
                 && let Some((name, snippet)) = line
@@ -472,10 +478,10 @@ impl History {
                 .execute(&mut *tx)
                 .await?;
         }
-        if details.is_some() || peer.node.is_some() {
+        if details.is_some() || device.is_some() {
             sqlx::query("INSERT INTO message_context(id,device,details) VALUES(?,?,?)")
                 .bind(id)
-                .bind(&peer.node)
+                .bind(&device)
                 .bind(details.as_ref().map(serde_json::to_string).transpose()?)
                 .execute(&mut *tx)
                 .await?;
@@ -529,7 +535,7 @@ impl History {
         };
         tx.commit().await?;
         Ok(Message {
-            device: peer.node.clone(),
+            device,
             details,
             recalled: false,
             quote,
