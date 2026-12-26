@@ -23,6 +23,7 @@ pub struct Link {
     waiting: String,
     last_status: Option<Status>,
     recovery: Recovery,
+    pending_change: bool,
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -52,6 +53,22 @@ pub struct Info {
     startup: bool,
 }
 
+// Don't tear down active transfers when a DHCP/VPN change reports a
+// temporary empty adapter list. Manual refreshes and wake events bypass this.
+fn defer_change(pending: &mut bool, old: Option<&Plan>, next: &Result<Plan, String>) -> bool {
+    let Some(old) = old else { return false };
+    let changed = !next
+        .as_ref()
+        .is_ok_and(|p| p.local == old.local && p.bind == old.bind);
+    if !changed {
+        return false;
+    }
+    if *pending {
+        return false;
+    }
+    *pending = true;
+    true
+}
 async fn adapters() -> Result<Vec<Interface>, String> {
     tokio::task::spawn_blocking(interfaces)
         .await
@@ -100,6 +117,7 @@ impl Link {
 
     pub async fn disconnect(&mut self) -> Result<(), String> {
         self.last_status = None;
+        self.pending_change = false;
         self.recovery = Recovery::default();
         self.lan = None;
         self.plan = None;
@@ -122,6 +140,13 @@ impl Link {
             Ok(list) => prefs.plan(&list),
             Err(e) => Err(e),
         };
+        if retry
+            && !self.session.as_ref().is_some_and(|s| s.node.needs_rebind())
+            && defer_change(&mut self.pending_change, self.plan.as_ref(), &plan)
+        {
+            return;
+        }
+        self.pending_change = false;
         self.reconcile(app, plan, wake, manual).await;
     }
 
@@ -299,6 +324,50 @@ pub async fn configure_network(
         status: slot.status(),
         startup: false,
     })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveRequest {
+    old: std::net::SocketAddrV4,
+    current: std::net::SocketAddrV4,
+    uid: String,
+    last: Option<i64>,
+    prefer_old: bool,
+}
+#[tauri::command]
+pub async fn merge_native(
+    app: AppHandle,
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    request: MoveRequest,
+) -> Result<utalk_storage::Relocated, String> {
+    let MoveRequest {
+        old,
+        current,
+        uid,
+        last,
+        prefer_old,
+    } = request;
+    let slot = state.lock().await;
+    let session = slot
+        .session
+        .as_ref()
+        .filter(|s| s.echo.is_none())
+        .ok_or("请连接局域网")?;
+    session
+        .node
+        .check_native_move(old, current, uid.clone())
+        .await
+        .map_err(|_| "新地址尚未就绪或设备已变化，请重新发现")?;
+    let merged = db
+        .merge_native(old, current, &uid, last, prefer_old)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(slot);
+    #[cfg(windows)]
+    crate::tray::refresh(&app, false).await;
+    Ok(merged)
 }
 
 #[tauri::command]
@@ -564,6 +633,32 @@ pub async fn export_diagnostics(
 mod diagnostics_tests {
     use super::*;
 
+    #[test]
+    fn transient_adapter_loss_gets_one_poll_to_recover() {
+        let mut pending = false;
+        let first = Plan {
+            nwt: true,
+            bind: "192.0.2.1:2425".parse().unwrap(),
+            department: String::new(),
+            local: vec![],
+            targets: vec![],
+        };
+        let mut other = first.clone();
+        other.bind = "192.0.2.2:2425".parse().unwrap();
+        assert!(defer_change(
+            &mut pending,
+            Some(&first),
+            &Err("DHCP".into())
+        ));
+        assert!(!defer_change(
+            &mut pending,
+            Some(&first),
+            &Ok(first.clone())
+        ));
+        pending = false;
+        assert!(defer_change(&mut pending, Some(&first), &Ok(other.clone())));
+        assert!(!defer_change(&mut pending, Some(&first), &Ok(other)));
+    }
     #[tokio::test]
     async fn only_transient_background_read_failures_get_one_retry() {
         let mut values = [

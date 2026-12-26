@@ -114,6 +114,19 @@ fn classic_packet() -> u64 {
 fn current(s: &Seat) -> bool {
     s.state == State::Active && s.native.as_ref().is_some_and(|n| n.synced) && s.room.joined(&s.me)
 }
+fn waiting_for_roster(s: &Seat) -> bool {
+    s.state == State::Active && s.room.owner != s.me && s.native.as_ref().is_some_and(|n| !n.synced)
+}
+fn roster_delay(attempt: u8) -> Duration {
+    Duration::from_secs((5u64 << attempt.min(4)).min(60))
+}
+#[test]
+fn retry_delay_is_bounded() {
+    assert_eq!(
+        [0, 1, 2, 3, 4, 255].map(|n| roster_delay(n).as_secs()),
+        [5, 10, 20, 40, 60, 60]
+    );
+}
 fn revise(s: &mut Seat) {
     s.room.version = s.room.version.saturating_add(1);
 }
@@ -222,7 +235,46 @@ impl Engine {
             );
         }
     }
-    fn query_group(&self, s: &mut Seat) {
+    // Keep leases in memory. A retry only asks the authoritative owner for
+    // the current list, never accepts an invitation or makes a member active.
+    pub(crate) fn retry_rosters(&mut self, now: Instant) {
+        self.roster_retry
+            .retain(|id, _| self.rooms.seats.get(id).is_some_and(waiting_for_roster));
+        let due: Vec<_> = self
+            .rooms
+            .seats
+            .values()
+            .filter(|s| {
+                waiting_for_roster(s)
+                    && self
+                        .roster_retry
+                        .get(&s.room.id)
+                        .is_none_or(|(at, _)| *at <= now)
+                    && self.group_peer(&s.room.owner).is_some()
+            })
+            .take(4)
+            .cloned()
+            .collect();
+        for mut s in due {
+            self.diagnostics.record(Signal::RosterRetry);
+            self.query_group(&mut s);
+            if let Some(stored) = self.rooms.seats.get_mut(&s.room.id) {
+                // Preserve a previously issued request even if the send queue
+                // is temporarily full and the earlier reply is still in flight.
+                stored.native.as_mut().unwrap().requested |= s.native.unwrap().requested;
+            }
+        }
+    }
+    fn query_group(&mut self, s: &mut Seat) {
+        let id = &s.room.id;
+        let tries = self.roster_retry.get(id).map_or(0, |(_, n)| *n);
+        self.roster_retry.insert(
+            id.clone(),
+            (
+                Instant::now() + roster_delay(tries),
+                tries.saturating_add(1),
+            ),
+        );
         let n = s.native.as_mut().unwrap();
         n.requested = self
             .group_send(&s.room.owner, group::signal(3006, &s.room.id))

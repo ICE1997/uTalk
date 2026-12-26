@@ -26,6 +26,8 @@ mod rooms;
 pub use files::{FileFilter, FileStatus};
 pub mod journal;
 mod preferences;
+mod relocation;
+pub use relocation::Relocated;
 mod promotion;
 pub use preferences::Profile;
 pub const PAGE_SIZE: i64 = 50;
@@ -46,6 +48,8 @@ pub enum Error {
     NoPeer,
     #[error("备注和分组最多各 32 个字符，不能含控制字符")]
     InvalidProfile,
+    #[error("地址、设备标识或原会话已变化，请重新核对两端名片")]
+    Relocation,
     #[error(
         "名单须含有效且不重复的 IPv4、姓名和可选的三级部门。单次限 2048 人，通讯录限 4096 人。"
     )]

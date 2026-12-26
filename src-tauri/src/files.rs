@@ -149,6 +149,9 @@ pub(crate) async fn retry_file(
 ) -> Result<(), String> {
     let item = db.transfer(&uid).await.map_err(error)?;
     let (original, mut peer) = db.transfer_peer(&uid).await.map_err(error)?;
+    if key.starts_with("nwt:") && item.addr != peer.addr {
+        return Err("文件来自旧地址，请核对收件人后重新选择文件".into());
+    }
     if key.starts_with("room:")
         || item.folder
         || !item.outgoing

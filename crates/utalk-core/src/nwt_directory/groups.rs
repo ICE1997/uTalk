@@ -365,6 +365,12 @@ async fn directory_loopback_direct_retrieve_both_directions() {
         user.discover().await.unwrap();
         live(&mut left).await;
         live(&mut right).await;
+        owner
+            .check_native_move(Addr::new(Ipv4Addr::new(127, 0, 0, 4), PORT), b, y.clone())
+            .await
+            .unwrap();
+        assert!(owner.check_native_move(a, b, new_id()).await.is_err());
+        assert!(owner.check_native_move(b, b, y.clone()).await.is_err());
         check_direct(&owner, &mut left, &mut right, b, &y).await;
         check_direct(&user, &mut right, &mut left, a, &x).await;
 
@@ -847,7 +853,7 @@ async fn classic_push() {
     let me = new_id();
     let owner = "b".repeat(32);
     let subnet = Ipv4Addr::new(127, 255, 255, 255);
-    let remote = Worker::start(Settings {
+    let mut remote = Worker::start(Settings {
         bind: b,
         device: [b'b'; 32],
         instance: [b'f'; 16],
@@ -930,11 +936,29 @@ async fn classic_push() {
     group.native.as_mut().unwrap().user_version = 2;
     send(group::roster(3003, &group));
     group.native.as_mut().unwrap().user_version = 4;
+    while remote.next().is_ok() {}
+    let send = |bytes| remote.send(a, &me, None, false, bytes).unwrap();
     send(group::roster(3002, &group)); // info-only update invalidates our list
     let stale = roster(&mut events).await;
     assert_eq!(stale.state, State::Active);
     assert!(!stale.native.as_ref().unwrap().synced);
     assert!(local.post(post(&stale, "名单未确认"), None).await.is_err());
+    // Deliberately ignore the first member query. Only a retry from the
+    // joined device can recover, and a negative response must stop it.
+    let mut queries = 0;
+    while queries < 2 {
+        if let Ok(NativeEvent {
+            payload: Payload::Group(f),
+            ..
+        }) = remote.next()
+            && f.id == id
+            && f.code == 3006
+        {
+            queries += 1;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let send = |bytes| remote.send(a, &me, None, false, bytes).unwrap();
     send(push.clone());
     send(group::roster(3007, &group));
     assert_eq!(roster(&mut events).await.state, State::Removed);

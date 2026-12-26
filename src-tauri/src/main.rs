@@ -499,6 +499,7 @@ fn main() {
             network::import_nwt,
             network::clear_nwt,
             network::save_profile,
+            network::merge_native,
             send_message,
             rooms::room_list,
             rooms::edit_room,

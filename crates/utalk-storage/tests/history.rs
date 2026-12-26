@@ -1946,3 +1946,104 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
     let thread = db.threads().await.unwrap().remove(0);
     assert_eq!((thread.unread, thread.first_unread), (1, Some(first.id)));
 }
+
+#[tokio::test]
+async fn native_address_move_confirms_identity_preserves_refs_and_never_moves_outbox() {
+    use utalk_storage::{Change, Error, Profile};
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("move.db")).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let uid = "d".repeat(32);
+    let card = |a: &str| {
+        let mut p = Peer::nwt_device(a.parse().unwrap());
+        p.nwt_uid = Some(uid.clone());
+        p.native_chat = true;
+        p.native_profile = true;
+        p.nwt_thread = true;
+        p
+    };
+    let old = card("192.0.2.9:2425");
+    let current = card("192.0.2.46:2425");
+    let a = online(&mut j, old.clone()).await;
+    let profile = |key: String, peer: Peer, alias: &str| Profile {
+        key,
+        peer,
+        alias: alias.into(),
+        category: "研发".into(),
+        favorite: true,
+        pinned: true,
+    };
+    db.save_profile(profile(a.clone(), old.clone(), "旧备注"))
+        .await
+        .unwrap();
+    db.change(&a, Change::Mute { value: true }).await.unwrap();
+    let msg = |p: &Peer, id| Event::Incoming {
+        addr: p.addr,
+        id,
+        document: None,
+        text: format!("消息{id}"),
+        segment: 0,
+    };
+    let Some(Notice::Message { message: m, .. }) = j.push(msg(&old, 9)).await.unwrap() else {
+        panic!()
+    };
+    db.change(
+        &a,
+        Change::Star {
+            ids: vec![m.id],
+            value: true,
+        },
+    )
+    .await
+    .unwrap();
+    j.push(Event::Offline {
+        addr: old.addr,
+        last_seen: 1234,
+    })
+    .await
+    .unwrap();
+    let b = online(&mut j, current.clone()).await;
+    j.push(msg(&current, 10)).await.unwrap();
+    db.save_profile(profile(b.clone(), current.clone(), "新备注"))
+        .await
+        .unwrap();
+    assert!(
+        db.merge_native(old.addr, current.addr, &"c".repeat(32), Some(m.id), true)
+            .await
+            .is_err()
+    );
+    assert!(
+        db.merge_native(old.addr, current.addr, &uid, None, true)
+            .await
+            .is_err()
+    );
+    db.enqueue_text(&a, &old, "暂存").await.unwrap();
+    assert!(matches!(
+        db.merge_native(old.addr, current.addr, &uid, Some(m.id), true)
+            .await,
+        Err(Error::PendingTexts)
+    ));
+    assert_eq!(db.queued_texts(&a).await.unwrap().len(), 1);
+    assert!(db.queued_texts(&b).await.unwrap().is_empty());
+    assert!(db.get_message(&a, m.id).await.unwrap().starred);
+    db.cancel_text(&a, db.queued_texts(&a).await.unwrap()[0].id)
+        .await
+        .unwrap();
+    let result = db
+        .merge_native(old.addr, current.addr, &uid, Some(m.id), false)
+        .await
+        .unwrap();
+    assert_eq!(result.unread, 2);
+    assert!(result.muted);
+    let profile = result.profile.unwrap();
+    assert_eq!(profile.alias, "新备注");
+    assert_eq!(profile.peer.addr, current.addr);
+    assert_eq!(db.threads().await.unwrap().len(), 1);
+    assert!(db.get_message(&b, m.id).await.unwrap().starred);
+    assert!(db.get_message(&a, m.id).await.is_err());
+    assert!(
+        db.merge_native(old.addr, current.addr, &uid, Some(m.id), true)
+            .await
+            .is_err()
+    );
+}

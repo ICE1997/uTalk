@@ -18,6 +18,7 @@ pub enum Signal {
     IdentityConflict,
     NativeOnly,
     PresenceProbe,
+    RosterRetry,
     ShareResumeRequested,
     ShareStartRequested,
     ShareResumed,

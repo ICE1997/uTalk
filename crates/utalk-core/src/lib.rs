@@ -209,6 +209,7 @@ struct OwnCard {
     image: Option<(u64, [u8; 16], Arc<Vec<u8>>)>,
 }
 enum Action {
+    CheckMove(Addr, Addr, String),
     Profile(OwnCard),
     Trace(bool),
     Inspect(oneshot::Sender<diagnostics::Snapshot>),
@@ -286,6 +287,11 @@ impl Handle {
             .await
             .map_err(|_| Error::Closed)?;
         rx.await.map_err(|_| Error::Closed)?
+    }
+    /// Check liveness and address ownership without sending any network data.
+    /// A Classic UID is self-reported, so local confirmation is still required.
+    pub async fn check_native_move(&self, old: Addr, current: Addr, uid: String) -> Result<()> {
+        self.request(Action::CheckMove(old, current, uid)).await
     }
     pub async fn discover(&self) -> Result<()> {
         self.request(Action::Discover).await
@@ -400,6 +406,7 @@ struct Engine {
     policy: secure::Policy,
     secure_jobs: tokio::task::JoinSet<secure::Job>,
     rooms: rooms::Book,
+    roster_retry: HashMap<String, (Instant, u8)>,
     room_files: HashMap<String, (String, String)>,
     posts: HashMap<(String, String, String), Instant>,
     // The native directory uses a logical peer address even without IPMsg.
@@ -643,6 +650,7 @@ async fn launch(
         port: addr.port(),
         secure_jobs: Default::default(),
         rooms: seed.unwrap_or_default().reset_native(),
+        roster_retry: HashMap::new(),
         posts: HashMap::new(),
         room_files: HashMap::new(),
         faulty: faulty.clone(),
@@ -1170,6 +1178,7 @@ impl Engine {
             self.posts
                 .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
             self.check_native_presence(now).await;
+            self.retry_rosters(now);
             let stale: Vec<_> = self
                 .peers
                 .iter()
@@ -1227,6 +1236,16 @@ impl Engine {
                         let _=reply.send(Err(Error::Identity));continue;
                     }
                     let result=match action {
+                        Action::CheckMove(old,current,uid)=>{
+                            if self.peers.get(&current).is_some_and(|(p,_)|
+                                p.client==Client::Nwt && p.native_chat && p.native_profile && !p.changed &&
+                                p.nwt_uid.as_ref()==Some(&uid) && p.fingerprint.is_none() && p.node.is_none()
+                                && !self.policy.blocked(p) && !self.policy.changed(p))
+                                && self.peers.iter().all(|(a,(p,_))|*a==current || p.nwt_uid.as_ref()!=Some(&uid))
+                                && old.ip()!=current.ip() {
+                                Ok(())
+                            } else {Err(Error::Identity)}
+                        }
                         Action::Profile(card)=>self.set_card(card),
                         Action::NativeAvatar(addr,uid,tx)=>self.avatar_source(addr,&uid).map(|source|{let _=tx.send(source);}),
                         Action::Trace(enabled)=>{self.diagnostics.trace(enabled);Ok(())},

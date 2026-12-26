@@ -16,6 +16,7 @@ const signals = {
   reconnected: "原生会话已恢复",
   identityConflict: "同一地址的设备标识发生变化",
   nativeOnly: "互通已结束，原生连接保留",
+  rosterRetry: "已向群主重新请求成员名单",
   presenceProbe: "已向静默设备定向复查在线状态",
   shareStartRequested: "对方请求群文件，未声明续传",
   shareResumeRequested: "对方请求群文件并声明续传",
