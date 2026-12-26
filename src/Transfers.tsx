@@ -31,6 +31,7 @@ import {
   inProgress,
   canFiles,
   displayName,
+  displayEndpoint,
   type Transfer,
   type TransferRecord,
 } from "./session";
@@ -493,7 +494,9 @@ export function Transfers({ thread }: { thread: string }) {
         </DialogTitle>
         <DialogDescription className="truncate">
           {thread && peer
-            ? displayName(peer) + " · " + (peer.seat ? "群聊" : peer.addr)
+            ? displayName(peer) +
+              " · " +
+              (peer.seat ? "群聊" : displayEndpoint(peer))
             : "最多同时传输 3 个文件，请只接收可信附件。"}
         </DialogDescription>
       </DialogHeader>

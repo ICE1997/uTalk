@@ -15,6 +15,7 @@ import { listen } from "@tauri-apps/api/event";
 export type Mode = "local" | "lan";
 export type Tab = "recent" | "contacts" | "rooms";
 export type NetworkPrefs = {
+  nativeOnly?: boolean;
   nwt?: boolean;
   department?: string;
   adapter: string;
@@ -179,6 +180,16 @@ export type Contact = Peer & {
   details?: Details;
 };
 export const displayName = (p: Contact) => p.details?.alias || p.nick;
+
+// The address used to key history has a logical IPMsg port even when the
+// network transport is exclusively Classic. Do not present it as a live port.
+export function displayEndpoint(p: Contact) {
+  const ip = p.addr.split(":")[0];
+  if (p.native_chat || (p.online && p.discovery_only && p.native_profile))
+    return ip + ":9012";
+  if (p.discovery_only) return p.online ? ip + ":9011" : ip;
+  return p.addr;
+}
 // discovery_only describes the absence of an IPMsg endpoint. Native text
 // is a separate, live capability that never enables files by itself.
 export function canText(p: Peer) {
@@ -591,7 +602,10 @@ export const useSession = create<Session>((set, get) => ({
       await ready;
       set({
         mode,
-        peers: refreshRooms(get().peers, mode),
+        peers: refreshRooms(
+          get().peers,
+          mode === "lan" && get().network?.prefs.nativeOnly ? null : mode,
+        ),
         anchor: 0,
         selected: "",
         page: emptyPage,
@@ -753,7 +767,7 @@ export const useSession = create<Session>((set, get) => ({
         peers,
         log: addLog(
           s.log,
-          peer.addr +
+          displayEndpoint(peer) +
             (peer.native_chat
               ? "  内网通" + discoveryLabel(peer) + "已连接"
               : peer.discovery_only
@@ -777,7 +791,7 @@ export const useSession = create<Session>((set, get) => ({
     set((s) => {
       const patch = (p: Partial<Contact>, detail: string) => ({
         peers: { ...s.peers, [key]: { ...current, ...p } },
-        log: addLog(s.log, current.addr + "  " + detail),
+        log: addLog(s.log, displayEndpoint(current) + "  " + detail),
       });
       if (event.type === "offline") {
         if (
@@ -789,7 +803,10 @@ export const useSession = create<Session>((set, get) => ({
         ) {
           const peers = { ...s.peers };
           delete peers[key];
-          return { peers, log: addLog(s.log, current.addr + "  已下线") };
+          return {
+            peers,
+            log: addLog(s.log, displayEndpoint(current) + "  已下线"),
+          };
         }
         return patch({ ...offlineFlags, lastSeen: event.last_seen }, "已下线");
       }
@@ -1013,7 +1030,10 @@ async function initialize() {
       if (useSession.getState().mode !== "lan") return;
       useSession.setState((s) => ({
         ...payload,
-        peers: refreshRooms(s.peers, "lan"),
+        peers: refreshRooms(
+          s.peers,
+          s.network?.prefs.nativeOnly ? null : "lan",
+        ),
         ...(payload.waiting && {
           peers: Object.fromEntries(
             Object.entries(s.peers).map(([key, p]) => [

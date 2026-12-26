@@ -26,6 +26,7 @@ const signals = {
   fileRejected: "文件邀请已拒绝",
 };
 type Native = {
+  nativeOnly?: boolean;
   enabled: boolean;
   secureOnly: boolean;
   hasTargets: boolean;
@@ -163,6 +164,9 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
           </div>
           {tracking && (
             <>
+              {n.nativeOnly && (
+                <p className="hint">仅内网通原生 · 不监听 UDP / TCP 2425</p>
+              )}
               <div className="diagnostic-ports">
                 {(
                   [

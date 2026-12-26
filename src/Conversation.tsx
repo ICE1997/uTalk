@@ -54,6 +54,7 @@ import {
   useSession,
   charset,
   department,
+  displayEndpoint,
   discoveryLabel,
   canText,
   canFiles,
@@ -594,12 +595,7 @@ export function Conversation({
                         ? "内网通 · " + discoveryLabel(p)
                         : p.client
                     : "离线"}{" "}
-                  ·{" "}
-                  {p.key === "local:echo"
-                    ? "本机测试"
-                    : p.native_chat
-                      ? p.addr.split(":")[0] + ":9012"
-                      : p.addr}
+                  · {p.key === "local:echo" ? "本机测试" : displayEndpoint(p)}
                   {canText(p) && " · " + charset(p)}
                 </>
               )}

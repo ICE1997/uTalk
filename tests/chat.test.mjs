@@ -281,6 +281,7 @@ function desktop() {
               restored: 2,
             },
             native: {
+              nativeOnly: prefs.nativeOnly,
               enabled: true,
               secureOnly: false,
               hasTargets: true,
@@ -464,6 +465,14 @@ function desktop() {
               hidden: hidden.has(key),
             }));
         case "connect":
+          if (prefs.nativeOnly && !args.local)
+            return {
+              bound: "127.0.0.1:9011",
+              nwt: true,
+              profiles: true,
+              tcp: false,
+              waiting: "",
+            };
           for (const [k, peer] of Object.entries(peers))
             handlers["utalk-event"]({ type: "online", peer, key: k });
           return { bound: "127.0.0.1:2425", tcp: true, waiting: "" };
@@ -1414,6 +1423,40 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
   await diagnostic.getByText(/已建立原生连接/).waitFor({ timeout: 7000 });
 });
 
+test("仅内网通原生模式显示实际服务端口，禁用群聊且保留原生单聊", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await click("连接日志");
+  await click("连接方式");
+  const modal = page.getByRole("dialog");
+  const toggle = modal.getByRole("switch", { name: "仅使用内网通原生协议" });
+  assert(await toggle.isDisabled());
+  await modal.getByRole("button", { name: "断开连接" }).click();
+  await toggle.click();
+  await modal.getByText("已保存", { exact: true }).waitFor();
+  assert(
+    await modal.getByRole("switch", { name: "内网通设备发现" }).isDisabled(),
+  );
+  await modal.getByText(/2425 已停用/).waitFor();
+  await shot("native-mode");
+  await modal.getByRole("button", { name: "开始发现" }).click();
+  await modal.getByText("仅内网通原生", { exact: true }).waitFor();
+  await page.evaluate(() => window.presence("media"));
+  await click("网络诊断");
+  await modal.getByText(/不监听 UDP \/ TCP 2425/).waitFor();
+  await modal.getByText(/192\.0\.2\.13:9012.*原生图文与文件已连接/).waitFor();
+  await shot("native-ports");
+  await page.setViewportSize({ width: 390, height: 680 });
+  assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("native-ports-small");
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.keyboard.press("Escape");
+  await click("群聊");
+  assert(await page.getByRole("button", { name: "创建群聊" }).isDisabled());
+  await click("联系人");
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByLabel("输入消息").waitFor();
+  await page.getByText(/192.0.2.13:9012/).waitFor();
+});
 test("网络偏好在断开后可以切换设备发现和部门，保留现有广播范围", async (t) => {
   const { page, click, shot } = await screen(t);
   const modal = page.getByRole("dialog");

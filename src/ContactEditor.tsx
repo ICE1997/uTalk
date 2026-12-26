@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import {
   department,
+  displayEndpoint,
   nativeStatus,
   useSession,
   type Contact,
@@ -155,7 +156,9 @@ export function ContactEditor({ person }: { person: Contact }) {
               </div>
               <small className="block truncate" title={person.host}>
                 {person.host && person.host + " · "}
-                {person.key === "local:echo" ? "本机测试" : person.addr}
+                {person.key === "local:echo"
+                  ? "本机测试"
+                  : displayEndpoint(person)}
               </small>
               {!person.online && !!person.lastSeen && (
                 <small className="block">

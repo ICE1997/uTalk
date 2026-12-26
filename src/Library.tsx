@@ -16,7 +16,12 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import { displayName, useSession, type Message } from "./session";
+import {
+  displayName,
+  displayEndpoint,
+  useSession,
+  type Message,
+} from "./session";
 import { isImage } from "./ImagePreview";
 
 type Hit = { key: string; message: Message };
@@ -127,7 +132,8 @@ function Results({
                 <UserRound />
               </span>
               <span className="flex-1 truncate">
-                {displayName(p)} <small>{p.seat ? "群聊" : p.addr}</small>
+                {displayName(p)}{" "}
+                <small>{p.seat ? "群聊" : displayEndpoint(p)}</small>
               </span>
               <ChevronRight />
             </button>

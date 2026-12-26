@@ -76,6 +76,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
   const online = discovered.filter(canText);
   const nwt = online.filter((p) => p.client === "内网通").length;
   const local = mode === "local";
+  const nativeOnly = !local && !!prefs?.nativeOnly;
   useEffect(() => {
     if (!isTauri()) return;
     let active = true;
@@ -154,17 +155,21 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               : local
                 ? "本机测试"
                 : mode
-                  ? "局域网已连接"
+                  ? nativeOnly
+                    ? "仅内网通原生"
+                    : "局域网已连接"
                   : "未连接"}
           </strong>
           <p>
             {waiting
               ? "每 5 秒自动重试"
-              : mode
-                ? "UDP " + bound + " · " + (tcp ? "TCP 文件可用" : "仅文字")
-                : prefs?.broadcast === false
-                  ? "仅定向发现 · UDP 2425"
-                  : "广播发现 · UDP 2425"}
+              : nativeOnly
+                ? "UDP 9011 / 9012 · 2425 已停用"
+                : mode
+                  ? "UDP " + bound + " · " + (tcp ? "TCP 文件可用" : "仅文字")
+                  : prefs?.broadcast === false
+                    ? "仅定向发现 · UDP 2425"
+                    : "广播发现 · UDP 2425"}
           </p>
         </div>
         <Button
@@ -292,8 +297,32 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                 aria-label="内网通设备发现"
                 id="nwt"
                 checked={prefs?.nwt ?? true}
-                disabled={disabled || mode === "lan"}
+                disabled={disabled || mode === "lan" || !!prefs?.nativeOnly}
                 onCheckedChange={(v) => void save({ nwt: v })}
+              >
+                <Switch.Thumb />
+              </Switch.Root>
+            </div>
+            <div className="preference">
+              <Cable aria-hidden />
+              <div>
+                <label htmlFor="native-only">仅使用内网通原生协议</label>
+                <p id="native-only-note">
+                  适合 2425
+                  被占用时使用。保留内网通单聊、图片和文件，停用飞鸽互通、uTalk
+                  加密聊天和群聊。仍需 UDP 9011 和 9012。
+                </p>
+              </div>
+              <Switch.Root
+                className="setting-switch"
+                aria-label="仅使用内网通原生协议"
+                aria-describedby="native-only-note"
+                id="native-only"
+                checked={prefs?.nativeOnly ?? false}
+                disabled={disabled || mode === "lan"}
+                onCheckedChange={(v) =>
+                  void save({ nativeOnly: v, nwt: v || prefs?.nwt !== false })
+                }
               >
                 <Switch.Thumb />
               </Switch.Root>

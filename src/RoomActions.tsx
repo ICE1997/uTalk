@@ -29,6 +29,7 @@ import {
   useSession,
   watchNotices,
   displayName,
+  displayEndpoint,
   peerInfo,
   canText,
   canFiles,
@@ -228,7 +229,7 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
                   <span className="mini-face">{displayName(p)[0]}</span>
                   <div className="min-w-0 flex-1">
                     <strong>{displayName(p)}</strong>
-                    <small>{p.addr}</small>
+                    <small>{displayEndpoint(p)}</small>
                     {report?.failures[0] && <em>{report.failures[0]}</em>}
                   </div>
                   <span>
@@ -305,7 +306,7 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
                       <div className="flex-1 min-w-0">
                         <strong className="truncate">{displayName(p)}</strong>
                         <small>
-                          {group(p)} · {p.addr}
+                          {group(p)} · {displayEndpoint(p)}
                         </small>
                       </div>
                       <small>{p.node ? "uTalk" : p.client}</small>
@@ -455,6 +456,9 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
 }
 
 export function GroupButtons({ open }: { open: (key: string) => void }) {
+  const nativeOnly = useSession(
+    (s) => s.mode === "lan" && !!s.network?.prefs.nativeOnly,
+  );
   const [action, setAction] = useState<"batch" | "create" | null>(null);
   return (
     <div className="flex gap-1">
@@ -469,7 +473,8 @@ export function GroupButtons({ open }: { open: (key: string) => void }) {
       </Button>
       <Button
         aria-label="创建群聊"
-        title="创建群聊"
+        disabled={nativeOnly}
+        title={nativeOnly ? "仅内网通原生模式不支持群聊" : "创建群聊"}
         size="icon"
         onClick={() => setAction("create")}
       >
@@ -487,7 +492,7 @@ export function GroupButtons({ open }: { open: (key: string) => void }) {
 }
 export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const { room, me, state } = seat;
-  const { peers, mode, manage, muted } = useSession();
+  const { peers, mode, manage, muted, network } = useSession();
   const online = live(peers);
   const owner = me === room.owner;
   const key = "room:" + room.id;
@@ -496,7 +501,8 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const can = connected(seat, mode);
+  const can =
+    connected(seat, mode) && !(mode === "lan" && network?.prefs.nativeOnly);
   const leave =
     state === "invited" ? "拒绝邀请" : owner ? "解散群聊" : "退出群聊";
   async function action(kind: "mute" | "join" | "leave") {
