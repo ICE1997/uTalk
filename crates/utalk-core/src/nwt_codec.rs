@@ -431,6 +431,11 @@ fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
             if total > super::nwt_text::MAX_TEXT || !valid_text(text) {
                 return None;
             }
+            // Classic's RichEdit emits a bare CR between pasted lines, including
+            // the line after a quote. Keep the wire size check above this step.
+            if text.contains('\r') {
+                *text = text.replace("\r\n", "\n").replace('\r', "\n");
+            }
             output.push(Part::Text(std::mem::take(text)));
         } else {
             text.clear()
@@ -1094,6 +1099,18 @@ mod tests {
                 message: 3,
                 document: None,
                 parts: vec![Part::Text("Hi \nhttps://test.local".into())]
+            }]
+        );
+        assert_eq!(
+            s.receive(
+                "",
+                raw(json!([{"txt":{"t":"normal","v":"「同事：@李川 资料」\r收到\r\n谢谢"}}]))
+            )
+            .unwrap(),
+            [Payload::Message {
+                message: 3,
+                document: None,
+                parts: vec![Part::Text("「同事：@李川 资料」\n收到\n谢谢".into())]
             }]
         );
         let picture = json!({"img":{"t":"feihu","v":"4|0123456789abcdef0123456789abcdef"}});

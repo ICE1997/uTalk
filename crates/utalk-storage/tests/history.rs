@@ -2047,3 +2047,95 @@ async fn native_address_move_confirms_identity_preserves_refs_and_never_moves_ou
             .is_err()
     );
 }
+
+// A separate process leaves both committed rows and an open transaction behind.
+// Never run the child against an existing user database.
+#[tokio::test]
+async fn recover_large_history_after_abrupt_exit() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    use std::process::Command;
+    use utalk_storage::{FileFilter, FileStatus};
+
+    const CHILD: &str = "UTALK_TEST_SEED_AND_EXIT";
+    const FILE: &str = "crash-fixture.sqlite3";
+    if std::env::var_os(CHILD).is_some() {
+        let path = std::env::current_dir().unwrap().join(FILE);
+        std::fs::File::create_new(&path).unwrap();
+        let _db = History::open(&path).await.unwrap();
+        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+            .await
+            .unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::query("INSERT INTO conversations(thread,peer_json) VALUES ('sample',?)")
+            .bind(serde_json::to_string(&peer(2425)).unwrap())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE seq(n) AS (
+              SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10001)
+            INSERT INTO messages(id,thread,packet,body,sent_at,status)
+            SELECT n,'sample',cast(n AS TEXT),'记录-'||n,n,
+              CASE WHEN n=10001 THEN 'pending' END FROM seq",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for (id, uid, stage, retained) in [
+            (9999, "partial", "failed", 512),
+            (10000, "live", "transferring", 0),
+        ] {
+            let item = serde_json::json!({
+              "uid":uid,"packet":id,"addr":peer(2425).addr,
+              "file":{"id":1,"name":"资料.bin","modified":1,"image":false,"size":1024},
+              "outgoing":false,"stage":stage,"paused":stage=="transferring","bps":0,
+              "done":512,"retained":retained
+            });
+            sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")
+                .bind(id)
+                .bind(uid)
+                .bind(item.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::query("UPDATE messages SET body='未提交' WHERE id=5000")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        std::process::exit(17);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "recover_large_history_after_abrupt_exit"])
+        .env(CHILD, "1")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(17));
+    let path = dir.path().join(FILE);
+    let db = History::open(&path).await.unwrap();
+    let last = db.threads().await.unwrap().pop().unwrap().last;
+    assert_eq!(last.id, 10001);
+    assert_eq!(last.status.as_deref(), Some("timeout"));
+    assert_eq!(db.unread_total().await.unwrap(), 10000);
+    let page = db.around("sample", 5000).await.unwrap();
+    assert_eq!(page.messages[24].text, "记录-5000");
+    db.mark_read("sample", 9900).await.unwrap();
+    assert_eq!(db.unread_total().await.unwrap(), 100);
+    let tasks = db
+        .file_page(FileFilter {
+            status: FileStatus::Interrupted,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks[0].item.interrupted && !tasks[0].item.paused);
+    assert_eq!(tasks[0].item.stage, utalk_core::Stage::Cancelled);
+    assert_eq!(tasks[0].item.retained, 0);
+    assert_eq!(tasks[1].item.retained, 512);
+    db.close().await;
+}

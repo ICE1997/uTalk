@@ -478,15 +478,22 @@ async fn reserve_pair(
     mut bind_udp: impl AsyncFnMut(SocketAddr) -> io::Result<UdpSocket>,
 ) -> io::Result<(UdpSocket, TcpListener)> {
     debug_assert_eq!(bind.port(), 0);
-    let mut tries = 32;
+    // On Windows, several adjacent reservations can exceed 800 ports
+    // in one protocol alone. Only spend the extra attempts on collisions
+    // with an already bound socket, never when port 0 itself is denied.
+    let mut tries = if cfg!(windows) { 2048 } else { 32 };
+    let mut allocation_failures = 0;
     loop {
+        let mut allocated = false;
         let attempt: io::Result<_> = async {
             if tries % 2 == 0 {
                 let tcp = TcpListener::bind(bind).await?;
+                allocated = true;
                 let udp = bind_udp(tcp.local_addr()?).await?;
                 Ok((udp, tcp))
             } else {
                 let udp = bind_udp(bind.into()).await?;
+                allocated = true;
                 let tcp = TcpListener::bind(udp.local_addr()?).await?;
                 Ok((udp, tcp))
             }
@@ -496,14 +503,21 @@ async fn reserve_pair(
             Ok(pair) => return Ok(pair),
             Err(e) => e,
         };
+        if !allocated {
+            allocation_failures += 1;
+        }
         tries -= 1;
         if tries == 0
+            || allocation_failures >= 32
             || !matches!(
                 error.kind(),
                 io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
             )
         {
             return Err(error);
+        }
+        if tries % 32 == 0 {
+            tokio::task::yield_now().await;
         }
     }
 }
@@ -1356,6 +1370,31 @@ mod tests {
         let nick = nickname_for(valid_machine_name(&long));
         assert_eq!(nick, "电".repeat(24));
         Config::validate_nick(&nick).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn transient_collisions_span_multiple_windows_reservations() {
+        let mut collisions = 0;
+        let mut blocker = None;
+        let (udp, tcp) = reserve_pair(Addr::new(Ipv4Addr::LOCALHOST, 0), async |addr| {
+            if collisions < 200 {
+                collisions += 1;
+                if addr.port() != 0 {
+                    return Err(io::ErrorKind::AddrInUse.into());
+                }
+                // Also prevent a successful TCP bind on UDP-first attempts.
+                let udp = UdpSocket::bind(addr).await?;
+                blocker = TcpListener::bind(udp.local_addr()?).await.ok();
+                return Ok(udp);
+            }
+            UdpSocket::bind(addr).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(collisions, 200);
+        drop(blocker);
+        assert_eq!(udp.local_addr().unwrap(), tcp.local_addr().unwrap());
     }
 
     #[tokio::test]
