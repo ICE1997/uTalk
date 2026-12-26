@@ -1,4 +1,5 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
+pub mod network;
 mod streams;
 mod transfer;
 use serde::Serialize;
@@ -6,6 +7,10 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
@@ -77,6 +82,7 @@ pub enum Event {
 
 enum Action {
     Discover,
+    Targets(Vec<Addr>),
     Send(Addr, String, Option<(String, String)>),
     Offer(Addr, String, String, Box<transfer::Source>),
     Accept(String, std::path::PathBuf),
@@ -91,9 +97,21 @@ struct Request {
 #[derive(Clone)]
 pub struct Handle {
     addr: Addr,
+    files: bool,
+    faulty: Arc<AtomicBool>,
     tx: mpsc::Sender<Request>,
 }
 impl Handle {
+    pub fn files_enabled(&self) -> bool {
+        self.files
+    }
+    pub fn needs_rebind(&self) -> bool {
+        self.tx.is_closed() || self.faulty.load(Ordering::Relaxed)
+    }
+    pub async fn set_targets(&self, targets: Vec<Addr>) -> Result<()> {
+        check_targets(self.addr, &targets)?;
+        self.request(Action::Targets(targets)).await
+    }
     pub fn addr(&self) -> Addr {
         self.addr
     }
@@ -156,6 +174,7 @@ impl Config {
 
 struct Engine {
     socket: UdpSocket,
+    faulty: Arc<AtomicBool>,
     pool: transfer::Pool,
     codec: Box<dyn Codec>,
     cfg: Config,
@@ -200,14 +219,7 @@ async fn launch(
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
     IpMsg::validate_nick(&cfg.nick)?;
-    if cfg.targets.iter().any(|a| {
-        a.port() == 0
-            || a.ip().is_unspecified()
-            || a.ip().is_multicast()
-            || (cfg.bind.ip().is_loopback() && !a.ip().is_loopback())
-    }) {
-        return Err(Error::Address);
-    }
+    check_targets(cfg.bind, &cfg.targets)?;
     // Windows may exclude entire ranges for TCP but permit UDP there.
     // In local mode let TCP choose the port and reserve both before announcing.
     let (socket, reserved) = if codec.is_none() && cfg.bind.port() == 0 {
@@ -268,7 +280,10 @@ async fn launch(
             }
         }
     };
+    let files = pool.listener.is_some();
+    let faulty = Arc::new(AtomicBool::new(false));
     let engine = Engine {
+        faulty: faulty.clone(),
         pool,
         socket,
         codec,
@@ -281,7 +296,24 @@ async fn launch(
         emit: Box::new(emit),
     };
     tokio::spawn(engine.run(rx));
-    Ok(Handle { addr, tx })
+    Ok(Handle {
+        addr,
+        files,
+        tx,
+        faulty,
+    })
+}
+
+fn check_targets(bind: Addr, targets: &[Addr]) -> Result<()> {
+    if targets.iter().any(|a| {
+        a.port() == 0
+            || a.ip().is_unspecified()
+            || a.ip().is_multicast()
+            || (bind.ip().is_loopback() && !a.ip().is_loopback())
+    }) {
+        return Err(Error::Address);
+    }
+    Ok(())
 }
 
 pub async fn start_with(
@@ -307,8 +339,22 @@ impl Engine {
     }
     async fn announce(&mut self, body: Body) -> Result<()> {
         let (_, bytes) = self.packet(&body, Charset::Gbk)?;
+        let mut failed = Vec::new();
         for addr in &self.cfg.targets {
-            self.socket.send_to(&bytes, addr).await?;
+            if let Err(error) = self.socket.send_to(&bytes, addr).await {
+                failed.push((*addr, error));
+            }
+        }
+        if let Some((addr, error)) = failed.first() {
+            let detail = format!(
+                "{} 个发现地址发送失败，首个为 {addr}。{error}",
+                failed.len()
+            );
+            if failed.len() == self.cfg.targets.len() {
+                self.faulty.store(true, Ordering::Relaxed);
+                return Err(io::Error::new(error.kind(), detail).into());
+            }
+            (self.emit)(Event::Warning { detail });
         }
         Ok(())
     }
@@ -421,7 +467,15 @@ impl Engine {
                     );
                 }
             }
-            Body::Exit => self.offline(addr),
+            Body::Exit => {
+                if self
+                    .peers
+                    .get(&addr)
+                    .is_some_and(|(known, _)| known.user == p.user && known.host == p.host)
+                {
+                    self.offline(addr);
+                }
+            }
             body @ (Body::Text { .. } | Body::Files { .. }) => {
                 let (content, receipt, files) = match body {
                     Body::Text { content, receipt } => (content, receipt, vec![]),
@@ -532,6 +586,10 @@ impl Engine {
                     let Some(Request{action,reply})=req else{break None};
                     let result=match action {
                         Action::Discover=>self.announce(self.online(Presence::Entry)).await,
+                        Action::Targets(targets)=>{
+                            self.cfg.targets=targets;
+                            self.announce(self.online(Presence::Entry)).await
+                        },
                         Action::Send(to,text,expected)=>self.send(to,text,expected).await,
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source).await,
                         Action::Accept(uid,dir)=>self.accept_file(uid,dir),
@@ -552,7 +610,9 @@ impl Engine {
                             }
                         }
                         Err(e) if e.kind()!=io::ErrorKind::ConnectionReset=>{
-                            (self.emit)(Event::Warning{detail:e.to_string()});
+                            if !self.faulty.swap(true,Ordering::Relaxed) {
+                                (self.emit)(Event::Warning{detail:e.to_string()});
+                            }
                             tokio::time::sleep(Duration::from_millis(100)).await;
                         }
                         _=>{}
@@ -569,6 +629,10 @@ impl Engine {
                 }
             }
         };
+        // Drain pending receipts and file states before the next bind starts.
+        for addr in self.peers.keys().copied().collect::<Vec<_>>() {
+            self.offline(addr);
+        }
         self.terminate(|_| true, Stage::Cancelled);
         self.pool.jobs.shutdown().await;
         let result = self.announce(Body::Exit).await;

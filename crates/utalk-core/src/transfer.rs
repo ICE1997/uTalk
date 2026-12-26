@@ -205,11 +205,12 @@ impl Engine {
         let a = self.pool.active.get_mut(&uid).unwrap();
         a.item.stage = Stage::Transferring;
         let size = a.item.file.size;
+        let bind = *self.cfg.bind.ip();
         let count = a.count.clone();
         a.task = Some(self.pool.jobs.spawn(async move {
             Job::Done(
                 uid,
-                streams::download(addr, req, &dir, size, count)
+                streams::download(bind, addr, req, &dir, size, count)
                     .await
                     .map(Some),
             )

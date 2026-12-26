@@ -10,6 +10,57 @@ use tokio::{
 use utalk_core::{Charset, Client, Config, Error, Event, Handle, start};
 use utalk_protocol::{Body, Codec, IpMsg};
 
+#[tokio::test]
+async fn live_targets_change_without_rebinding_or_leaking_from_loopback() {
+    let sock = raw().await;
+    let (node, mut events) = session(Config::local("local".into())).await;
+    let original = node.addr();
+    assert!(matches!(
+        node.set_targets(vec!["192.0.2.5:2425".parse().unwrap()])
+            .await,
+        Err(Error::Address)
+    ));
+    node.set_targets(vec![addr(&sock)]).await.unwrap();
+    let (_, from) = receive(&sock).await;
+    assert_eq!(from, original);
+    sock.send_to(b"1:1:user:pc:3:nick", from).await.unwrap();
+    assert!(matches!(event(&mut events).await, Event::Online { .. }));
+    sock.send_to(b"1:2:old:pc:2:", from).await.unwrap();
+    sock.send_to(b"1:3:user:pc:32:ok", from).await.unwrap();
+    assert!(matches!(event(&mut events).await, Event::Incoming { .. }));
+    node.set_targets(vec![]).await.unwrap();
+    node.stop().await.unwrap();
+    assert!(matches!(event(&mut events).await, Event::Offline { .. }));
+    assert!(
+        timeout(Duration::from_millis(100), sock.recv_from(&mut [0; 512]))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn periodic_discovery_and_silent_peer_expiry() {
+    let sock = raw().await;
+    let (node, mut events) = session(Config::local("local".into())).await;
+    node.set_targets(vec![addr(&sock)]).await.unwrap();
+    receive(&sock).await;
+    sock.send_to(b"1:1:u:h:3:nick", node.addr()).await.unwrap();
+    assert!(matches!(event(&mut events).await, Event::Online { .. }));
+    tokio::time::pause();
+    for _ in 0..3 {
+        tokio::time::advance(Duration::from_secs(91)).await;
+        tokio::task::yield_now().await;
+        assert!(events.try_recv().is_err());
+    }
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(matches!(event(&mut events).await, Event::Offline { .. }));
+    tokio::time::resume();
+    for _ in 0..3 {
+        assert_eq!(receive(&sock).await.1, node.addr());
+    }
+    node.stop().await.unwrap();
+}
+
 async fn session(cfg: Config) -> (Handle, UnboundedReceiver<Event>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let node = start(cfg, move |e| {

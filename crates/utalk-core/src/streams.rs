@@ -86,6 +86,7 @@ pub async fn upload(
 }
 
 pub async fn download(
+    bind: std::net::Ipv4Addr,
     addr: Addr,
     request: Vec<u8>,
     dir: &Path,
@@ -95,7 +96,9 @@ pub async fn download(
     tokio::fs::create_dir_all(dir).await?;
     let (f, path) = NamedTempFile::new_in(dir)?.into_parts();
     let mut file = File::from_std(f);
-    let mut stream = timeout(Duration::from_secs(10), TcpStream::connect(addr)).await??;
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind(Addr::new(bind, 0).into())?;
+    let mut stream = timeout(Duration::from_secs(10), socket.connect(addr.into())).await??;
     timeout(IDLE, stream.write_all(&request)).await??;
     copy(stream, &mut file, size, count).await?;
     file.sync_all().await?;
