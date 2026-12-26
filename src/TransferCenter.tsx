@@ -23,6 +23,8 @@ import {
   type TransferRecord,
 } from "./session";
 import { isImage } from "./ImagePreview";
+import { wasInterrupted } from "./recovery";
+import { Traffic } from "./TransferActivity";
 import { FileCard } from "./Transfers";
 import { TransferBatch, TransferTools, selectable } from "./TransferTools";
 
@@ -102,7 +104,7 @@ function Archive({ filter }: { filter: Filter }) {
         (filter.status === "all" ||
           (filter.status === "active"
             ? inProgress(t)
-            : (filter.status === "interrupted" && t.interrupted) ||
+            : (filter.status === "interrupted" && wasInterrupted(t)) ||
               t.stage === filter.status ||
               (filter.status === "failed" && t.stage === "expired"))),
     )
@@ -180,8 +182,16 @@ function Archive({ filter }: { filter: Filter }) {
   );
 }
 
-export default function Transfers({ thread }: { thread: string }) {
-  const [status, setStatus] = useState<Status>("all");
+export default function Transfers({
+  thread,
+  recovery,
+}: {
+  thread: string;
+  recovery: boolean;
+}) {
+  const [status, setStatus] = useState<Status>(
+    recovery ? "interrupted" : "all",
+  );
   const [query, setQuery] = useState("");
   const [direction, setDirection] = useState("");
   const [images, setImages] = useState(false);
@@ -219,6 +229,7 @@ export default function Transfers({ thread }: { thread: string }) {
               (peer.seat ? "群聊" : displayEndpoint(peer))
             : "可批量控制任务，恢复前请确认联系人和接收目录。"}
         </DialogDescription>
+        {count > 0 && <Traffic thread={thread} key={thread} />}
       </DialogHeader>
       <div className="archive-filters">
         <div className="archive-search">

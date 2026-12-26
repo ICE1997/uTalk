@@ -1,6 +1,6 @@
 import { Security } from "./Security";
 import { Library } from "./Library";
-import { lazy, Suspense, useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import {
   Activity,
   Star,
@@ -101,6 +101,19 @@ export function App() {
     | "stars"
     | null
   >(null);
+  const fileOpener = useRef<HTMLElement | null>(null);
+  const [recoveryOnly, setRecoveryOnly] = useState(false);
+  function showTransfers(key: string, recovery = false) {
+    const focused = document.activeElement;
+    fileOpener.current =
+      focused instanceof HTMLElement && focused !== document.body
+        ? focused
+        : null;
+    fileOpener.current?.blur();
+    setFileKey(key);
+    setRecoveryOnly(recovery);
+    setModal("transfers");
+  }
   const [fileKey, setFileKey] = useState("");
   const [drawer, setDrawer] = useState(false);
   const { peers, selected, select, error, tab, unreadJump } = useSession();
@@ -202,10 +215,7 @@ export function App() {
           aria-label="文件传输"
           title="文件传输"
           aria-pressed={modal === "transfers"}
-          onClick={() => {
-            setFileKey("");
-            setModal("transfers");
-          }}
+          onClick={() => showTransfers("")}
         >
           <ArrowDownUp />
           {tasks > 0 && <span className="nav-count">{tasks}</span>}
@@ -251,10 +261,7 @@ export function App() {
             key={contact.key + ":" + unreadJump}
             contact={contact}
             onBack={() => choose("")}
-            onFiles={() => {
-              setFileKey(contact.key);
-              setModal("transfers");
-            }}
+            onFiles={(recovery) => showTransfers(contact.key, recovery)}
             covered={!!modal || drawer}
           />
         ) : (
@@ -284,6 +291,7 @@ export function App() {
         }}
       >
         <DialogContent
+          finalFocus={modal === "transfers" ? fileOpener : undefined}
           className={
             library
               ? "library-dialog"
@@ -310,7 +318,7 @@ export function App() {
             />
           ) : modal === "transfers" ? (
             <Suspense fallback={null}>
-              <Transfers thread={fileKey} />
+              <Transfers thread={fileKey} recovery={recoveryOnly} />
             </Suspense>
           ) : modal === "security" ? (
             <Security back={() => setModal("settings")} />

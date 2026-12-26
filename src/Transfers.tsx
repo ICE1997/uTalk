@@ -29,6 +29,7 @@ import {
   displayName,
   type Transfer,
 } from "./session";
+import { retainedHint } from "./recovery";
 import { ImagePreview, isImage } from "./ImagePreview";
 
 export function formatSize(n: number) {
@@ -39,6 +40,13 @@ export function formatSize(n: number) {
     i++;
   }
   return Number(n.toFixed(i ? 1 : 0)) + " " + units[i];
+}
+
+export function reused(bytes: number, total: number) {
+  const part = (100 * bytes) / total;
+  if (!total || bytes > total) return formatSize(bytes);
+  const percent = part > 0 && part < 1 ? "<1" : Math.floor(part);
+  return formatSize(bytes) + "（" + percent + "%）";
 }
 
 export function metrics(
@@ -168,6 +176,17 @@ export function FileCard({
   compact?: boolean;
 }) {
   const directory = useSession((s) => s.directory);
+  const retainedBefore = useSession((s) =>
+    retainedHint(s.transfers, thread, item),
+  );
+  const moved = useSession(
+    (s) =>
+      !!(
+        thread.startsWith("nwt:") &&
+        item.addr &&
+        s.peers[thread]?.addr !== item.addr
+      ),
+  );
   const [collision, setCollision] = useState("rename");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -315,7 +334,12 @@ export function FileCard({
           !active &&
           !item.folder &&
           outgoing &&
-          stage !== "completed" && <Retry item={item} thread={thread} />}
+          stage !== "completed" &&
+          (moved ? (
+            <small>来自旧地址，请重新选择文件</small>
+          ) : (
+            <Retry item={item} thread={thread} />
+          ))}
         {stage === "completed" && (
           <>
             {!item.folder && (
@@ -343,6 +367,12 @@ export function FileCard({
           </>
         )}
       </div>
+      {retainedBefore > 0 && (
+        <div className="file-resume">
+          <History size={13} />
+          曾保留 {formatSize(retainedBefore)}，选原目录接收时将校验断点
+        </div>
+      )}
       {!groupUpload && stage === "transferring" && (
         <>
           <progress
@@ -355,7 +385,11 @@ export function FileCard({
               ? "已暂停读写，长时间暂停可能导致对方超时"
               : file.size
                 ? estimate(file.size - done, item.bps ?? 0)
-                : "正在校验图片"}
+                : item.folder
+                  ? "正在读取文件夹清单"
+                  : file.image
+                    ? "正在校验图片"
+                    : "正在读取文件信息"}
           </div>
         </>
       )}
@@ -374,7 +408,9 @@ export function FileCard({
           <div className="file-resume">
             <History aria-hidden="true" size={13} />
             {stage === "completed" ? "已续传" : "续传中"} · 沿用{" "}
-            {formatSize(resumed)}
+            {item.group_share
+              ? reused(resumed, file.size)
+              : formatSize(resumed)}
           </div>
         )}
       {!outgoing &&

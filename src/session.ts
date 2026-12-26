@@ -123,6 +123,7 @@ export function peerInfo({
   };
 }
 export type Transfer = {
+  addr?: string;
   group_share?: {
     repeated?: boolean;
     room: string;
@@ -133,7 +134,7 @@ export type Transfer = {
   elapsed_ms?: number;
   folder?: boolean;
   uid: string;
-  file: { name: string; size: number; image: boolean };
+  file: { name: string; size: number; image: boolean; modified?: number };
   stage:
     | "queued"
     | "waiting"

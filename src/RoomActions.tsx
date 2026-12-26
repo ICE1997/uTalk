@@ -48,7 +48,7 @@ import {
   type Seat,
   type Member,
 } from "./rooms";
-import { formatSize, metrics } from "./Transfers";
+import { formatSize, metrics, reused } from "./Transfers";
 
 const live = (peers: Record<string, Contact>) =>
   Object.values(peers).filter(
@@ -877,10 +877,13 @@ export function DeliveryInfo({ m }: { m: Message }) {
                       <small className="block text-muted-foreground">
                         {metrics(d.summary)}
                         {d.summary.resumed > 0
-                          ? " · 沿用 " + formatSize(d.summary.resumed)
+                          ? " · 沿用 " +
+                            (d.status === "delivered"
+                              ? reused(d.summary.resumed, d.summary.done)
+                              : formatSize(d.summary.resumed))
                           : d.status === "delivered" &&
                             (d.summary.repeated
-                              ? " · 从头重传"
+                              ? " · 从头重传，沿用 0 B"
                               : " · 完整传输")}
                       </small>
                     )}

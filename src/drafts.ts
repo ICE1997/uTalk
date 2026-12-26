@@ -86,6 +86,9 @@ export const useDrafts = create<{
         hidden: !p.last && !!p.hidden,
         peer: {
           addr,
+          nwt_uid: p.nwt_uid,
+          nwt_thread: p.nwt_thread,
+          discovery_only: p.discovery_only,
           nick,
           user,
           host,
@@ -118,3 +121,44 @@ export const useDrafts = create<{
       }
     }),
 }));
+
+// Only after the SQLite transaction succeeds. Preserve the live selections
+// in memory. As for normal draft edits, persist only text and missing counts.
+export function relocateDraft(from: string, to: Contact) {
+  const { entries } = useDrafts.getState();
+  const old = entries[from];
+  if (!old || entries[to.key]) return;
+  const moved: Draft = {
+    ...old,
+    peer: {
+      ...old.peer,
+      addr: to.addr,
+      nick: to.nick,
+      group: to.group,
+      nwt_uid: to.nwt_uid,
+      nwt_thread: to.nwt_thread,
+    },
+    hidden: false,
+  };
+  const next = { ...entries, [to.key]: moved };
+  delete next[from];
+  const missing =
+    old.parts?.filter((p) => p.kind !== "text").length ?? old.missing;
+  try {
+    localStorage.setItem(
+      prefix + to.key,
+      JSON.stringify({
+        ...moved,
+        parts: undefined,
+        missing: missing || undefined,
+      }),
+    );
+    localStorage.removeItem(prefix + from);
+    useDrafts.setState({ entries: next, error: "" });
+  } catch {
+    useDrafts.setState({
+      entries: next,
+      error: "草稿已在本次运行中迁移，请在退出前确认本机存储空间。",
+    });
+  }
+}

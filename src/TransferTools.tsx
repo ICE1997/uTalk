@@ -1,7 +1,9 @@
+import { wasInterrupted } from "./recovery";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Gauge,
+  Download,
   HardDrive,
   Trash2,
   ListChecks,
@@ -334,8 +336,10 @@ export function TransferTools() {
   );
 }
 
-type Operation = "pause" | "continue" | "cancel" | "retry" | "recover";
+type Operation =
+  "accept" | "pause" | "continue" | "cancel" | "retry" | "recover";
 const actions = {
+  accept: "接收",
   pause: "暂停",
   continue: "继续",
   cancel: "取消任务",
@@ -343,6 +347,7 @@ const actions = {
   recover: "恢复中断任务",
 };
 const icons = {
+  accept: Download,
   pause: Pause,
   continue: Play,
   cancel: X,
@@ -357,20 +362,45 @@ function eligible(
 ) {
   const { key, item: t } = r;
   if (t.outgoing && key.startsWith("room:")) return false;
+  if (op === "accept") {
+    const peer = peers[key];
+    if (t.outgoing || t.stage !== "waiting" || !peer || peer.changed)
+      return false;
+    if (!peer.seat)
+      return (
+        peer.online &&
+        (!key.startsWith("nwt:") || !t.addr || t.addr === peer.addr)
+      );
+    const link = t.group_share;
+    return !!(
+      link &&
+      peer.seat.native?.synced &&
+      peer.seat.state === "active" &&
+      peer.seat.room.members.some((m) => m.joined && m.id === link.member) &&
+      Object.values(peers).some(
+        (c) =>
+          c.online &&
+          !c.changed &&
+          c.nwt_uid === link.member &&
+          (!t.addr || t.addr === c.addr),
+      )
+    );
+  }
   if (op === "pause" || op === "continue")
     return t.stage === "transferring" && !!t.paused === (op === "continue");
   if (op === "cancel") return inProgress(t);
   if (inProgress(t) || t.stage === "completed" || t.stage === "rejected")
     return false;
-  if (
-    op === "recover" &&
-    !t.interrupted &&
-    !(t.stage === "failed" && (t.retained ?? 0) > 0)
-  )
-    return false;
+  if (op === "recover" && !wasInterrupted(t)) return false;
   const p = peers[key];
   if (!p || p.changed) return false;
-  if (t.outgoing) return !t.folder && !!p.online && canFiles(p);
+  if (t.outgoing)
+    return (
+      !t.folder &&
+      !!p.online &&
+      canFiles(p) &&
+      (!key.startsWith("nwt:") || !t.addr || t.addr === p.addr)
+    );
   if (!t.group_share || !p.seat?.native?.synced || p.seat.state !== "active")
     return false;
   const sender = t.group_share.member;
@@ -388,6 +418,8 @@ export function selectable(r: TransferRecord, peers: Record<string, Contact>) {
 
 async function applyAction(op: Operation, { item, key }: TransferRecord) {
   const uid = item.uid;
+  if (op === "accept")
+    return invoke("accept_file", { uid, collision: "rename" });
   if (op === "cancel") return invoke("cancel_file", { uid });
   if (op === "pause" || op === "continue")
     return invoke("pause_file", { uid, paused: op === "pause" });
@@ -412,13 +444,18 @@ export function TransferBatch({
   const [plan, review] = useState<{
     op: Operation;
     targets: TransferRecord[];
+    directory: typeof directory;
   } | null>(null);
   const available = rows.filter((r) => selectable(r, peers));
   const selected = available.filter((r) => picked?.includes(r.item.uid));
   const recovery = rows
     .filter((r) => eligible(r, "recover", peers))
     .slice(0, 128);
-  async function run(op: Operation, targets: TransferRecord[]) {
+  async function run(
+    op: Operation,
+    targets: TransferRecord[],
+    confirmedDir = directory,
+  ) {
     if (busy) return;
     lock(true);
     report("");
@@ -427,6 +464,12 @@ export function TransferBatch({
     for (const r of targets) {
       try {
         const state = useSession.getState();
+        if (
+          !r.item.outgoing &&
+          (op === "accept" || op === "retry" || op === "recover") &&
+          state.directory !== confirmedDir
+        )
+          throw Error("接收目录已变化，请重新确认");
         const live =
           state.transfers.find((x) => x.item.uid === r.item.uid) ?? r;
         if (
@@ -455,7 +498,7 @@ export function TransferBatch({
   }
   function start(op: Operation, targets: TransferRecord[]) {
     if (op === "pause" || op === "continue") void run(op, targets);
-    else review({ op, targets });
+    else review({ op, targets, directory });
   }
   return (
     <>
@@ -506,24 +549,26 @@ export function TransferBatch({
               />
               全选（{selected.length}）
             </label>
-            {(["pause", "continue", "retry", "cancel"] as const).map((op) => {
-              const targets = selected.filter((r) => eligible(r, op, peers));
-              const Icon = icons[op];
-              return (
-                <Button
-                  key={op}
-                  disabled={busy || !targets.length}
-                  size="sm"
-                  variant="ghost"
-                  aria-label={"批量" + actions[op]}
-                  title={actions[op] + " " + targets.length + " 项"}
-                  onClick={() => start(op, targets)}
-                >
-                  <Icon />
-                  {actions[op]}
-                </Button>
-              );
-            })}
+            {(["accept", "pause", "continue", "retry", "cancel"] as const).map(
+              (op) => {
+                const targets = selected.filter((r) => eligible(r, op, peers));
+                const Icon = icons[op];
+                return (
+                  <Button
+                    key={op}
+                    disabled={busy || !targets.length}
+                    size="sm"
+                    variant="ghost"
+                    aria-label={"批量" + actions[op]}
+                    title={actions[op] + " " + targets.length + " 项"}
+                    onClick={() => start(op, targets)}
+                  >
+                    <Icon />
+                    {actions[op]}
+                  </Button>
+                );
+              },
+            )}
             <Button
               size="sm"
               variant="ghost"
@@ -553,11 +598,15 @@ export function TransferBatch({
                 {actions[plan.op]}（{plan.targets.length}）
               </DialogTitle>
               <DialogDescription className="break-all">
-                {plan.op === "cancel"
-                  ? "将停止所列任务，待接收的邀请会被拒绝。主动取消不会保存新断点。"
-                  : "发送任务会重新邀请原联系人。群附件会重试接收至 " +
-                    directory +
-                    "，同名自动编号。没有匹配断点时将从头接收。"}
+                {plan.op === "accept"
+                  ? "接收至 " +
+                    plan.directory +
+                    "。同名文件和文件夹自动编号，断点校验通过后继续接收。请核对每项来源。"
+                  : plan.op === "cancel"
+                    ? "将停止所列任务，待接收的邀请会被拒绝。主动取消不会保存新断点。"
+                    : "发送任务会重新邀请原联系人。群附件会重试接收至 " +
+                      plan.directory +
+                      "，同名自动编号。没有匹配断点时将从头接收。"}
               </DialogDescription>
             </DialogHeader>
             <ul className="space-y-2 max-h-[34dvh] overflow-auto text-sm">
@@ -565,7 +614,18 @@ export function TransferBatch({
                 <li key={item.uid} className="break-all">
                   {item.outgoing ? "发送给 " : "来自 "}
                   {peers[key] ? displayName(peers[key]) : "离线联系人"} ·{" "}
-                  {item.file.name} · {formatSize(item.file.size)}
+                  {item.folder ? "[文件夹] " : ""}
+                  {item.file.name} ·{" "}
+                  {item.file.size ? formatSize(item.file.size) : "大小待确认"}
+                  {item.group_share && !item.outgoing && (
+                    <small className="block">
+                      群成员 ·{" "}
+                      {peers[key]?.seat?.room.members.find(
+                        (m) => m.id === item.group_share?.member,
+                      )?.nick ?? "待核对"}{" "}
+                      · {item.addr?.split(":")[0]}
+                    </small>
+                  )}
                 </li>
               ))}
             </ul>
@@ -580,7 +640,7 @@ export function TransferBatch({
               <Button
                 variant={plan.op === "cancel" ? "destructive" : "default"}
                 disabled={busy}
-                onClick={() => void run(plan.op, plan.targets)}
+                onClick={() => void run(plan.op, plan.targets, plan.directory)}
               >
                 {busy ? "正在处理…" : "确认" + actions[plan.op]}
               </Button>

@@ -1,3 +1,5 @@
+import { RecoveryHint } from "./TransferActivity";
+import { MoveHint } from "./Relocation";
 import { windowHistory } from "./HistoryWindow";
 import { DeviceBadge } from "./DeviceBadge";
 import { UsersRound, Pin } from "lucide-react";
@@ -366,7 +368,7 @@ export function Conversation({
 }: {
   contact: Contact;
   onBack: () => void;
-  onFiles: () => void;
+  onFiles: (recovery?: boolean) => void;
   covered: boolean;
 }) {
   const draft = useDrafts((s) => s.entries[p.key]);
@@ -374,6 +376,7 @@ export function Conversation({
   const update = useDrafts((s) => s.update);
   const text = draft?.text || "";
   const reply = draft?.reply;
+  const [revision, revise] = useState(0);
   const [panel, setPanel] = useState(false);
   const [saved, setSaved] = useState("");
   useEffect(() => {
@@ -924,7 +927,7 @@ export function Conversation({
           size="icon"
           title="聊天文件"
           aria-label="聊天文件"
-          onClick={onFiles}
+          onClick={() => onFiles()}
         >
           <FolderClosed />
         </Button>
@@ -950,6 +953,12 @@ export function Conversation({
           <Ellipsis />
         </Button>
       </header>
+      {p.online && !p.seat && (
+        <RecoveryHint person={p} open={() => onFiles(true)} />
+      )}
+      {p.nwt_uid && (
+        <MoveHint person={p} refresh={() => revise((n) => n + 1)} />
+      )}
       {saved && (
         <small className="saved-sticker" role="status">
           {saved}
@@ -1172,7 +1181,7 @@ export function Conversation({
         ) : p.online ? (
           <Suspense fallback={<footer>正在加载编辑器…</footer>}>
             <Composer
-              key={p.key + (!canFiles(p) ? ":text" : ":full")}
+              key={p.key + (!canFiles(p) ? ":text" : ":full") + ":" + revision}
               contact={p}
               jump={jump}
               submit={submit}

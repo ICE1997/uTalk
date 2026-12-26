@@ -79,8 +79,11 @@ function desktop() {
     b: [msg(5, "今天先确定评审时间。"), msg(6, "收到", true)],
   };
   const handlers = {};
+  let currentListener = 0;
   let seat;
   const announce = (event) => handlers["utalk-event"](event);
+  window.mockProgress = (item) =>
+    announce({ type: "transfer", key: "a", item });
   window.mockTransfer = ({ id, item }) =>
     announce({
       type: "message",
@@ -138,6 +141,29 @@ function desktop() {
     };
     (messages[key] ??= []).push(message);
     announce({ type: "message", key, message });
+  };
+  window.dropTest = (pos) => handlers["utalk-drag"]([pos, "drop-folder"]);
+  window.newAddress = (old) => {
+    const addr = old ? "192.0.2.13:2425" : "192.0.2.22:2425";
+    const key = "nwt:" + addr + ":" + "a".repeat(32);
+    const peer = {
+      ...peers.b,
+      addr,
+      nwt_uid: "a".repeat(32),
+      nick: "赵凡",
+      user: "",
+      host: "",
+      native_profile: true,
+      native_chat: true,
+      nwt_thread: true,
+      discovery_only: true,
+    };
+    announce({ type: "online", key, peer });
+    if (old) {
+      const message = msg(120, "旧地址的记录");
+      messages[key] = [message];
+      announce({ type: "message", key, message });
+    }
   };
   window.presence = (state, info) => {
     const addr = "192.0.2.13:2425";
@@ -302,8 +328,8 @@ function desktop() {
       peer: { ...peers.a, changed: true, fingerprint: "ef".repeat(32) },
     });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-    unregisterListener(event) {
-      delete handlers[event];
+    unregisterListener(event, id) {
+      if (handlers[event]?.id === id) delete handlers[event];
     },
   };
   window.__TAURI_INTERNALS__ = {
@@ -347,8 +373,11 @@ function desktop() {
           if (args.action === "forget") security.policy.trusted = [];
           return structuredClone(security);
         case "plugin:event|listen":
-          handlers[args.event] = (payload) => args.handler({ payload });
-          return 1;
+          handlers[args.event] = Object.assign(
+            (payload) => args.handler({ payload }),
+            { id: ++currentListener },
+          );
+          return currentListener;
         case "plugin:event|unlisten":
         case "disconnect":
           return;
@@ -635,8 +664,16 @@ function desktop() {
         case "image_policy":
           if (args.mib !== undefined) window.imageRule = args.mib;
           return window.imageRule ?? 0;
+        case "merge_native": {
+          const { old, current, uid } = args.request;
+          const source = "nwt:" + old + ":" + uid;
+          const dest = "nwt:" + current + ":" + uid;
+          messages[dest] = messages[source];
+          delete messages[source];
+          return { muted: false, unread: 0, first_unread: null };
+        }
         case "choose_files":
-          if (args?.folder)
+          if (args?.folder || args?.dropToken === "drop-folder")
             return [
               {
                 token: "folder-token",
@@ -838,7 +875,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v019-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v020-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1755,6 +1792,159 @@ test("手动标记未读、首条未读定位和全部已读", async (t) => {
   await shot("unread");
 });
 
+test("换址核对后合并历史和文字草稿，取消不会迁移", async (t) => {
+  const { page, click, edit, shot } = await screen(t);
+  await page.evaluate(() => window.newAddress(true));
+  await page.getByLabel("联系人列表").getByText("赵凡").click();
+  await edit.fill("只保留在本机的草稿");
+  await page.evaluate(() => window.newAddress(false));
+  await click("核对合并");
+  await shot("address-move");
+  await click("取消");
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "merge_native"),
+    ),
+    false,
+  );
+  await click("核对合并");
+  await click("已核对，确认合并");
+  await page
+    .locator(".bubble")
+    .getByText("旧地址的记录")
+    .or(page.locator(".bubble").filter({ hasText: "旧地址的记录" }))
+    .first()
+    .waitFor();
+  await edit
+    .getByText("只保留在本机的草稿")
+    .or(edit.filter({ hasText: "只保留在本机的草稿" }))
+    .first()
+    .waitFor();
+  const state = await page.evaluate(() => ({
+    drafts: Object.keys(localStorage).filter((n) =>
+      n.startsWith("utalk.draft.nwt:"),
+    ),
+    calls: window.calls.filter((c) => c.cmd === "merge_native"),
+  }));
+  assert.equal(state.calls.length, 1);
+  assert.equal(state.calls[0].args.request.last, 120);
+  assert.equal(state.drafts.length, 1);
+  assert.match(state.drafts[0], /192\.0\.2\.22/);
+});
+test("文件夹拖入仅预览，发送前不上传", async (t) => {
+  const { page } = await screen(t);
+  await page.evaluate(() =>
+    window.presence("media", {
+      folder_port: 49300,
+      status: "available",
+      signature: "",
+      custom_avatar: false,
+    }),
+  );
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "选择文件夹", exact: true }).waitFor();
+  await page.locator(".messages").evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    window.dropTest([
+      (r.x + 40) * devicePixelRatio,
+      (r.y + 36) * devicePixelRatio,
+    ]);
+  });
+  await page.locator(".compose-attachment").getByText("设计资料").waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "send_composition"),
+    ),
+    false,
+  );
+});
+test("重新上线后查看中断记录，收到同文件新邀请时收起提示", async (t) => {
+  const { page, click } = await screen(t);
+  const offer = (stage) =>
+    page.evaluate((stage) => {
+      const failed = stage === "failed";
+      window.mockTransfer({
+        id: failed ? 220 : 221,
+        item: {
+          uid: "resume-" + stage,
+          file: { name: "图纸.zip", size: 524288, image: false },
+          outgoing: false,
+          done: 0,
+          retained: failed ? 65536 : 0,
+          stage,
+          path: null,
+        },
+      });
+    }, stage);
+  await offer("failed");
+  await click("查看中断记录");
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("button", { name: "已中断", exact: true, pressed: true })
+    .waitFor();
+  await dialog.getByText("图纸.zip", { exact: true }).first().waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await offer("waiting");
+  await page.getByText(/曾保留 64 KB/).waitFor();
+  assert.equal(await page.getByText("查看中断记录").count(), 0);
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "accept_file"),
+    ),
+    false,
+  );
+});
+
+test("批量接收文件和文件夹，历史断点提示，跳过发送任务", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    for (let i = 0; i < 4; i++) {
+      window.mockTransfer({
+        id: 71 + i,
+        item: {
+          uid: "pickup" + i,
+          folder: i === 2,
+          file: {
+            name: i === 2 ? "原始资料" : "数据表.xlsx",
+            size: 1048576,
+            image: false,
+          },
+          done: 0,
+          outgoing: i === 3,
+          retained: i === 0 ? 65536 : 0,
+          stage: i === 0 ? "failed" : "waiting",
+          path: null,
+        },
+      });
+    }
+  });
+  await page.getByText(/曾保留 64 KB/).waitFor();
+  await click("文件传输");
+  await click("批量操作");
+  const dialog = page.getByRole("dialog").first();
+  await dialog.getByText(/全选（/).click();
+  await click("批量接收");
+  await page.getByText("接收（2）", { exact: true }).waitFor();
+  await shot("bulk-accept");
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "accept_file"),
+    ),
+    false,
+  );
+  await click("确认接收");
+  await page.getByText("已处理 2 项").waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls
+        .filter((c) => c.cmd === "accept_file")
+        .map((c) => c.args.uid)
+        .sort(),
+    ),
+    ["pickup1", "pickup2"],
+  );
+});
 test("传输中心调速、批量操作、恢复确认和断点清理", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => {
@@ -1789,12 +1979,24 @@ test("传输中心调速、批量操作、恢复确认和断点清理", async (t
     }));
     for (const row of tasks)
       if (row.item.stage === "transferring") window.mockTransfer(row);
+    window.activeTransfer = tasks[0].item;
     window.tasks = tasks.filter((row) => row.item.stage !== "transferring");
   });
   await click("文件传输");
   const dialog = page.getByRole("dialog").first();
   await dialog.getByRole("button", { name: "进行中 (3)" }).waitFor();
   await dialog.getByText(/平均 512 KB\/s · 完整传输/).waitFor();
+  await dialog.getByRole("img", { name: "最近 45 秒实时传输速度" }).waitFor();
+  await dialog.getByText("接收 512 KB/s").waitFor();
+  await page.evaluate(() =>
+    window.mockProgress({ ...window.activeTransfer, bps: 524288 }),
+  );
+  await dialog.getByText("接收 768 KB/s").waitFor();
+  const download = dialog.locator(".traffic polyline").last();
+  await download.waitFor();
+  const points = (await download.getAttribute("points")).split(" ");
+  assert.ok(points.length >= 2);
+  assert.ok(new Set(points.map((point) => point.split(",")[1])).size >= 2);
   await shot("transfers");
   await page.evaluate(() => window.mockRecall(103));
   await dialog.getByText("会议资料3.bin").waitFor({ state: "hidden" });
@@ -2524,7 +2726,7 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   await page.evaluate(() => window.roomFile());
   const fileLine = page.locator('.line[data-id="12"]');
   await fileLine.getByText("已发送 1/1").click();
-  await dialog.getByText(/平均 512 KB\/s · 从头重传/).waitFor();
+  await dialog.getByText(/平均 512 KB\/s · 从头重传，沿用 0 B/).waitFor();
   await page.keyboard.press("Escape");
   await menu(12);
   await page.getByRole("menuitem", { name: "撤回" }).click();
