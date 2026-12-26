@@ -185,7 +185,7 @@ fn field(s: &str) -> bool {
 impl IpMsg {
     pub fn new(user: &str, host: &str) -> Result<Self, Error> {
         for s in [user, host] {
-            if !field(s) || s.contains(':') || !s.is_ascii() {
+            if !field(s) || s.contains(':') || !encodable(s, Charset::Gbk) {
                 return Err(Error::Invalid);
             }
         }
@@ -531,7 +531,14 @@ impl Codec for IpMsg {
                 }
             }
         };
-        let mut buf = format!("1:{id}:{}:{}:{cmd}:", self.user, self.host).into_bytes();
+        // Identity fields use the packet's actual encoding. In particular,
+        // CAP_UTF8 on a presence packet still leaves its legacy header in GBK.
+        let header = format!("1:{id}:{}:{}:{cmd}:", self.user, self.host);
+        let mut buf = if cmd & UTF8 != 0 || header.is_ascii() {
+            header.into_bytes()
+        } else {
+            legacy(&header)?
+        };
         buf.append(&mut extra);
         buf.push(0);
         if buf.len() > MAX_PACKET {

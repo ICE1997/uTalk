@@ -188,9 +188,19 @@ export function Preferences({
   openNetwork: () => void;
   openSecurity: () => void;
 }) {
-  const { nick, mode, bound, busy, save, disconnect, waiting, network } =
-    useSession();
-  const [name, setName] = useState(nick);
+  const {
+    customNick,
+    deviceNick,
+    mode,
+    bound,
+    busy,
+    save,
+    disconnect,
+    waiting,
+    network,
+  } = useSession();
+  const [override, setOverride] = useState(customNick);
+  const name = override ?? deviceNick;
   return (
     <>
       <DialogHeader>
@@ -204,8 +214,8 @@ export function Preferences({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!mode && name.trim()) {
-            save(name.trim());
+          if (!mode && !busy && name.trim()) {
+            save(override);
             close();
           }
         }}
@@ -228,8 +238,8 @@ export function Preferences({
               required
               maxLength={24}
               value={name}
-              disabled={!!mode}
-              onChange={(e) => setName(e.target.value)}
+              disabled={!!mode || busy}
+              onChange={(e) => setOverride(e.target.value)}
             />
             {mode ? (
               <Button
@@ -245,9 +255,31 @@ export function Preferences({
                 断开连接
               </Button>
             ) : (
-              <Button type="submit" disabled={!name.trim()}>
+              <Button type="submit" disabled={busy || !name.trim()}>
                 保存
               </Button>
+            )}
+          </div>
+          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            <Monitor className="size-3.5 shrink-0" aria-hidden />
+            {override === null ? (
+              <span>当前昵称跟随设备名称</span>
+            ) : (
+              <>
+                <span title={deviceNick} className="truncate">
+                  设备名称 · {deviceNick}
+                </span>
+                {!mode && (
+                  <button
+                    type="button"
+                    className="shrink-0 text-primary hover:underline"
+                    disabled={busy}
+                    onClick={() => setOverride(null)}
+                  >
+                    使用设备名称
+                  </button>
+                )}
+              </>
             )}
           </div>
         </Field>

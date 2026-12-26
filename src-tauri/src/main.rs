@@ -223,6 +223,11 @@ async fn write_events(
 }
 
 #[tauri::command]
+fn device_nickname() -> String {
+    utalk_core::device_nickname()
+}
+
+#[tauri::command]
 async fn connect(
     app: AppHandle,
     state: State<'_, Connection>,
@@ -414,6 +419,7 @@ fn main() {
             security::device_action,
             archive::history_archive,
             archive::expire_history,
+            device_nickname,
             connect,
             disconnect,
             refresh,

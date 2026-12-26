@@ -53,8 +53,17 @@ export function Contacts({
   const [favorite, setFavorite] = useState(false);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [category, setCategory] = useState("");
-  const { nick, mode, busy, peers, tab, selected, refresh, waiting } =
-    useSession();
+  const {
+    customNick,
+    deviceNick,
+    mode,
+    busy,
+    peers,
+    tab,
+    selected,
+    refresh,
+    waiting,
+  } = useSession();
   const drafts = useDrafts((s) => s.entries);
   const muted = useSession((s) => s.muted);
   const rooms = tab === "rooms";
@@ -342,7 +351,9 @@ export function Contacts({
       <button className="person profile" onClick={onSettings} title="连接设置">
         <span className="avatar">我</span>
         <span className="min-w-0">
-          <strong className="truncate">{nick}</strong>
+          <strong className="truncate" title={customNick ?? deviceNick}>
+            {customNick ?? deviceNick}
+          </strong>
           <small>
             <i data-active={!!mode && !waiting} />
             {waiting

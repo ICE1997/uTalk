@@ -15,8 +15,9 @@ struct Options {
     /// 只向指定的 IPv4:端口 发送上线和下线通知。省略时广播
     #[arg(long)]
     peer: Option<SocketAddrV4>,
-    #[arg(long, default_value = "uTalk")]
-    name: String,
+    /// 显示昵称，默认使用本机设备名称
+    #[arg(long)]
+    name: Option<String>,
     /// 在限时内验证发现，成功则退出
     #[arg(long)]
     probe: bool,
@@ -237,7 +238,11 @@ async fn run(
 #[tokio::main]
 async fn main() -> ExitCode {
     let opts = Options::parse();
-    let mut cfg = Config::lan(opts.name.clone());
+    let mut cfg = Config::lan(
+        opts.name
+            .clone()
+            .unwrap_or_else(utalk_core::device_nickname),
+    );
     cfg.bind = opts.bind;
     if let Some(target) = opts.peer {
         if target.ip().is_broadcast() || target.ip().is_multicast() || target.ip().is_unspecified()

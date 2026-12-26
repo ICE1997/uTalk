@@ -226,6 +226,8 @@ function desktop() {
         case "plugin:event|unlisten":
         case "disconnect":
           return;
+        case "device_nickname":
+          return localStorage.getItem("test-device") || "DESKTOP-UT01";
         case "download_directory":
           return "测试接收目录";
         case "configure_network":
@@ -236,7 +238,7 @@ function desktop() {
             status: idle,
             prefs,
             interfaces: [],
-            startup: false,
+            startup: localStorage.getItem("test-autostart") === "yes",
           };
         case "muted_threads":
           return [...muted];
@@ -474,7 +476,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v091-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v092-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -974,4 +976,50 @@ test("网络偏好在断开后可以切换设备发现和部门，保留现有�
   assert.equal(prefs.department, "总部/研发/平台");
   assert.equal(prefs.broadcast, true);
   await shot("network");
+});
+
+test("昵称默认跟随设备名称，保留自定义值，恢复默认后自动上线使用新设备名", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const dialog = page.getByRole("dialog");
+  const nick = dialog.getByLabel("显示昵称");
+  const sentName = () =>
+    page.evaluate(
+      () => window.calls.find((c) => c.cmd === "connect")?.args.nick,
+    );
+  assert.equal(await sentName(), "DESKTOP-UT01");
+  await click("设置");
+  assert.equal(await nick.inputValue(), "DESKTOP-UT01");
+  assert(await nick.isDisabled());
+  await click("断开连接");
+  await click("设置");
+  await nick.fill("前台小吴");
+  await click("保存");
+  await page.evaluate(() => {
+    localStorage.setItem("test-device", "前台-PC02");
+    localStorage.setItem("test-autostart", "yes");
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  assert.equal(await sentName(), "前台小吴");
+  await click("设置");
+  await click("断开连接");
+  await click("设置");
+  assert.equal(await nick.inputValue(), "前台小吴");
+  await shot("nickname-reset");
+  await click("使用设备名称");
+  assert.equal(await nick.inputValue(), "前台-PC02");
+  await click("保存");
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem("utalk.nick")),
+    null,
+  );
+  await page.evaluate(() => localStorage.setItem("test-device", "OFFICE-PC03"));
+  await page.reload({ waitUntil: "networkidle" });
+  assert.equal(await sentName(), "OFFICE-PC03");
+  await page.locator("aside .profile").getByText("OFFICE-PC03").waitFor();
+  await click("设置");
+  await dialog.getByText("当前昵称跟随设备名称").waitFor();
+  await shot("nickname");
+  await page.setViewportSize({ width: 390, height: 680 });
+  assert(await dialog.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+  await shot("nickname-small");
 });

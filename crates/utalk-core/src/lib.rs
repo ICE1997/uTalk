@@ -287,21 +287,40 @@ pub async fn start_with_files(
 ) -> Result<Handle> {
     launch(cfg, None, None, None, emit).await
 }
+// Use the same machine name for the IPMsg login and host. Never substitute
+// the Windows account name. A personal nickname only affects display fields.
+fn machine_name() -> Option<String> {
+    let name = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"));
+    #[cfg(target_os = "linux")]
+    let name = name.or_else(|_| std::fs::read_to_string("/proc/sys/kernel/hostname"));
+    valid_machine_name(name.ok()?.trim()).map(str::to_owned)
+}
+
+fn valid_machine_name(name: &str) -> Option<&str> {
+    (!name.is_empty()
+        && name.chars().count() <= 63
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+        && encodable(name, Charset::Gbk))
+    .then_some(name)
+}
+
+fn nickname_for(device: Option<&str>) -> String {
+    device.unwrap_or("uTalk").chars().take(24).collect()
+}
+
+/// Default display name for both the desktop app and the CLI.
+pub fn device_nickname() -> String {
+    nickname_for(machine_name().as_deref())
+}
+
 fn identity() -> Result<IpMsg> {
-    let name = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_default();
-    let host = if name.is_empty()
-        || name.len() > 63
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    {
-        "utalk-pc"
-    } else {
-        &name
-    };
-    Ok(IpMsg::new("utalk", host)?)
+    let name = machine_name();
+    Ok(match name.as_deref() {
+        Some(device) => IpMsg::new(device, device)?,
+        None => IpMsg::new("utalk", "utalk-pc")?,
+    })
 }
 // Windows can reserve different ranges of more than 100 ports for UDP and
 // TCP. Its ephemeral TCP allocator often walks that range sequentially.
@@ -966,6 +985,21 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_names_are_safe_for_both_login_and_display() {
+        for bad in ["", "a:b", "bad\nname", "🖥", &"x".repeat(64)] {
+            assert_eq!(valid_machine_name(bad), None);
+            assert_eq!(nickname_for(valid_machine_name(bad)), "uTalk");
+        }
+        for name in ["DESKTOP-09", "前台_电脑", "lab.pc"] {
+            assert_eq!(nickname_for(valid_machine_name(name)), name);
+        }
+        let long = "电".repeat(32);
+        let nick = nickname_for(valid_machine_name(&long));
+        assert_eq!(nick, "电".repeat(24));
+        Config::validate_nick(&nick).unwrap();
+    }
 
     #[tokio::test]
     async fn udp_can_choose_the_port_when_tcp_picks_a_udp_exclusion() {

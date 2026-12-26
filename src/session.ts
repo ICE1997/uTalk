@@ -211,7 +211,8 @@ type Session = {
   muted: string[];
   locate: (key: string, id: number) => Promise<void>;
   manage: (key: string, change: Change) => Promise<void>;
-  nick: string;
+  deviceNick: string;
+  customNick: string | null;
   mode: Mode | null;
   busy: boolean;
   bound: string;
@@ -234,7 +235,7 @@ type Session = {
   page: Page;
   loading: boolean;
   query: string;
-  save: (nick: string) => void;
+  save: (nick: string | null) => void;
   select: (key: string) => void;
   load: (query: string, older?: boolean) => Promise<void>;
   read: (key: string, through: number) => Promise<void>;
@@ -446,10 +447,13 @@ export const useSession = create<Session>((set, get) => ({
   page: emptyPage,
   loading: false,
   query: "",
-  nick: localStorage.getItem("utalk.nick") || "uTalk",
+  deviceNick: "uTalk",
+  customNick: localStorage.getItem("utalk.nick") || null,
   save(nick) {
-    localStorage.setItem("utalk.nick", nick);
-    set({ nick, error: "" });
+    const customNick = nick?.trim() || null;
+    if (customNick) localStorage.setItem("utalk.nick", customNick);
+    else localStorage.removeItem("utalk.nick");
+    set({ customNick, error: "" });
   },
   select(key) {
     if (key === get().selected && key && !get().anchor && !get().query) return;
@@ -528,7 +532,7 @@ export const useSession = create<Session>((set, get) => ({
       });
       const status = await invoke<LinkStatus>("connect", {
         local: mode === "local",
-        nick: get().nick,
+        nick: get().customNick ?? get().deviceNick,
       });
       set((s) => ({
         ...status,
@@ -891,7 +895,7 @@ export async function reloadHistory() {
 async function initialize() {
   // A manual WebView reload invalidates its previous event subscription.
   await invoke("disconnect");
-  const [peers, transfers, network, muted] = await Promise.all([
+  const [peers, transfers, network, muted, deviceNick] = await Promise.all([
     loadPeers(),
     invoke<TransferRecord[]>("recent_transfers"),
     invoke<NetworkInfo>("network_info", { initialize: true }).catch((e) => {
@@ -899,8 +903,10 @@ async function initialize() {
       return undefined;
     }),
     invoke<string[]>("muted_threads").catch(() => []),
+    invoke<string>("device_nickname").catch(() => "uTalk"),
   ]);
   useSession.setState({
+    deviceNick,
     muted,
     transfers,
     peers,

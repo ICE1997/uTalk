@@ -101,3 +101,34 @@ fn reject_malformed_and_unsupported_messages() {
     assert!(IpMsg::new("a:b", "h").is_err());
     assert!(IpMsg::validate_nick("abc\nxyz").is_err());
 }
+
+#[test]
+fn device_login_survives_legacy_and_utf8_headers_with_a_custom_nickname() {
+    let device = "前台-PC";
+    let sender = IpMsg::new(device, device).unwrap();
+    let receiver = codec();
+    for body in [
+        Body::Online {
+            kind: Presence::Entry,
+            nick: "张三".into(),
+            group: "研发".into(),
+        },
+        Body::Text {
+            content: "测试".into(),
+            receipt: true,
+        },
+        Body::Ack(1),
+        Body::Exit,
+    ] {
+        for encoding in [Charset::Gbk, Charset::Utf8] {
+            let bytes = sender.encode(42, &body, encoding).unwrap();
+            if matches!(body, Body::Online { .. }) {
+                assert!(bytes.starts_with(b"1:42:\xc7\xb0\xcc\xa8-PC:\xc7\xb0\xcc\xa8-PC:"));
+            }
+            let p = receiver.decode(&bytes).unwrap();
+            assert_eq!((p.user.as_str(), p.host.as_str()), (device, device));
+            assert_eq!(p.body, body);
+        }
+    }
+    assert!(IpMsg::new("😁", "pc").is_err());
+}
