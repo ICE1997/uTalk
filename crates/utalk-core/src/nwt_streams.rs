@@ -1,0 +1,258 @@
+//! Direct Classic file and inline image transport. Control frames use ENet,
+//! bytes flow only on an explicitly offered or accepted TCP connection.
+use super::{Addr, Ipv4Addr, secure, streams::Counter};
+use md5::{Digest, Md5};
+use std::{
+    io,
+    path::Path,
+    sync::atomic::Ordering,
+    time::{Duration, UNIX_EPOCH},
+};
+use tempfile::{NamedTempFile, TempPath};
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
+
+const IDLE: Duration = Duration::from_secs(30);
+const IMAGE_MAX: u64 = 16 * 1024 * 1024;
+const CHUNK: usize = 32768;
+const DATA: usize = 100;
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "内网通传输数据不匹配")
+}
+fn header(kind: u32, length: usize, fields: &[u64]) -> Vec<u8> {
+    let mut b = vec![0; length];
+    b[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    b[4..8].copy_from_slice(&1u32.to_be_bytes());
+    b[8..12].copy_from_slice(&kind.to_be_bytes());
+    for (word, value) in b[52..].as_chunks_mut::<8>().0.iter_mut().zip(fields) {
+        word.copy_from_slice(&value.to_be_bytes())
+    }
+    b
+}
+// All accepted frames have at least 100 bytes, including the 12-byte prefix.
+fn field(b: &[u8], at: usize) -> u64 {
+    u64::from_be_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+async fn receive(tcp: &mut TcpStream, kind: u32, exact: usize) -> io::Result<Vec<u8>> {
+    timeout(IDLE, async {
+        let len = tcp.read_u32().await? as usize;
+        if !(DATA..=0x80000).contains(&len)
+            || (exact != 0 && len != exact)
+            || tcp.read_u32().await? != 1
+            || tcp.read_u32().await? != kind
+        {
+            return Err(invalid());
+        }
+        let mut b = vec![0; len];
+        tcp.read_exact(&mut b[12..]).await?;
+        Ok(b)
+    })
+    .await?
+}
+async fn send(tcp: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
+    timeout(IDLE, tcp.write_all(bytes)).await?
+}
+
+pub(super) async fn request(mut tcp: TcpStream) -> io::Result<(TcpStream, u64)> {
+    let b = timeout(Duration::from_secs(5), receive(&mut tcp, 1, 500)).await??;
+    let id = field(&b, 52);
+    if id == 0 {
+        return Err(invalid());
+    }
+    Ok((tcp, id))
+}
+pub(super) async fn upload(
+    mut tcp: TcpStream,
+    mut file: File,
+    fid: u64,
+    size: u64,
+    modified: u64,
+    count: Counter,
+) -> io::Result<()> {
+    let stat = file.metadata().await?;
+    if stat.len() != size
+        || stat
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            != modified
+    {
+        return Err(io::Error::other("发送文件已更改"));
+    }
+    send(&mut tcp, &header(2, 108, &[fid, size, modified])).await?;
+    let req = receive(&mut tcp, 3, 108).await?;
+    let mut offset = field(&req, 60);
+    if field(&req, 52) != fid || offset >= size {
+        return Err(invalid());
+    }
+    file.seek(io::SeekFrom::Start(offset)).await?;
+    while offset < size {
+        let n = (size - offset).min(CHUNK as u64) as usize;
+        let mut b = header(4, DATA + n, &[fid, size, offset]);
+        b[76..80].copy_from_slice(&(n as u32).to_be_bytes());
+        timeout(IDLE, file.read_exact(&mut b[DATA..])).await??;
+        send(&mut tcp, &b).await?;
+        offset += n as u64;
+        count.store(offset, Ordering::Relaxed);
+    }
+    tcp.shutdown().await
+}
+
+fn image_type(bytes: &[u8]) -> io::Result<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Ok("png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Ok("jpg")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Ok("webp")
+    } else {
+        Err(io::Error::other("不支持的原生图片格式"))
+    }
+}
+pub(super) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 16]> {
+    if !(1..=IMAGE_MAX).contains(&size) {
+        return Err(invalid());
+    }
+    let mut hash = Md5::new();
+    let mut buf = vec![0; CHUNK];
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(CHUNK as u64) as usize;
+        file.read_exact(&mut buf[..n]).await?;
+        if left == size {
+            image_type(&buf[..n])?;
+        }
+        hash.update(&buf[..n]);
+        left -= n as u64;
+    }
+    file.rewind().await?;
+    Ok(hash.finalize().into())
+}
+
+pub(super) struct Download {
+    pub path: TempPath,
+    pub size: u64,
+    pub extension: Option<&'static str>,
+}
+pub(super) async fn download(
+    bind: Ipv4Addr,
+    addr: Addr,
+    dir: &Path,
+    fid: u64,
+    expected: u64,
+    digest: Option<[u8; 16]>,
+    count: Counter,
+) -> io::Result<Download> {
+    let mut tcp = secure::connect(bind, addr).await?;
+    send(&mut tcp, &header(1, 500, &[fid])).await?;
+    let b = receive(&mut tcp, 2, 108).await?;
+    let size = field(&b, 60);
+    if field(&b, 52) != fid
+        || size == 0
+        || if digest.is_some() {
+            size > IMAGE_MAX
+        } else {
+            size != expected
+        }
+    {
+        return Err(invalid());
+    }
+    tokio::fs::create_dir_all(dir).await?;
+    let (file, path) = NamedTempFile::new_in(dir)?.into_parts();
+    let mut file = File::from_std(file);
+    send(&mut tcp, &header(3, 108, &[fid, 0])).await?;
+    let mut offset = 0;
+    let mut hash = Md5::new();
+    let mut signature = Vec::with_capacity(12);
+    while offset < size {
+        let b = receive(&mut tcp, 4, 0).await?;
+        let n = u32::from_be_bytes(b[76..80].try_into().unwrap()) as usize;
+        if field(&b, 52) != fid
+            || field(&b, 60) != size
+            || field(&b, 68) != offset
+            || n == 0
+            || n != b.len() - DATA
+            || n as u64 > size - offset
+        {
+            return Err(invalid());
+        }
+        let part = &b[DATA..];
+        if digest.is_some() {
+            signature.extend_from_slice(&part[..n.min(12 - signature.len())]);
+            hash.update(part);
+        }
+        timeout(IDLE, file.write_all(part)).await??;
+        offset += n as u64;
+        count.store(offset, Ordering::Relaxed);
+    }
+    let extension = if let Some(expected) = digest {
+        // MD5 here is Classic's image identifier, never a peer authentication check.
+        if <[u8; 16]>::from(hash.finalize()) != expected {
+            return Err(io::Error::other("图片校验失败"));
+        }
+        Some(image_type(&signature)?)
+    } else {
+        None
+    };
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    Ok(Download {
+        path,
+        size,
+        extension,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn reject_bad_chunks_and_digests_without_publishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ip = Ipv4Addr::LOCALHOST;
+        for fault in 0..6 {
+            let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+            let addr = Addr::new(ip, listener.local_addr().unwrap().port());
+            let server = async {
+                let (mut tcp, id) = request(listener.accept().await.unwrap().0).await.unwrap();
+                assert_eq!(id, 7);
+                send(&mut tcp, &header(2, 108, &[id, 8, 0])).await.unwrap();
+                receive(&mut tcp, 3, 108).await.unwrap();
+                let mut chunk = header(4, 108, &[id, 8, 0]);
+                chunk[79] = 8;
+                chunk[100..].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+                match fault {
+                    0 => chunk[59] = 6,
+                    1 => chunk[67] = 7,
+                    2 => chunk[75] = 1,
+                    3 => chunk[79] = 9,
+                    4 => chunk.truncate(105),
+                    _ => {}
+                }
+                send(&mut tcp, &chunk).await.unwrap();
+            };
+            let ((), r) = tokio::join!(
+                server,
+                download(
+                    ip,
+                    addr,
+                    dir.path(),
+                    7,
+                    0,
+                    Some([0; 16]),
+                    Default::default()
+                )
+            );
+            assert!(r.is_err());
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        }
+    }
+}

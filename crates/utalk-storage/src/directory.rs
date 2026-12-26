@@ -124,7 +124,7 @@ impl History {
         }
         // An existing IPMsg conversation keeps its original login-based key.
         // A native-first conversation keeps its key if IPMsg becomes available later.
-        if saved.native_chat
+        if (saved.native_chat || saved.native_file_port.is_some())
             && saved.discovery_only
             && saved.user.is_empty()
             && saved.host.is_empty()

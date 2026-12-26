@@ -108,8 +108,7 @@ pub async fn forward_file(
         return Err("原文件已变化，请重新选择".into());
     }
     handle
-        .expecting(peer.fingerprint)
-        .offer(peer.addr, peer.user, peer.host, path, item.file.image)
+        .offer_for(&peer, path, item.file.image)
         .await
         .map_err(err)
 }
@@ -294,6 +293,7 @@ mod tests {
             nwt_uid: None,
             native_profile: false,
             native_chat: false,
+            native_file_port: None,
             nwt_thread: false,
             clipboard: true,
         };

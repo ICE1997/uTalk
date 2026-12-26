@@ -1,0 +1,568 @@
+//! Classic ENet documents. This legacy wire format does not authenticate a peer.
+//! Protocol references and the independent v0.9.5 fixture are in docs/compatibility.md.
+use super::nwt_text::valid_text;
+use roxmltree::Node;
+use serde_json::{Value, json};
+use utalk_protocol::nwt as wire;
+use uuid::Uuid;
+use xtea::{
+    Xtea,
+    cipher::{Block, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
+};
+
+pub(super) const LIMIT: usize = 65536;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Payload {
+    Profile {
+        name: String,
+        department: String,
+        chat: bool,
+        port: Option<u16>,
+    },
+    Message {
+        message: u64,
+        text: String,
+    },
+    Ack {
+        ack: u64,
+    },
+    Failed {
+        failed: u64,
+    },
+    Quit,
+    Lost,
+    Offer(Offer),
+    Operation {
+        task: u64,
+        from_receiver: bool,
+        op: u8,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Offer {
+    pub task: u64,
+    pub fid: u64,
+    pub name: String,
+    pub size: u64,
+    pub digest: Option<[u8; 16]>,
+}
+
+fn transform(body: &mut [u8], send: bool) {
+    // Classic stores words in network order. RustCrypto uses little-endian words.
+    let words: [u32; 4] = [0x38617366, 0x686A406B, 0x372A3230, 0x68626C61];
+    let cipher = Xtea::new_from_slice(&words.map(u32::to_le_bytes).concat()).unwrap();
+    for chunk in body.as_chunks_mut::<8>().0 {
+        let mut block = Block::<Xtea>::default();
+        block.copy_from_slice(chunk);
+        for word in block.as_chunks_mut::<4>().0 {
+            word.reverse()
+        }
+        if send {
+            cipher.encrypt_block(&mut block)
+        } else {
+            cipher.decrypt_block(&mut block)
+        }
+        for word in block.as_chunks_mut::<4>().0 {
+            word.reverse()
+        }
+        chunk.copy_from_slice(&block);
+    }
+}
+
+fn tag(code: u32) -> Option<&'static str> {
+    Some(match code {
+        1000 => "X_HANDSHARK",
+        1003 => "X_CHANGE_INFO",
+        1004 => "X_SEND_MSG",
+        1005 => "X_SEND_MSG_ACK",
+        1009 => "X_SEND_FILE",
+        1010 => "X_OPERATE_SEND_FILE",
+        1011 => "X_OPERATE_RECV_FILE",
+        1012 => "X_PROGRESS_RECV_FILE",
+        1017 => "X_QUIT",
+        1018 => "X_READY",
+        _ => return None,
+    })
+}
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+fn encode(code: u32, body: String) -> Vec<u8> {
+    let root = tag(code).unwrap();
+    let doc = format!(r#"<{root} docver="1">{body}</{root}>"#);
+    let mut bytes = Vec::with_capacity(doc.len() + 8);
+    bytes.extend(((doc.len() + 8) as u32).to_be_bytes());
+    bytes.extend(code.to_be_bytes());
+    bytes.extend(doc.as_bytes());
+    transform(&mut bytes[8..], true);
+    bytes
+}
+
+pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<u8>; 2] {
+    let (name, department) = (escape(name), escape(department));
+    let now = super::SystemTime::now()
+        .duration_since(super::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let files = if port == 0 { "" } else { "1" };
+    let port = port.swap_bytes();
+    [
+        encode(
+            1000,
+            format!(
+                "<FEATURE><MAJOR>3</MAJOR><MINOR>4</MINOR><BUILD>3055</BUILD><APP>1</APP><MSG>2:1</MSG><FILE_TRAN>{files}</FILE_TRAN><QGROUP/></FEATURE>\
+ <INFO><CORP_ID>{uid}</CORP_ID><CORP_TIME>{now}</CORP_TIME><NAME>{name}</NAME><DEPARTMENT>{department}</DEPARTMENT><GROUP>Default</GROUP><STATUS>0</STATUS><ACTIVE_SEND>0</ACTIVE_SEND></INFO>\
+ <NET><FILE_TRAN_TCP_PORT>{port}</FILE_TRAN_TCP_PORT><FILE_TRAN_ENET_PORT>0</FILE_TRAN_ENET_PORT><FILE_TRAN_TCP_REVERSE_PORT>0</FILE_TRAN_TCP_REVERSE_PORT><FILE_TRAN_ENET_REVERSE_PORT>0</FILE_TRAN_ENET_REVERSE_PORT></NET>"
+            ),
+        ),
+        encode(1018, format!("<USER_ID>{uid}</USER_ID><PARAM>0</PARAM>")),
+    ]
+}
+
+pub(super) fn message(id: u64, part: Value) -> Vec<u8> {
+    let content = json!({"app":"shiyeline","type":"0","ver":"6.0","id":Uuid::new_v4().simple().to_string(),"dt":[part],"ft":{"n":"微软雅黑","s":"9","c":"0x000000","b":"0","i":"0","u":"0"}});
+    let body = escape(&content.to_string()).replace(' ', "&nbsp;");
+    encode(
+        1004,
+        format!(
+            "<MSG_ID>{id}</MSG_ID><RECEIPT>0</RECEIPT><MSG>{body}</MSG><MSG_TIME>0</MSG_TIME><OFFLINE>0</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>"
+        ),
+    )
+}
+pub(super) fn receipt(id: u64) -> Vec<u8> {
+    encode(1005, format!("<MSG_ID>{id}</MSG_ID>"))
+}
+pub(super) fn offer(o: &Offer, mtime: u64) -> Vec<u8> {
+    if let Some(d) = o.digest {
+        return message(
+            o.task,
+            json!({"img":{"t":"feihu","v":format!("{}|{}",o.fid,hex::encode(d))}}),
+        );
+    }
+    encode(
+        1009,
+        format!(
+            "<TASK_ID>{}</TASK_ID><FILE_ID>{}</FILE_ID><NAME>{}</NAME><PWD/><SIZE>{}</SIZE><LAST_MODIFY>{mtime}</LAST_MODIFY><OFFLINE>0</OFFLINE>",
+            o.task,
+            o.fid,
+            escape(&o.name),
+            o.size
+        ),
+    )
+}
+pub(super) fn operation(task: u64, receiver: bool, op: u8) -> Vec<u8> {
+    encode(
+        if receiver { 1011 } else { 1010 },
+        format!("<TASK_ID>{task}</TASK_ID><OP>{op}</OP>"),
+    )
+}
+pub(super) fn complete(task: u64, size: u64) -> Vec<u8> {
+    encode(
+        1012,
+        format!(
+            "<TASK_ID>{task}</TASK_ID><TOTAL_SIZE>{size}</TOTAL_SIZE><RECVD_SIZE>{size}</RECVD_SIZE><SPEED>已完成</SPEED>"
+        ),
+    )
+}
+
+fn child<'a, 'b>(node: Node<'a, 'b>, key: &str) -> Option<Node<'a, 'b>> {
+    node.children().find(|n| n.has_tag_name(key))
+}
+fn field<'a, 'b>(node: Node<'a, 'b>, key: &str) -> Option<&'a str> {
+    child(node, key)?.text()
+}
+fn number(s: &str) -> Option<u64> {
+    (s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
+        .filter(|&v| v > 0)
+}
+fn link(mut value: &Value) -> Option<&str> {
+    for _ in 0..2 {
+        if !value.is_object() {
+            break;
+        }
+        value = ["href", "url", "lnk", "link", "target", "v"]
+            .iter()
+            .find_map(|k| value.get(*k))?;
+    }
+    let s = value.as_str()?;
+    let lower = s.to_ascii_lowercase();
+    ((lower.starts_with("https://") || lower.starts_with("http://"))
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control()))
+    .then_some(s)
+}
+fn content(root: Node, id: u64) -> Option<Vec<Payload>> {
+    if field(root, "HIDE_RECORD").unwrap_or("0") != "0" {
+        return None;
+    }
+    let body: Value = serde_json::from_str(field(root, "MSG")?).ok()?;
+    if body["app"] != "shiyeline"
+        || !(matches!(body["type"].as_str(), Some("0" | "1"))
+            || matches!(body["type"].as_u64(), Some(0 | 1)))
+    {
+        return None;
+    }
+    let parts = body["dt"].as_array()?;
+    if !(1..=256).contains(&parts.len()) {
+        return None;
+    }
+    let mut text = String::new();
+    let mut media = vec![];
+    let links = ["lnk", "link", "href", "url", "hyperlink"];
+    for part in parts {
+        if ["file", "file2", "retrieve"]
+            .iter()
+            .any(|k| part.get(*k).is_some())
+        {
+            return None;
+        }
+        if let Some(img) = part.get("img") {
+            if img["t"] != "feihu" || media.len() >= 16 {
+                return None;
+            }
+            let (fid, d) = img["v"].as_str()?.split_once('|')?;
+            let fid = number(fid)?;
+            let digest = hex::decode(d).ok()?.try_into().ok()?;
+            media.push(Payload::Offer(Offer {
+                task: id,
+                fid,
+                name: format!("图片-{fid}.png"),
+                size: 0,
+                digest: Some(digest),
+            }));
+        } else if let Some(v) = links.iter().find_map(|k| part.get(*k)) {
+            text.push_str(link(v)?)
+        } else if let Some(v) = part.get("txt").or_else(|| part.get("text")) {
+            let t = v.get("t").and_then(Value::as_str).unwrap_or("normal");
+            if links.contains(&t)
+                || links
+                    .iter()
+                    .chain(["target"].iter())
+                    .any(|k| v.get(*k).is_some())
+            {
+                text.push_str(link(v)?)
+            } else if matches!(t, "normal" | "compatible" | "sys" | "md") {
+                text.push_str(v.as_str().or_else(|| v["v"].as_str())?)
+            } else {
+                return None;
+            }
+        } else if part.get("br").or_else(|| part.get("nl")).is_some() {
+            text.push('\n')
+        } else {
+            let fmt = part.get("fmt")?;
+            if matches!(
+                fmt.get("t")
+                    .or_else(|| fmt.get("v"))
+                    .unwrap_or(fmt)
+                    .as_str(),
+                Some("nl" | "br" | "\n")
+            ) {
+                text.push('\n')
+            }
+        }
+    }
+    if !text.trim().is_empty() {
+        if !valid_text(&text) {
+            return None;
+        }
+        media.push(Payload::Message { message: id, text });
+    }
+    Some(media)
+}
+
+fn file(root: Node) -> Option<Offer> {
+    if !field(root, "PWD").unwrap_or_default().is_empty()
+        || field(root, "OFFLINE").unwrap_or("0") != "0"
+    {
+        return None;
+    }
+    let name = field(root, "NAME")?.rsplit(['\\', '/']).next()?.to_string();
+    Some(Offer {
+        task: number(field(root, "TASK_ID")?)?,
+        fid: number(field(root, "FILE_ID")?)?,
+        size: number(field(root, "SIZE")?)?,
+        name,
+        digest: None,
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Session {
+    pub ready: bool,
+    pub chat: bool,
+    pub port: Option<u16>,
+    pub sent: bool,
+    initial: bool,
+    name: String,
+    department: String,
+}
+impl Session {
+    pub fn receive(&mut self, uid: &str, mut data: Vec<u8>) -> Result<Vec<Payload>, ()> {
+        if !(8..=LIMIT).contains(&data.len()) || data[..4] != (data.len() as u32).to_be_bytes() {
+            return Err(());
+        }
+        let code = u32::from_be_bytes(data[4..8].try_into().unwrap());
+        if code == 4 {
+            if data.len() != wire::SIZE
+                || data[62] != 0
+                || data[8..16] != [0, 0, 0, 1, 0x5f, 0xc1, 0xd8, 0xec]
+                || wire::device_id(&data[30..62]).as_deref() != Some(uid)
+            {
+                return Err(());
+            }
+            return Ok(vec![]);
+        }
+        let Some(tag) = tag(code) else {
+            return Ok(vec![]);
+        };
+        transform(&mut data[8..], false);
+        let xml = std::str::from_utf8(&data[8..])
+            .map_err(|_| ())?
+            .trim_end_matches('\0')
+            .replace("&nbsp;", " ");
+        if xml.contains("<!") {
+            return Err(());
+        }
+        let doc = roxmltree::Document::parse_with_options(
+            &xml,
+            roxmltree::ParsingOptions {
+                nodes_limit: 1800,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| ())?;
+        let root = doc.root_element();
+        if !root.has_tag_name(tag) || root.descendants().filter(Node::is_element).count() > 600 {
+            return Err(());
+        }
+        match code {
+            1018 => {
+                if !field(root, "USER_ID").is_some_and(|s| s.eq_ignore_ascii_case(uid)) {
+                    return Err(());
+                }
+                self.ready = true;
+            }
+            1000 | 1003 => {
+                if code == 1003 && !self.sent {
+                    return Ok(vec![]);
+                }
+                let info = if code == 1000 {
+                    child(root, "INFO").ok_or(())?
+                } else {
+                    child(root, "INFO").unwrap_or(root)
+                };
+                if let Some(name) = field(info, "NAME").map(str::trim).filter(|s| {
+                    !s.is_empty() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
+                }) {
+                    self.name = name.to_string()
+                }
+                if let Some(dept) = child(info, "DEPARTMENT") {
+                    let parts: Vec<_> = dept
+                        .text()
+                        .unwrap_or_default()
+                        .split('/')
+                        .map(str::trim)
+                        .collect();
+                    self.department = if parts.len() <= 3
+                        && parts.iter().all(|s| {
+                            !s.is_empty()
+                                && s.chars().count() <= 32
+                                && !s.chars().any(char::is_control)
+                        }) {
+                        parts.join("/")
+                    } else {
+                        String::new()
+                    };
+                }
+                if code == 1000 {
+                    self.initial = true;
+                    let supported = |name| {
+                        child(root, "FEATURE")
+                            .and_then(|f| field(f, name))
+                            .is_some_and(|s| !matches!(s.trim(), "" | "0"))
+                    };
+                    self.chat = supported("MSG");
+                    self.port = child(root, "NET")
+                        .and_then(|n| field(n, "FILE_TRAN_TCP_PORT"))
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .map(u16::swap_bytes)
+                        .filter(|&p| p >= 1024 && supported("FILE_TRAN"));
+                }
+            }
+            _ if !self.sent => return Ok(vec![]),
+            1017 => return Ok(vec![Payload::Quit]),
+            1004 | 1005 if self.chat => {
+                let Some(id) = field(root, "MSG_ID").and_then(number) else {
+                    return Ok(vec![]);
+                };
+                return Ok(if code == 1005 {
+                    vec![Payload::Ack { ack: id }]
+                } else {
+                    content(root, id).unwrap_or_default()
+                });
+            }
+            1009 if self.port.is_some() => {
+                return Ok(file(root).map(Payload::Offer).into_iter().collect());
+            }
+            1010 | 1011 => {
+                if let (Some(task), Some(op @ 1..=3)) = (
+                    field(root, "TASK_ID").and_then(number),
+                    field(root, "OP").and_then(|s| s.parse().ok()),
+                ) {
+                    return Ok(vec![Payload::Operation {
+                        task,
+                        op,
+                        from_receiver: code == 1011,
+                    }]);
+                }
+                return Ok(vec![]);
+            }
+            _ => return Ok(vec![]),
+        }
+        if self.ready && self.initial && !self.name.is_empty() {
+            self.sent = true;
+            Ok(vec![Payload::Profile {
+                name: self.name.clone(),
+                department: self.department.clone(),
+                chat: self.chat,
+                port: self.port,
+            }])
+        } else {
+            Ok(vec![])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_fixture_and_session_gates() {
+        let mut old=hex::decode("0000003d000003ed69e9b754d98ba061ca62f3adf3e714e4f8ca7b8a5b67be1474f62a31bc582f40429761ace28e52eea8324cf6624946ba5f41434b3e").unwrap();
+        let mut s = Session::default();
+        let uid = "b".repeat(32);
+        assert!(s.receive(&uid, old.clone()).unwrap().is_empty());
+        let [card, ready] = hello(&uid, "A & B", "开发 / 一组", 41234);
+        assert!(s.receive(&uid, ready).unwrap().is_empty());
+        assert!(
+            matches!(&s.receive(&uid,card).unwrap()[..],[Payload::Profile{port:Some(41234),name,department,..}] if name=="A & B" && department=="开发/一组")
+        );
+        assert_eq!(
+            s.receive(&uid, old.clone()),
+            Ok(vec![Payload::Ack { ack: 123 }])
+        );
+        transform(&mut old[8..], false);
+        assert_eq!(
+            &old[8..],
+            b"<X_SEND_MSG_ACK><MSG_ID>123</MSG_ID></X_SEND_MSG_ACK>"
+        );
+        assert!(
+            s.receive(&uid, hello(&"a".repeat(32), "", "", 0)[1].clone())
+                .is_err()
+        );
+        assert!(s.receive(&uid, vec![0; 7]).is_err());
+    }
+    #[test]
+    fn profile_updates_and_disabled_features() {
+        let mut s = Session::default();
+        let uid = "a".repeat(32);
+        let [card, ready] = hello(&uid, "小林", "一级/二级", 80);
+        let text = message(12, json!({"txt":"早上好"}));
+        assert!(s.receive(&uid, card).unwrap().is_empty());
+        assert!(s.receive(&uid, text.clone()).unwrap().is_empty());
+        assert!(matches!(
+            &s.receive(&uid, ready).unwrap()[..],
+            [Payload::Profile { port: None, .. }]
+        ));
+        assert!(
+            matches!(&s.receive(&uid,encode(1003,"<INFO><NAME>林工</NAME><DEPARTMENT>总部/研发/平台</DEPARTMENT></INFO>".into())).unwrap()[..],
+            [Payload::Profile{name,department,..}] if name=="林工"&&department=="总部/研发/平台")
+        );
+        let unadvertised=encode(1000,"<INFO><NAME>林工</NAME></INFO><NET><FILE_TRAN_TCP_PORT>5555</FILE_TRAN_TCP_PORT></NET>".into());
+        assert!(matches!(
+            &s.receive(&uid, unadvertised).unwrap()[..],
+            [Payload::Profile {
+                chat: false,
+                port: None,
+                ..
+            }]
+        ));
+        assert!(s.receive(&uid, text).unwrap().is_empty());
+        assert!(s.receive(&uid, receipt(12)).unwrap().is_empty());
+        assert_eq!(
+            s.receive(&uid, encode(1017, String::new())),
+            Ok(vec![Payload::Quit])
+        );
+    }
+
+    #[test]
+    fn reject_hidden_messages_and_protected_files() {
+        let mut s = Session {
+            chat: true,
+            sent: true,
+            port: Some(43333),
+            ..Default::default()
+        };
+        let json =
+            escape(&json!({"app":"shiyeline","type":"0","dt":[{"txt":"hello"}]}).to_string());
+        let private = encode(
+            1004,
+            format!("<MSG_ID>8</MSG_ID><MSG>{json}</MSG><HIDE_RECORD>1</HIDE_RECORD>"),
+        );
+        assert!(s.receive("", private).unwrap().is_empty());
+        for extra in ["<PWD>locked</PWD>", "<OFFLINE>1</OFFLINE>"] {
+            let packet = encode(
+                1009,
+                format!(
+                    "<TASK_ID>4</TASK_ID><FILE_ID>5</FILE_ID><NAME>a</NAME><SIZE>32</SIZE>{extra}"
+                ),
+            );
+            assert!(s.receive("", packet).unwrap().is_empty());
+        }
+        let mut malformed = receipt(76);
+        malformed[3] ^= 1;
+        assert!(s.receive("", malformed).is_err());
+    }
+
+    #[test]
+    fn supported_parts_only() {
+        let mut s = Session {
+            sent: true,
+            chat: true,
+            ..Default::default()
+        };
+        let raw = |dt: Value| {
+            encode(
+                1004,
+                format!(
+                    "<MSG_ID>3</MSG_ID><MSG>{}</MSG>",
+                    escape(&json!({"app":"shiyeline","type":1,"dt":dt}).to_string())
+                ),
+            )
+        };
+        assert_eq!(
+            s.receive(
+                "",
+                raw(json!([{"txt":"Hi "},{"fmt":"br"},{"link":{"href":"https://test.local"}}]))
+            )
+            .unwrap(),
+            [Payload::Message {
+                message: 3,
+                text: "Hi \nhttps://test.local".into()
+            }]
+        );
+        for bad in [
+            json!({"img":{"t":"feihu","v":"1|00"}}),
+            json!({"retrieve":true}),
+            json!({"url":"file:///xxx"}),
+        ] {
+            assert!(s.receive("", message(2, bad)).unwrap().is_empty())
+        }
+    }
+}

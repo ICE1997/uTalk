@@ -1,6 +1,7 @@
 //! Optional parallel discovery channel. The UDP 2425 engine remains the only
 //! owner of chat endpoints. A 9011 announcement cannot replace that identity.
-use super::nwt_directory::{NativeEvent, Payload, Worker};
+use super::nwt_codec::Payload;
+use super::nwt_directory::{NativeEvent, Settings, Worker};
 use super::nwt_text::RecentText;
 use super::*;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -17,11 +18,13 @@ pub(super) struct Discovery {
     device: [u8; 32],
     session: [u8; 16],
     worker: Option<Worker>,
+    pub listener: Option<TcpListener>,
     pub active: Arc<AtomicBool>,
     networks: Vec<(Ipv4Addr, u8, Ipv4Addr)>,
     // Throttle replies and IPMsg introductions separately from online expiry.
     seen: HashMap<Ipv4Addr, Observation>,
     pub recent: RecentText,
+    pub offers: RecentText,
 }
 impl Discovery {
     pub async fn bind(ip: Ipv4Addr, port: u16, node: Option<&str>) -> io::Result<Self> {
@@ -45,10 +48,12 @@ impl Discovery {
             device,
             session,
             worker: None,
+            listener: None,
             active: Arc::new(AtomicBool::new(false)),
             networks,
             seen: HashMap::new(),
             recent: RecentText::default(),
+            offers: RecentText::default(),
         })
     }
     pub fn service(&self, ip: Ipv4Addr, uid: &str) -> Option<&Worker> {
@@ -60,19 +65,28 @@ impl Discovery {
         }
     }
 
-    pub async fn enable_profiles(&mut self, cfg: &Config) -> io::Result<()> {
-        #[cfg(not(test))]
-        let folder = std::env::current_exe()?.with_file_name("native-directory");
-        #[cfg(test)]
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/nwt-runtime")
-            .canonicalize()?;
-        let init = serde_json::json!({
-            "bind":cfg.bind.ip(), "uid":String::from_utf8_lossy(&self.device),
-            "instance":String::from_utf8_lossy(&self.session),
-            "name":cfg.nick, "department":cfg.department,
-        });
-        let mut worker = Worker::start(&folder, init).await?;
+    pub async fn enable_profiles(&mut self, cfg: &Config, files: bool) -> io::Result<()> {
+        let listener = if files {
+            Some(TcpListener::bind(Addr::new(*cfg.bind.ip(), 0)).await?)
+        } else {
+            None
+        };
+        let port = listener
+            .as_ref()
+            .map(|l| l.local_addr())
+            .transpose()?
+            .map(|a| a.port())
+            .unwrap_or(0);
+        let mut worker = Worker::start(Settings {
+            bind: *cfg.bind.ip(),
+            device: self.device,
+            instance: self.session,
+            name: cfg.nick.clone(),
+            department: cfg.department.clone(),
+            port,
+        })
+        .await?;
+        self.listener = listener;
         worker.active = self.active.clone();
         self.worker = Some(worker);
         self.active.store(true, Ordering::Relaxed);
@@ -129,6 +143,7 @@ impl Peer {
             nwt_uid: None,
             native_profile: false,
             native_chat: false,
+            native_file_port: None,
             nwt_thread: false,
         }
     }
@@ -140,12 +155,15 @@ impl Engine {
         if let Some(n) = &mut self.native {
             if secure {
                 n.worker = None;
+                n.listener = None;
             } else if self.policy.require_secure
                 && (self.cfg.bind.port() == PORT || cfg!(test))
-                && let Err(err) = n.enable_profiles(&self.cfg).await
+                && let Err(err) = n
+                    .enable_profiles(&self.cfg, self.pool.listener.is_some())
+                    .await
             {
                 (self.emit)(Event::Warning {
-                    detail: format!("无法重新启用内网通原生名片和文字服务。{err}"),
+                    detail: format!("无法重新启用内网通原生服务。{err}"),
                 });
             }
         }
@@ -157,6 +175,7 @@ impl Engine {
             n.seen.clear();
             if n.worker.as_ref().is_some_and(|w| !w.reset()) {
                 n.worker = None;
+                n.listener = None;
             }
         }
     }
@@ -179,6 +198,7 @@ impl Engine {
             if old.native_profile && old.nwt_uid.is_some() && old.nwt_uid == peer.nwt_uid {
                 peer.native_profile = true;
                 peer.native_chat = old.native_chat;
+                peer.native_file_port = old.native_file_port;
                 peer.nick.clone_from(&old.nick);
                 if !old.group.is_empty() {
                     peer.group.clone_from(&old.group);
@@ -190,6 +210,7 @@ impl Engine {
     pub(super) fn poll_directory(&mut self) {
         if let Some(n) = self.native.as_mut() {
             n.recent.expire(Instant::now());
+            n.offers.expire(Instant::now());
         }
         for _ in 0..64 {
             let Some(n) = self.native.as_mut() else {
@@ -201,9 +222,10 @@ impl Engine {
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
                     n.worker = None;
+                    n.listener = None;
                     self.disable_native_chat(None);
                     (self.emit)(Event::Warning {
-                        detail: "内网通原生名片和文字服务已退出，仍可使用设备发现和 IPMsg。".into(),
+                        detail: "内网通原生服务已退出，仍可使用设备发现和 IPMsg。".into(),
                     });
                     return;
                 }
@@ -230,11 +252,8 @@ impl Engine {
         }
         // Losing the ENet connection only revokes its own capability. An IPMsg
         // chat may still be active at the same address.
-        if matches!(
-            payload,
-            Payload::Lost { lost: true } | Payload::Quit { quit: true }
-        ) {
-            if peer.discovery_only && matches!(payload, Payload::Quit { quit: true }) {
+        if matches!(payload, Payload::Lost | Payload::Quit) {
+            if peer.discovery_only && matches!(payload, Payload::Quit) {
                 self.offline(addr);
             } else {
                 self.disable_native_chat(Some(addr));
@@ -254,6 +273,7 @@ impl Engine {
                 name,
                 department,
                 chat,
+                port,
             } => {
                 if name.trim().is_empty()
                     || name.chars().count() > 64
@@ -267,23 +287,50 @@ impl Engine {
                 {
                     return;
                 }
+                // A new endpoint invalidates any requests bound to the old one.
+                let port =
+                    port.filter(|_| self.native.as_ref().is_some_and(|n| n.listener.is_some()));
+                let changed_port = peer.native_file_port.is_some() && peer.native_file_port != port;
                 if !peer.native_profile
                     || peer.nick != name
                     || peer.group != department
                     || peer.native_chat != chat
+                    || peer.native_file_port != port
                 {
                     peer.nick = name;
                     peer.group = department;
                     peer.native_profile = true;
                     peer.native_chat = chat;
+                    peer.native_file_port = port;
                     (self.emit)(Event::Online { peer: peer.clone() });
+                }
+                if changed_port {
+                    self.stop_native_files(Some(addr))
                 }
             }
             Payload::Message { message, text } if peer.native_chat => {
                 self.receive_native(addr, &uid, message, text)
             }
             Payload::Ack { ack } if peer.native_chat => self.native_receipt(addr, ack, true),
-            Payload::Failed { failed } => self.native_receipt(addr, failed, false),
+            Payload::Failed { failed } => {
+                self.native_receipt(addr, failed, false);
+                self.native_operation(addr, failed, true, Stage::Failed)
+            }
+            Payload::Offer(offer) => self.invite_native(addr, uid, offer),
+            Payload::Operation {
+                task,
+                from_receiver,
+                op: op @ (1 | 3),
+            } => self.native_operation(
+                addr,
+                task,
+                from_receiver,
+                if from_receiver && op == 3 {
+                    Stage::Rejected
+                } else {
+                    Stage::Cancelled
+                },
+            ),
             _ => {}
         }
     }

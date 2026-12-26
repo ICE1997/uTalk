@@ -2433,6 +2433,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3252,6 +3262,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3284,6 +3303,15 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty_enet"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5944ffaf525ad41a2b9192bec1b32bd22f71e8329369c19ccb92a6e04b25937a"
+dependencies = [
+ "js-sys",
+]
 
 [[package]]
 name = "ryu"
@@ -4618,6 +4646,9 @@ version = "0.9.5"
 dependencies = [
  "hex",
  "if-addrs",
+ "md-5",
+ "roxmltree",
+ "rusty_enet",
  "serde",
  "serde_json",
  "snow",
@@ -4626,6 +4657,7 @@ dependencies = [
  "tokio",
  "utalk-protocol",
  "uuid",
+ "xtea",
  "zeroize",
 ]
 
@@ -5376,6 +5408,15 @@ dependencies = [
  "libc",
  "once_cell",
  "pkg-config",
+]
+
+[[package]]
+name = "xtea"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f6d155751793947b57642656b5578b150f3f417696ce3cd8e9eaf62cb0d0362"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]

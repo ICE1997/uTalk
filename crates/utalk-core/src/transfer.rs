@@ -1,3 +1,4 @@
+mod native;
 use super::*;
 use serde::Deserialize;
 use std::{collections::VecDeque, path::PathBuf, pin::Pin, sync::atomic::Ordering};
@@ -113,6 +114,7 @@ impl Handle {
 }
 
 struct Active {
+    native: Option<native::Native>,
     item: Transfer,
     detached: bool,
     since: Instant,
@@ -124,6 +126,8 @@ struct Active {
 }
 
 pub(super) enum Job {
+    NativeHeader(io::Result<(TcpStream, u64)>),
+    NativeDownload(String, io::Result<nwt_streams::Download>),
     Header(io::Result<(TcpStream, Vec<u8>)>),
     Done(String, io::Result<Option<tempfile::TempPath>>),
 }
@@ -251,6 +255,7 @@ impl Engine {
         self.pool.active.insert(
             item.uid.clone(),
             Active {
+                native: None,
                 item: item.clone(),
                 detached: false,
                 source,
@@ -356,6 +361,9 @@ impl Engine {
         if a.item.outgoing || a.item.stage != Stage::Waiting {
             return Err(Error::Inactive);
         }
+        if let Some(n) = a.native.clone() {
+            return self.accept_native(uid, dir, name, n);
+        }
         let addr = a.item.addr;
         let route = self.route(addr)?;
         let charset = self.peers.get(&addr).ok_or(Error::Offline)?.0.charset;
@@ -397,7 +405,8 @@ impl Engine {
         };
         let Some(a) = self.pool.active.values_mut().find(|a| {
             let t = &a.item;
-            t.outgoing
+            a.native.is_none()
+                && t.outgoing
                 && t.stage == Stage::Waiting
                 && t.addr.ip() == remote.ip()
                 && t.packet == packet
@@ -439,7 +448,22 @@ impl Engine {
                     self.serve(secure::Link::Legacy(stream), packet)
                 }
             }
-            Job::Header(Err(_)) => {}
+            Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
+            Job::NativeHeader(Ok((stream, fid))) => self.serve_native(stream, fid),
+            Job::NativeDownload(uid, result) => {
+                let Some(a) = self.pool.active.get_mut(&uid) else {
+                    return;
+                };
+                let result = result.map(|download| {
+                    a.item.file.size = download.size;
+                    if let Some(ext) = download.extension {
+                        a.item.file.name =
+                            format!("图片-{}.{}", a.native.as_ref().unwrap().fid, ext);
+                    }
+                    Some(download.path)
+                });
+                self.job(Job::Done(uid, result))
+            }
             Job::Done(uid, result) => {
                 let Some(a) = self.pool.active.get_mut(&uid) else {
                     return;
@@ -476,18 +500,33 @@ impl Engine {
         item.bps = 0;
         item.stage = stage;
         item.detail = detail;
-        if item.outgoing {
+        if let Some(n) = a.native {
+            if stage == Stage::Completed && !item.outgoing {
+                self.signal_file(&item, &n, None)
+            }
+        } else if item.outgoing {
             self.pending.remove(&(item.addr, item.packet));
         }
         (self.emit)(Event::Transfer { item });
     }
 
     pub(super) fn terminate(&mut self, filter: impl Fn(&Transfer) -> bool, stage: Stage) {
+        self.terminate_matching(filter, stage, false)
+    }
+    pub(super) fn terminate_legacy(&mut self, filter: impl Fn(&Transfer) -> bool, stage: Stage) {
+        self.terminate_matching(filter, stage, true)
+    }
+    fn terminate_matching(
+        &mut self,
+        filter: impl Fn(&Transfer) -> bool,
+        stage: Stage,
+        legacy: bool,
+    ) {
         let keys: Vec<_> = self
             .pool
             .active
             .values()
-            .filter(|a| filter(&a.item))
+            .filter(|a| (!legacy || a.native.is_none()) && filter(&a.item))
             .map(|a| a.item.uid.clone())
             .collect();
         for uid in keys {
@@ -515,7 +554,12 @@ impl Engine {
         let (addr, packet, outgoing) = (a.item.addr, a.item.packet, a.item.outgoing);
         let file = a.item.file.id;
         let rejecting = !outgoing && a.item.stage == Stage::Waiting;
-        let detached = a.detached;
+        let detached = a.detached || a.native.is_some();
+        if let Some(n) = &a.native
+            && !a.detached
+        {
+            self.signal_file(&a.item, n, Some(if rejecting { 3 } else { 1 }))
+        }
         self.end(
             uid,
             if rejecting {

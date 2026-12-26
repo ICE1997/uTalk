@@ -1,7 +1,9 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
 pub mod network;
 mod nwt;
+mod nwt_codec;
 mod nwt_directory;
+mod nwt_streams;
 mod nwt_text;
 pub mod rooms;
 pub mod secure;
@@ -76,6 +78,9 @@ pub struct Peer {
     /// The live ENet session advertised direct text. Do not infer file support.
     #[serde(default)]
     pub native_chat: bool,
+    /// Live Classic TCP capability. The engine always resolves this from its own session.
+    #[serde(default)]
+    pub native_file_port: Option<u16>,
     /// The journal selected the native thread key before IPMsg was available.
     #[serde(default)]
     pub nwt_thread: bool,
@@ -149,6 +154,7 @@ enum Action {
     NativeText(Addr, String, String, Option<Quote>),
     Send(Addr, String, Option<(String, String)>, Option<Quote>),
     Offer(Addr, String, String, Box<transfer::Source>),
+    NativeOffer(Addr, String, Box<transfer::Source>, Option<[u8; 16]>),
     Accept(String, std::path::PathBuf, Option<String>),
     Cancel(String),
     Stop,
@@ -489,12 +495,10 @@ async fn launch(
             Ok(mut n) => {
                 if (addr.port() == PORT || cfg!(test))
                     && !policy.require_secure
-                    && let Err(e) = n.enable_profiles(&cfg).await
+                    && let Err(e) = n.enable_profiles(&cfg, files).await
                 {
                     emit(Event::Warning {
-                        detail: format!(
-                            "内网通原生名片和文字服务不可用，请检查 native-directory 目录及 UDP 9012 端口。{e}"
-                        ),
+                        detail: format!("内网通原生服务不可用，请检查 UDP 9012 端口。{e}"),
                     });
                 }
                 Some(n)
@@ -737,6 +741,7 @@ impl Engine {
         }
     }
     fn offline(&mut self, addr: Addr) {
+        self.stop_native_files(Some(addr));
         self.peer_left(addr);
         if self.peers.remove(&addr).is_some() {
             (self.emit)(Event::Offline { addr })
@@ -810,6 +815,7 @@ impl Engine {
                     nwt_uid: p.nwt_uid,
                     native_profile: false,
                     native_chat: false,
+                    native_file_port: None,
                     nwt_thread: false,
                 };
                 self.merge_nwt(&mut peer);
@@ -833,7 +839,7 @@ impl Engine {
                 if self.peers.get(&addr).is_some_and(|(peer, _)| {
                     peer.client == Client::Nwt && peer.user == p.user && peer.host == p.host
                 }) {
-                    self.terminate(
+                    self.terminate_legacy(
                         |t| {
                             t.outgoing
                                 && t.stage != Stage::Queued
@@ -851,7 +857,7 @@ impl Engine {
                     .get(&addr)
                     .is_some_and(|(peer, _)| peer.user == p.user && peer.host == p.host)
                 {
-                    self.terminate(
+                    self.terminate_legacy(
                         |t| {
                             t.outgoing
                                 && t.stage != Stage::Queued
@@ -920,6 +926,7 @@ impl Engine {
                         nwt_uid: None,
                         native_profile: false,
                         native_chat: false,
+                        native_file_port: None,
                         nwt_thread: false,
                     });
                 }
@@ -1019,7 +1026,7 @@ impl Engine {
             tokio::select! {
                 req=rx.recv()=>{
                     let Some(Request{action,reply,expected})=req else{break None};
-                    if let (Some(key),Action::Send(to,..)|Action::NativeText(to,..)|Action::Offer(to,..))=(expected,&action)
+                    if let (Some(key),Action::Send(to,..)|Action::NativeText(to,..)|Action::Offer(to,..)|Action::NativeOffer(to,..))=(expected,&action)
                         && self.peers.get(to).is_none_or(|(p,_)|p.fingerprint!=key){
                         let _=reply.send(Err(Error::Identity));continue;
                     }
@@ -1038,12 +1045,16 @@ impl Engine {
                         Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
                         Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
                         Action::Space(cmd)=>self.room_command(*cmd).await,
+                        Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
                         Action::Accept(uid,dir,name)=>self.accept_file(uid,dir,name),
                         Action::Cancel(uid)=>self.cancel_file(&uid).await,
                         Action::Stop=>break Some(reply)
                     };
                     let _=reply.send(result);
+                }
+                Ok((stream,SocketAddr::V4(remote)))=async { self.native.as_ref().unwrap().listener.as_ref().unwrap().accept().await }, if self.pool.listen()&&self.native.as_ref().is_some_and(|n|n.listener.is_some())=>{
+                    self.pool.native_header(stream,*remote.ip())
                 }
                 Ok((stream,_))=async { self.pool.listener.as_ref().unwrap().accept().await }, if self.pool.listen() && self.secure_jobs.len()<128=>{
                     self.accept(stream)

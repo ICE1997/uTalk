@@ -27,6 +27,7 @@ fn peer(port: u16) -> Peer {
         nwt_uid: None,
         native_profile: false,
         native_chat: false,
+        native_file_port: None,
         nwt_thread: false,
     }
 }

@@ -7,7 +7,7 @@ use uuid::Uuid;
 const MAX_TEXT: usize = 4096;
 const RECEIPT_WAIT: Duration = Duration::from_secs(8);
 
-fn valid_text(s: &str) -> bool {
+pub(super) fn valid_text(s: &str) -> bool {
     !s.trim().is_empty()
         && s.chars().count() <= MAX_TEXT
         && s.chars().all(|ch| {
@@ -28,7 +28,7 @@ impl RecentText {
             .retain(|_, received| now.duration_since(*received) < Duration::from_secs(120));
     }
 
-    fn accept(&mut self, uid: &str, id: u64, text: &str) -> Option<bool> {
+    pub(super) fn accept(&mut self, uid: &str, id: u64, text: &str) -> Option<bool> {
         let mut hash = DefaultHasher::new();
         text.hash(&mut hash);
         let key = (uid.to_owned(), id, hash.finish());
@@ -132,9 +132,13 @@ impl Engine {
     }
 
     pub(super) fn disable_native_chat(&mut self, target: Option<Addr>) {
+        self.stop_native_files(target);
         for (peer, _) in self.peers.values_mut() {
-            if peer.native_chat && target.is_none_or(|addr| addr == peer.addr) {
+            if (peer.native_chat || peer.native_file_port.is_some())
+                && target.is_none_or(|addr| addr == peer.addr)
+            {
                 peer.native_chat = false;
+                peer.native_file_port = None;
                 (self.emit)(Event::Online { peer: peer.clone() });
             }
         }

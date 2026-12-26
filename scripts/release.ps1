@@ -15,9 +15,7 @@ try {
     Copy-Item -LiteralPath "target\$target\release\utalk.exe" -Destination "$folder\uTalk.exe"
     Copy-Item -LiteralPath "target\$target\release\utalk-cli.exe", "README.md" -Destination $folder
     Copy-Item -LiteralPath "docs\compatibility.md" -Destination "$folder\docs"
-    python.exe -I -B native-directory\prepare.py "$folder\native-directory"
-    if ($LASTEXITCODE) { throw 'Native directory packaging failed' }
-    Compress-Archive -LiteralPath "$folder\uTalk.exe","$folder\utalk-cli.exe","$folder\README.md","$folder\docs","$folder\native-directory" -DestinationPath "$folder.zip" -Force
+    Compress-Archive -LiteralPath "$folder\uTalk.exe","$folder\utalk-cli.exe","$folder\README.md","$folder\docs" -DestinationPath "$folder.zip" -Force
     Get-FileHash -LiteralPath "$folder.zip" -Algorithm SHA256
 } finally {
     Pop-Location
