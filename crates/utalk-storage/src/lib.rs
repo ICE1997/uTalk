@@ -21,6 +21,7 @@ mod chat;
 use chat::Extra;
 pub use chat::{Change, Hit, ReplyRef, Search};
 mod files;
+pub mod outbox;
 mod rooms;
 pub use files::{FileFilter, FileStatus};
 pub mod journal;
@@ -47,6 +48,8 @@ pub enum Error {
         "名单须含有效且不重复的 IPv4、姓名和可选的三级部门。单次限 2048 人，通讯录限 4096 人。"
     )]
     InvalidCard,
+    #[error("待发送消息过长、队列已满或设备标识无效")]
+    InvalidPending,
     #[error("消息不存在或已删除")]
     Missing,
     #[error("请先处理待确认消息和未结束的文件传输")]
@@ -198,6 +201,9 @@ impl History {
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE message_context SET details=replace(details,'\"status\":\"pending\"','\"status\":\"failed\"') WHERE id IN (SELECT id FROM messages WHERE status='pending')").execute(&mut *tx).await?;
+        sqlx::query("UPDATE outbox SET state='unknown' WHERE state='sending'")
+            .execute(&mut *tx)
+            .await?;
         // No outstanding UDP requests survive an application restart.
         sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending'")
             .execute(&mut *tx)

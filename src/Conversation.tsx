@@ -1,3 +1,4 @@
+import { Outbox } from "./Outbox";
 import { DeviceBadge } from "./DeviceBadge";
 import { UsersRound, Pin } from "lucide-react";
 import { DeliveryInfo, RoomPanel } from "./RoomActions";
@@ -300,6 +301,9 @@ export function Conversation({
     const id = setTimeout(() => setSaved(false), 2200);
     return () => clearTimeout(id);
   }, [saved]);
+  const [outbox, setOutbox] = useState(false);
+  const canQueue =
+    !p.seat && p.key !== "local:echo" && !!(p.fingerprint || p.nwt_uid);
   const imageScope = p.seat?.native
     ? p.seat.room.id
     : p.seat
@@ -407,6 +411,10 @@ export function Conversation({
       const current = useDrafts.getState().entries[key];
       const fail = (error: unknown) =>
         useSession.setState({ error: String(error) });
+      if (action === "outbox") {
+        setOutbox(true);
+        return;
+      }
       if (action === "unread") {
         void invoke<number>("mark_unread", { key })
           .then((id) => {
@@ -728,6 +736,9 @@ export function Conversation({
           群公告<span className="truncate">{p.seat.room.announcement}</span>
         </button>
       )}
+      {outbox && canQueue && (
+        <Outbox person={p} close={() => setOutbox(false)} />
+      )}
       {policy && imageScope && (
         <ImagePolicy
           thread={p.key}
@@ -739,6 +750,7 @@ export function Conversation({
         <Popup
           nativeRoom={!!p.seat?.native}
           images={!!imageScope}
+          outbox={canQueue}
           at={menu}
           act={act}
           close={closeMenu}
@@ -1032,6 +1044,16 @@ export function Conversation({
                     ? "联系人已离线"
                     : "正在查看本地聊天记录"}
             </small>
+            {canQueue && !relocated && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setOutbox(true)}
+              >
+                <Clock />
+                上线后发送
+              </Button>
+            )}
             {relocated && (
               <Button
                 variant="outline"

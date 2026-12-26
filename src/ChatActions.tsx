@@ -14,6 +14,7 @@ import {
   FileDown,
   BellOff,
   Mail,
+  Clock3,
   EyeOff,
   Check,
   X,
@@ -50,6 +51,7 @@ export type Action =
   | "hide"
   | "clear"
   | "export"
+  | "outbox"
   | "unread"
   | "images"
   | "mute";
@@ -64,6 +66,7 @@ export type Act = (action: Action, items: Message[]) => void;
 export function Popup({
   nativeRoom,
   images,
+  outbox,
   at,
   act,
   close,
@@ -71,6 +74,7 @@ export function Popup({
 }: {
   nativeRoom?: boolean;
   images?: boolean;
+  outbox?: boolean;
   at: MenuAt;
   act: Act;
   close: () => void;
@@ -164,6 +168,7 @@ export function Popup({
       ) : (
         <>
           {images && entry("images", "图片自动接收", <ImageDown />)}
+          {outbox && entry("outbox", "待发送消息", <Clock3 />)}
           {entry("unread", "标记未读", <Mail />)}
           {entry("mute", muted ? "关闭免打扰" : "消息免打扰", <BellOff />)}
           {entry("export", "导出聊天记录", <FileDown />)}

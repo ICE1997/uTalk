@@ -221,6 +221,9 @@ function desktop() {
       key: "a",
       peer: { ...peers.a, changed: true, fingerprint: "ef".repeat(32) },
     });
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(event) { delete handlers[event]; },
+  };
   window.__TAURI_INTERNALS__ = {
     transformCallback: (callback) => callback,
     invoke: async (cmd, args = {}) => {
@@ -315,6 +318,14 @@ function desktop() {
           };
         case "export_diagnostics":
           return !window.cancelSave;
+        case "queued_texts":
+          return window.outbox ?? [];
+        case "enqueue_text":
+          window.outbox = [{ id: 1, state: "waiting", body: args.text }];
+          return;
+        case "cancel_queued":
+          window.outbox = [];
+          return;
         case "own_card":
           if (args?.card) window.ownCard = args.card;
           return window.ownCard ?? { signature: "", avatar: null, status: 0 };
@@ -1180,6 +1191,28 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
       window.calls.some((c) => c.cmd === "preview_image"),
     ),
     false,
+  );
+});
+
+test("离线单聊单独确认待发送文字，可以取消", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => window.presence("ready"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.evaluate(() => window.presence("gone"));
+  await click("上线后发送");
+  await page
+    .getByPlaceholder("写下对方上线后要发送的文字")
+    .fill("到办公室后请看下周排期");
+  await click("加入待发送");
+  await page.getByText("等待上线", { exact: true }).waitFor();
+  await shot("outbox");
+  await click("取消待发送");
+  await page.getByText("暂无待发送消息").waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "send_message").length,
+    ),
+    0,
   );
 });
 

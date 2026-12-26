@@ -10,6 +10,7 @@ use utalk_core::rooms::{self as room_core, Book, Edit, State as Membership, Upda
 mod dialogs;
 mod files;
 mod network;
+mod outbox;
 mod selection;
 mod settings;
 #[cfg(windows)]
@@ -225,6 +226,9 @@ async fn write_events(
             tray::notify(&app, !muted, preview).await;
         }
         let _ = app.emit("utalk-event", &notice);
+        if let Notice::Online { key, peer } = &notice {
+            outbox::flush(&app, &handle, key, peer).await;
+        }
         if let Notice::Message { key, message } = &notice
             && let Some(t) = &message.transfer
             && !t.outgoing
@@ -483,6 +487,9 @@ fn main() {
             chat::export_chat,
             threads,
             history,
+            outbox::queued_texts,
+            outbox::enqueue_text,
+            outbox::cancel_queued,
             mark_unread,
             mark_read,
             settings::desktop_settings,

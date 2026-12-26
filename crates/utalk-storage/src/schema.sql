@@ -106,3 +106,12 @@ CREATE TABLE IF NOT EXISTS own_card (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), status INTEGER NOT NULL,
     signature TEXT NOT NULL, png BLOB
 );
+-- Outgoing intent is not chat history. A claimed row is never auto-sent twice.
+CREATE TABLE IF NOT EXISTS outbox (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ thread TEXT NOT NULL,
+ identity TEXT NOT NULL,
+ body TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'waiting'
+);
+CREATE INDEX IF NOT EXISTS queued_for ON outbox(thread,identity,state,id);

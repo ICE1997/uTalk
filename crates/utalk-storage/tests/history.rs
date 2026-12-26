@@ -1561,3 +1561,34 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     );
     db.close().await;
 }
+#[tokio::test]
+async fn deferred_send_is_bound_to_identity_and_never_replays_uncertain_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outbox.db");
+    let db = History::open(&path).await.unwrap();
+    let mut p = peer(2425);
+    p.client = Client::Nwt;
+    p.nwt_uid = Some("a".repeat(32));
+    let key = utalk_storage::journal::peer_key(&p).unwrap();
+    for s in ["取消", "断电", "已提交"] {
+        db.enqueue_text(&key, &p, s).await.unwrap();
+    }
+    assert!(db.claim_text(&key, &p).await.unwrap().is_none());
+    p.native_chat = true;
+    let mut wrong = p.clone();
+    wrong.nwt_uid = Some("b".repeat(32));
+    assert!(db.claim_text(&key, &wrong).await.unwrap().is_none());
+    db.cancel_text(&key, 1).await.unwrap();
+    let claimed = db.claim_text(&key, &p).await.unwrap().unwrap();
+    assert_eq!(claimed.1, "断电");
+    assert!(db.cancel_text(&key, claimed.0).await.is_err());
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "unknown");
+    let (id, text) = db.claim_text(&key, &p).await.unwrap().unwrap();
+    assert_eq!(text, "已提交");
+    db.finish_queued(id, true).await.unwrap();
+    assert!(db.claim_text(&key, &p).await.unwrap().is_none());
+    db.cancel_text(&key, claimed.0).await.unwrap();
+    assert!(db.queued_texts(&key).await.unwrap().is_empty());
+}
