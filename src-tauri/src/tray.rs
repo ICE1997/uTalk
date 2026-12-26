@@ -333,80 +333,17 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-    use tauri::{Builder, RunEvent, WebviewUrl};
-
-    #[test]
-    fn only_live_background_messages_trigger_rate_limited_alerts() {
-        let now = std::time::Instant::now();
-        let mut last = None;
-        for (n, incoming, enabled, focused) in [
-            (3, false, true, false),
-            (0, true, true, false),
-            (1, true, false, false),
-            (1, true, true, true),
-        ] {
-            assert!(!should_alert(&mut last, now, n, incoming, enabled, focused));
+// A menu exit can end the event loop before the main HWND is destroyed.
+pub fn remove(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main")
+        && let Ok(hwnd) = main.hwnd()
+        && app.state::<Tray>().available.swap(false, Ordering::Relaxed)
+    {
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd.0));
         }
-        assert!(should_alert(&mut last, now, 1, true, true, false));
-        assert!(!should_alert(&mut last, now, 2, true, true, false));
-        assert!(should_alert(
-            &mut last,
-            now + Duration::from_secs(3),
-            3,
-            true,
-            true,
-            false
-        ));
-    }
-
-    // Uses an isolated, blank WebView. No user data, LAN discovery or Run key.
-    #[test]
-    #[ignore = "requires an interactive Windows shell and WebView2"]
-    fn shell_icon_and_close_to_tray() {
-        let mut context = tauri::generate_context!();
-        let config = context.config_mut();
-        config.identifier = "local.utalk.tray-test".into();
-        let main = &mut config.app.windows[0];
-        main.visible = false;
-        main.url = WebviewUrl::External("about:blank".parse().unwrap());
-        let app = Builder::default()
-            .any_thread()
-            .manage(Tray::default())
-            .setup(|app| {
-                app.state::<Tray>().configure(true, false);
-                install(app.handle())?;
-                Ok(())
-            })
-            .build(context)
-            .unwrap();
-        let code = app.run_return(|app, event| {
-            if !matches!(event, RunEvent::Ready) {
-                return;
-            }
-            let main = app.get_webview_window("main").unwrap();
-            if !app.state::<Tray>().available.load(Ordering::Relaxed)
-                || !update(app, 7, false)
-                || !main.title().unwrap_or_default().starts_with("(7)")
-                || !update(app, 0, false)
-                || !main.title().unwrap_or_default().starts_with("uTalk")
-            {
-                app.exit(2);
-                return;
-            }
-            let handle = app.clone();
-            std::thread::spawn(move || {
-                let _ = main.close();
-                std::thread::sleep(Duration::from_millis(350));
-                let hidden = handle.get_webview_window("main").is_some()
-                    && matches!(main.is_visible(), Ok(false));
-                handle.exit(if hidden { 31 } else { 3 });
-            });
-        });
-        // A normal close would return zero instead of our deliberate exit code.
-        assert_eq!(code, 31);
     }
 }
+
+#[cfg(test)]
+mod tests;

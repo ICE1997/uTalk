@@ -230,7 +230,7 @@ async fn history(
 }
 #[tauri::command]
 async fn mark_read(
-    window: tauri::Window,
+    window: tauri::WebviewWindow,
     db: State<'_, History>,
     key: String,
     through: i64,
@@ -299,6 +299,8 @@ fn main() {
         .expect("uTalk 启动失败")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
+                tray::remove(app);
                 tauri::async_runtime::block_on(async {
                     let _ = shutdown(&app.state::<Connection>()).await;
                     app.state::<History>().close().await;
