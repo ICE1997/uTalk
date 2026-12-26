@@ -287,6 +287,11 @@ const preview = "请打开 uTalk 桌面程序使用局域网通信。浏览器�
 let ready: Promise<void> | undefined;
 let request = 0;
 
+const offlineFlags = {
+  online: false,
+  native_chat: false,
+  native_file_port: null,
+} as const;
 function offline(state: Session) {
   const peers: Record<string, Contact> = {};
   for (const contact of Object.values(state.peers)) {
@@ -297,7 +302,7 @@ function offline(state: Session) {
       contact.details ||
       useDrafts.getState().entries[contact.key]
     )
-      peers[contact.key] = { ...contact, online: false };
+      peers[contact.key] = { ...contact, ...offlineFlags };
   }
   return {
     anchor: 0,
@@ -692,7 +697,7 @@ export const useSession = create<Session>((set, get) => ({
           if (old.nwt_uid && peer.nwt_uid) {
             if (old.nwt_uid !== peer.nwt_uid) {
               if (old.addr === peer.addr && old.online)
-                peers[old.key] = { ...old, online: false };
+                peers[old.key] = { ...old, ...offlineFlags };
               continue;
             }
           } else if (old.addr !== peer.addr) continue;
@@ -701,7 +706,7 @@ export const useSession = create<Session>((set, get) => ({
             old.details ||
             useDrafts.getState().entries[old.key]
           ) {
-            peers[old.key] = { ...old, remembered: false, online: false };
+            peers[old.key] = { ...old, remembered: false, ...offlineFlags };
           } else {
             if (
               old.key === get().selected &&
@@ -755,7 +760,7 @@ export const useSession = create<Session>((set, get) => ({
           delete peers[key];
           return { peers, log: addLog(s.log, current.addr + "  已下线") };
         }
-        return patch({ online: false }, "已下线");
+        return patch(offlineFlags, "已下线");
       }
       const active = s.selected === key;
       if (event.type === "revised") {
@@ -869,7 +874,10 @@ function mergeDirectory(
           existing.discovery_only && !existing.native_profile
             ? peer.nick
             : existing.nick,
-        group: department(existing) ? existing.group : peer.group,
+        group:
+          existing.native_profile || department(existing)
+            ? existing.group
+            : peer.group,
       };
     } else {
       peers[key] = {
@@ -877,7 +885,7 @@ function mergeDirectory(
         ...peer,
         key,
         remembered: true,
-        online: false,
+        ...offlineFlags,
         unread: existing?.unread ?? 0,
       };
     }
@@ -900,10 +908,16 @@ async function loadPeers() {
   ]);
   const peers: Record<string, Contact> = {};
   for (const [key, d] of Object.entries(useDrafts.getState().entries)) {
-    peers[key] = { ...d.peer, key, hidden: d.hidden, unread: 0, online: false };
+    peers[key] = {
+      ...d.peer,
+      key,
+      hidden: d.hidden,
+      unread: 0,
+      ...offlineFlags,
+    };
   }
   for (const { key, peer, ...details } of profiles)
-    peers[key] = { ...peer, key, details, unread: 0, online: false };
+    peers[key] = { ...peer, key, details, unread: 0, ...offlineFlags };
   for (const { key, peer, last, unread, hidden } of threads)
     peers[key] = {
       ...peer,
@@ -911,7 +925,7 @@ async function loadPeers() {
       hidden,
       last,
       unread,
-      online: false,
+      ...offlineFlags,
       details: peers[key]?.details,
     };
   mergeDirectory(peers, directory);
@@ -972,7 +986,7 @@ async function initialize() {
           peers: Object.fromEntries(
             Object.entries(s.peers).map(([key, p]) => [
               key,
-              { ...p, online: false },
+              { ...p, ...offlineFlags },
             ]),
           ),
         }),

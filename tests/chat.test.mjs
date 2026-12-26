@@ -266,11 +266,44 @@ function desktop() {
         case "configure_network":
           prefs = args.prefs;
           return { status: idle, prefs, interfaces: [], startup: false };
+        case "network_diagnostics":
+          return {
+            state: "lan",
+            recovery: {
+              wakes: 1,
+              adapterChanges: 1,
+              interruptions: 1,
+              restored: 2,
+            },
+            native: {
+              enabled: true,
+              secureOnly: false,
+              hasTargets: true,
+              discovery: true,
+              sessions: !window.portBusy,
+              files: !window.portBusy,
+              retrySeconds: window.portBusy ? 8 : null,
+              devices: 1,
+              profiles: window.portBusy ? 0 : 1,
+              chat: window.portBusy ? 0 : 1,
+              filePeers: window.portBusy ? 0 : 1,
+              events: window.portBusy
+                ? [{ signal: "sessionUnavailable", agoSeconds: 1, count: 2 }]
+                : [
+                    { signal: "reconnected", agoSeconds: 10, count: 1 },
+                    { signal: "sessionLost", agoSeconds: 31, count: 1 },
+                  ],
+            },
+          };
+        case "export_diagnostics":
+          return !window.cancelSave;
         case "network_info":
           return {
             status: idle,
             prefs,
-            interfaces: [],
+            interfaces: [
+              { id: "test", name: "以太网", ip: "192.0.2.10", prefix: 24 },
+            ],
             startup: localStorage.getItem("test-autostart") === "yes",
           };
         case "muted_threads":
@@ -523,7 +556,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v096-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v097-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1158,6 +1191,48 @@ test("本机通讯录拒绝重复项、预览表格、导入后重新加载并�
   await page.keyboard.press("Escape");
   await click("联系人");
   assert.equal(await list.getByText("唐宁").count(), 0);
+});
+
+test("原生诊断显示能力与重试，导出请求不带本机日志或联系人", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await click("连接日志");
+  const modal = page.getByRole("dialog");
+  const diagnostic = modal.getByLabel("内网通原生诊断");
+  await diagnostic.getByText(/已建立原生连接/).waitFor();
+  assert.equal(
+    await diagnostic
+      .locator("dd")
+      .allTextContents()
+      .then((v) => v.join(",")),
+    "1,1,1,1",
+  );
+  await diagnostic.locator("summary").click();
+  await diagnostic.getByText("原生会话断开").waitFor();
+  await shot("diagnostics");
+  await page.evaluate(() => (window.cancelSave = true));
+  await click("导出脱敏报告");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "export_diagnostics"),
+  );
+  assert.equal(await diagnostic.getByText("脱敏报告已保存").count(), 0);
+  await page.evaluate(() => (window.cancelSave = false));
+  await click("导出脱敏报告");
+  await diagnostic.getByText("脱敏报告已保存").waitFor();
+  const args = await page.evaluate(() =>
+    window.calls
+      .filter((c) => c.cmd === "export_diagnostics")
+      .map((c) => c.args),
+  );
+  assert.deepEqual(args, [{}, {}]);
+  await page.evaluate(() => (window.portBusy = true));
+  await click("定向地址");
+  await click("网络诊断");
+  await diagnostic.getByText(/约 8 秒后重试/).waitFor();
+  await page.setViewportSize({ width: 760, height: 510 });
+  assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("diagnostics-retry");
+  await page.evaluate(() => (window.portBusy = false));
+  await diagnostic.getByText(/已建立原生连接/).waitFor({ timeout: 7000 });
 });
 
 test("网络偏好在断开后可以切换设备发现和部门，保留现有广播范围", async (t) => {

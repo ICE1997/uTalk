@@ -27,6 +27,7 @@ import {
   type NetworkPrefs,
 } from "./session";
 
+import { NativeDiagnostics } from "./NativeDiagnostics";
 import { Directory } from "./Directory";
 import { validIp } from "./contactList";
 
@@ -53,8 +54,6 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
   const [pending, setPending] = useState(false);
   const [loading, setLoading] = useState(isTauri());
   const {
-    nwt: native,
-    profiles,
     network,
     inspect,
     configure,
@@ -448,6 +447,10 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
         )}
         {tab === "logs" && (
           <>
+            <NativeDiagnostics
+              key={String(mode) + bound + waiting}
+              refreshing={loading || pending || busy}
+            />
             <div className="network-heading">
               <strong>本机 IPv4</strong>
               <Button
@@ -479,9 +482,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
             )}
             <p className="protocol-note">
               在线 {discovered.length}　可聊天 {online.length}（内网通 {nwt}
-              ，IPMsg {online.length - nwt}）　原生文字{" "}
-              {online.filter((p) => p.native_chat).length}　原生文件{" "}
-              {online.filter((p) => p.native_file_port).length}　仅名片{" "}
+              ，IPMsg {online.length - nwt}）　仅名片{" "}
               {discovered.filter((p) => !canText(p) && p.native_profile).length}
               　仅发现{" "}
               {
@@ -489,22 +490,9 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                   .length
               }
             </p>
-            <p className="hint">
-              内网通发现 · UDP 9011{" "}
-              {prefs?.nwt === false
-                ? "已关闭"
-                : mode !== "lan" || waiting
-                  ? "未连接"
-                  : native
-                    ? "监听中"
-                    : "未启用，请检查端口占用和日志"}
-              {native && mode === "lan" && !waiting && (
-                <>　名片与文字 · UDP 9012 {profiles ? "监听中" : "未启用"}</>
-              )}
-            </p>
             <div className="network-heading">
               <strong>连接日志</strong>
-              <small>最近 100 条 · 不含正文</small>
+              <small>仅本机显示 · 不随报告导出</small>
             </div>
             <div className="log">
               {log.length ? (
