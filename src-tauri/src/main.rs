@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dialogs;
 mod files;
 mod network;
+mod selection;
 mod settings;
 #[cfg(windows)]
 mod tray;
@@ -19,7 +21,7 @@ use utalk_storage::{
 
 struct Session {
     node: Handle,
-    picked: Option<files::Picked>,
+    picked: Vec<selection::Picked>,
     echo: Option<Handle>,
     writer: JoinHandle<Result<(), String>>,
 }
@@ -182,7 +184,7 @@ async fn start_session(app: &AppHandle, mut cfg: Config, local: bool) -> Result<
         node,
         echo,
         writer,
-        picked: None,
+        picked: Vec::new(),
     };
     if let Err(e) = session.node.discover().await {
         let _ = session.close().await;
@@ -271,6 +273,8 @@ fn main() {
         .manage(tray::Tray::default());
     builder
         .manage(Connection::default())
+        .manage(selection::DropSlot::default())
+        .on_window_event(selection::drag)
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -300,8 +304,12 @@ fn main() {
             mark_read,
             settings::desktop_settings,
             settings::set_desktop_setting,
-            files::choose_file,
-            files::send_file,
+            selection::choose_files,
+            selection::send_files,
+            files::file_page,
+            files::retry_file,
+            files::download_directory,
+            files::save_copy,
             files::send_image,
             files::screen_clip,
             files::accept_file,

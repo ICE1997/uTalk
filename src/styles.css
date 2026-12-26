@@ -1075,3 +1075,54 @@ mark {
     font-size: 0.72rem;
   }
 }
+
+.conversation {
+  position: relative;
+}
+.file-drop {
+  pointer-events: none;
+  position: absolute;
+  inset: 0.8rem;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 1rem;
+  background: #f2fcf9ed;
+  border: 2px dashed #1b9077;
+  color: var(--selected);
+  backdrop-filter: blur(4px);
+}
+.file-drop svg {
+  width: 2.6rem;
+  height: 2.6rem;
+  margin-bottom: 0.45rem;
+}
+.file-drop strong {
+  font-size: 1.12rem;
+}
+.file-drop span {
+  font-size: 0.85rem;
+  color: var(--hint);
+  max-width: 90%;
+  overflow-wrap: anywhere;
+}
+.batch-dialog[data-slot] {
+  max-width: min(27rem, calc(100% - 2rem));
+  max-height: 94dvh;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: auto;
+}
+.draft-list {
+  overflow: auto;
+  max-height: 45dvh;
+  min-height: 3.5rem;
+}
+.draft-list .file-top {
+  padding: 0.55rem 0.1rem;
+}
+.draft-list .file-top + .file-top {
+  border-top: 1px solid var(--color-border);
+}

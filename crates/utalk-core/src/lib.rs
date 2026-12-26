@@ -1,6 +1,7 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
 pub mod network;
 mod streams;
+pub use streams::publish as publish_download;
 mod transfer;
 use serde::Serialize;
 use std::{

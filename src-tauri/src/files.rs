@@ -13,124 +13,129 @@ fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-#[derive(Clone, serde::Serialize)]
-pub(crate) struct Picked {
-    token: String,
-    name: String,
-    size: u64,
-    #[serde(skip)]
-    path: PathBuf,
-}
-
-#[cfg(windows)]
-fn pick(owner: isize) -> Result<Option<PathBuf>, String> {
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
-    use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let mut buf = vec![0u16; 32768];
-    let title: Vec<_> = "选择要发送的文件\0".encode_utf16().collect();
-    let filter: Vec<_> = "所有文件\0*.*\0\0".encode_utf16().collect();
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner as _,
-        lpstrTitle: title.as_ptr(),
-        lpstrFilter: filter.as_ptr(),
-        lpstrFile: buf.as_mut_ptr(),
-        nMaxFile: buf.len() as u32,
-        Flags: OFN_FILEMUSTEXIST
-            | OFN_PATHMUSTEXIST
-            | OFN_NOCHANGEDIR
-            | OFN_EXPLORER
-            | OFN_HIDEREADONLY
-            | OFN_DONTADDTORECENT,
-        ..Default::default()
-    };
-    // The dialog is synchronous. All pointers refer to live, terminated buffers.
-    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
-        let code = unsafe { CommDlgExtendedError() };
-        if code == 0 {
-            return Ok(None);
-        }
-        return Err(format!("文件选择失败 ({code})"));
-    }
-    let end = buf.iter().position(|&c| c == 0).ok_or("文件名过长")?;
-    Ok(Some(OsString::from_wide(&buf[..end]).into()))
-}
+use crate::dialogs::{Picker, pick};
 
 #[tauri::command]
-pub(crate) async fn choose_file(
+pub(crate) async fn file_page(
+    db: State<'_, History>,
+    filter: utalk_storage::FileFilter,
+) -> Result<Vec<TransferRecord>, String> {
+    db.file_page(filter).await.map_err(error)
+}
+
+async fn download_root(app: &AppHandle, db: &History) -> Result<PathBuf, String> {
+    match db.download_dir().await.map_err(error)? {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(app.path().download_dir().map_err(error)?.join("uTalk")),
+    }
+}
+#[tauri::command]
+pub(crate) async fn download_directory(
     window: tauri::Window,
-    state: State<'_, Connection>,
-) -> Result<Option<Picked>, String> {
-    #[cfg(not(windows))]
-    {
-        let _ = (window, state);
-        Err("文件选择目前仅支持 Windows".into())
-    }
-    #[cfg(windows)]
-    {
-        let addr = node(&state).await?.addr();
-        let hwnd = window.hwnd().map_err(error)?.0 as isize;
-        let path = tokio::task::spawn_blocking(move || pick(hwnd))
-            .await
-            .map_err(error)??;
-        let Some(path) = path else { return Ok(None) };
-        let meta = tokio::fs::symlink_metadata(&path).await.map_err(error)?;
-        if !meta.is_file() || meta.len() == 0 {
-            return Err("请选择非空的普通文件".into());
+    db: State<'_, History>,
+    action: Option<String>,
+) -> Result<PathBuf, String> {
+    match action.as_deref() {
+        Some("reset") => db.set_download_dir(None).await.map_err(error)?,
+        Some("choose") => {
+            if let Some(path) = pick(&window, Picker::Folder).await?.pop() {
+                if !path.is_absolute() || !path.is_dir() {
+                    return Err("请选择可用的目录".into());
+                }
+                db.set_download_dir(Some(path.to_str().ok_or("目录名称无效")?))
+                    .await
+                    .map_err(error)?;
+            }
         }
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("无法读取文件名")?
-            .to_owned();
-        let mut slot = state.lock().await;
-        let session = slot
-            .session
-            .as_mut()
-            .filter(|s| s.node.addr() == addr)
-            .ok_or("已断开连接")?;
-        let token = Uuid::new_v4().to_string();
-        let size = meta.len();
-        let picked = Picked {
-            token,
-            name,
-            size,
-            path,
-        };
-        session.picked = Some(picked.clone());
-        Ok(Some(picked))
+        _ => {}
     }
+    download_root(window.app_handle(), &db).await
 }
 
 #[tauri::command]
-pub(crate) async fn send_file(
+pub(crate) async fn retry_file(
     state: State<'_, Connection>,
-    addr: SocketAddrV4,
-    user: String,
-    host: String,
-    token: String,
+    db: State<'_, History>,
+    key: String,
+    uid: String,
 ) -> Result<(), String> {
-    let (handle, picked) = {
+    let item = db.transfer(&uid).await.map_err(error)?;
+    let (original, peer) = db.transfer_peer(&uid).await.map_err(error)?;
+    if !item.outgoing
+        || !matches!(
+            item.stage,
+            Stage::Failed | Stage::Cancelled | Stage::Expired | Stage::Rejected
+        )
+        || key != original
+    {
+        return Err("该文件无法重发".into());
+    }
+    let (handle, addr) = {
         let slot = state.lock().await;
-        let session = slot.session.as_ref().ok_or("已断开连接")?;
-        let picked = session
-            .picked
-            .as_ref()
-            .filter(|p| p.token == token)
-            .ok_or("请重新选择文件")?;
-        (session.node.clone(), (picked.path.clone(), picked.size))
+        let s = slot.session.as_ref().ok_or("未连接")?;
+        let addr = match (&s.echo, key == utalk_storage::journal::ECHO_KEY) {
+            (Some(bot), true) => bot.addr(),
+            (None, false) => peer.addr,
+            _ => return Err("原联系人不在线".into()),
+        };
+        (s.node.clone(), addr)
     };
-    if tokio::fs::metadata(&picked.0).await.map_err(error)?.len() != picked.1 {
-        return Err("文件已变化，请重新选择".into());
+    let path = item.path.ok_or("没有原文件路径")?;
+    let meta = tokio::fs::symlink_metadata(&path).await.map_err(error)?;
+    if !meta.is_file()
+        || meta.len() != item.file.size
+        || meta
+            .modified()
+            .map_err(error)?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            != item.file.modified
+    {
+        return Err("原文件已变化，请重新选择并发送".into());
     }
     handle
-        .offer(addr, user, host, picked.0, false)
+        .offer(addr, peer.user, peer.host, path, item.file.image)
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn save_copy(
+    window: tauri::Window,
+    db: State<'_, History>,
+    uid: String,
+) -> Result<Option<PathBuf>, String> {
+    let source = saved(&db, &uid, false).await?;
+    let name = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("文件名无效")?
+        .to_owned();
+    let Some(path) = pick(&window, Picker::Save(name)).await?.pop() else {
+        return Ok(None);
+    };
+    copy_to(source, path).await.map(Some)
+}
+
+async fn copy_to(source: PathBuf, path: PathBuf) -> Result<PathBuf, String> {
+    let parent = path.parent().ok_or("目录无效")?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("文件名无效")?;
+    let mut input = tokio::fs::File::open(&source).await.map_err(error)?;
+    let (file, tmp) = tempfile::NamedTempFile::new_in(parent)
+        .map_err(error)?
+        .into_parts();
+    let mut output = tokio::fs::File::from_std(file);
+    tokio::io::copy(&mut input, &mut output)
         .await
         .map_err(error)?;
-    if let Some(s) = state.lock().await.session.as_mut() {
-        s.picked.take_if(|p| p.token == token);
-    }
-    Ok(())
+    output.flush().await.map_err(error)?;
+    output.sync_all().await.map_err(error)?;
+    drop(output);
+    utalk_core::publish_download(tmp, name).map_err(error)
 }
 
 fn valid_png(data: &[u8]) -> bool {
@@ -205,12 +210,26 @@ pub(crate) async fn screen_clip() -> Result<(), String> {
 }
 #[tauri::command]
 pub(crate) async fn accept_file(
-    app: AppHandle,
+    window: tauri::Window,
+    db: State<'_, History>,
     state: State<'_, Connection>,
     uid: String,
+    save_as: Option<bool>,
 ) -> Result<(), String> {
-    let dir = app.path().download_dir().map_err(error)?.join("uTalk");
-    node(&state).await?.accept(uid, dir).await.map_err(error)
+    let handle = node(&state).await?;
+    if save_as == Some(true) {
+        let item = db.transfer(&uid).await.map_err(error)?;
+        if item.outgoing || item.stage != Stage::Waiting {
+            return Err("邀请已失效".into());
+        }
+        let Some(to) = pick(&window, Picker::Save(item.file.name)).await?.pop() else {
+            return Ok(());
+        };
+        handle.accept_as(uid, to).await.map_err(error)
+    } else {
+        let dir = download_root(window.app_handle(), &db).await?;
+        handle.accept(uid, dir).await.map_err(error)
+    }
 }
 #[tauri::command]
 pub(crate) async fn cancel_file(state: State<'_, Connection>, uid: String) -> Result<(), String> {
@@ -286,6 +305,15 @@ pub(crate) async fn reveal(db: State<'_, History>, uid: String) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn save_copy_does_not_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("原件.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let copy = copy_to(file.clone(), file.clone()).await.unwrap();
+        assert_eq!(copy, dir.path().join("原件 (1).txt"));
+        assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(file).unwrap());
+    }
     #[test]
     fn plain_png_attachments_can_be_previewed_after_transfer() {
         assert!(previewable("中文 截图.PNG", false, 100));

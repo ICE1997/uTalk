@@ -4056,6 +4056,7 @@ dependencies = [
  "utalk-core",
  "utalk-storage",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
  "winreg",
 ]

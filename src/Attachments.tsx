@@ -1,6 +1,13 @@
-import { useState, type ClipboardEvent, type ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { FileText, Paperclip, Scissors, Send } from "lucide-react";
+import {
+  useState,
+  useEffect,
+  useEffectEvent,
+  type ClipboardEvent,
+  type ReactNode,
+} from "react";
+import { listen } from "@tauri-apps/api/event";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { FileText, Paperclip, Scissors, Send, X, Files } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,7 +21,7 @@ import { formatSize } from "./Transfers";
 import { useSession, displayName, type Contact } from "./session";
 
 type Picked = { token: string; name: string; size: number };
-type Draft = Picked | { url: string; size: number };
+type Draft = Picked[] | { url: string; size: number };
 const limit = 16 * 1024 * 1024;
 
 async function png(file: File): Promise<Draft> {
@@ -83,6 +90,40 @@ export function Composer({
       setBusy(false);
     }
   }
+  const [hover, setHover] = useState(false);
+  function choose(dropToken?: string) {
+    return prepare(async () => {
+      const picked = await invoke<Picked[]>("choose_files", { dropToken });
+      return picked.length ? picked : null;
+    });
+  }
+  type DragInfo = [[number, number] | null, string | null];
+  const drag = useEffectEvent(([position, token]: DragInfo) => {
+    const target =
+      position &&
+      document.elementFromPoint(
+        position[0] / window.devicePixelRatio,
+        position[1] / window.devicePixelRatio,
+      );
+    const inside =
+      !!target?.closest(".conversation") &&
+      !draft &&
+      !busy &&
+      !document.querySelector('[role="dialog"]');
+    setHover(inside && !token);
+    if (inside && token) void choose(token);
+  });
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    const stop = listen<DragInfo>("utalk-drag", ({ payload }) => {
+      if (alive) drag(payload);
+    });
+    return () => {
+      alive = false;
+      void stop.then((fn) => fn()).catch(() => {});
+    };
+  }, []);
   function paste(e: ClipboardEvent) {
     const image = Array.from(e.clipboardData.files).find((f) =>
       f.type.startsWith("image/"),
@@ -113,7 +154,27 @@ export function Composer({
           host,
           data: draft.url.split(",")[1],
         });
-      else await invoke("send_file", { addr, user, host, token: draft.token });
+      else {
+        const failures = await invoke<{ token: string; reason: string }[]>(
+          "send_files",
+          { addr, user, host, tokens: draft.map((f) => f.token) },
+        );
+        if (failures.length) {
+          const reasons = failures.map(
+            (f) =>
+              draft.find((p) => p.token === f.token)?.name + " · " + f.reason,
+          );
+          useSession.setState({
+            error:
+              "已提交 " +
+              (draft.length - failures.length) +
+              " 个，" +
+              failures.length +
+              " 个未提交。" +
+              reasons.slice(0, 2).join("。"),
+          });
+        }
+      }
       close();
       jump();
     } catch (e) {
@@ -124,16 +185,23 @@ export function Composer({
   }
   return (
     <footer onPaste={paste}>
+      {hover && (
+        <div className="file-drop">
+          <Files />
+          <strong>松开以添加文件</strong>
+          <span>发送给 {displayName(contact)} · 确认后发送</span>
+        </div>
+      )}
       {children}
       <div>
         <div className="file-tools">
           <Button
             size="icon"
             variant="ghost"
-            title="选择文件"
+            title="选择文件，可多选或拖入聊天窗口"
             aria-label="选择文件"
             disabled={busy}
-            onClick={() => prepare(() => invoke<Picked | null>("choose_file"))}
+            onClick={() => choose()}
           >
             <Paperclip />
           </Button>
@@ -162,13 +230,18 @@ export function Composer({
         }}
       >
         {draft && (
-          <DialogContent>
+          <DialogContent className="batch-dialog">
             <DialogHeader>
               <DialogTitle>
                 {"url" in draft ? "发送图片" : "发送文件"}
               </DialogTitle>
               <DialogDescription className="truncate">
-                发送给 {displayName(contact)} · {formatSize(draft.size)}
+                发送给 {displayName(contact)} ·{" "}
+                {Array.isArray(draft)
+                  ? draft.length +
+                    " 个文件 · " +
+                    formatSize(draft.reduce((total, f) => total + f.size, 0))
+                  : formatSize(draft.size)}
               </DialogDescription>
               {"url" in draft && !contact.clipboard && (
                 <p className="text-sm text-muted-foreground">
@@ -179,12 +252,39 @@ export function Composer({
             {"url" in draft ? (
               <img className="preview-draft" src={draft.url} alt="待发送图片" />
             ) : (
-              <div className="file-top">
-                <span className="file-icon">
-                  <FileText />
-                </span>
-                <strong className="wrap-anywhere">{draft.name}</strong>
+              <div className="draft-list">
+                {draft.map((f) => (
+                  <div className="file-top" key={f.token}>
+                    <span className="file-icon">
+                      <FileText />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <strong className="block wrap-anywhere">{f.name}</strong>
+                      <small className="text-muted-foreground">
+                        {formatSize(f.size)}
+                      </small>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={"移除 " + f.name}
+                      disabled={busy}
+                      onClick={() =>
+                        draft.length === 1
+                          ? close()
+                          : setDraft(draft.filter((p) => p.token !== f.token))
+                      }
+                    >
+                      <X />
+                    </Button>
+                  </div>
+                ))}
               </div>
+            )}
+            {Array.isArray(draft) && draft.length > 1 && (
+              <p className="hint">
+                每个文件单独邀请对方接收，最多同时传输 3 个。
+              </p>
             )}
             {error && (
               <p role="status" className="file-error">
