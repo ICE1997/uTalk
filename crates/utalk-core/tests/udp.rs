@@ -292,3 +292,77 @@ async fn address_reuse_marks_old_contact_offline_and_refuses_stale_send() {
     assert!(receive(&sock).await.0.ends_with(b":288:new\0"));
     node.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn replies_negotiate_and_plain_clients_get_only_readable_text() {
+    let (b, mut rb) = session(Config::local("B".into())).await;
+    let mut cfg = Config::local("A".into());
+    cfg.targets.push(b.addr());
+    let (a, mut ra) = session(cfg).await;
+    a.discover().await.unwrap();
+    let Event::Online { peer: p } = event(&mut ra).await else {
+        panic!()
+    };
+    assert!(p.replies);
+    event(&mut rb).await;
+    let q = utalk_core::Quote {
+        packet: 34,
+        mine: false,
+        excerpt: "问题".into(),
+        local: Some(51),
+    };
+    a.reply(p.addr, p.user, p.host, "答复🙂".into(), q.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
+        event(&mut ra).await,
+        Event::Reply { outgoing: true, .. }
+    ));
+    let Event::Reply {
+        quote,
+        text,
+        outgoing,
+        ..
+    } = event(&mut rb).await
+    else {
+        panic!()
+    };
+    assert!(quote.mine && !outgoing && quote.local.is_none());
+    assert_eq!((quote.packet, text.as_str()), (34, "答复🙂"));
+    assert!(matches!(event(&mut ra).await, Event::Delivered { .. }));
+    let sock = raw().await;
+    sock.send_to(b"1@shiyeline:5:u:h:3:test\0g\0", a.addr())
+        .await
+        .unwrap();
+    let Event::Online { peer: p } = event(&mut ra).await else {
+        panic!()
+    };
+    assert!(!p.replies);
+    assert!(
+        a.reply(
+            p.addr,
+            p.user.clone(),
+            p.host.clone(),
+            "🙂".into(),
+            q.clone()
+        )
+        .await
+        .is_err()
+    );
+    a.reply(p.addr, p.user, p.host, "收到".into(), q)
+        .await
+        .unwrap();
+    let mut buf = [0; 1024];
+    let n = sock.recv(&mut buf).await.unwrap();
+    assert_eq!(buf[..n].iter().filter(|&&v| v == 0).count(), 1);
+    let packet = IpMsg::new("x", "y").unwrap().decode(&buf[..n]).unwrap();
+    assert_eq!(
+        packet.body,
+        Body::Text {
+            content: "> 问题\n收到".into(),
+            receipt: true
+        }
+    );
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}

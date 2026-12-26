@@ -22,7 +22,7 @@ use tokio::{
 };
 pub use transfer::{Stage, Transfer};
 use utalk_protocol::{Body, Codec, IpMsg, MAX_PACKET, Packet, Presence};
-pub use utalk_protocol::{Charset, Client};
+pub use utalk_protocol::{Charset, Client, Quote, encodable};
 
 type Addr = SocketAddrV4;
 pub const PORT: u16 = 2425;
@@ -66,25 +66,56 @@ pub struct Peer {
     pub charset: Charset,
     #[serde(default)]
     pub clipboard: bool,
+    #[serde(default)]
+    pub replies: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
-    Online { peer: Peer },
-    Offline { addr: Addr },
-    Incoming { addr: Addr, id: u64, text: String },
-    Outgoing { addr: Addr, id: u64, text: String },
-    Delivered { addr: Addr, id: u64 },
-    Timeout { addr: Addr, id: u64 },
-    Transfer { item: Transfer },
-    Warning { detail: String },
+    Online {
+        peer: Peer,
+    },
+    Offline {
+        addr: Addr,
+    },
+    Incoming {
+        addr: Addr,
+        id: u64,
+        text: String,
+    },
+    Reply {
+        addr: Addr,
+        id: u64,
+        text: String,
+        quote: Quote,
+        outgoing: bool,
+    },
+    Outgoing {
+        addr: Addr,
+        id: u64,
+        text: String,
+    },
+    Delivered {
+        addr: Addr,
+        id: u64,
+    },
+    Timeout {
+        addr: Addr,
+        id: u64,
+    },
+    Transfer {
+        item: Transfer,
+    },
+    Warning {
+        detail: String,
+    },
 }
 
 enum Action {
     Discover,
     Targets(Vec<Addr>),
-    Send(Addr, String, Option<(String, String)>),
+    Send(Addr, String, Option<(String, String)>, Option<Quote>),
     Offer(Addr, String, String, Box<transfer::Source>),
     Accept(String, std::path::PathBuf, Option<String>),
     Cancel(String),
@@ -128,7 +159,7 @@ impl Handle {
         self.request(Action::Discover).await
     }
     pub async fn send(&self, to: Addr, text: String) -> Result<()> {
-        self.request(Action::Send(to, text, None)).await
+        self.request(Action::Send(to, text, None, None)).await
     }
     pub async fn send_checked(
         &self,
@@ -137,7 +168,18 @@ impl Handle {
         host: String,
         text: String,
     ) -> Result<()> {
-        self.request(Action::Send(to, text, Some((user, host))))
+        self.request(Action::Send(to, text, Some((user, host)), None))
+            .await
+    }
+    pub async fn reply(
+        &self,
+        to: Addr,
+        user: String,
+        host: String,
+        text: String,
+        quote: Quote,
+    ) -> Result<()> {
+        self.request(Action::Send(to, text, Some((user, host)), Some(quote)))
             .await
     }
     pub async fn stop(&self) -> Result<()> {
@@ -368,12 +410,39 @@ impl Engine {
         to: Addr,
         text: String,
         expected: Option<(String, String)>,
+        quote: Option<Quote>,
     ) -> Result<()> {
         let peer = &self.peers.get(&to).ok_or(Error::Offline)?.0;
         if expected.is_some_and(|(user, host)| peer.user != user || peer.host != host) {
             return Err(Error::Offline);
         }
         let charset = peer.charset;
+        if let Some(quote) = quote {
+            if text.trim().is_empty() {
+                return Err(utalk_protocol::Error::Invalid.into());
+            }
+            let msg = if peer.replies && charset == Charset::Utf8 {
+                Body::Reply {
+                    content: text.clone(),
+                    quote: quote.clone(),
+                    receipt: true,
+                }
+            } else {
+                Body::Text {
+                    content: quote.plain(&text),
+                    receipt: true,
+                }
+            };
+            let id = self.send_packet(to, &msg, charset).await?;
+            (self.emit)(Event::Reply {
+                addr: to,
+                id,
+                text,
+                quote,
+                outgoing: true,
+            });
+            return Ok(());
+        }
         let msg = Body::Text {
             content: text.clone(),
             receipt: true,
@@ -447,6 +516,7 @@ impl Engine {
                     client: p.client,
                     charset: p.charset,
                     clipboard: p.clipboard,
+                    replies: p.replies,
                 });
                 if kind == Presence::Entry {
                     let (_, bytes) = self.packet(&self.online(Presence::Answer), Charset::Gbk)?;
@@ -496,8 +566,24 @@ impl Engine {
                     self.offline(addr);
                 }
             }
-            body @ (Body::Text { .. } | Body::Files { .. }) => {
+            body @ (Body::Text { .. } | Body::Reply { .. } | Body::Files { .. }) => {
+                let mut reply = None;
                 let (content, receipt, files) = match body {
+                    Body::Reply {
+                        content,
+                        receipt,
+                        quote,
+                    } => {
+                        let text = if self.peers.get(&addr).is_some_and(|(peer, _)| {
+                            peer.replies && peer.user == p.user && peer.host == p.host
+                        }) {
+                            reply = Some(quote);
+                            content
+                        } else {
+                            quote.plain(&content)
+                        };
+                        (text, receipt, vec![])
+                    }
                     Body::Text { content, receipt } => (content, receipt, vec![]),
                     Body::Files {
                         content,
@@ -521,6 +607,7 @@ impl Engine {
                         client: p.client,
                         charset: p.charset,
                         clipboard: false,
+                        replies: false,
                     });
                 }
                 if !self.seen.contains_key(&(addr, id)) {
@@ -535,7 +622,15 @@ impl Engine {
                         return Ok(());
                     }
                     self.seen.insert((addr, id), Instant::now());
-                    if !content.is_empty() {
+                    if let Some(quote) = reply {
+                        (self.emit)(Event::Reply {
+                            addr,
+                            id,
+                            text: content,
+                            quote,
+                            outgoing: false,
+                        });
+                    } else if !content.is_empty() {
                         (self.emit)(Event::Incoming {
                             addr,
                             id,
@@ -611,7 +706,7 @@ impl Engine {
                             self.cfg.targets=targets;
                             self.announce(self.online(Presence::Entry)).await
                         },
-                        Action::Send(to,text,expected)=>self.send(to,text,expected).await,
+                        Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source).await,
                         Action::Accept(uid,dir,name)=>self.accept_file(uid,dir,name),
                         Action::Cancel(uid)=>self.cancel_file(&uid).await,

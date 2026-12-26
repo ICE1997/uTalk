@@ -38,3 +38,32 @@ CREATE TABLE IF NOT EXISTS downloads (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     directory TEXT NOT NULL
 );
+
+-- Keep ids monotonic even after deleting the last message in an old database.
+CREATE TABLE IF NOT EXISTS message_sequence (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO message_sequence SELECT 1, coalesce(max(id),0) FROM messages;
+UPDATE message_sequence SET value=max(value,coalesce((SELECT max(id) FROM messages),0));
+
+CREATE TABLE IF NOT EXISTS thread_flags (
+    thread TEXT PRIMARY KEY NOT NULL,
+    muted INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS replies (
+    id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    target INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+    mine INTEGER NOT NULL,
+    excerpt TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reply_targets ON replies(target);
+CREATE INDEX IF NOT EXISTS message_packets ON messages(thread,packet,id);
+
+CREATE VIEW IF NOT EXISTS message_details AS
+SELECT m.*,a.data,b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt
+FROM messages m LEFT JOIN attachments a ON a.message_id=m.id
+LEFT JOIN bookmarks b ON b.id=m.id LEFT JOIN replies r ON r.id=m.id;

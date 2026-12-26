@@ -58,6 +58,13 @@ fn report(event: &Event) {
                 },
         } => println!("ONLINE {addr} {client:?} {charset:?} {nick:?}"),
         Event::Offline { addr } => println!("OFFLINE {addr}"),
+        Event::Reply {
+            addr,
+            id,
+            text,
+            quote,
+            ..
+        } => println!("REPLY {addr} #{id} {:?}", quote.plain(text)),
         Event::Incoming { addr, id, text } => println!("IN {addr} #{id} {text:?}"),
         Event::Outgoing { addr, id, .. } => println!("OUT {addr} #{id}"),
         Event::Delivered { addr, id } => println!("ACK {addr} #{id}"),

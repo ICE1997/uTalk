@@ -52,6 +52,28 @@ pub enum Presence {
     Absence,
 }
 
+/// Direction is relative to the local endpoint. Never transmit a SQLite id.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Quote {
+    pub packet: u64,
+    pub mine: bool,
+    pub excerpt: String,
+    #[serde(skip)]
+    pub local: Option<i64>,
+}
+impl Quote {
+    pub fn excerpt(text: &str) -> String {
+        text.replace(['\r', '\n'], " ").chars().take(120).collect()
+    }
+    pub fn plain(&self, body: &str) -> String {
+        format!("> {}\n{}", self.excerpt, body)
+    }
+}
+
+pub fn encodable(text: &str, charset: Charset) -> bool {
+    !text.contains('\0') && (charset == Charset::Utf8 || legacy(text).is_ok())
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Body {
     Online {
@@ -60,6 +82,11 @@ pub enum Body {
         group: String,
     },
     Exit,
+    Reply {
+        content: String,
+        quote: Quote,
+        receipt: bool,
+    },
     Text {
         content: String,
         receipt: bool,
@@ -92,6 +119,7 @@ pub struct Packet {
     pub body: Body,
     pub files: bool,
     pub clipboard: bool,
+    pub replies: bool,
 }
 
 /// New dialects can map their frames to the same domain events.
@@ -196,6 +224,7 @@ impl Codec for IpMsg {
         };
         let mut user = decode_text(user_bytes, encoding)?;
         let mut host = decode_text(host_bytes, encoding)?;
+        let mut replies = false;
         let body = match mode {
             1 | 3 | 4 => {
                 let kind = match mode {
@@ -221,6 +250,11 @@ impl Codec for IpMsg {
                                 "HN" => host = value.into(),
                                 "NN" => nick = value.into(),
                                 "GN" => group = value.into(),
+                                "UT" if client == Client::IpMsg
+                                    && value.split(',').any(|v| v == "reply/1") =>
+                                {
+                                    replies = true
+                                }
                                 _ => {}
                             }
                         }
@@ -235,10 +269,36 @@ impl Codec for IpMsg {
                 Body::Online { kind, nick, group }
             }
             2 => Body::Exit,
-            32 if cmd & (ENCRYPT | ATTACH | SECRET) == 0 && !first.is_empty() => Body::Text {
-                content: decode_text(first, encoding)?.replace("\r\n", "\n"),
-                receipt: cmd & SEND_CHECK != 0,
-            },
+            32 if cmd & (ENCRYPT | ATTACH | SECRET) == 0 && !first.is_empty() => {
+                let content = decode_text(first, encoding)?.replace("\r\n", "\n");
+                let receipt = cmd & SEND_CHECK != 0;
+                // Unknown extensions leave an ordinary, readable message.
+                if client == Client::IpMsg
+                    && encoding == Charset::Utf8
+                    && let Some(suffix) = extra.next().and_then(|b| b.strip_prefix(b"UTR1:"))
+                    && let [direction, b':', seq @ ..] = suffix
+                    && matches!(direction, b'0' | b'1')
+                    && let Ok(packet) = number(seq)
+                    && let Some((excerpt, text)) =
+                        content.strip_prefix("> ").and_then(|s| s.split_once('\n'))
+                    && !excerpt.is_empty()
+                    && excerpt.chars().count() <= 120
+                    && !text.trim().is_empty()
+                {
+                    Body::Reply {
+                        content: text.into(),
+                        quote: Quote {
+                            packet,
+                            mine: *direction == b'0',
+                            excerpt: excerpt.into(),
+                            local: None,
+                        },
+                        receipt,
+                    }
+                } else {
+                    Body::Text { content, receipt }
+                }
+            }
             32 if cmd & (ENCRYPT | ATTACH | SECRET) == ATTACH => Body::Files {
                 content: decode_text(first, encoding)?,
                 files: FileMeta::parse(extra.next().ok_or(Error::Invalid)?, encoding)?,
@@ -277,6 +337,7 @@ impl Codec for IpMsg {
             body,
             files: cmd & ATTACH != 0,
             clipboard: cmd & CLIPBOARD != 0,
+            replies,
         })
     }
 
@@ -295,7 +356,7 @@ impl Codec for IpMsg {
                 let mut extra = legacy(&format!("{nick}\0{group}\0"))?;
                 extra.extend_from_slice(
                     format!(
-                        "\nUN:{}\nHN:{}\nNN:{nick}\nGN:{group}\n",
+                        "\nUN:{}\nHN:{}\nNN:{nick}\nGN:{group}\nUT:reply/1\n",
                         self.user, self.host
                     )
                     .as_bytes(),
@@ -346,6 +407,31 @@ impl Codec for IpMsg {
             Body::Release(packet) => (97, packet.to_string().into_bytes()),
             Body::Exit => (2, vec![]),
             Body::Ack(seq) => (33, seq.to_string().into_bytes()),
+            Body::Reply {
+                content,
+                quote,
+                receipt,
+            } => {
+                if content.trim().is_empty()
+                    || content.contains('\0')
+                    || quote.excerpt.contains(['\0', '\r', '\n'])
+                    || quote.excerpt.is_empty()
+                    || quote.excerpt.chars().count() > 120
+                    || charset != Charset::Utf8
+                {
+                    return Err(Error::Invalid);
+                }
+                let text = format!(
+                    "{}\0UTR1:{}:{}",
+                    quote.plain(content),
+                    u8::from(quote.mine),
+                    quote.packet
+                );
+                (
+                    32 | UTF8 | if *receipt { SEND_CHECK } else { 0 },
+                    text.into_bytes(),
+                )
+            }
             Body::Text { content, receipt } => {
                 if content.trim().is_empty() || content.contains('\0') {
                     return Err(Error::Invalid);

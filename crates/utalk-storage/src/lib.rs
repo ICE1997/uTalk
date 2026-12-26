@@ -13,6 +13,9 @@ use std::{
 use thiserror::Error;
 use utalk_core::{Peer, Stage, Transfer};
 
+mod chat;
+use chat::Extra;
+pub use chat::{Change, Hit, ReplyRef, Search};
 mod files;
 pub use files::{FileFilter, FileStatus};
 pub mod journal;
@@ -30,6 +33,10 @@ pub enum Error {
     NoPeer,
     #[error("备注和分组最多各 32 个字符，不能含控制字符")]
     InvalidProfile,
+    #[error("消息不存在或已删除")]
+    Missing,
+    #[error("请先处理待确认消息和未结束的文件传输")]
+    Active,
 }
 type Result<T> = std::result::Result<T, Error>;
 
@@ -38,6 +45,8 @@ pub struct Message {
     pub id: i64,
     pub packet: String,
     pub text: String,
+    pub starred: bool,
+    pub quote: Option<ReplyRef>,
     pub at: i64,
     pub status: Option<String>,
     pub transfer: Option<Box<Transfer>>,
@@ -57,6 +66,7 @@ pub struct Thread {
     pub peer: Peer,
     pub last: Message,
     pub unread: i64,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -66,13 +76,23 @@ pub struct Page {
 }
 
 #[derive(Clone)]
-pub struct History(SqlitePool);
+pub struct History(SqlitePool, bool);
 
 fn message(row: &SqliteRow) -> Result<Message> {
     Ok(Message {
         id: row.try_get("id")?,
         packet: row.try_get("packet")?,
         text: row.try_get("body")?,
+        starred: row.try_get("starred")?,
+        quote: if let Some(excerpt) = row.try_get("excerpt")? {
+            Some(ReplyRef {
+                target: row.try_get("target")?,
+                mine: row.try_get("mine")?,
+                excerpt,
+            })
+        } else {
+            None
+        },
         at: row.try_get("sent_at")?,
         status: row.try_get("status")?,
         transfer: row
@@ -98,6 +118,20 @@ impl History {
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&mut *tx)
             .await?;
+        let fts: bool = sqlx::query_scalar("SELECT sqlite_compileoption_used('ENABLE_FTS5')")
+            .fetch_one(&mut *tx)
+            .await?;
+        if fts
+            && !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='message_fts')",
+            )
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            sqlx::raw_sql(include_str!("search.sql"))
+                .execute(&mut *tx)
+                .await?;
+        }
         // No outstanding UDP requests survive an application restart.
         sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending'")
             .execute(&mut *tx)
@@ -109,7 +143,7 @@ impl History {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(Self(db))
+        Ok(Self(db, fts))
     }
     pub async fn close(&self) {
         self.0.close().await;
@@ -117,12 +151,12 @@ impl History {
 
     pub async fn threads(&self) -> Result<Vec<Thread>> {
         let rows = sqlx::query(
-            "SELECT c.thread, c.peer_json, m.id, m.packet, m.body, m.sent_at, m.status,a.data,
+            "SELECT m.*, c.peer_json,coalesce(f.hidden,0) AS hidden,
             (SELECT count(*) FROM messages u WHERE u.thread=c.thread
                AND u.status IS NULL AND u.id>c.read_through) AS unread
-            FROM conversations c JOIN messages m ON m.id=(
+            FROM conversations c JOIN message_details m ON m.id=(
                 SELECT max(id) FROM messages t WHERE t.thread=c.thread
-            ) LEFT JOIN attachments a ON a.message_id=m.id ORDER BY m.id DESC",
+            ) LEFT JOIN thread_flags f ON f.thread=c.thread ORDER BY m.id DESC",
         )
         .fetch_all(&self.0)
         .await?;
@@ -133,6 +167,7 @@ impl History {
                     peer: serde_json::from_str(row.try_get("peer_json")?)?,
                     last: message(row)?,
                     unread: row.try_get("unread")?,
+                    hidden: row.try_get("hidden")?,
                 })
             })
             .collect()
@@ -141,7 +176,7 @@ impl History {
     pub async fn page(&self, key: &str, before: Option<i64>, query: &str) -> Result<Page> {
         // instr treats %, _ and quotes literally, including in Chinese text.
         let rows = sqlx::query(
-            "SELECT id, packet, body, sent_at, status, data FROM messages LEFT JOIN attachments ON message_id=id
+            "SELECT * FROM message_details
             WHERE thread=?1 AND id<?2 AND (?3='' OR instr(lower(body),lower(?3))>0)
             ORDER BY id DESC LIMIT ?4",
         )
@@ -207,8 +242,13 @@ impl History {
         packet: u64,
         text: String,
         mine: bool,
-        transfer: Option<Box<Transfer>>,
+        extra: Option<Extra>,
     ) -> Result<Message> {
+        let (transfer, reference) = match extra {
+            Some(Extra::File(file)) => (Some(file), None),
+            Some(Extra::Quote(quote)) => (None, Some(quote)),
+            None => (None, None),
+        };
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -224,9 +264,18 @@ impl History {
         .bind(serde_json::to_string(peer)?)
         .execute(&mut *tx)
         .await?;
+        sqlx::query("UPDATE thread_flags SET hidden=0 WHERE thread=? AND hidden=1")
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
+        let next: i64 =
+            sqlx::query_scalar("UPDATE message_sequence SET value=value+1 RETURNING value")
+                .fetch_one(&mut *tx)
+                .await?;
         let id = sqlx::query(
-            "INSERT INTO messages(thread,packet,body,sent_at,status) VALUES(?,?,?,?,?)",
+            "INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES(?,?,?,?,?,?)",
         )
+        .bind(next)
         .bind(key)
         .bind(&packet)
         .bind(&text)
@@ -243,8 +292,30 @@ impl History {
                 .execute(&mut *tx)
                 .await?;
         }
+        let quote = if let Some(q) = reference {
+            let target:Option<i64>=sqlx::query_scalar("SELECT id FROM messages WHERE thread=? AND packet=? AND (status IS NOT NULL)=? AND id<? AND (?5 IS NULL OR id=?5)
+                AND substr(replace(replace(body,char(13),' '),char(10),' '),1,120)=?6 ORDER BY id DESC LIMIT 1")
+                .bind(key).bind(q.packet.to_string()).bind(q.mine).bind(id).bind(q.local).bind(&q.excerpt)
+                .fetch_optional(&mut *tx).await?;
+            sqlx::query("INSERT INTO replies(id,target,mine,excerpt) VALUES(?,?,?,?)")
+                .bind(id)
+                .bind(target)
+                .bind(q.mine)
+                .bind(&q.excerpt)
+                .execute(&mut *tx)
+                .await?;
+            Some(ReplyRef {
+                target,
+                mine: q.mine,
+                excerpt: q.excerpt,
+            })
+        } else {
+            None
+        };
         tx.commit().await?;
         Ok(Message {
+            quote,
+            starred: false,
             id,
             packet,
             text,

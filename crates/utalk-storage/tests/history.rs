@@ -19,6 +19,7 @@ fn peer(port: u16) -> Peer {
         client: Client::Nwt,
         charset: Charset::Gbk,
         clipboard: false,
+        replies: false,
     }
 }
 
@@ -446,4 +447,210 @@ async fn attachment_archive_paginates_without_crossing_threads_or_matching_wildc
     assert_eq!(db.download_dir().await.unwrap().as_deref(), Some("目录 A"));
     db.set_download_dir(None).await.unwrap();
     assert!(db.download_dir().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn migration_06_search_context_bookmarks_and_deletion_are_thread_safe() {
+    use utalk_storage::{Change, Search};
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("history.db");
+    let old = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    let schema = include_str!("../src/schema.sql")
+        .split("-- Keep ids")
+        .next()
+        .unwrap();
+    sqlx::raw_sql(schema).execute(&old).await.unwrap();
+    let p = peer(2425);
+    let key = serde_json::to_string(&(p.addr, &p.user, &p.host)).unwrap();
+    sqlx::query("INSERT INTO conversations(thread,peer_json) VALUES(?,?)")
+        .bind(&key)
+        .bind(serde_json::to_string(&p).unwrap())
+        .execute(&old)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO messages(id,thread,packet,body,sent_at) VALUES(99,?,'555','中文全文 %_ AB\"CD',222)").bind(&key).execute(&old).await.unwrap();
+    sqlx::query("INSERT INTO downloads(id,directory) VALUES(1,'旧目录')")
+        .execute(&old)
+        .await
+        .unwrap();
+    old.close().await;
+    let db = History::open(&path).await.unwrap();
+    println!("SQLite FTS5 trigram enabled = {}", db.indexed());
+    for query in ["中文全文", "全文", "文", " %_", "ab\"cd", "全文 %_"] {
+        let hits = db
+            .search(Search {
+                query: query.into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(hits[0].message.id, 99);
+    }
+    assert_eq!(db.download_dir().await.unwrap().unwrap(), "旧目录");
+    let mut j = Journal::new(db.clone(), None);
+    assert_eq!(online(&mut j, p.clone()).await, key);
+    let other = online(&mut j, peer(9000)).await;
+    for id in 1..=120 {
+        j.push(Event::Incoming {
+            addr: p.addr,
+            id,
+            text: format!("测试文档 {id}"),
+        })
+        .await
+        .unwrap();
+    }
+    let hits = db
+        .search(Search {
+            query: "测试文档".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 50);
+    assert_eq!(
+        db.search(Search {
+            query: "测试文档".into(),
+            before: Some(hits[49].message.id),
+            ..Default::default()
+        })
+        .await
+        .unwrap()[0]
+            .message
+            .id,
+        169
+    );
+    let context = db.around(&key, 145).await.unwrap();
+    assert_eq!(context.messages.len(), 50);
+    assert_eq!(context.messages[24].id, 145);
+    assert!(context.more && db.around(&other, 145).await.is_err());
+    db.change(
+        &key,
+        Change::Star {
+            ids: vec![99, 150],
+            value: true,
+        },
+    )
+    .await
+    .unwrap();
+    db.change(&other, Change::Delete { ids: vec![99] })
+        .await
+        .unwrap();
+    db.change(&key, Change::Mute { value: true }).await.unwrap();
+    db.change(&key, Change::Hide { through: 219 })
+        .await
+        .unwrap();
+    assert!(db.threads().await.unwrap()[0].hidden);
+    assert_eq!(db.unread_total().await.unwrap(), 0);
+    db.change(&key, Change::Clear { through: 219 })
+        .await
+        .unwrap();
+    assert!(
+        db.search(Search {
+            starred: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        db.search(Search {
+            query: "中文全文".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    j.push(Event::Incoming {
+        addr: p.addr,
+        id: 600,
+        text: "新消息".into(),
+    })
+    .await
+    .unwrap();
+    let thread = &db.threads().await.unwrap()[0];
+    assert!(!thread.hidden && thread.last.id > 219 && thread.unread == 1);
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert!(db.is_muted(&key).await.unwrap());
+}
+
+#[tokio::test]
+async fn quote_uses_direction_and_packet_within_original_thread() {
+    use utalk_storage::{Change, Search};
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("quote.db")).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let p = peer(2425);
+    let key = online(&mut j, p.clone()).await;
+    let addr = p.addr;
+    j.push(Event::Incoming {
+        addr,
+        id: 8,
+        text: "同一条".into(),
+    })
+    .await
+    .unwrap();
+    j.push(Event::Outgoing {
+        addr,
+        id: 8,
+        text: "同一条".into(),
+    })
+    .await
+    .unwrap();
+    assert!(
+        db.change(&key, Change::Delete { ids: vec![2] })
+            .await
+            .is_err()
+    );
+    j.push(Event::Delivered { addr, id: 8 }).await.unwrap();
+    j.push(Event::Reply {
+        addr,
+        id: 9,
+        text: "回信".into(),
+        outgoing: false,
+        quote: utalk_core::Quote {
+            packet: 8,
+            mine: true,
+            local: None,
+            excerpt: "同一条".into(),
+        },
+    })
+    .await
+    .unwrap();
+    let last = db.get_message(&key, 3).await.unwrap();
+    assert_eq!(last.quote.unwrap().target, Some(2));
+    db.change(
+        &key,
+        Change::Star {
+            ids: vec![3],
+            value: true,
+        },
+    )
+    .await
+    .unwrap();
+    db.change(&key, Change::Delete { ids: vec![2] })
+        .await
+        .unwrap();
+    let hits = db
+        .search(Search {
+            starred: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].message.quote.as_ref().unwrap().target.is_none());
+    assert_eq!(
+        db.export_page(&key, 0, i64::MAX, 0, 3).await.unwrap().len(),
+        2
+    );
+    assert!(db.export_page(&key, 0, 1, 0, 3).await.unwrap().is_empty());
 }

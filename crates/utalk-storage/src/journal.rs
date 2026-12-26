@@ -1,5 +1,5 @@
 //! Serialize datagrams into durable desktop events in receive order.
-use super::{Error, History, Message, Result};
+use super::{Error, Extra, History, Message, Result};
 use serde::Serialize;
 use std::{collections::HashMap, net::SocketAddrV4};
 use utalk_core::{Event, Peer, Stage, Transfer};
@@ -59,7 +59,14 @@ impl Journal {
     }
 
     pub async fn push(&mut self, event: Event) -> Result<Option<Notice>> {
-        let outgoing = matches!(event, Event::Outgoing { .. });
+        let outgoing = matches!(
+            event,
+            Event::Outgoing { .. } | Event::Reply { outgoing: true, .. }
+        );
+        let extra = match &event {
+            Event::Reply { quote, .. } => Some(Extra::Quote(quote.clone())),
+            _ => None,
+        };
         let delivered = matches!(event, Event::Delivered { .. });
         Ok(Some(match event {
             Event::Online { peer } => {
@@ -81,12 +88,14 @@ impl Journal {
                 };
                 Notice::Offline { key }
             }
-            Event::Outgoing { addr, id, text } | Event::Incoming { addr, id, text } => {
+            Event::Reply { addr, id, text, .. }
+            | Event::Outgoing { addr, id, text }
+            | Event::Incoming { addr, id, text } => {
                 if self.echo.is_some_and(|a| a != addr) {
                     return Ok(None);
                 }
                 let (key, peer) = self.live.get(&addr).ok_or(Error::NoPeer)?;
-                let message = self.db.append(key, peer, id, text, outgoing, None).await?;
+                let message = self.db.append(key, peer, id, text, outgoing, extra).await?;
                 if outgoing {
                     self.pending.insert((addr, id), (key.clone(), message.id));
                 }
@@ -125,7 +134,7 @@ impl Journal {
                             item.packet,
                             label,
                             item.outgoing,
-                            Some(Box::new(item)),
+                            Some(Extra::File(Box::new(item))),
                         )
                         .await?;
                     self.transfers.insert(uid, key.clone());
