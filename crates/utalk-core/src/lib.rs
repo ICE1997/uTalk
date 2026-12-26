@@ -75,6 +75,8 @@ pub struct NativeInfo {
     pub signature: String,
     pub status: Option<NativeStatus>,
     pub custom_avatar: bool,
+    #[serde(skip)]
+    pub(crate) avatar: Option<(u64, [u8; 16])>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -170,6 +172,7 @@ pub enum Event {
 
 enum Action {
     Inspect(oneshot::Sender<diagnostics::Snapshot>),
+    NativeAvatar(Addr, String, oneshot::Sender<nwt::AvatarSource>),
     Policy(secure::Policy),
     Space(Box<rooms::Command>),
     Discover,
@@ -1049,6 +1052,7 @@ impl Engine {
                         let _=reply.send(Err(Error::Identity));continue;
                     }
                     let result=match action {
+                        Action::NativeAvatar(addr,uid,tx)=>self.avatar_source(addr,&uid).map(|source|{let _=tx.send(source);}),
                         Action::Inspect(tx)=>{let _=tx.send(self.snapshot());Ok(())},
                         Action::Policy(p)=>{
                             self.reset_directory();

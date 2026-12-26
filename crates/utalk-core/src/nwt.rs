@@ -192,7 +192,48 @@ impl Peer {
     }
 }
 
+#[derive(PartialEq)]
+pub(super) struct AvatarSource {
+    bind: Ipv4Addr,
+    address: Addr,
+    fid: u64,
+    digest: [u8; 16],
+}
+
+impl Handle {
+    /// Only the live session supplies the image ID, digest and TCP port.
+    pub async fn native_avatar(&self, addr: Addr, device: &str) -> Result<Vec<u8>> {
+        let resolve = || async {
+            let (tx, rx) = oneshot::channel();
+            self.request(Action::NativeAvatar(addr, device.to_owned(), tx))
+                .await?;
+            rx.await.map_err(|_| Error::Closed)
+        };
+        let source = resolve().await?;
+        let image =
+            nwt_streams::avatar(source.bind, source.address, source.fid, source.digest).await?;
+        if resolve().await? != source {
+            return Err(Error::Inactive);
+        }
+        Ok(image)
+    }
+}
 impl Engine {
+    pub(super) fn avatar_source(&self, addr: Addr, device: &str) -> Result<AvatarSource> {
+        let (_, port) = self.native_route(addr, device)?;
+        let (fid, digest) = self.peers[&addr]
+            .0
+            .native_info
+            .avatar
+            .ok_or(Error::Inactive)?;
+        Ok(AvatarSource {
+            bind: *self.cfg.bind.ip(),
+            address: Addr::new(*addr.ip(), port),
+            fid,
+            digest,
+        })
+    }
+
     /// A busy native port should never restart the main socket or unrelated transfers.
     pub(super) async fn ensure_directory(&mut self) -> bool {
         if !self.cfg.nwt || !(self.cfg.bind.port() == PORT || self.cfg.bind.ip().is_loopback()) {

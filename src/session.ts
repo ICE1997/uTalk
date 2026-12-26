@@ -43,10 +43,21 @@ export type Details = {
   pinned: boolean;
 };
 type Profile = Details & { key: string; peer: Peer };
+const nativeStatuses = {
+  available: "在线",
+  busy: "忙碌",
+  meeting: "开会中",
+  away: "离开",
+} as const;
 export type Peer = {
   discovery_only?: boolean;
   nwt_uid?: string | null;
   native_profile?: boolean;
+  native_info?: {
+    signature: string;
+    status: keyof typeof nativeStatuses | null;
+    custom_avatar: boolean;
+  };
   native_chat?: boolean;
   native_file_port?: number | null;
   nwt_thread?: boolean;
@@ -66,6 +77,7 @@ export type Peer = {
 export function peerInfo({
   discovery_only,
   native_profile,
+  native_info,
   native_chat,
   native_file_port,
   nwt_thread,
@@ -86,6 +98,7 @@ export function peerInfo({
   return {
     discovery_only,
     native_profile,
+    native_info,
     native_chat,
     native_file_port,
     nwt_thread,
@@ -171,6 +184,10 @@ export function canText(p: Peer) {
 }
 export function canFiles(p: Peer) {
   return !p.discovery_only || !!(p.native_file_port && p.nwt_uid);
+}
+export function nativeStatus(p: Contact) {
+  const status = p.native_info?.status;
+  return p.online && p.native_profile && status ? nativeStatuses[status] : "";
 }
 export function discoveryLabel(p: Peer) {
   if (p.native_file_port && p.native_chat) return "原生图文与文件";

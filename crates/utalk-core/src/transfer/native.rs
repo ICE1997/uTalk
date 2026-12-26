@@ -62,7 +62,11 @@ impl Pool {
     }
 }
 impl Engine {
-    fn native_route(&self, addr: Addr, uid: &str) -> Result<(&nwt_directory::Worker, u16)> {
+    pub(crate) fn native_route(
+        &self,
+        addr: Addr,
+        uid: &str,
+    ) -> Result<(&nwt_directory::Worker, u16)> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
         if self.policy.require_secure
             || peer.fingerprint.is_some()

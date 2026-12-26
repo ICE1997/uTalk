@@ -92,7 +92,7 @@ function desktop() {
     (messages[key] ??= []).push(message);
     announce({ type: "message", key, message });
   };
-  window.presence = (state) => {
+  window.presence = (state, info) => {
     const addr = "192.0.2.13:2425";
     if (state === "ready" || state === "gone")
       announce({
@@ -115,6 +115,7 @@ function desktop() {
           addr: state === "moved" ? "192.0.2.22:2425" : addr,
           nwt_uid: state === "replacement" ? "b".repeat(32) : "a".repeat(32),
           native_profile: state !== "device",
+          native_info: info,
           native_file_port: state === "media" ? 49201 : null,
           native_chat: state === "chat" || state === "media",
           nwt_thread: state === "chat" || state === "media",
@@ -310,6 +311,11 @@ function desktop() {
           return [...muted];
         case "room_list":
           return [];
+        case "save_profile":
+          return args.profile;
+        case "native_avatar":
+          if (window.avatarError) throw "头像不可用";
+          return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         case "preview":
           return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
         case "edit_room": {
@@ -556,7 +562,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v097-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v098-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1103,6 +1109,73 @@ test("原生聊天无需互通即可发送中文、换行和表情，并隔离�
   await page.evaluate(() => window.presence("native"));
   await page.getByText(/暂未建立原生文字连接/).waitFor();
   assert.equal(await edit.count(), 0);
+});
+test("原生签名、状态、按需头像和本地备注相互独立", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  const modal = page.getByRole("dialog");
+  const profile = {
+    status: "meeting",
+    signature: "下午三点后可以联系我",
+    custom_avatar: true,
+  };
+  await page.evaluate((info) => window.presence("media", info), profile);
+  await list.getByText("开会中").waitFor();
+  await list.getByText("李川").click();
+  await click("联系人资料");
+  await modal.getByText(profile.signature).waitFor();
+  await modal.getByText("部门 · 总部/研发/平台").waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "native_avatar").length,
+    ),
+    0,
+  );
+  await shot("native-profile");
+  await page.evaluate(() => (window.avatarError = true));
+  await click("查看头像");
+  await modal.getByText("重试头像").waitFor();
+  await page.evaluate(() => (window.avatarError = false));
+  await click("重试头像");
+  await modal.getByRole("img", { name: "李川的头像" }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "native_avatar").args,
+    ),
+    { addr: "192.0.2.13:2425", device: "a".repeat(32) },
+  );
+  await page.getByLabel("备注名").fill("李工");
+  await page.evaluate(
+    (info) => window.presence("media", { ...info, status: "busy" }),
+    profile,
+  );
+  await modal.getByText("忙碌").waitFor();
+  assert.equal(await page.getByLabel("备注名").inputValue(), "李工");
+  await click("保存资料");
+  await list.getByText("李工").waitFor();
+  await page.evaluate(
+    (info) =>
+      window.presence("media", {
+        ...info,
+        status: "away",
+        signature: "",
+        custom_avatar: false,
+      }),
+    profile,
+  );
+  await list.getByText("离开").waitFor();
+  await page.setViewportSize({ width: 760, height: 510 });
+  await click("联系人资料");
+  await modal.getByText("离开").waitFor();
+  assert.equal(await modal.getByText(profile.signature).count(), 0);
+  assert.equal(await modal.getByText("查看头像").count(), 0);
+  assert.equal(await page.getByLabel("备注名").inputValue(), "李工");
+  assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("native-profile-small");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.presence("replacement"));
+  await list.getByText(/离线 · 192.0.2.13/).waitFor();
+  assert.equal(await list.getByText("离开").count(), 0);
 });
 test("同地址更换设备后保留离线名片，原设备换地址后按设备标识合并", async (t) => {
   const { page, shot } = await screen(t);

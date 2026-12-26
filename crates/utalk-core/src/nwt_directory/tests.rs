@@ -393,6 +393,15 @@ async fn native_files() {
         }
     };
     assert!(peer.discovery_only);
+    // A caller cannot choose a file ID, supply an arbitrary port, or pull
+    // bytes without a valid photo in this device's live profile.
+    assert!(handle.native_avatar(addr, &"b".repeat(32)).await.is_err());
+    assert!(handle.native_avatar(addr, &"c".repeat(32)).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
     // Duplicate announcements on another adapter must not displace a live session.
     let secondary = Ipv4Addr::new(127, 0, 0, 3);
     let secondary_announcement = UdpSocket::bind((secondary, wire::PORT)).await.unwrap();

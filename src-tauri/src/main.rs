@@ -459,6 +459,7 @@ fn main() {
             files::cancel_file,
             files::recent_transfers,
             files::preview,
+            files::native_avatar,
             files::adjacent_images,
             files::reveal
         ]))

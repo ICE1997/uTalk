@@ -372,13 +372,14 @@ h1 {
   font-size: 0.72rem;
 }
 .original-toggle {
-  margin-left: .2rem;
+  margin-left: 0.2rem;
   color: var(--color-primary);
-  border-radius: .2rem;
+  border-radius: 0.2rem;
 }
-.original-toggle:hover, .original-toggle:focus-visible {
+.original-toggle:hover,
+.original-toggle:focus-visible {
   text-decoration: underline;
-  text-underline-offset: .16rem;
+  text-underline-offset: 0.16rem;
 }
 .line small[data-status="timeout"] {
   color: var(--color-destructive);
@@ -562,6 +563,62 @@ nav button[data-slot] {
   padding: 0.75rem;
   border-radius: 0.65rem;
   background: var(--pane);
+}
+.native-photo {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: center;
+  flex: none;
+}
+.native-photo .avatar {
+  width: 3.25rem;
+  height: 3.25rem;
+  object-fit: cover;
+}
+.load-photo {
+  cursor: pointer;
+  font-size: 0.75rem;
+  color: var(--selected);
+}
+.load-photo:hover {
+  text-decoration: underline;
+}
+.native-signature {
+  margin-top: 0.35rem;
+  color: var(--hint);
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+}
+.native-presence {
+  flex: none;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.45;
+  background: #dbf4ea;
+  color: #166549;
+  border-radius: 0.35rem;
+  padding: 0.08rem 0.35rem;
+}
+.native-presence[data-presence="busy"] {
+  background: #fce4e4;
+  color: #9f3433;
+}
+.native-presence[data-presence="meeting"] {
+  background: #dfeafd;
+  color: #2d5692;
+}
+.native-presence[data-presence="away"] {
+  background: #fcecca;
+  color: #82510a;
+}
+.avatar i[data-presence="busy"] {
+  background: #db504d;
+}
+.avatar i[data-presence="meeting"] {
+  background: #5484be;
+}
+.avatar i[data-presence="away"] {
+  background: #dc9126;
 }
 .contact-editor button[aria-pressed="true"],
 .category-filter button[aria-pressed="true"] {

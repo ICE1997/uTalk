@@ -360,10 +360,15 @@ impl NativeInfo {
                 self.signature = value.to_owned();
             }
         }
-        // The ID indicates that the user set a photo. Do not fetch or store
-        // remote image data, paths or untrusted IDs from a profile.
+        // Resolve the photo only on an explicit request, from the active
+        // peer's own file service. Never follow a path supplied by a card.
         if let Some(face) = child(info, "USER_FACE") {
-            self.custom_avatar = face.attribute("id").and_then(number).is_some();
+            self.avatar = face.attribute("id").and_then(number).zip(
+                face.text()
+                    .filter(|s| s.len() == 32)
+                    .and_then(|s| hex::decode(s).ok()?.try_into().ok()),
+            );
+            self.custom_avatar = self.avatar.is_some();
         }
     }
 }
@@ -595,7 +600,7 @@ mod tests {
         assert!(session.receive(&uid, change("9")).unwrap().is_empty());
         let patch = encode(
             1003,
-            r#"<SIGN>设计 &amp; 研发</SIGN><USER_FACE id="123"/><STATUS>1</STATUS>"#.into(),
+            r#"<SIGN>设计 &amp; 研发</SIGN><USER_FACE id="123">aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</USER_FACE><STATUS>1</STATUS>"#.into(),
         );
         assert!(
             matches!(&session.receive(&uid,patch).unwrap()[..],[Payload::Profile{info,department,..}] if department=="总部/设计/一组" && info.signature=="设计 & 研发" && info.custom_avatar && info.status==Some(NativeStatus::Busy))

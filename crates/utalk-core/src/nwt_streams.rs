@@ -136,6 +136,58 @@ pub(super) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 
     Ok(hash.finalize().into())
 }
 
+async fn begin(bind: Ipv4Addr, addr: Addr, fid: u64) -> io::Result<(TcpStream, u64)> {
+    let mut tcp = secure::connect(bind, addr).await?;
+    send(&mut tcp, &header(1, 500, &[fid])).await?;
+    let b = receive(&mut tcp, 2, 108).await?;
+    let size = field(&b, 60);
+    if field(&b, 52) != fid || size == 0 {
+        return Err(invalid());
+    }
+    Ok((tcp, size))
+}
+
+async fn chunk(tcp: &mut TcpStream, fid: u64, size: u64, offset: u64) -> io::Result<Vec<u8>> {
+    let b = receive(tcp, 4, 0).await?;
+    let n = u32::from_be_bytes(b[76..80].try_into().unwrap()) as usize;
+    if field(&b, 52) != fid
+        || field(&b, 60) != size
+        || field(&b, 68) != offset
+        || n == 0
+        || n != b.len() - DATA
+        || n as u64 > size - offset
+    {
+        return Err(invalid());
+    }
+    Ok(b)
+}
+
+pub(super) async fn avatar(
+    bind: Ipv4Addr,
+    addr: Addr,
+    fid: u64,
+    digest: [u8; 16],
+) -> io::Result<Vec<u8>> {
+    timeout(Duration::from_secs(6), async {
+        let (mut tcp, size) = begin(bind, addr, fid).await?;
+        if size > 512 * 1024 {
+            return Err(invalid());
+        }
+        send(&mut tcp, &header(3, 108, &[fid, 0])).await?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        while bytes.len() < size as usize {
+            let block = chunk(&mut tcp, fid, size, bytes.len() as u64).await?;
+            bytes.extend_from_slice(&block[DATA..]);
+        }
+        if <[u8; 16]>::from(Md5::digest(&bytes)) != digest {
+            return Err(invalid());
+        }
+        image_type(&bytes)?;
+        Ok(bytes)
+    })
+    .await?
+}
+
 pub(super) struct Download {
     pub path: TempPath,
     pub size: u64,
@@ -150,18 +202,8 @@ pub(super) async fn download(
     digest: Option<[u8; 16]>,
     count: Counter,
 ) -> io::Result<Download> {
-    let mut tcp = secure::connect(bind, addr).await?;
-    send(&mut tcp, &header(1, 500, &[fid])).await?;
-    let b = receive(&mut tcp, 2, 108).await?;
-    let size = field(&b, 60);
-    if field(&b, 52) != fid
-        || size == 0
-        || if digest.is_some() {
-            size > IMAGE_MAX
-        } else {
-            size != expected
-        }
-    {
+    let (mut tcp, size) = begin(bind, addr, fid).await?;
+    if (digest.is_some() && size > IMAGE_MAX) || (digest.is_none() && size != expected) {
         return Err(invalid());
     }
     tokio::fs::create_dir_all(dir).await?;
@@ -172,18 +214,9 @@ pub(super) async fn download(
     let mut hash = Md5::new();
     let mut signature = Vec::with_capacity(12);
     while offset < size {
-        let b = receive(&mut tcp, 4, 0).await?;
-        let n = u32::from_be_bytes(b[76..80].try_into().unwrap()) as usize;
-        if field(&b, 52) != fid
-            || field(&b, 60) != size
-            || field(&b, 68) != offset
-            || n == 0
-            || n != b.len() - DATA
-            || n as u64 > size - offset
-        {
-            return Err(invalid());
-        }
+        let b = chunk(&mut tcp, fid, size, offset).await?;
         let part = &b[DATA..];
+        let n = part.len();
         if digest.is_some() {
             signature.extend_from_slice(&part[..n.min(12 - signature.len())]);
             hash.update(part);
@@ -214,6 +247,43 @@ pub(super) async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn native_avatar_is_bounded_and_digest_checked() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let png=hex::decode("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082").unwrap();
+        let digest = Md5::digest(&png).into();
+        for (length, expected) in [
+            (png.len() as u64, digest),
+            (png.len() as u64, [0; 16]),
+            (512 * 1024 + 1, digest),
+        ] {
+            let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+            let dest = Addr::new(ip, listener.local_addr().unwrap().port());
+            let server = async {
+                let (mut socket, id) = request(listener.accept().await.unwrap().0).await.unwrap();
+                assert_eq!(id, 10);
+                send(&mut socket, &header(2, 108, &[id, length, 0]))
+                    .await
+                    .unwrap();
+                if length > 512 * 1024 {
+                    assert!(receive(&mut socket, 3, 108).await.is_err());
+                    return;
+                }
+                receive(&mut socket, 3, 108).await.unwrap();
+                let mut block = header(4, DATA + png.len(), &[id, length, 0]);
+                block[76..80].copy_from_slice(&(png.len() as u32).to_be_bytes());
+                block[DATA..].copy_from_slice(&png);
+                send(&mut socket, &block).await.unwrap();
+            };
+            let ((), result) = tokio::join!(server, avatar(ip, dest, 10, expected));
+            if length == png.len() as u64 && expected == digest {
+                assert_eq!(result.unwrap(), png)
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn cancellation_removes_incomplete_native_download() {
         let ip = Ipv4Addr::LOCALHOST;

@@ -272,6 +272,28 @@ pub(crate) async fn saved(db: &History, uid: &str, image: bool) -> Result<PathBu
     Ok(path)
 }
 #[tauri::command]
+pub(crate) async fn native_avatar(
+    state: State<'_, Connection>,
+    addr: std::net::SocketAddrV4,
+    device: String,
+) -> Result<String, String> {
+    let bytes = node(&state)
+        .await?
+        .native_avatar(addr, &device)
+        .await
+        .map_err(|_| "头像暂时不可用，请刷新联系人后重试")?;
+    let mime = preview_type(&bytes).ok_or("头像格式无效")?;
+    let size = imagesize::blob_size(&bytes).map_err(|_| "头像尺寸无效")?;
+    if size.width > 1024 || size.height > 1024 {
+        return Err("头像尺寸超过限制".into());
+    }
+    Ok(format!(
+        "data:image/{mime};base64,{}",
+        STANDARD.encode(bytes)
+    ))
+}
+
+#[tauri::command]
 pub(crate) async fn preview(db: State<'_, History>, uid: String) -> Result<String, String> {
     let path = saved(&db, &uid, true).await?;
     let mut data = Vec::new();

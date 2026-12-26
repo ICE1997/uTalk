@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { UserRoundPen, Pin, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import {
   department,
+  nativeStatus,
   useSession,
   type Contact,
   type Details,
@@ -24,12 +26,75 @@ const empty: Details = {
   pinned: false,
 };
 
+function ProfilePhoto({ person }: { person: Contact }) {
+  const [state, setState] = useState<"idle" | "loading" | "failed" | "ready">(
+    "idle",
+  );
+  const [src, setSrc] = useState("");
+  const device = person.nwt_uid;
+  async function load() {
+    if (!device || state === "loading") return;
+    setState("loading");
+    try {
+      const image = await invoke<string>("native_avatar", {
+        addr: person.addr,
+        device,
+      });
+      setSrc(image);
+      setState("ready");
+    } catch {
+      setState("failed");
+    }
+  }
+  return (
+    <div className="native-photo">
+      {state === "ready" ? (
+        <img
+          className="avatar"
+          src={src}
+          alt={person.nick + "的头像"}
+          onError={() => setState("failed")}
+        />
+      ) : (
+        <span className="avatar">{Array.from(person.nick)[0]}</span>
+      )}
+      {state !== "ready" && (
+        <button
+          className="load-photo"
+          type="button"
+          disabled={state === "loading"}
+          onClick={load}
+          title={
+            state === "failed"
+              ? "头像暂时不可用，点击重试"
+              : "从对方设备获取头像"
+          }
+        >
+          {state === "loading"
+            ? "加载中…"
+            : state === "failed"
+              ? "重试头像"
+              : "查看头像"}
+        </button>
+      )}
+    </div>
+  );
+}
 export function ContactEditor({ person }: { person: Contact }) {
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState(empty);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const { edit, peers } = useSession();
+  const status = nativeStatus(person);
+  const info = person.native_info;
+  const hasPhoto =
+    person.online &&
+    !person.changed &&
+    person.native_profile &&
+    person.native_file_port &&
+    person.nwt_uid &&
+    info?.custom_avatar;
   async function save() {
     if (pending) return;
     setPending(true);
@@ -69,11 +134,25 @@ export function ContactEditor({ person }: { person: Contact }) {
             <DialogDescription>备注和分组仅在本机显示。</DialogDescription>
           </DialogHeader>
           <div className="contact-identity">
-            <span className="avatar">{Array.from(person.nick)[0]}</span>
-            <div className="min-w-0">
-              <strong className="block truncate" title={person.nick}>
-                {person.nick}
-              </strong>
+            {hasPhoto ? (
+              <ProfilePhoto key={person.key} person={person} />
+            ) : (
+              <span className="avatar">{Array.from(person.nick)[0]}</span>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <strong className="truncate" title={person.nick}>
+                  {person.nick}
+                </strong>
+                {status && (
+                  <span
+                    className="native-presence"
+                    data-presence={info?.status}
+                  >
+                    {status}
+                  </span>
+                )}
+              </div>
               <small className="block truncate" title={person.host}>
                 {person.host && person.host + " · "}
                 {person.key === "local:echo" ? "本机测试" : person.addr}
@@ -82,6 +161,11 @@ export function ContactEditor({ person }: { person: Contact }) {
                 <small className="block break-all">
                   部门 · {department(person)}
                 </small>
+              )}
+              {info?.signature && (
+                <p className="native-signature" title={info.signature}>
+                  {info.signature}
+                </p>
               )}
             </div>
           </div>

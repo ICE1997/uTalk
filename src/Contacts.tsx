@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import {
   contactGroup,
+  nativeStatus,
   discoveryLabel,
   canText,
   belongsToGroup,
@@ -253,6 +254,11 @@ export function Contacts({
                     Array.from(displayName(p))[0]
                   )}
                   <i
+                    data-presence={
+                      p.online && p.native_profile
+                        ? p.native_info?.status
+                        : undefined
+                    }
                     data-active={p.online && canText(p)}
                     data-pending={!canText(p) && p.online}
                     aria-label={
@@ -267,6 +273,16 @@ export function Contacts({
                 <span className="min-w-0 flex-1">
                   <span className="person-heading">
                     <strong className="truncate">{displayName(p)}</strong>
+                    {!recent &&
+                      nativeStatus(p) &&
+                      p.native_info?.status !== "available" && (
+                        <span
+                          className="native-presence"
+                          data-presence={p.native_info?.status}
+                        >
+                          {nativeStatus(p)}
+                        </span>
+                      )}
                     {muted.includes(p.key) && (
                       <BellOff
                         className="size-3.5 shrink-0 text-muted-foreground"
