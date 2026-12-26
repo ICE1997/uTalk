@@ -131,6 +131,38 @@ async fn discovery_both_directions_ack_and_shutdown() {
     b.stop().await.unwrap();
 }
 
+// Exercise many discovery periods without claiming a real two-device soak.
+// Only the clock jumps. Both endpoints, packets, receipts and sockets are real.
+#[tokio::test]
+async fn accelerated_liveness_across_320_discovery_intervals() {
+    let (b, mut rb) = session(Config::local("乙".into())).await;
+    let mut cfg = Config::local("甲".into());
+    cfg.targets.push(b.addr());
+    let (a, mut ra) = session(cfg).await;
+    a.discover().await.unwrap();
+    assert!(matches!(event(&mut rb).await, Event::Online { .. }));
+    assert!(matches!(event(&mut ra).await, Event::Online { .. }));
+    for step in 0..320 {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(90)).await;
+        tokio::time::resume();
+        let (from, to, tx, rx) = if step % 2 == 0 {
+            (&a, &b, &mut ra, &mut rb)
+        } else {
+            (&b, &a, &mut rb, &mut ra)
+        };
+        let message = format!("本机测试 {step}");
+        from.send(to.addr(), message.clone()).await.unwrap();
+        let Event::Outgoing { id, .. } = event(tx).await else {
+            panic!("unexpected presence change")
+        };
+        assert!(matches!(event(rx).await,Event::Incoming{id:i,text,..} if i==id && text==message));
+        assert!(matches!(event(tx).await,Event::Delivered{id:i,..} if i==id));
+    }
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn nwt_legacy_peer_and_duplicate_delivery() {
     let sock = raw().await;
