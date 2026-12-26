@@ -93,7 +93,19 @@ function dateLabel(at: number) {
     : d.toLocaleDateString("zh-CN");
 }
 
+function sameRun(prev: Message, m: Message) {
+  return (
+    !prev.transfer &&
+    !prev.recalled &&
+    !!prev.status === !!m.status &&
+    prev.details?.author.id === m.details?.author.id &&
+    m.at >= prev.at &&
+    m.at - prev.at < 120000 &&
+    dateLabel(prev.at) === dateLabel(m.at)
+  );
+}
 const MessageRow = memo(function MessageRow({
+  grouped,
   selected,
   onMenu,
   act,
@@ -104,6 +116,7 @@ const MessageRow = memo(function MessageRow({
   query,
   retry,
 }: {
+  grouped: boolean;
   selected: boolean | null;
   onMenu: (menu: MenuAt) => void;
   act: Act;
@@ -132,6 +145,7 @@ const MessageRow = memo(function MessageRow({
   return (
     <div
       className="line"
+      data-grouped={grouped}
       data-mine={m.status !== null}
       data-id={m.id}
       data-checked={!!selected}
@@ -158,13 +172,15 @@ const MessageRow = memo(function MessageRow({
           {selected ? "✓" : ""}
         </button>
       )}
-      {m.details && !m.status && (
-        <div className="group-author">
-          <span>{m.details.author.nick[0]}</span>
-          {m.details.author.nick}
-          {me && m.details.mentions.includes(me) && <b>@我</b>}
-        </div>
-      )}
+      {m.details &&
+        !m.status &&
+        (!grouped || (me && m.details.mentions.includes(me))) && (
+          <div className="group-author">
+            <span>{m.details.author.nick[0]}</span>
+            {m.details.author.nick}
+            {me && m.details.mentions.includes(me) && <b>@我</b>}
+          </div>
+        )}
       {m.recalled ? (
         <span className="recalled">消息已撤回</span>
       ) : m.transfer ? (
@@ -201,7 +217,7 @@ const MessageRow = memo(function MessageRow({
         title={new Date(m.at).toLocaleString()}
       >
         {m.starred && <Star className="gold" aria-label="已收藏" />}
-        {clock.format(m.at)}
+        {(!grouped || m.status || m.starred) && clock.format(m.at)}
         {m.original_text && !m.recalled && selected === null && (
           <button
             type="button"
@@ -349,6 +365,8 @@ export function Conversation({
   const [retry, setRetry] = useState<Message | null>(null);
   const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState("");
+  const [openingUnread] = useState(() => p.first_unread);
+  const firstUnread = openingUnread ?? p.first_unread;
   const [atBottom, setBottom] = useState(true);
   const viewport = useRef<HTMLDivElement>(null);
   const oldHeight = useRef<number | null>(null);
@@ -389,6 +407,30 @@ export function Conversation({
       const current = useDrafts.getState().entries[key];
       const fail = (error: unknown) =>
         useSession.setState({ error: String(error) });
+      if (action === "unread") {
+        void invoke<number>("mark_unread", { key })
+          .then((id) => {
+            const state = useSession.getState();
+            if (state.selected === key) state.select("");
+            useSession.setState((s) => {
+              const current = s.peers[key];
+              return !current
+                ? s
+                : {
+                    peers: {
+                      ...s.peers,
+                      [key]: {
+                        ...current,
+                        unread: Math.max(1, current.unread),
+                        first_unread: current.first_unread ?? id,
+                      },
+                    },
+                  };
+            });
+          })
+          .catch(fail);
+        return;
+      }
       if (action === "images") {
         setPolicy(true);
         return;
@@ -735,6 +777,20 @@ export function Conversation({
           </small>
         </div>
       )}
+      {firstUnread && !anchor && !query && last && firstUnread < last && (
+        <button
+          className="jump-unread"
+          onClick={() => {
+            const el = viewport.current?.querySelector<HTMLElement>(
+              '[data-id="' + firstUnread + '"]',
+            );
+            if (el) el.scrollIntoView({ block: "center" });
+            else void useSession.getState().locate(p.key, firstUnread);
+          }}
+        >
+          {p.mentioned ? "有人 @ 我 · " : ""}跳到首条未读
+        </button>
+      )}
       <div
         className="messages"
         role="log"
@@ -742,6 +798,17 @@ export function Conversation({
         onScroll={(e) => {
           const el = e.currentTarget;
           setBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 36);
+          if (
+            el.scrollTop < 56 &&
+            el.scrollHeight > el.clientHeight &&
+            !anchor &&
+            !loading &&
+            page.more &&
+            oldHeight.current === null
+          ) {
+            oldHeight.current = el.scrollHeight;
+            void load(query, true);
+          }
         }}
       >
         {page.more && (
@@ -806,7 +873,18 @@ export function Conversation({
             {(!i || dateLabel(m.at) !== dateLabel(page.messages[i - 1].at)) && (
               <time className="date-line">{dateLabel(m.at)}</time>
             )}
+            {firstUnread === m.id && !query && (
+              <div className="unread-divider">以下为未读消息</div>
+            )}
             <MessageRow
+              grouped={
+                i > 0 &&
+                firstUnread !== m.id &&
+                !query &&
+                !m.recalled &&
+                !m.transfer &&
+                sameRun(page.messages[i - 1], m)
+              }
               thread={p.key}
               name={displayName(p)}
               selected={checks ? checks.includes(m.id) : null}

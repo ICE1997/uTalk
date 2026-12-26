@@ -382,6 +382,17 @@ async fn history(
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn mark_unread(app: AppHandle, db: State<'_, History>, key: String) -> Result<i64, String> {
+    let id = db
+        .mark_unread(&key)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("暂无收到的消息")?;
+    #[cfg(windows)]
+    tray::refresh(&app, false).await;
+    Ok(id)
+}
+#[tauri::command]
 async fn mark_read(
     window: tauri::WebviewWindow,
     db: State<'_, History>,
@@ -472,6 +483,7 @@ fn main() {
             chat::export_chat,
             threads,
             history,
+            mark_unread,
             mark_read,
             settings::desktop_settings,
             settings::set_desktop_setting,

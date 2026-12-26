@@ -180,6 +180,8 @@ type Thread = {
   peer: Peer;
   last: Message;
   unread: number;
+  first_unread?: number | null;
+  mentioned?: boolean;
 };
 export type Contact = Peer & {
   seat?: Seat;
@@ -189,6 +191,8 @@ export type Contact = Peer & {
   lastSeen?: number | null;
   hidden?: boolean;
   unread: number;
+  first_unread?: number | null;
+  mentioned?: boolean;
   last?: Message;
   details?: Details;
 };
@@ -477,6 +481,8 @@ export const useSession = create<Session>((set, get) => ({
               ...current,
               last: row?.last,
               unread: row?.unread ?? 0,
+              first_unread: row?.first_unread,
+              mentioned: row?.mentioned,
               hidden: row?.hidden ?? change.action === "hide",
             },
           };
@@ -605,7 +611,12 @@ export const useSession = create<Session>((set, get) => ({
         return {
           peers: {
             ...s.peers,
-            [key]: { ...p, unread: Math.max(0, p.unread - changed) },
+            [key]: {
+              ...p,
+              unread: Math.max(0, p.unread - changed),
+              first_unread: changed >= p.unread ? null : p.first_unread,
+              mentioned: changed < p.unread && p.mentioned,
+            },
           },
         };
       });
@@ -750,6 +761,8 @@ export const useSession = create<Session>((set, get) => ({
           !event.peer.changed &&
           key !== "local:echo",
         unread: current?.unread ?? 0,
+        first_unread: current?.first_unread,
+        mentioned: current?.mentioned,
         last: current?.last,
         hidden: current?.hidden,
         details: current?.details,
@@ -872,6 +885,14 @@ export const useSession = create<Session>((set, get) => ({
               last: m,
               hidden: false,
               unread: current.unread + Number(incoming),
+              first_unread: current.first_unread ?? (incoming ? m.id : null),
+              mentioned:
+                current.mentioned ||
+                !!(
+                  incoming &&
+                  current.seat &&
+                  m.details?.mentions.includes(current.seat.me)
+                ),
             },
             (incoming ? "收到" : "发出") + " #" + m.packet,
           ),
@@ -997,13 +1018,23 @@ async function loadPeers() {
   }
   for (const { key, peer, ...details } of profiles)
     peers[key] = { ...peer, key, details, unread: 0, ...offlineFlags };
-  for (const { key, peer, last, unread, hidden } of threads)
+  for (const {
+    key,
+    peer,
+    last,
+    unread,
+    hidden,
+    first_unread,
+    mentioned,
+  } of threads)
     peers[key] = {
       ...peer,
       key,
       hidden,
       last,
       unread,
+      first_unread,
+      mentioned,
       ...offlineFlags,
       details: peers[key]?.details,
     };

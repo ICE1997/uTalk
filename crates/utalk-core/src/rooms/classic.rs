@@ -51,6 +51,53 @@ impl Command {
     }
 }
 
+// Classic 3.4 sends @names as normal text. Only unambiguous, delimited
+// names are actionable. A disambiguating suffix matches the desktop picker.
+fn mentioned(room: &Room, text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let boundary = |c: char| c.is_whitespace() || "，。！？、,!?：:；;（）()".contains(c);
+    for (start, _) in text.match_indices('@') {
+        if text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !boundary(c))
+        {
+            continue;
+        }
+        let rest = &text[start + 1..];
+        let mut matches = room
+            .members
+            .iter()
+            .filter(|m| m.joined && !m.nick.is_empty())
+            .filter_map(|m| {
+                let after = rest.strip_prefix(&m.nick)?;
+                if let Some(suffix) = after.strip_prefix('·') {
+                    let short = m.id.get(m.id.len().checked_sub(5)?..)?;
+                    let tail = suffix.strip_prefix(short)?;
+                    if tail.chars().next().is_none_or(boundary) {
+                        return Some((m, m.nick.len() + 7));
+                    }
+                }
+                after
+                    .chars()
+                    .next()
+                    .is_none_or(boundary)
+                    .then_some((m, m.nick.len()))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        if let Some((m, n)) = matches.first()
+            && matches.get(1).is_none_or(|(_, next)| next != n)
+            && !ids.contains(&m.id)
+        {
+            ids.push(m.id.clone());
+        }
+        if ids.len() == 32 {
+            break;
+        }
+    }
+    ids
+}
 fn current(s: &Seat) -> bool {
     s.state == State::Active && s.native.as_ref().is_some_and(|n| n.synced) && s.room.joined(&s.me)
 }
@@ -593,6 +640,16 @@ impl Engine {
                     (format!("[图片] {}", item.file.name), Some(Box::new(item)))
                 }
             };
+            let mentions = if file.is_none() {
+                mentioned(
+                    &s.room,
+                    text.split_once("」\n")
+                        .filter(|_| text.starts_with('「'))
+                        .map_or(text.as_str(), |(_, body)| body),
+                )
+            } else {
+                vec![]
+            };
             self.room_event(Update::Message {
                 seat: s.clone(),
                 text,
@@ -601,7 +658,7 @@ impl Engine {
                 details: Box::new(Details {
                     id,
                     author: author.clone(),
-                    mentions: vec![],
+                    mentions,
                     reply: None,
                     deliveries: vec![],
                 }),
@@ -769,5 +826,29 @@ impl Engine {
             });
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+    #[test]
+    fn classic_mention_is_delimited_unique_and_unambiguous() {
+        let member = |nick: &str, id: &str| Member {
+            id: id.into(),
+            nick: nick.into(),
+            joined: true,
+        };
+        let mut room = Room {
+            id: String::new(),
+            version: 1,
+            name: String::new(),
+            owner: String::new(),
+            announcement: String::new(),
+            members: vec![member("李", "012345"), member("李川", "112346")],
+        };
+        assert_eq!(mentioned(&room, "@李川，收到 @李川"), ["112346"]);
+        assert!(mentioned(&room, "example@李 @李川西").is_empty());
+        room.members.push(member("李川", "212347"));
+        assert_eq!(mentioned(&room, "@李川 @李川·12347"), ["212347"]);
     }
 }

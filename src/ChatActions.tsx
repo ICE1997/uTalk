@@ -13,6 +13,7 @@ import {
   Trash2,
   FileDown,
   BellOff,
+  Mail,
   EyeOff,
   Check,
   X,
@@ -49,6 +50,7 @@ export type Action =
   | "hide"
   | "clear"
   | "export"
+  | "unread"
   | "images"
   | "mute";
 export type MenuAt = { x: number; y: number; message?: Message };
@@ -162,6 +164,7 @@ export function Popup({
       ) : (
         <>
           {images && entry("images", "图片自动接收", <ImageDown />)}
+          {entry("unread", "标记未读", <Mail />)}
           {entry("mute", muted ? "关闭免打扰" : "消息免打扰", <BellOff />)}
           {entry("export", "导出聊天记录", <FileDown />)}
           {entry("hide", "移除会话", <EyeOff />)}

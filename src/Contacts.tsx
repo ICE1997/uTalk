@@ -1,6 +1,6 @@
 import { GroupButtons } from "./RoomActions";
 import { groupStatus, joined } from "./rooms";
-import { Monitor, UsersRound } from "lucide-react";
+import { Monitor, UsersRound, CheckCheck } from "lucide-react";
 import { useDrafts } from "./drafts";
 import { useMemo, useState } from "react";
 import { DepartmentTree } from "./DepartmentTree";
@@ -207,6 +207,9 @@ export function Contacts({
             )}
           </span>
           <small className="truncate">
+            {!!p.unread && p.mentioned && (
+              <b className="text-primary">[有人 @ 我] </b>
+            )}
             {rooms && p.seat ? (
               <>
                 {p.seat.native ? "内网通 · " : ""}
@@ -258,16 +261,34 @@ export function Contacts({
         {rooms ? (
           <GroupButtons open={onSelect} />
         ) : recent ? (
-          <Button
-            variant={unreadOnly ? "default" : "outline"}
-            size="icon"
-            aria-label="只看未读"
-            title={unreadOnly ? "显示全部会话" : "只看未读"}
-            aria-pressed={unreadOnly}
-            onClick={() => setUnreadOnly((v) => !v)}
-          >
-            <ListFilter />
-          </Button>
+          <div className="flex gap-1">
+            <Button
+              size="icon"
+              variant="outline"
+              title="全部标为已读"
+              aria-label="全部标为已读"
+              disabled={!Object.values(peers).some((t) => t.last && t.unread)}
+              onClick={async () => {
+                const snapshot = Object.values(peers).filter(
+                  (t) => t.unread && t.last,
+                );
+                for (const t of snapshot)
+                  await useSession.getState().read(t.key, t.last!.id);
+              }}
+            >
+              <CheckCheck />
+            </Button>
+            <Button
+              variant={unreadOnly ? "default" : "outline"}
+              size="icon"
+              aria-label="只看未读"
+              title={unreadOnly ? "显示全部会话" : "只看未读"}
+              aria-pressed={unreadOnly}
+              onClick={() => setUnreadOnly((v) => !v)}
+            >
+              <ListFilter />
+            </Button>
+          </div>
         ) : (
           <div className="flex gap-2">
             <Button

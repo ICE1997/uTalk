@@ -84,6 +84,40 @@ async fn online(j: &mut Journal, peer: Peer) -> String {
 }
 
 #[tokio::test]
+async fn unread_and_native_quotes_survive_reload_without_matching_ambiguous_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("unread.db")).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let mut p = peer(2425);
+    p.native_chat = true;
+    p.client = Client::Nwt;
+    p.nwt_uid = Some("b".repeat(32));
+    let key = online(&mut j, p.clone()).await;
+    for (id, text) in [
+        (1, "原文"),
+        (2, "> 原文\n是的"),
+        (3, "原文"),
+        (4, "> 原文\n歧义"),
+    ] {
+        j.push(Event::Incoming {
+            addr: p.addr,
+            id,
+            text: text.into(),
+        })
+        .await
+        .unwrap();
+    }
+    let messages = db.page(&key, None, "").await.unwrap().messages;
+    assert_eq!(messages[1].quote.as_ref().unwrap().target, Some(1));
+    assert_eq!(messages[1].text, "是的");
+    assert_eq!(messages[3].text, "> 原文\n歧义");
+    assert_eq!(db.threads().await.unwrap()[0].first_unread, Some(1));
+    db.mark_read(&key, 4).await.unwrap();
+    assert_eq!(db.mark_unread(&key).await.unwrap(), Some(4));
+    assert_eq!(db.unread_total().await.unwrap(), 1);
+    assert_eq!(db.threads().await.unwrap()[0].first_unread, Some(4));
+}
+#[tokio::test]
 async fn reopen_preserves_unread_order_and_ack_without_packet_collision() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite3");

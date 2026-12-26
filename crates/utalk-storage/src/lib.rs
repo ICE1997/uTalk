@@ -85,6 +85,8 @@ pub struct Thread {
     pub peer: Peer,
     pub last: Message,
     pub unread: i64,
+    pub first_unread: Option<i64>,
+    pub mentioned: bool,
     pub hidden: bool,
 }
 
@@ -217,7 +219,10 @@ impl History {
         let rows = sqlx::query(
             "SELECT m.*, c.peer_json,coalesce(f.hidden,0) AS hidden,
             (SELECT count(*) FROM messages u WHERE u.thread=c.thread
-               AND u.status IS NULL AND u.id>c.read_through) AS unread
+               AND u.status IS NULL AND u.id>c.read_through) AS unread,
+            (SELECT min(u.id) FROM messages u WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through) AS first_unread,
+            EXISTS(SELECT 1 FROM messages u JOIN message_context x ON x.id=u.id JOIN json_each(x.details,'$.mentions') j
+                WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through AND x.recalled=0 AND j.value=(SELECT device FROM installation)) AS mentioned
             FROM conversations c JOIN message_details m ON m.id=(
                 SELECT max(id) FROM messages t WHERE t.thread=c.thread
             ) LEFT JOIN thread_flags f ON f.thread=c.thread ORDER BY m.id DESC",
@@ -231,6 +236,8 @@ impl History {
                     peer: serde_json::from_str(row.try_get("peer_json")?)?,
                     last: message(row)?,
                     unread: row.try_get("unread")?,
+                    first_unread: row.try_get("first_unread")?,
+                    mentioned: row.try_get("mentioned")?,
                     hidden: row.try_get("hidden")?,
                 })
             })
@@ -273,6 +280,23 @@ impl History {
 
     // Return only the newly read incoming rows. Concurrent markers may overlap,
     // and messages arriving after the rendered page must keep their badges.
+    pub async fn mark_unread(&self, key: &str) -> Result<Option<i64>> {
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let id: Option<i64> =
+            sqlx::query_scalar("SELECT max(id) FROM messages WHERE thread=? AND status IS NULL")
+                .bind(key)
+                .fetch_one(&mut *tx)
+                .await?;
+        if let Some(id) = id {
+            sqlx::query("UPDATE conversations SET read_through=min(read_through,?) WHERE thread=?")
+                .bind(id - 1)
+                .bind(key)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(id)
+    }
     pub async fn mark_read(&self, key: &str, through: i64) -> Result<i64> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let count: i64 = sqlx::query_scalar(
@@ -309,7 +333,8 @@ impl History {
         extra: Option<Extra>,
     ) -> Result<Message> {
         let mut details = None;
-        let (transfer, reference) = match extra {
+        let mut text = text;
+        let (transfer, mut reference) = match extra {
             Some(Extra::Room(data, file)) => {
                 details = Some(data);
                 (file, None)
@@ -322,6 +347,53 @@ impl History {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
+        // Infer a readable Classic quote only when its prefix resolves uniquely
+        // to local history. Ambiguous and unfamiliar formats stay verbatim.
+        if !mine
+            && transfer.is_none()
+            && reference.is_none()
+            && let Some((line, body)) = text.split_once('\n')
+            && !body.trim().is_empty()
+        {
+            if let Some(d) = details.as_mut()
+                && key.starts_with("room:nwt:")
+                && let Some((name, snippet)) = line
+                    .strip_prefix('「')
+                    .and_then(|l| l.strip_suffix('」'))
+                    .and_then(|s| s.split_once('：'))
+                && (1..=120).contains(&snippet.chars().count())
+            {
+                let rows:Vec<(String,String)>=sqlx::query_as("SELECT json_extract(x.details,'$.id'),json_extract(x.details,'$.author.id') FROM messages m JOIN message_context x ON x.id=m.id WHERE m.thread=? AND x.recalled=0 AND json_extract(x.details,'$.author.nick')=? AND substr(replace(replace(m.body,char(13),' '),char(10),' '),1,120)=? LIMIT 2")
+                     .bind(key).bind(name).bind(snippet).fetch_all(&self.0).await?;
+                if let [(id, author)] = rows.as_slice() {
+                    d.reply = Some(utalk_core::rooms::Snippet {
+                        id: id.clone(),
+                        author: author.clone(),
+                        name: name.into(),
+                        excerpt: snippet.into(),
+                    });
+                    text = body.into();
+                }
+            } else if peer.native_chat
+                && details.is_none()
+                && let Some(snippet) = line.strip_prefix("> ")
+                && (1..=120).contains(&snippet.chars().count())
+            {
+                let rows:Vec<(i64,String,bool)>=sqlx::query_as("SELECT id,packet,status IS NOT NULL FROM message_details WHERE thread=? AND recalled=0 AND substr(replace(replace(body,char(13),' '),char(10),' '),1,120)=? LIMIT 2")
+                    .bind(key).bind(snippet).fetch_all(&self.0).await?;
+                if let [(id, n, mine)] = rows.as_slice()
+                    && let Ok(packet) = n.parse()
+                {
+                    reference = Some(utalk_core::Quote {
+                        local: Some(*id),
+                        packet,
+                        mine: *mine,
+                        excerpt: snippet.into(),
+                    });
+                    text = body.into();
+                }
+            }
+        }
         let packet = packet.to_string();
         // Keep the legacy SQLite direction/terminal-state constraint. The public
         // status is always derived from the per-recipient data for Classic text.
