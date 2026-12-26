@@ -85,6 +85,7 @@ pub(crate) async fn choose_file(
             .to_owned();
         let mut slot = state.lock().await;
         let session = slot
+            .session
             .as_mut()
             .filter(|s| s.node.addr() == addr)
             .ok_or("已断开连接")?;
@@ -111,7 +112,7 @@ pub(crate) async fn send_file(
 ) -> Result<(), String> {
     let (handle, picked) = {
         let slot = state.lock().await;
-        let session = slot.as_ref().ok_or("已断开连接")?;
+        let session = slot.session.as_ref().ok_or("已断开连接")?;
         let picked = session
             .picked
             .as_ref()
@@ -126,7 +127,7 @@ pub(crate) async fn send_file(
         .offer(addr, user, host, picked.0, false)
         .await
         .map_err(error)?;
-    if let Some(s) = state.lock().await.as_mut() {
+    if let Some(s) = state.lock().await.session.as_mut() {
         s.picked.take_if(|p| p.token == token);
     }
     Ok(())

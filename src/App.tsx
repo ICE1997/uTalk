@@ -35,24 +35,30 @@ import { useSession, inProgress } from "./session";
 import bubbles from "./bubbles.svg";
 
 function Welcome() {
-  const { mode, busy, connect, disconnect, refresh } = useSession();
+  const { mode, busy, connect, disconnect, refresh, waiting, network } =
+    useSession();
   return (
     <Empty className="welcome">
       <img src={bubbles} alt="" />
       <EmptyHeader>
         <EmptyTitle>
-          {!mode
-            ? "连接到局域网"
-            : mode === "local"
-              ? "本机测试"
-              : "已连接到局域网"}
+          {waiting
+            ? "正在等待网络"
+            : !mode
+              ? "连接到局域网"
+              : mode === "local"
+                ? "本机测试"
+                : "已连接到局域网"}
         </EmptyTitle>
         <EmptyDescription>
-          {!mode
-            ? "发现在线联系人，开始内网聊天。"
-            : mode === "local"
-              ? "选择回声助手，测试文字和文件收发。"
-              : "选择在线联系人，开始内网聊天。"}
+          {waiting ||
+            (!mode
+              ? network?.prefs.broadcast === false
+                ? "仅向已保存的地址发送定向发现。"
+                : "发现在线联系人，开始内网聊天。"
+              : mode === "local"
+                ? "选择回声助手，测试文字和文件收发。"
+                : "选择在线联系人，开始内网聊天。")}
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
@@ -61,7 +67,7 @@ function Welcome() {
           onClick={() => (mode ? refresh() : connect("lan"))}
         >
           <Radio data-icon="inline-start" />
-          {mode ? "刷新联系人" : "开始发现"}
+          {waiting ? "立即重试" : mode ? "刷新联系人" : "开始发现"}
         </Button>
         {mode ? (
           <Button disabled={busy} variant="outline" onClick={disconnect}>

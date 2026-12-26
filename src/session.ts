@@ -4,6 +4,27 @@ import { listen } from "@tauri-apps/api/event";
 
 export type Mode = "local" | "lan";
 export type Tab = "recent" | "contacts";
+export type NetworkPrefs = {
+  adapter: string;
+  manual: string[];
+  broadcast: boolean;
+  autoConnect: boolean;
+};
+export type Adapter = { id: string; name: string; ip: string; prefix: number };
+type LinkStatus = { bound: string; tcp: boolean; waiting: string };
+export type NetworkInfo = {
+  interfaces: Adapter[];
+  prefs: NetworkPrefs;
+  status: LinkStatus;
+  startup: boolean;
+};
+export type Details = {
+  alias: string;
+  category: string;
+  favorite: boolean;
+  pinned: boolean;
+};
+type Profile = Details & { key: string; peer: Peer };
 export type Peer = {
   addr: string;
   nick: string;
@@ -47,7 +68,9 @@ export type Contact = Peer & {
   online: boolean;
   unread: number;
   last?: Message;
+  details?: Details;
 };
+export const displayName = (p: Contact) => p.details?.alias || p.nick;
 type Page = { messages: Message[]; more: boolean };
 type Notice =
   | { type: "online"; key: string; peer: Peer }
@@ -62,6 +85,12 @@ type Session = {
   mode: Mode | null;
   busy: boolean;
   bound: string;
+  waiting: string;
+  tcp: boolean;
+  network?: NetworkInfo;
+  inspect: () => Promise<void>;
+  configure: (prefs: NetworkPrefs) => Promise<void>;
+  edit: (key: string, details: Details) => Promise<void>;
   error: string;
   selected: string;
   unreadJump: number;
@@ -96,12 +125,15 @@ let request = 0;
 function offline(state: Session) {
   const peers: Record<string, Contact> = {};
   for (const contact of Object.values(state.peers)) {
-    if (contact.last) peers[contact.key] = { ...contact, online: false };
+    if (contact.last || contact.details)
+      peers[contact.key] = { ...contact, online: false };
   }
   return {
     mode: null,
     busy: false,
     bound: "",
+    waiting: "",
+    tcp: false,
     peers,
     selected: "",
     page: emptyPage,
@@ -124,6 +156,42 @@ export const useSession = create<Session>((set, get) => ({
   mode: null,
   busy: false,
   bound: "",
+  waiting: "",
+  tcp: false,
+  async inspect() {
+    const network = await invoke<NetworkInfo>("network_info");
+    set({ network });
+  },
+  async configure(prefs) {
+    const network = await invoke<NetworkInfo>("configure_network", { prefs });
+    set({ network, ...network.status });
+  },
+  async edit(key, details) {
+    const current = get().peers[key];
+    if (!current) throw Error("联系人已下线");
+    const { addr, nick, user, host, group, client, charset, clipboard } =
+      current;
+    const peer = { addr, nick, user, host, group, client, charset, clipboard };
+    const saved = await invoke<Profile | null>("save_profile", {
+      profile: { key, peer, ...details },
+    });
+    set((s) => ({
+      peers: {
+        ...s.peers,
+        [key]: {
+          ...(s.peers[key] ?? { ...current, online: false }),
+          details: saved
+            ? {
+                alias: saved.alias,
+                category: saved.category,
+                favorite: saved.favorite,
+                pinned: saved.pinned,
+              }
+            : undefined,
+        },
+      },
+    }));
+  },
   error: "",
   selected: "",
   tab: "contacts",
@@ -206,14 +274,15 @@ export const useSession = create<Session>((set, get) => ({
         loading: false,
         tab: "contacts",
       });
-      const bound = await invoke<string>("connect", {
+      const status = await invoke<LinkStatus>("connect", {
         local: mode === "local",
         nick: get().nick,
       });
       set((s) => ({
-        bound,
+        ...status,
         busy: false,
-        log: addLog(s.log, "正在监听 " + bound),
+        log:
+          mode === "local" ? addLog(s.log, "正在监听 " + status.bound) : s.log,
       }));
     } catch (e) {
       set((s) => ({
@@ -228,11 +297,11 @@ export const useSession = create<Session>((set, get) => ({
     set({ busy: true });
     try {
       await invoke("disconnect");
-      const threads = await invoke<Thread[]>("threads");
+      const peers = await loadPeers();
       set((s) => ({
         ...offline(s),
-        peers: restore(threads),
-        tab: threads.length ? "recent" : "contacts",
+        peers,
+        tab: preferredTab(peers),
         log: addLog(s.log, "已断开连接"),
       }));
     } catch (e) {
@@ -244,8 +313,11 @@ export const useSession = create<Session>((set, get) => ({
     if (get().busy) return;
     set({ busy: true, error: "" });
     try {
-      await invoke("refresh");
-      set((s) => ({ log: addLog(s.log, "已发送上线通知") }));
+      const status = await invoke<LinkStatus>("refresh");
+      set((s) => ({
+        ...status,
+        log: addLog(s.log, status.waiting || "已发送上线通知"),
+      }));
     } catch (e) {
       set({ error: String(e) });
     } finally {
@@ -284,6 +356,7 @@ export const useSession = create<Session>((set, get) => ({
         online: true,
         unread: current?.unread ?? 0,
         last: current?.last,
+        details: current?.details,
       };
       set((s) => ({
         peers: { ...s.peers, [key]: peer },
@@ -302,7 +375,7 @@ export const useSession = create<Session>((set, get) => ({
         log: addLog(s.log, current.addr + "  " + detail),
       });
       if (event.type === "offline") {
-        if (!current.last && s.selected !== key) {
+        if (!current.last && !current.details && s.selected !== key) {
           const peers = { ...s.peers };
           delete peers[key];
           return { peers, log: addLog(s.log, current.addr + "  已下线") };
@@ -369,31 +442,59 @@ export const useSession = create<Session>((set, get) => ({
   },
 }));
 
-function restore(threads: Thread[]): Record<string, Contact> {
-  return Object.fromEntries(
-    threads.map(({ key, peer, last, unread }) => [
+function preferredTab(peers: Record<string, Contact>) {
+  return Object.values(peers).some((p) => p.last)
+    ? ("recent" as const)
+    : ("contacts" as const);
+}
+async function loadPeers() {
+  const [threads, profiles] = await Promise.all([
+    invoke<Thread[]>("threads"),
+    invoke<Profile[]>("contact_profiles"),
+  ]);
+  const peers: Record<string, Contact> = {};
+  for (const { key, peer, ...details } of profiles)
+    peers[key] = { ...peer, key, details, unread: 0, online: false };
+  for (const { key, peer, last, unread } of threads)
+    peers[key] = {
+      ...peer,
       key,
-      { ...peer, key, last, unread, online: false },
-    ]),
-  );
+      last,
+      unread,
+      online: false,
+      details: peers[key]?.details,
+    };
+  return peers;
 }
 
 async function initialize() {
   // A manual WebView reload invalidates its previous event subscription.
   await invoke("disconnect");
-  const [threads, transfers] = await Promise.all([
-    invoke<Thread[]>("threads"),
+  const [peers, transfers, network] = await Promise.all([
+    loadPeers(),
     invoke<TransferRecord[]>("recent_transfers"),
+    invoke<NetworkInfo>("network_info", { initialize: true }).catch((e) => {
+      useSession.setState({ error: String(e) });
+      return undefined;
+    }),
   ]);
   useSession.setState({
     transfers,
-    peers: restore(threads),
-    tab: threads.length ? "recent" : "contacts",
+    peers,
+    network,
+    tab: preferredTab(peers),
   });
-  const [stop, stopUnread] = await Promise.all([
+  const [stop, stopLink, stopUnread] = await Promise.all([
     listen<Notice>("utalk-event", (e) =>
       useSession.getState().accept(e.payload),
     ),
+    listen<LinkStatus>("utalk-link", ({ payload }) => {
+      if (useSession.getState().mode !== "lan") return;
+      useSession.setState((s) => ({
+        ...payload,
+        log: addLog(s.log, payload.waiting || "正在监听 " + payload.bound),
+      }));
+    }),
     listen("utalk-unread", () => {
       const state = useSession.getState();
       const target = Object.values(state.peers)
@@ -416,10 +517,15 @@ async function initialize() {
   if (import.meta.hot)
     import.meta.hot.dispose(() => {
       stop();
+      stopLink();
       stopUnread();
     });
+  return network?.startup;
 }
 if (isTauri()) {
-  ready = initialize();
+  const startup = initialize();
+  ready = startup.then((auto) => {
+    if (auto) void useSession.getState().connect("lan");
+  });
   void ready.catch((e) => useSession.setState({ error: String(e) }));
 }

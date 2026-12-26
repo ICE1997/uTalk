@@ -156,6 +156,10 @@ pub struct Config {
     pub nick: String,
 }
 impl Config {
+    pub fn validate_nick(nick: &str) -> Result<()> {
+        IpMsg::validate_nick(nick)?;
+        Ok(())
+    }
     pub fn lan(nick: String) -> Self {
         Self {
             bind: Addr::new(Ipv4Addr::UNSPECIFIED, PORT),
@@ -218,7 +222,7 @@ async fn launch(
     codec: Option<Box<dyn Codec>>,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
-    IpMsg::validate_nick(&cfg.nick)?;
+    Config::validate_nick(&cfg.nick)?;
     check_targets(cfg.bind, &cfg.targets)?;
     // Windows may exclude entire ranges for TCP but permit UDP there.
     // In local mode let TCP choose the port and reserve both before announcing.

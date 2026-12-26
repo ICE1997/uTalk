@@ -77,7 +77,7 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
     let (node, addr) = {
         let state = app.state::<Connection>();
         let slot = state.lock().await;
-        let session = slot.as_ref().ok_or("missing session")?;
+        let session = slot.session.as_ref().ok_or("missing session")?;
         (
             session.node.clone(),
             session.echo.as_ref().ok_or("missing echo")?.addr(),
@@ -105,7 +105,8 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
     {
         return Err("hidden chat lost its unread marker".into());
     }
-    crate::shutdown(&app.state::<Connection>()).await
+    crate::shutdown(&app.state::<Connection>()).await?;
+    crate::network::verify_recovery(app).await
 }
 
 #[test]

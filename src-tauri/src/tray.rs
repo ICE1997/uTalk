@@ -278,6 +278,9 @@ unsafe extern "system" fn subclass(
     id: usize,
     _: usize,
 ) -> LRESULT {
+    if msg == WM_POWERBROADCAST && w as u32 == PBT_APMRESUMEAUTOMATIC {
+        crate::network::WAKE.notify_one();
+    }
     if msg == WM_NCDESTROY {
         OWNER.with(|slot| slot.take());
         unsafe {

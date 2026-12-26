@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod files;
+mod network;
 mod settings;
 #[cfg(windows)]
 mod tray;
@@ -22,7 +23,7 @@ struct Session {
     echo: Option<Handle>,
     writer: JoinHandle<Result<(), String>>,
 }
-type Connection = Mutex<Option<Session>>;
+type Connection = Mutex<network::Link>;
 
 impl Session {
     async fn close(self) -> Result<(), String> {
@@ -39,10 +40,7 @@ impl Session {
 
 async fn shutdown(state: &Connection) -> Result<(), String> {
     let mut slot = state.lock().await;
-    if let Some(session) = slot.take() {
-        session.close().await?;
-    }
-    Ok(())
+    slot.disconnect().await
 }
 
 // Local tests exercise the real wire codec and sockets without a LAN broadcast.
@@ -131,18 +129,28 @@ async fn connect(
     db: State<'_, History>,
     nick: String,
     local: bool,
-) -> Result<SocketAddrV4, String> {
+) -> Result<network::Status, String> {
     let mut slot = state.lock().await;
-    if slot.is_some() {
+    if slot.active() {
         return Err("请先断开当前连接".into());
     }
-    let (cfg, echo, origin) = if local {
-        let (bot, origin) = loopback().await.map_err(|e| e.to_string())?;
-        let mut cfg = Config::local(nick);
-        cfg.targets.push(bot.addr());
-        (cfg, Some(bot), Some(origin))
+    Config::validate_nick(&nick).map_err(|e| e.to_string())?;
+    if local {
+        slot.session = Some(start_session(&app, Config::local(nick), true).await?);
     } else {
-        (Config::lan(nick), None, None)
+        let prefs = db.network().await.map_err(|e| e.to_string())?;
+        slot.start_lan(&app, nick, prefs).await;
+    }
+    Ok(slot.status())
+}
+
+async fn start_session(app: &AppHandle, mut cfg: Config, local: bool) -> Result<Session, String> {
+    let (echo, origin) = if local {
+        let (bot, origin) = loopback().await.map_err(|e| e.to_string())?;
+        cfg.targets.push(bot.addr());
+        (Some(bot), Some(origin))
+    } else {
+        (None, None)
     };
     let (tx, rx) = mpsc::unbounded_channel();
     let node = match start_with_files(cfg, move |event| {
@@ -162,8 +170,11 @@ async fn connect(
     if let Some(origin) = origin {
         let _ = origin.send(addr);
     }
-    let journal = Journal::new(db.inner().clone(), echo.as_ref().map(Handle::addr));
-    let writer = tokio::spawn(write_events(app, journal, rx));
+    let journal = Journal::new(
+        app.state::<History>().inner().clone(),
+        echo.as_ref().map(Handle::addr),
+    );
+    let writer = tokio::spawn(write_events(app.clone(), journal, rx));
     let session = Session {
         node,
         echo,
@@ -174,25 +185,21 @@ async fn connect(
         let _ = session.close().await;
         return Err(e.to_string());
     }
-    *slot = Some(session);
-    Ok(addr)
+    Ok(session)
 }
 
 async fn node(state: &Connection) -> Result<Handle, String> {
     state
         .lock()
         .await
+        .session
         .as_ref()
         .map(|s| s.node.clone())
         .ok_or_else(|| "未连接".into())
 }
 #[tauri::command]
-async fn refresh(state: State<'_, Connection>) -> Result<(), String> {
-    node(&state)
-        .await?
-        .discover()
-        .await
-        .map_err(|e| e.to_string())
+async fn refresh(app: AppHandle, state: State<'_, Connection>) -> Result<network::Status, String> {
+    state.lock().await.refresh(&app).await
 }
 #[tauri::command]
 async fn send_message(
@@ -266,6 +273,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             let db = tauri::async_runtime::block_on(History::open(&dir.join("history.sqlite3")))?;
             app.manage(db);
+            tauri::async_runtime::spawn(network::monitor(app.handle().clone()));
             #[cfg(windows)]
             {
                 let (close, notify) = settings::preferences().unwrap_or((true, false));
@@ -279,6 +287,10 @@ fn main() {
             connect,
             disconnect,
             refresh,
+            network::network_info,
+            network::configure_network,
+            network::contact_profiles,
+            network::save_profile,
             send_message,
             threads,
             history,

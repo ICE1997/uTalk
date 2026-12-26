@@ -28,7 +28,8 @@ export function Contacts({
 }) {
   const [query, setQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const { nick, mode, busy, peers, tab, selected, refresh } = useSession();
+  const { nick, mode, busy, peers, tab, selected, refresh, waiting } =
+    useSession();
   const recent = tab === "recent";
   const hint = recent ? "搜索会话" : "搜索联系人或 IP";
   const found = Object.values(peers)
@@ -139,8 +140,14 @@ export function Contacts({
         <span className="min-w-0">
           <strong className="truncate">{nick}</strong>
           <small>
-            <i data-active={!!mode} />
-            {mode === "local" ? "本机测试" : mode === "lan" ? "在线" : "未连接"}
+            <i data-active={!!mode && !waiting} />
+            {waiting
+              ? "等待重连"
+              : mode === "local"
+                ? "本机测试"
+                : mode === "lan"
+                  ? "在线"
+                  : "未连接"}
           </small>
         </span>
       </button>
