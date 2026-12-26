@@ -129,8 +129,8 @@ impl Hello {
 fn data(idx: u32, op: u32, len: usize) -> Vec<u8> {
     let mut b = frame(5, 54 + len);
     put(&mut b, 32, idx);
-    put(&mut b, 36, op);
-    put(&mut b, 40, len as u32);
+    put(&mut b, 40, op);
+    put(&mut b, 36, len as u32);
     b
 }
 
@@ -232,7 +232,7 @@ async fn receive_entry(
 ) -> io::Result<()> {
     let flag = u32::from(bytes == 0);
     let marker = read(link, 5, 55, 55).await?;
-    if word(&marker, 32) != index || word(&marker, 36) != 2 - flag || word(&marker, 40) != 1 {
+    if word(&marker, 32) != index || word(&marker, 40) != 2 - flag || word(&marker, 36) != 1 {
         return Err(invalid());
     }
     if directory {
@@ -243,9 +243,9 @@ async fn receive_entry(
         let mut left = bytes;
         while left > 0 {
             let data = read(link, 5, 55, 54 + BLOCK).await?;
-            let n = word(&data, 40) as u64;
+            let n = word(&data, 36) as u64;
             if word(&data, 32) != index
-                || word(&data, 36) != 0
+                || word(&data, 40) != 0
                 || n != data.len() as u64 - 54
                 || n > left
             {
@@ -385,16 +385,17 @@ mod tests {
                 let mut request = [0; 102];
                 client.read_exact(&mut request).await.unwrap();
                 assert_eq!((request[11], request[35]), (4, 1));
+                // Classic family 2 uses length at +36, operation at +40.
                 let mut marker = [0; 55];
                 marker[3] = 55;
                 marker[7] = 2;
                 marker[11] = 5;
-                marker[39] = 2;
-                marker[43] = 1;
+                marker[43] = 2;
+                marker[39] = 1;
                 client.write_all(&marker).await.unwrap();
                 marker[3] = 57;
-                marker[39] = 0;
-                marker[43] = 3;
+                marker[43] = 0;
+                marker[39] = 3;
                 client.write_all(&marker[..54]).await.unwrap();
                 client.write_all(b"abc").await.unwrap();
                 let mut ack = [0; 58];

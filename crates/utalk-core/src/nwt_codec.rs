@@ -79,7 +79,8 @@ pub(super) fn folder_offer(o: &FolderOffer) -> Vec<u8> {
         format!(
             "<TASK_ID>{}</TASK_ID><FOLDER_NAME>{}</FOLDER_NAME><FOLDER_SIZE>{}</FOLDER_SIZE><MAX_ITEM_PATH>{}</MAX_ITEM_PATH><MAX_ITEM_SIZE>{}</MAX_ITEM_SIZE><OFFLINE>0</OFFLINE>",
             escape(&o.task),
-            escape(&o.name),
+            // Classic shows the leaf after the last backslash. Never disclose the source path.
+            escape(&format!("C:\\{}", o.name)),
             o.size,
             o.max_path,
             o.max_file
@@ -115,7 +116,10 @@ fn parse_folder(code: u32, root: Node) -> Option<Payload> {
     }
     let offer = FolderOffer {
         task: task.into(),
-        name: field(root, "FOLDER_NAME")?.into(),
+        name: field(root, "FOLDER_NAME")?
+            .rsplit(['\\', '/'])
+            .next()?
+            .into(),
         size: number(field(root, "FOLDER_SIZE")?)?,
         max_path: number(field(root, "MAX_ITEM_PATH")?)?,
         max_file: number(field(root, "MAX_ITEM_SIZE")?)?,
@@ -450,12 +454,27 @@ impl NativeInfo {
     }
 }
 
+fn sanitize_company_id(body: &mut [u8]) {
+    const OPEN: &[u8] = b"<CORP_ID>";
+    if let Some(pos) = body.windows(OPEN.len()).position(|p| p == OPEN) {
+        let start = pos + OPEN.len();
+        let Some(n) = body[start..].windows(10).position(|p| p == b"</CORP_ID>") else {
+            return;
+        };
+
+        if n <= 128 && !body[start..start + n].contains(&b'<') {
+            body[start..start + n].fill(b'0');
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     pub ready: bool,
     pub chat: bool,
     pub port: Option<u16>,
     pub sent: bool,
+    early_folders: Vec<FolderOffer>,
     initial: bool,
     info: NativeInfo,
     name: String,
@@ -494,10 +513,16 @@ impl Session {
             return Ok(vec![]);
         };
         transform(&mut data[8..], false);
+        if code == 1000 {
+            // Some Windows Classic builds put a fixed-width binary company ID
+            // inside XML. We don't use that field. Leave every other byte intact.
+            sanitize_company_id(&mut data[8..]);
+        }
         let xml = std::str::from_utf8(&data[8..])
             .map_err(|_| ())?
             .trim_end_matches('\0')
             .replace("&nbsp;", " ");
+
         // Classic clients use an inconsistent closing tag in group metadata.
         let xml = if (3000..=3011).contains(&code) {
             xml.replace("</GROUP_INFO_VER>", "</QGROUP_INFO_VER>")
@@ -545,6 +570,7 @@ impl Session {
                     child(root, "INFO").unwrap_or(root)
                 };
                 if code == 1000 {
+                    self.early_folders.clear();
                     self.info = NativeInfo::default();
                     self.name.clear();
                     self.department.clear();
@@ -594,6 +620,23 @@ impl Session {
                         .filter(|&p| p >= 1024 && supported("FILE_TRAN"));
                 }
             }
+            // On reconnect Classic may replay pending offers between profile
+            // and READY. Do not grant a route before the handshake completes.
+            1013..=1014 if !self.sent && self.initial && self.info.folder_port.is_some() => {
+                match parse_folder(code, root) {
+                    Some(Payload::Folder(offer))
+                        if self.early_folders.len() < 16
+                            && !self.early_folders.iter().any(|o| o.task == offer.task) =>
+                    {
+                        self.early_folders.push(offer)
+                    }
+                    Some(Payload::FolderOp { task, op: 1, .. }) => {
+                        self.early_folders.retain(|o| o.task != task)
+                    }
+                    _ => {}
+                }
+                return Ok(vec![]);
+            }
             _ if !self.sent => return Ok(vec![]),
             1017 => return Ok(vec![Payload::Quit]),
             3000..=3011 if self.chat && self.info.groups => {
@@ -636,13 +679,15 @@ impl Session {
         }
         if self.ready && self.initial && !self.name.is_empty() {
             self.sent = true;
-            Ok(vec![Payload::Profile {
+            let mut events = vec![Payload::Profile {
                 name: self.name.clone(),
                 department: self.department.clone(),
                 info: self.info.clone(),
                 chat: self.chat,
                 port: self.port,
-            }])
+            }];
+            events.extend(self.early_folders.drain(..).map(Payload::Folder));
+            Ok(events)
         } else {
             Ok(vec![])
         }
@@ -855,6 +900,25 @@ mod tests {
         }
     }
 }
+#[test]
+fn classic_replays_folders_between_binary_profile_and_ready() {
+    let uid = "a".repeat(32);
+    let [mut card, ready] = hello(&uid, "Lab", "研发", 9014);
+    transform(&mut card[8..], false);
+    let pos = card.windows(9).position(|b| b == b"<CORP_ID>").unwrap() + 9;
+    card[pos] = 1;
+    transform(&mut card[8..], true);
+    let mut s = Session::default();
+    assert!(s.receive(&uid, card).unwrap().is_empty());
+    let b=encode(1013,r"<TASK_ID>abc</TASK_ID><FOLDER_NAME>D:\private\文件夹</FOLDER_NAME><FOLDER_SIZE>3</FOLDER_SIZE><MAX_ITEM_PATH>8</MAX_ITEM_PATH><MAX_ITEM_SIZE>3</MAX_ITEM_SIZE><OFFLINE>0</OFFLINE>".into());
+    for _ in 0..2 {
+        assert!(s.receive(&uid, b.clone()).unwrap().is_empty());
+    }
+    assert!(
+        matches!(&s.receive(&uid,ready).unwrap()[..],[Payload::Profile{..},Payload::Folder(o)] if o.name=="文件夹")
+    );
+}
+
 #[test]
 fn folder_control_is_separate_and_requires_capability() {
     let mut session = Session::default();
