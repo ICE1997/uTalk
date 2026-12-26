@@ -48,6 +48,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
   const [loading, setLoading] = useState(isTauri());
   const {
     nwt: native,
+    profiles,
     network,
     inspect,
     configure,
@@ -276,8 +277,8 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               <div>
                 <label htmlFor="nwt">内网通设备发现</label>
                 <p>
-                  通过 UDP 9011 发现设备。聊天需对方开启飞鸽/飞秋互通，允许 UDP
-                  2425。
+                  用 UDP 9011 发现设备，用 UDP 9012
+                  交换设备标识、姓名和部门。查看名片无需开启飞鸽/飞秋互通。
                 </p>
               </div>
               <Switch.Root
@@ -409,7 +410,9 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                   <small className="truncate">
                     {peer
                       ? peer.discovery_only
-                        ? "仅发现"
+                        ? peer.native_profile
+                          ? displayName(peer) + " · 仅名片"
+                          : "仅发现"
                         : displayName(peer)
                       : mode === "lan" && !waiting
                         ? "未收到回应"
@@ -466,8 +469,17 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               </p>
             )}
             <p className="protocol-note">
-              在线 {online.length}　内网通 {nwt}　IPMsg {online.length - nwt}
-              　仅发现 {discovered.length - online.length}
+              在线 {discovered.length}　可互通 {online.length}（内网通 {nwt}
+              ，IPMsg {online.length - nwt}）　仅名片{" "}
+              {
+                discovered.filter((p) => p.discovery_only && p.native_profile)
+                  .length
+              }
+              　仅发现{" "}
+              {
+                discovered.filter((p) => p.discovery_only && !p.native_profile)
+                  .length
+              }
             </p>
             <p className="hint">
               内网通发现 · UDP 9011{" "}
@@ -478,6 +490,9 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                   : native
                     ? "监听中"
                     : "未启用，请检查端口占用和日志"}
+              {native && mode === "lan" && !waiting && (
+                <>　名片 · UDP 9012 {profiles ? "监听中" : "未启用"}</>
+              )}
             </p>
             <div className="network-heading">
               <strong>连接日志</strong>

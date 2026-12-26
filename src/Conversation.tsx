@@ -54,6 +54,7 @@ import {
   useSession,
   charset,
   department,
+  discoveryLabel,
   displayName,
   type Contact,
   type Message,
@@ -568,7 +569,7 @@ export function Conversation({
                 <>
                   {p.online
                     ? p.discovery_only
-                      ? "内网通 · 仅发现"
+                      ? "内网通 · " + discoveryLabel(p)
                       : p.client
                     : "离线"}{" "}
                   · {p.key === "local:echo" ? "本机测试" : p.addr}
@@ -707,14 +708,20 @@ export function Conversation({
                   <Monitor className="size-7" />
                 </span>
                 <strong>
-                  {p.online ? "正在等待互通应答" : "联系人已离线"}
+                  {p.online
+                    ? p.native_profile
+                      ? "已收到内网通名片"
+                      : "已发现内网通设备"
+                    : "联系人已离线"}
                 </strong>
                 <p>
                   {department(p) || "内网通"} · {p.addr.split(":")[0]}
                 </p>
                 {p.online && (
                   <small>
-                    已收到 UDP 9011 设备公告，尚未收到 2425 互通资料。
+                    {p.native_profile
+                      ? "对方离线后，仍可在联系人中查看这张名片。"
+                      : "尚未收到原生名片。若一直只显示 IP，请检查 UDP 9012。"}
                   </small>
                 )}
               </div>
@@ -797,7 +804,8 @@ export function Conversation({
           </div>
         ) : p.online && p.discovery_only ? (
           <div className="offline-panel nwt-pending" role="status">
-            请让对方在内网通开启飞鸽/飞秋互通，确认 UDP 2425 可达后刷新联系人。
+            查看名片无需开启互通。聊天和传文件需要对方开启「飞鸽/飞秋互通」（UDP
+            2425）。
           </div>
         ) : p.online ? (
           <Composer

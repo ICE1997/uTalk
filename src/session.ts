@@ -27,6 +27,7 @@ type LinkStatus = {
   bound: string;
   tcp: boolean;
   nwt?: boolean;
+  profiles?: boolean;
   waiting: string;
 };
 export type NetworkInfo = {
@@ -44,6 +45,8 @@ export type Details = {
 type Profile = Details & { key: string; peer: Peer };
 export type Peer = {
   discovery_only?: boolean;
+  nwt_uid?: string | null;
+  native_profile?: boolean;
   fingerprint?: string | null;
   changed?: boolean;
   node?: string | null;
@@ -59,6 +62,8 @@ export type Peer = {
 };
 export function peerInfo({
   discovery_only,
+  native_profile,
+  nwt_uid,
   fingerprint,
   changed,
   addr,
@@ -74,6 +79,8 @@ export function peerInfo({
 }: Peer): Peer {
   return {
     discovery_only,
+    native_profile,
+    nwt_uid,
     fingerprint,
     changed,
     addr,
@@ -148,6 +155,9 @@ export type Contact = Peer & {
   details?: Details;
 };
 export const displayName = (p: Contact) => p.details?.alias || p.nick;
+export function discoveryLabel(p: Peer) {
+  return p.native_profile ? "在线 · 仅名片" : "仅发现";
+}
 export function department(p: Contact) {
   const value = p.group?.trim();
   if (!value || ["内网通联系人", "内网通", "uTalk", "未分组"].includes(value))
@@ -220,6 +230,7 @@ type Session = {
   waiting: string;
   tcp: boolean;
   nwt?: boolean;
+  profiles?: boolean;
   network?: NetworkInfo;
   inspect: () => Promise<void>;
   configure: (prefs: NetworkPrefs) => Promise<void>;
@@ -277,6 +288,7 @@ function offline(state: Session) {
     waiting: "",
     tcp: false,
     nwt: false,
+    profiles: false,
     peers,
     selected: "",
     page: emptyPage,
@@ -402,9 +414,10 @@ export const useSession = create<Session>((set, get) => ({
   waiting: "",
   tcp: false,
   nwt: false,
+  profiles: false,
   async inspect() {
     const network = await invoke<NetworkInfo>("network_info");
-    set({ network });
+    set({ network, profiles: network.status.profiles });
   },
   async configure(prefs) {
     const network = await invoke<NetworkInfo>("configure_network", { prefs });
@@ -660,8 +673,14 @@ export const useSession = create<Session>((set, get) => ({
       // Never move history, drafts or local aliases to a new identity.
       if (peer.remembered) {
         for (const old of Object.values(peers)) {
-          if (old.key === key || old.addr !== peer.addr || !old.remembered)
-            continue;
+          if (old.key === key || !old.remembered) continue;
+          if (old.nwt_uid && peer.nwt_uid) {
+            if (old.nwt_uid !== peer.nwt_uid) {
+              if (old.addr === peer.addr && old.online)
+                peers[old.key] = { ...old, online: false };
+              continue;
+            }
+          } else if (old.addr !== peer.addr) continue;
           if (
             old.last ||
             old.details ||
@@ -669,7 +688,11 @@ export const useSession = create<Session>((set, get) => ({
           ) {
             peers[old.key] = { ...old, remembered: false, online: false };
           } else {
-            if (old.key === get().selected && !old.host && !old.user)
+            if (
+              old.key === get().selected &&
+              ((!old.host && !old.user) ||
+                (!!peer.nwt_uid && peer.nwt_uid === old.nwt_uid))
+            )
               follow = true;
             delete peers[old.key];
           }
@@ -681,7 +704,9 @@ export const useSession = create<Session>((set, get) => ({
           s.log,
           peer.addr +
             (peer.discovery_only
-              ? "  已发现内网通设备，等待互通"
+              ? peer.native_profile
+                ? "  已收到内网通名片"
+                : "  已发现内网通设备，等待互通"
               : "  " + peer.client + " 上线 · " + charset(peer)),
         ),
       }));
@@ -823,7 +848,10 @@ function mergeDirectory(
       peers[key] = {
         ...existing,
         remembered: true,
-        nick: existing.discovery_only ? peer.nick : existing.nick,
+        nick:
+          existing.discovery_only && !existing.native_profile
+            ? peer.nick
+            : existing.nick,
         group: department(existing) ? existing.group : peer.group,
       };
     } else {

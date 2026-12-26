@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import {
   contactGroup,
+  discoveryLabel,
   belongsToGroup,
   type Contact,
   categories,
@@ -234,9 +235,7 @@ export function Contacts({
           groupsInView.map(([name, members]) => {
             const expanded =
               !!query.trim() || !!selectedGroup || !collapsed.has(name);
-            const active = members.filter(
-              (p) => p.online && !p.discovery_only && !p.changed,
-            ).length;
+            const active = members.filter((p) => p.online).length;
             const rows = members.map((p) => (
               <button
                 key={p.key}
@@ -256,7 +255,11 @@ export function Contacts({
                     data-active={p.online && !p.discovery_only}
                     data-pending={!!p.discovery_only && p.online}
                     aria-label={
-                      p.online ? (p.discovery_only ? "仅发现" : "在线") : "离线"
+                      p.online
+                        ? p.discovery_only
+                          ? discoveryLabel(p)
+                          : "在线"
+                        : "离线"
                     }
                   />
                 </span>
@@ -305,7 +308,7 @@ export function Contacts({
                     ) : (
                       (p.online
                         ? p.discovery_only
-                          ? "仅发现"
+                          ? discoveryLabel(p)
                           : p.client
                         : "离线") +
                       " · " +
@@ -325,7 +328,7 @@ export function Contacts({
                   className="department-heading"
                   title={
                     name +
-                    " · 可聊天 " +
+                    " · 在线 " +
                     active +
                     " 人，共 " +
                     members.length +

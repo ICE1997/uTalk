@@ -88,7 +88,7 @@ function desktop() {
   };
   window.presence = (state) => {
     const addr = "192.0.2.13:2425";
-    if (state !== "device")
+    if (state === "ready" || state === "gone")
       announce({
         type: "offline",
         key: state === "gone" ? "new-contact" : addr,
@@ -96,17 +96,36 @@ function desktop() {
     if (state !== "gone")
       announce({
         type: "online",
-        key: state === "device" ? addr : "new-contact",
+        key:
+          state === "ready"
+            ? "new-contact"
+            : state === "moved"
+              ? "moved-contact"
+              : state === "replacement"
+                ? "replacement-contact"
+                : addr,
         peer: {
           ...peers.b,
-          addr,
-          ...(state === "device"
+          addr: state === "moved" ? "192.0.2.22:2425" : addr,
+          nwt_uid: state === "replacement" ? "b".repeat(32) : "a".repeat(32),
+          native_profile: state !== "device",
+          ...(state !== "ready"
             ? {
                 discovery_only: true,
                 user: "",
                 host: "",
-                nick: "192.0.2.13",
-                group: "",
+                nick:
+                  state === "device"
+                    ? "192.0.2.13"
+                    : state === "replacement"
+                      ? "王丹"
+                      : "李川",
+                group:
+                  state === "device"
+                    ? ""
+                    : state === "replacement"
+                      ? "总部/财务"
+                      : "总部/研发/平台",
               }
             : {
                 user: "li",
@@ -481,7 +500,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v093-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v094-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -871,9 +890,17 @@ test("仅发现的内网通设备不开放发送，互通后合并为一个联�
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("device"));
   await list.getByText("192.0.2.13", { exact: true }).click();
-  await page.getByText(/正在等待互通应答/).waitFor();
+  await page.getByText(/已发现内网通设备/).waitFor();
   assert.equal(await page.getByLabel("输入消息").count(), 0);
   await shot("device");
+  await page.evaluate(() => window.presence("native"));
+  await list.getByText("李川").waitFor();
+  await page.getByText("已收到内网通名片").waitFor();
+  await list.getByText("在线 · 仅名片 · 192.0.2.13").waitFor();
+  assert.equal(await page.getByLabel("输入消息").count(), 0);
+  assert.equal(await list.locator(".person").count(), 3);
+  await page.getByText(/查看名片无需开启互通/).waitFor();
+  await shot("native");
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("输入消息").waitFor();
   await list.getByText("李川").waitFor();
@@ -889,6 +916,26 @@ test("仅发现的内网通设备不开放发送，互通后合并为一个联�
   await click("群发消息");
   assert.equal(await page.getByRole("dialog").getByText("李川").count(), 0);
 });
+test("同地址更换设备后保留离线名片，原设备换地址后按设备标识合并", async (t) => {
+  const { page, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  await page.evaluate(() => window.presence("native"));
+  await list.getByText("李川").waitFor();
+  await page.evaluate(() => window.presence("replacement"));
+  await list.getByText(/离线 · 192.0.2.13/).waitFor();
+  await list.getByText("王丹").waitFor();
+  await page.evaluate(() => window.presence("moved"));
+  await list.getByText(/仅名片 · 192.0.2.22/).waitFor();
+  assert.equal(await list.getByText("李川").count(), 1);
+  assert.equal(await list.locator(".person").count(), 4);
+  await list.getByText("李川").click();
+  await page.setViewportSize({ width: 880, height: 600 });
+  await shot("native-small");
+  await page.getByLabel("按分组筛选").selectOption({ label: "总部/财务" });
+  await list.getByText("王丹").waitFor();
+  assert.equal(await list.locator(".person").count(), 1);
+});
+
 test("本机通讯录拒绝重复项、预览表格、导入后重新加载并确认清除", async (t) => {
   const { page, click, shot } = await screen(t);
   const list = page.getByLabel("联系人列表");
@@ -940,7 +987,7 @@ test("本机通讯录拒绝重复项、预览表格、导入后重新加载并�
   await list.getByText("唐宁").waitFor();
   await page.evaluate(() => window.presence("device"));
   await list.getByText("192.0.2.13", { exact: true }).click();
-  await page.getByText(/正在等待互通应答/).waitFor();
+  await page.getByText(/已发现内网通设备/).waitFor();
   await page.setViewportSize({ width: 1080, height: 850 });
   await list.getByText("192.0.2.13", { exact: true }).scrollIntoViewIfNeeded();
   await shot("directory");
