@@ -1,0 +1,294 @@
+//! Folder offers are distinct from ordinary files and never silently fall back
+//! to a file, a compressed archive, or an unauthenticated uTalk connection.
+use super::*;
+use crate::{nwt_codec as codec, nwt_folders as wire, secure::Link};
+
+impl Handle {
+    pub async fn offer_folder_for(&self, peer: &Peer, folder: Folder) -> Result<()> {
+        folder.verify().await?;
+        let uid = if peer.fingerprint.is_none() {
+            Some(
+                peer.nwt_uid
+                    .clone()
+                    .ok_or(Error::Folder("对方未启用文件夹传输"))?,
+            )
+        } else {
+            None
+        };
+        self.expecting(peer.fingerprint.clone())
+            .request(Action::OfferFolder(peer.addr, uid, Box::new(folder)))
+            .await
+    }
+}
+impl Engine {
+    pub(crate) fn mark_folder(&mut self, mut item: Transfer, folder: Option<Folder>) -> Transfer {
+        let a = self.pool.active.get_mut(&item.uid).unwrap();
+        item.folder = true;
+        if let Some(tree) = folder {
+            item.path = Some(tree.root.clone());
+            item.outgoing = true;
+            a.tree = Some(tree);
+        }
+        a.item = item.clone();
+        item
+    }
+
+    fn track_folder(
+        &mut self,
+        item: Transfer,
+        device: String,
+        port: u16,
+        task: String,
+        folder: Option<Folder>,
+    ) {
+        let item = self.mark_folder(item, folder);
+        if let Some(w) = self
+            .native
+            .as_ref()
+            .and_then(|n| n.service(*item.addr.ip(), &device))
+        {
+            w.hold(*item.addr.ip(), true)
+        }
+        self.pool.active.get_mut(&item.uid).unwrap().native = Some(native::Native {
+            device,
+            port,
+            fid: 0,
+            digest: None,
+            folder: Some(task),
+        });
+        (self.emit)(Event::Transfer { item });
+    }
+
+    pub(crate) async fn offer_folder(
+        &mut self,
+        addr: Addr,
+        device: Option<String>,
+        folder: Folder,
+    ) -> Result<()> {
+        if !self.pool.has_capacity(1) {
+            return Err(Error::Capacity);
+        }
+        let mut meta = folder.meta.clone();
+        meta.id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
+        if let Some(device) = device {
+            let (service, port) = self.native_endpoint(addr, &device, true)?;
+            let packet = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
+            let offer = codec::FolderOffer {
+                task: Uuid::new_v4().simple().to_string(),
+                name: meta.name.clone(),
+                size: meta.size,
+                max_path: folder
+                    .entries
+                    .iter()
+                    .map(|e| e.path.encode_utf16().count() as u64)
+                    .max()
+                    .unwrap(),
+                max_file: folder.entries.iter().map(|e| e.size).max().unwrap(),
+            };
+            service.file(
+                *addr.ip(),
+                &device,
+                Some(packet),
+                codec::folder_offer(&offer),
+            )?;
+            let item = self.invite(addr, packet, meta, None, None);
+            self.track_folder(item, device, port, offer.task, Some(folder));
+        } else {
+            if self.route(addr)?.is_none() || !self.peers[&addr].0.folders || !self.pool.can_add(1)
+            {
+                return Err(Error::Folder(
+                    "对方不支持加密文件夹传输，请确认双方均已升级",
+                ));
+            }
+            let msg = Body::Files {
+                content: FOLDER_MARKER.into(),
+                files: vec![meta.clone()],
+                receipt: true,
+            };
+            let packet = self.send_packet(addr, &msg, Charset::Utf8).await?;
+            let item = self.invite(addr, packet, meta, None, None);
+            let item = self.mark_folder(item, Some(folder));
+            (self.emit)(Event::Transfer { item });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn receive_folder(&mut self, addr: Addr, device: String, offer: codec::FolderOffer) {
+        let Ok((_, port)) = self.native_endpoint(addr, &device, true) else {
+            return;
+        };
+        let meta = FileMeta {
+            name: offer.name,
+            size: offer.size,
+            id: 0,
+            image: false,
+            modified: 0,
+        };
+        if meta.validate().is_err()
+            || !self.pool.has_capacity(1)
+            || self.pool.active.values().any(|a| {
+                a.item.addr == addr
+                    && a.native.as_ref().and_then(|n| n.folder.as_ref()) == Some(&offer.task)
+            })
+        {
+            return;
+        }
+        if self
+            .native
+            .as_mut()
+            .and_then(|n| n.offers.accept(&device, 0, &offer.task, true))
+            != Some(true)
+        {
+            return;
+        }
+        let item = self.invite(
+            addr,
+            Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1),
+            meta,
+            None,
+            None,
+        );
+        self.track_folder(item, device, port, offer.task, None)
+    }
+
+    pub(crate) fn folder_op(
+        &mut self,
+        addr: Addr,
+        device: &str,
+        task: &str,
+        receiver: bool,
+        op: u8,
+    ) {
+        let Ok((_, port)) = self.native_endpoint(addr, device, true) else {
+            return;
+        };
+        let Some(a) = self.pool.active.values_mut().find(|a| {
+            a.item.addr == addr
+                && a.item.outgoing == receiver
+                && a.native.as_ref().is_some_and(|n| {
+                    n.folder.as_deref() == Some(task) && n.device == device && port == n.port
+                })
+        }) else {
+            return;
+        };
+        let uid = a.item.uid.clone();
+        match op {
+            1 => self.end(&uid, Stage::Cancelled, None),
+            3 if receiver && a.item.stage == Stage::Waiting => {
+                self.end(&uid, Stage::Rejected, None)
+            }
+            2 if receiver && a.item.stage == Stage::Waiting => {
+                let Some(folder) = a.tree.take() else { return };
+                let count = a.count.clone();
+                let bind = *self.cfg.bind.ip();
+                let target = Addr::new(*addr.ip(), port);
+                let task = task.to_owned();
+                self.enqueue(uid.clone(), async move {
+                    let sent = async {
+                        let stream = secure::connect(bind, target).await?;
+                        wire::upload(Link::Legacy(stream), task, folder, count).await
+                    }
+                    .await;
+                    Job::Done(uid, sent.map(|_| None))
+                })
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn folder_stream(&mut self, stream: TcpStream, hello: wire::Hello) {
+        let Ok(SocketAddr::V4(remote)) = stream.peer_addr() else {
+            return;
+        };
+        let Some(a) = self.pool.active.values().find(|a| {
+            a.waiting_folder.is_some()
+                && a.item.addr.ip() == remote.ip()
+                && a.item.file.size == hello.total
+                && a.native.as_ref().and_then(|n| n.folder.as_ref()) == Some(&hello.task)
+        }) else {
+            return;
+        };
+        let n = a.native.as_ref().unwrap();
+        if !matches!(self.native_endpoint(a.item.addr,&n.device,true),Ok((_,port)) if port==n.port)
+        {
+            return;
+        }
+        let uid = a.item.uid.clone();
+        if let Some(tx) = self
+            .pool
+            .active
+            .get_mut(&uid)
+            .unwrap()
+            .waiting_folder
+            .take()
+        {
+            let _ = tx.send((stream, hello));
+        }
+    }
+
+    pub(super) fn accept_folder(&mut self, uid: String, dir: PathBuf) -> Result<()> {
+        let a = &self.pool.active[&uid];
+        let addr = a.item.addr;
+        let total = a.item.file.size;
+        let count = a.count.clone();
+        let packet = a.item.packet;
+        if let Some(n) = &a.native {
+            let task = n.folder.clone().ok_or(Error::Inactive)?;
+            let (service, port) = self.native_endpoint(addr, &n.device, true)?;
+            if n.port != port {
+                return Err(Error::Inactive);
+            }
+            let (tx, rx) = oneshot::channel();
+            service.file(
+                *addr.ip(),
+                &n.device,
+                None,
+                codec::folder_op(&task, true, 2),
+            )?;
+            self.pool.active.get_mut(&uid).unwrap().waiting_folder = Some(tx);
+            self.enqueue(uid.clone(), async move {
+                let result = async {
+                    let (tcp, hello) = tokio::time::timeout(Duration::from_secs(45), rx)
+                        .await?
+                        .map_err(io::Error::other)?;
+                    wire::download(Link::Legacy(tcp), Some(hello), &task, &dir, total, count).await
+                }
+                .await;
+                Job::FolderDownload(uid, result)
+            });
+        } else {
+            let (identity, key) = self.route(addr)?.ok_or(Error::Identity)?;
+            let (_, req) = self.packet(
+                &Body::GetFile {
+                    packet,
+                    file: a.item.file.id,
+                    offset: 0,
+                },
+                Charset::Utf8,
+            )?;
+            let bind = *self.cfg.bind.ip();
+            self.enqueue(uid.clone(), async move {
+                let result = async {
+                    let stream = secure::connect(bind, addr).await?;
+                    let ch = tokio::time::timeout(
+                        Duration::from_secs(30),
+                        secure::Channel::request(stream, &identity, &key, &req),
+                    )
+                    .await??;
+                    wire::download(
+                        Link::Secure(ch),
+                        None,
+                        &packet.to_string(),
+                        &dir,
+                        total,
+                        count,
+                    )
+                    .await
+                }
+                .await;
+                Job::FolderDownload(uid, result)
+            })
+        }
+        Ok(())
+    }
+}

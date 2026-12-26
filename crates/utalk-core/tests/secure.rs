@@ -357,3 +357,54 @@ async fn secure_desktop_interoperates_with_legacy_in_both_directions_unless_stri
     modern.stop().await.unwrap();
     legacy.stop().await.unwrap();
 }
+#[tokio::test]
+async fn folder_over_secure_channel_preserves_tree_and_never_merges() {
+    let (b, mut rb) = launch(
+        Config::local("乙".into()),
+        book(),
+        Identity::generate().unwrap(),
+        Policy::default(),
+    )
+    .await;
+    let mut cfg = Config::local("甲".into());
+    cfg.targets.push(b.addr());
+    let (a, mut ra) = launch(
+        cfg,
+        book(),
+        Identity::generate().unwrap(),
+        Policy::default(),
+    )
+    .await;
+    a.discover().await.unwrap();
+    let pb = peer(&mut ra).await;
+    assert!(peer(&mut rb).await.folders && pb.folders);
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("中文 & 测试");
+    let dst = tmp.path().join("out");
+    fs::create_dir_all(input.join("子目录/空")).unwrap();
+    fs::create_dir_all(dst.join("中文 & 测试")).unwrap();
+    fs::write(input.join("子目录/data"), vec![99; 160000]).unwrap();
+    for i in 0..100 {
+        fs::write(input.join(format!("zero-{i}")), []).unwrap();
+    }
+    let tree = utalk_core::Folder::inspect(input).await.unwrap();
+    a.offer_folder_for(&pb, tree).await.unwrap();
+    let offer = stage(&mut rb, Stage::Waiting).await;
+    assert!(offer.folder && offer.path.is_none());
+    assert_eq!(offer.file.size, 160000);
+    b.accept(offer.uid, dst.clone()).await.unwrap();
+    let saved = stage(&mut rb, Stage::Completed).await;
+    let sent = stage(&mut ra, Stage::Completed).await;
+    assert_eq!((sent.done, saved.done), (160000, 160000));
+    let path = saved.path.unwrap();
+    assert_eq!(path, dst.join("中文 & 测试 (1)"));
+    assert_eq!(
+        fs::read(path.join("子目录/data")).unwrap(),
+        vec![99; 160000]
+    );
+    assert!(path.join("子目录/空").is_dir());
+    assert!(path.join("zero-99").is_file());
+    assert_eq!(fs::read_dir(dst.join("中文 & 测试")).unwrap().count(), 0);
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}

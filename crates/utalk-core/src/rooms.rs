@@ -91,6 +91,7 @@ impl Seat {
             charset: Charset::Utf8,
             clipboard: true,
             replies: true,
+            folders: false,
             node: None,
             fingerprint: None,
             changed: false,

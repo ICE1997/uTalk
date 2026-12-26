@@ -1,7 +1,10 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
 pub mod diagnostics;
 use diagnostics::Signal;
+mod folders;
 pub mod network;
+mod nwt_folders;
+pub use folders::Folder;
 mod nwt;
 mod nwt_codec;
 mod nwt_directory;
@@ -49,6 +52,8 @@ pub enum Error {
     Room(&'static str),
     #[error("请选择非空的普通文件")]
     File,
+    #[error("{0}")]
+    Folder(&'static str),
     #[error("文件服务未启用或传输任务过多")]
     Capacity,
     #[error("此传输已处理或失效")]
@@ -73,6 +78,8 @@ type Result<T> = std::result::Result<T, Error>;
 #[serde(default)]
 pub struct NativeInfo {
     pub signature: String,
+    #[serde(skip_deserializing)]
+    pub folder_port: Option<u16>,
     pub groups: bool,
     pub status: Option<NativeStatus>,
     pub custom_avatar: bool,
@@ -120,6 +127,8 @@ pub struct Peer {
     pub clipboard: bool,
     #[serde(default)]
     pub replies: bool,
+    #[serde(default)]
+    pub folders: bool,
     #[serde(default)]
     pub node: Option<String>,
     #[serde(default)]
@@ -183,6 +192,7 @@ enum Action {
     NativeText(Addr, String, String, Option<Quote>),
     Send(Addr, String, Option<(String, String)>, Option<Quote>),
     Offer(Addr, String, String, Box<transfer::Source>),
+    OfferFolder(Addr, Option<String>, Box<Folder>),
     NativeOffer(Addr, String, Box<transfer::Source>, Option<[u8; 16]>),
     Accept(String, std::path::PathBuf, Option<String>),
     Cancel(String),
@@ -891,6 +901,7 @@ impl Engine {
                     charset: p.charset,
                     clipboard: p.clipboard,
                     replies: p.replies,
+                    folders: self.identity.is_some() && p.folders,
                     node: p.node,
                     fingerprint: if self.identity.is_some() {
                         p.fingerprint
@@ -1008,6 +1019,7 @@ impl Engine {
                         charset: p.charset,
                         clipboard: false,
                         replies: false,
+                        folders: false,
                         node: None,
                         fingerprint: None,
                         changed: false,
@@ -1032,6 +1044,11 @@ impl Engine {
                         return Ok(());
                     }
                     self.seen.insert((addr, id), Instant::now());
+                    let folder = authenticated
+                        && files.len() == 1
+                        && !files[0].image
+                        && content == transfer::FOLDER_MARKER
+                        && self.peers[&addr].0.folders;
                     if let Some(quote) = reply {
                         (self.emit)(Event::Reply {
                             addr,
@@ -1040,7 +1057,7 @@ impl Engine {
                             quote,
                             outgoing: false,
                         });
-                    } else if !content.is_empty() {
+                    } else if !folder && !content.is_empty() {
                         (self.emit)(Event::Incoming {
                             addr,
                             id,
@@ -1048,7 +1065,10 @@ impl Engine {
                         });
                     }
                     for file in files {
-                        let item = self.invite(addr, id, file, None, None);
+                        let mut item = self.invite(addr, id, file, None, None);
+                        if folder {
+                            item = self.mark_folder(item, None)
+                        }
                         (self.emit)(Event::Transfer { item });
                     }
                 }
@@ -1137,7 +1157,7 @@ impl Engine {
             tokio::select! {
                 req=rx.recv()=>{
                     let Some(Request{action,reply,expected})=req else{break None};
-                    if let (Some(key),Action::Send(to,..)|Action::NativeText(to,..)|Action::Offer(to,..)|Action::NativeOffer(to,..))=(expected,&action)
+                    if let (Some(key),Action::Send(to,..)|Action::NativeText(to,..)|Action::Offer(to,..)|Action::NativeOffer(to,..)|Action::OfferFolder(to,..))=(expected,&action)
                         && self.peers.get(to).is_none_or(|(p,_)|p.fingerprint!=key){
                         let _=reply.send(Err(Error::Identity));continue;
                     }
@@ -1162,6 +1182,7 @@ impl Engine {
                         Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
                         Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
                         Action::Space(cmd)=>self.room_command(*cmd).await,
+                        Action::OfferFolder(addr,device,folder)=>self.offer_folder(addr,device,*folder).await,
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
                         Action::Accept(uid,dir,name)=>self.accept_file(uid,dir,name),

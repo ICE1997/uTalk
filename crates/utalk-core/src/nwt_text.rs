@@ -126,12 +126,14 @@ impl Engine {
         for (peer, _) in self.peers.values_mut() {
             if (peer.native_chat
                 || peer.native_file_port.is_some()
+                || peer.native_info.folder_port.is_some()
                 || peer.native_info.status.is_some())
                 && target.is_none_or(|addr| addr == peer.addr)
             {
                 peer.native_chat = false;
                 peer.native_info.status = None;
                 peer.native_file_port = None;
+                peer.native_info.folder_port = None;
                 (self.emit)(Event::Online { peer: peer.clone() });
             }
         }

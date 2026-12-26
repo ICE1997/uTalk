@@ -189,6 +189,7 @@ impl History {
         cached.native_info.status = None;
         cached.native_chat = false;
         cached.native_file_port = None;
+        cached.native_info.folder_port = None;
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

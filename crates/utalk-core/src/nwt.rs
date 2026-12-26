@@ -188,6 +188,7 @@ impl Peer {
             charset: Charset::Gbk,
             clipboard: false,
             replies: false,
+            folders: false,
             node: None,
             fingerprint: None,
             changed: false,
@@ -380,6 +381,7 @@ impl Engine {
         peer.discovery_only = true;
         peer.clipboard = false;
         peer.replies = false;
+        peer.folders = false;
         peer.user.clear();
         peer.host.clear();
         self.terminate_legacy(|t| t.addr == addr, Stage::Cancelled);
@@ -505,7 +507,7 @@ impl Engine {
             Payload::Profile {
                 name,
                 department,
-                info,
+                mut info,
                 chat,
                 port,
             } => {
@@ -526,7 +528,13 @@ impl Engine {
                     port.filter(|_| self.native.as_ref().is_some_and(|n| n.listener.is_some()));
                 let group_change =
                     (info.groups && chat) != (peer.native_info.groups && peer.native_chat);
-                let changed_port = peer.native_file_port.is_some() && peer.native_file_port != port;
+                if self.native.as_ref().is_none_or(|n| n.listener.is_none()) {
+                    info.folder_port = None;
+                }
+                let changed_port = (peer.native_file_port.is_some()
+                    && peer.native_file_port != port)
+                    || (peer.native_info.folder_port.is_some()
+                        && peer.native_info.folder_port != info.folder_port);
                 if !peer.native_profile
                     || peer.nick != name
                     || peer.native_info != info
@@ -571,6 +579,12 @@ impl Engine {
                 self.native_receipt(addr, failed, false);
                 self.native_operation(addr, failed, true, Stage::Failed)
             }
+            Payload::Folder(offer) => self.receive_folder(addr, uid, offer),
+            Payload::FolderOp {
+                task,
+                from_receiver,
+                op,
+            } => self.folder_op(addr, &uid, &task, from_receiver, op),
             Payload::Offer(offer) => self.invite_native(addr, uid, offer),
             Payload::Operation {
                 task,

@@ -409,3 +409,65 @@ async fn resync() {
     owner.stop().await.unwrap();
     user.stop().await.unwrap();
 }
+#[tokio::test]
+#[ignore = "requires loopback UDP 9011/9012"]
+async fn native_folder_direct_accept_reject_and_cancel() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
+        let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);
+        let (owner, mut left) = node(a, b, new_id()).await;
+        let (user, mut right) = node(b, a, new_id()).await;
+        owner.discover().await.unwrap();
+        user.discover().await.unwrap();
+        live(&mut right).await;
+        let peer = loop {
+            if let Some(Event::Online { peer }) = left.recv().await
+                && peer.native_info.folder_port.is_some()
+            {
+                break peer;
+            }
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("样本 & 说明");
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(root.join("one/空目录")).unwrap();
+        std::fs::write(root.join("one/零字节"), []).unwrap();
+        std::fs::write(root.join("one/数据.txt"), vec![17; 70000]).unwrap();
+        let tree = Folder::inspect(root).await.unwrap();
+        for result in [Stage::Rejected, Stage::Cancelled, Stage::Completed] {
+            owner.offer_folder_for(&peer, tree.clone()).await.unwrap();
+            let sent = folder_event(&mut left, Stage::Waiting).await;
+            let r = folder_event(&mut right, Stage::Waiting).await;
+            assert!(r.folder && r.file.size == 70000 && !out.exists());
+            match result {
+                Stage::Rejected => user.cancel(r.uid).await.unwrap(),
+                Stage::Cancelled => owner.cancel(sent.uid).await.unwrap(),
+                _ => user.accept(r.uid, out.clone()).await.unwrap(),
+            }
+            folder_event(&mut right, result).await;
+            folder_event(&mut left, result).await;
+        }
+        let dst = out.join("样本 & 说明/one");
+        assert!(dst.join("空目录").is_dir());
+        assert!(dst.join("零字节").is_file());
+        assert_eq!(
+            std::fs::read(dst.join("数据.txt")).unwrap(),
+            vec![17; 70000]
+        );
+        owner.stop().await.unwrap();
+        user.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+async fn folder_event(rx: &mut Rx<Event>, expected: Stage) -> Transfer {
+    while let Some(event) = rx.recv().await {
+        if let Event::Transfer { item } = event {
+            assert_ne!(item.stage, Stage::Failed, "{item:?}");
+            if item.stage == expected {
+                return item;
+            }
+        }
+    }
+    panic!("transfer channel closed")
+}

@@ -22,5 +22,8 @@ roxmltree = "0.21"
 xtea = "0.1.0"
 md-5 = "0.10.6"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 tokio = {workspace = true, features = ["test-util"]}

@@ -36,6 +36,12 @@ pub(super) enum Payload {
     },
     Quit,
     Lost,
+    Folder(FolderOffer),
+    FolderOp {
+        task: String,
+        from_receiver: bool,
+        op: u8,
+    },
     Offer(Offer),
     Operation {
         task: u64,
@@ -56,6 +62,66 @@ pub(super) struct Offer {
     pub name: String,
     pub size: u64,
     pub digest: Option<[u8; 16]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FolderOffer {
+    pub task: String,
+    pub name: String,
+    pub size: u64,
+    pub max_path: u64,
+    pub max_file: u64,
+}
+
+pub(super) fn folder_offer(o: &FolderOffer) -> Vec<u8> {
+    encode(
+        1013,
+        format!(
+            "<TASK_ID>{}</TASK_ID><FOLDER_NAME>{}</FOLDER_NAME><FOLDER_SIZE>{}</FOLDER_SIZE><MAX_ITEM_PATH>{}</MAX_ITEM_PATH><MAX_ITEM_SIZE>{}</MAX_ITEM_SIZE><OFFLINE>0</OFFLINE>",
+            escape(&o.task),
+            escape(&o.name),
+            o.size,
+            o.max_path,
+            o.max_file
+        ),
+    )
+}
+pub(super) fn folder_op(task: &str, receiver: bool, op: u8) -> Vec<u8> {
+    encode(
+        if receiver { 1015 } else { 1014 },
+        format!("<TASK_ID>{}</TASK_ID><OP>{op}</OP>", escape(task)),
+    )
+}
+fn parse_folder(code: u32, root: Node) -> Option<Payload> {
+    let task = field(root, "TASK_ID")?;
+    if task.is_empty()
+        || task.len() > 128
+        || !task
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:.{}".contains(&b))
+    {
+        return None;
+    }
+    if code != 1013 {
+        let op = field(root, "OP")?.parse().ok()?;
+        return (1..=3).contains(&op).then(|| Payload::FolderOp {
+            task: task.into(),
+            from_receiver: code == 1015,
+            op,
+        });
+    }
+    if field(root, "OFFLINE").unwrap_or("0") != "0" {
+        return None;
+    }
+    let offer = FolderOffer {
+        task: task.into(),
+        name: field(root, "FOLDER_NAME")?.into(),
+        size: number(field(root, "FOLDER_SIZE")?)?,
+        max_path: number(field(root, "MAX_ITEM_PATH")?)?,
+        max_file: number(field(root, "MAX_ITEM_SIZE")?)?,
+    };
+    (offer.max_path <= crate::folders::PATH_LIMIT as u64 && offer.max_file <= offer.size)
+        .then_some(Payload::Folder(offer))
 }
 
 fn transform(body: &mut [u8], send: bool) {
@@ -91,6 +157,9 @@ fn tag(code: u32) -> Option<&'static str> {
         1010 => "X_OPERATE_SEND_FILE",
         1011 => "X_OPERATE_RECV_FILE",
         1012 => "X_PROGRESS_RECV_FILE",
+        1013 => "X_SEND_FOLDER",
+        1014 => "X_OPERATE_SEND_FOLDER",
+        1015 => "X_OPERATE_RECV_FOLDER",
         1017 => "X_QUIT",
         1018 => "X_READY",
         3000..=3011 => group::TAGS[(code - 3000) as usize],
@@ -122,6 +191,7 @@ pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<
         .duration_since(super::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
+    let folders = if port == 0 { "" } else { "2:1" };
     let files = if port == 0 { "" } else { "1" };
     let port = port.swap_bytes();
     [
@@ -129,7 +199,7 @@ pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<
             1000,
             format!(
                 "<FEATURE><MAJOR>3</MAJOR><MINOR>4</MINOR><BUILD>3055</BUILD><APP>1</APP>\
-                 <MSG>2:1</MSG><FILE_TRAN>{files}</FILE_TRAN><FOLDER_TRAN></FOLDER_TRAN>\
+                 <MSG>2:1</MSG><FILE_TRAN>{files}</FILE_TRAN><FOLDER_TRAN>{folders}</FOLDER_TRAN>\
                  <REMOTE_ASSISTANCE></REMOTE_ASSISTANCE><FILE_SHARE></FILE_SHARE>\
                  <QGROUP>2:1</QGROUP><QGROUP_MSG>2:1</QGROUP_MSG><QGROUP_FILE></QGROUP_FILE>\
                  <QGROUP_FOLDER></QGROUP_FOLDER><OFFLINE_MSG></OFFLINE_MSG><OFFLINE_FILE></OFFLINE_FILE>\
@@ -141,7 +211,7 @@ pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<
                  <STATUS>0</STATUS><ACTIVE_SEND>0</ACTIVE_SEND><ONLINE_POPUP>0</ONLINE_POPUP>\
                  <HIDE_IP>0</HIDE_IP><COLOR_NAME>0</COLOR_NAME><SORT_NAME>0</SORT_NAME><DECORATE_NAME>0</DECORATE_NAME></INFO>\
                  <NET><FILE_TRAN_TCP_PORT>{port}</FILE_TRAN_TCP_PORT><FILE_TRAN_ENET_PORT>0</FILE_TRAN_ENET_PORT>\
-                 <FOLDER_TRAN_TCP_PORT>0</FOLDER_TRAN_TCP_PORT><FOLDER_TRAN_ENET_PORT>0</FOLDER_TRAN_ENET_PORT>\
+                 <FOLDER_TRAN_TCP_PORT>{port}</FOLDER_TRAN_TCP_PORT><FOLDER_TRAN_ENET_PORT>0</FOLDER_TRAN_ENET_PORT>\
                  <FILE_TRAN_TCP_REVERSE_PORT>0</FILE_TRAN_TCP_REVERSE_PORT><FILE_TRAN_ENET_REVERSE_PORT>0</FILE_TRAN_ENET_REVERSE_PORT>\
                  <FOLDER_TRAN_TCP_REVERSE_PORT>0</FOLDER_TRAN_TCP_REVERSE_PORT><FOLDER_TRAN_ENET_REVERSE_PORT>0</FOLDER_TRAN_ENET_REVERSE_PORT>\
                  <LAN_UPDATE_HTTP_PORT>0</LAN_UPDATE_HTTP_PORT></NET>"
@@ -392,6 +462,19 @@ pub(super) struct Session {
     department: String,
 }
 impl Session {
+    pub fn supports(&self, bytes: &[u8], file: bool) -> bool {
+        if !file {
+            return self.chat;
+        }
+        let code = bytes
+            .get(4..8)
+            .map(|p| u32::from_be_bytes(p.try_into().unwrap()));
+        match code {
+            Some(1013..=1015) => self.info.folder_port.is_some(),
+            _ => self.port.is_some(),
+        }
+    }
+
     pub fn receive(&mut self, uid: &str, mut data: Vec<u8>) -> Result<Vec<Payload>, ()> {
         if !(8..=LIMIT).contains(&data.len()) || data[..4] != (data.len() as u32).to_be_bytes() {
             return Err(());
@@ -499,6 +582,11 @@ impl Session {
                     };
                     self.chat = supported("MSG");
                     self.info.groups = supported("QGROUP") && supported("QGROUP_MSG");
+                    self.info.folder_port = child(root, "NET")
+                        .and_then(|n| field(n, "FOLDER_TRAN_TCP_PORT"))
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .map(u16::swap_bytes)
+                        .filter(|&p| p >= 1024 && supported("FOLDER_TRAN"));
                     self.port = child(root, "NET")
                         .and_then(|n| field(n, "FILE_TRAN_TCP_PORT"))
                         .and_then(|s| s.parse::<u16>().ok())
@@ -527,6 +615,9 @@ impl Session {
             }
             1009 if self.port.is_some() => {
                 return Ok(file(root).map(Payload::Offer).into_iter().collect());
+            }
+            1013..=1015 if self.info.folder_port.is_some() => {
+                return Ok(parse_folder(code, root).into_iter().collect());
             }
             1010 | 1011 => {
                 if let (Some(task), Some(op @ 1..=3)) = (
@@ -605,7 +696,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            matches!(&session.receive(&uid,ready).unwrap()[..],[Payload::Profile{ name,department,chat:true,port:Some(9013),info }] if name=="测试设备" && department=="总部/设计/一组" && info.status==Some(NativeStatus::Available))
+            matches!(&session.receive(&uid,ready).unwrap()[..],[Payload::Profile{ name,department,chat:true,port:Some(9013),info }] if name=="测试设备" && department=="总部/设计/一组" && info.folder_port==Some(9014) && info.status==Some(NativeStatus::Available))
         );
         for (id, state) in [
             ("1", NativeStatus::Busy),
@@ -763,4 +854,51 @@ mod tests {
             assert!(s.receive("", message(2, bad)).unwrap().is_empty())
         }
     }
+}
+#[test]
+fn folder_control_is_separate_and_requires_capability() {
+    let mut session = Session::default();
+    let uid = "c".repeat(32);
+    let [card, ready] = hello(&uid, "Lab", "", 9014);
+    let offer = FolderOffer {
+        task: "test-id".into(),
+        name: "项目 & 样本".into(),
+        size: 4,
+        max_file: 4,
+        max_path: 12,
+    };
+    let b = folder_offer(&offer);
+    assert_eq!(&b[4..8], &1013u32.to_be_bytes());
+    assert!(session.receive(&uid, b.clone()).unwrap().is_empty());
+    session.receive(&uid, card).unwrap();
+    session.receive(&uid, ready).unwrap();
+    assert_eq!(
+        session.receive(&uid, b.clone()).unwrap(),
+        [Payload::Folder(offer.clone())]
+    );
+    for (receiver, op, code) in [(true, 2, 1015u32), (true, 3, 1015), (false, 1, 1014)] {
+        let message = folder_op(&offer.task, receiver, op);
+        assert_eq!(&message[4..8], &code.to_be_bytes());
+        assert_eq!(
+            session.receive(&uid, message).unwrap(),
+            [Payload::FolderOp {
+                task: offer.task.clone(),
+                from_receiver: receiver,
+                op
+            }]
+        );
+    }
+    let bad = FolderOffer {
+        max_file: 5,
+        ..offer
+    };
+    assert!(
+        session
+            .receive(&uid, folder_offer(&bad))
+            .unwrap()
+            .is_empty()
+    );
+    session.info.folder_port = None;
+    assert!(!session.supports(&b, true));
+    assert!(session.receive(&uid, b).unwrap().is_empty());
 }

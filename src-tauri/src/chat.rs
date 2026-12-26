@@ -286,6 +286,7 @@ mod tests {
             client: Client::IpMsg,
             charset: Charset::Utf8,
             replies: true,
+            folders: false,
             node: None,
             fingerprint: None,
             changed: false,

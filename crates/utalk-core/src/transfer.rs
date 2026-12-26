@@ -1,4 +1,6 @@
+mod folder;
 mod native;
+pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
 use super::*;
 use serde::Deserialize;
 use std::{collections::VecDeque, path::PathBuf, pin::Pin, sync::atomic::Ordering};
@@ -33,6 +35,8 @@ pub struct Transfer {
     pub addr: Addr,
     pub packet: u64,
     pub file: FileMeta,
+    #[serde(default)]
+    pub folder: bool,
     pub outgoing: bool,
     /// 1005 confirms the inline message. A cached image may never be pulled.
     #[serde(default)]
@@ -118,6 +122,8 @@ impl Handle {
 
 struct Active {
     native: Option<native::Native>,
+    tree: Option<Folder>,
+    waiting_folder: Option<oneshot::Sender<(TcpStream, nwt_folders::Hello)>>,
     item: Transfer,
     detached: bool,
     since: Instant,
@@ -129,7 +135,9 @@ struct Active {
 }
 
 pub(super) enum Job {
-    NativeHeader(io::Result<(TcpStream, u64)>),
+    NativeHeader(io::Result<(TcpStream, nwt_streams::Request)>),
+    FolderDownload(String, io::Result<nwt_folders::Download>),
+    FinishFolder,
     NativeDownload(String, io::Result<nwt_streams::Download>),
     Header(io::Result<(TcpStream, Vec<u8>)>),
     Done(String, io::Result<Option<tempfile::TempPath>>),
@@ -245,6 +253,7 @@ impl Engine {
             packet,
             file,
             outgoing: source.is_some(),
+            folder: false,
             image_acknowledged: false,
             done: 0,
             bps: 0,
@@ -263,6 +272,8 @@ impl Engine {
             item.uid.clone(),
             Active {
                 native: None,
+                tree: None,
+                waiting_folder: None,
                 item: item.clone(),
                 detached: false,
                 source,
@@ -368,6 +379,12 @@ impl Engine {
         if a.item.outgoing || a.item.stage != Stage::Waiting {
             return Err(Error::Inactive);
         }
+        if a.item.folder {
+            if name.is_some() {
+                return Err(Error::Folder("请为文件夹选择接收目录"));
+            }
+            return self.accept_folder(uid, dir);
+        }
         if let Some(n) = a.native.clone() {
             return self.accept_native(uid, dir, name, n);
         }
@@ -428,6 +445,24 @@ impl Engine {
         }) else {
             return;
         };
+        if a.item.folder {
+            if offset != 0 || !matches!(stream, secure::Link::Secure(_)) {
+                return;
+            }
+            let Some(folder) = a.tree.take() else { return };
+            self.pending.remove(&(a.item.addr, packet));
+            let uid = a.item.uid.clone();
+            let count = a.count.clone();
+            self.enqueue(uid.clone(), async move {
+                Job::Done(
+                    uid,
+                    nwt_folders::upload(stream, packet.to_string(), folder, count)
+                        .await
+                        .map(|_| None),
+                )
+            });
+            return;
+        }
         let Some(source) = a.source.take() else {
             return;
         };
@@ -456,7 +491,27 @@ impl Engine {
                 }
             }
             Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
-            Job::NativeHeader(Ok((stream, fid))) => self.serve_native(stream, fid),
+            Job::NativeHeader(Ok((stream, nwt_streams::Request::File(fid)))) => {
+                self.serve_native(stream, fid)
+            }
+            Job::NativeHeader(Ok((stream, nwt_streams::Request::Folder(hello)))) => {
+                self.folder_stream(stream, hello)
+            }
+            Job::FinishFolder => {}
+            Job::FolderDownload(uid, result) => {
+                let Some(a) = self.pool.active.get_mut(&uid) else {
+                    return;
+                };
+                let result = result.and_then(|nwt_folders::Download(staging, link)| {
+                    a.item.path = Some(folders::publish(staging, &a.item.file.name)?);
+                    self.pool.jobs.spawn(async move {
+                        let _ = nwt_folders::finish(link).await;
+                        Job::FinishFolder
+                    });
+                    Ok(None)
+                });
+                self.job(Job::Done(uid, result))
+            }
             Job::NativeDownload(uid, result) => {
                 let Some(a) = self.pool.active.get_mut(&uid) else {
                     return;
@@ -509,7 +564,9 @@ impl Engine {
         item.detail = detail;
         if let Some(n) = a.native {
             self.native_finished(&item, &n);
-            if stage == Stage::Completed && !item.outgoing {
+            if item.folder && matches!(stage, Stage::Failed | Stage::Expired) {
+                self.signal_file(&item, &n, Some(1))
+            } else if stage == Stage::Completed && !item.outgoing {
                 self.signal_file(&item, &n, None)
             }
         } else if item.outgoing {

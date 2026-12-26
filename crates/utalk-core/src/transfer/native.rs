@@ -5,10 +5,11 @@ use crate::{nwt_codec as codec, nwt_streams as tcp};
 
 #[derive(Clone)]
 pub(super) struct Native {
-    device: String,
-    port: u16,
+    pub(super) device: String,
+    pub(super) port: u16,
+    pub(super) folder: Option<String>,
     pub(super) fid: u64,
-    digest: Option<[u8; 16]>,
+    pub(super) digest: Option<[u8; 16]>,
 }
 impl codec::Offer {
     fn meta(&self) -> FileMeta {
@@ -51,13 +52,13 @@ impl Handle {
 }
 impl Pool {
     pub(crate) fn native_header(&mut self, stream: TcpStream, ip: Ipv4Addr) {
-        if self
-            .active
-            .values()
-            .any(|a| a.native.is_some() && a.source.is_some() && *a.item.addr.ip() == ip)
-        {
+        if self.active.values().any(|a| {
+            a.native.is_some()
+                && (a.source.is_some() || a.waiting_folder.is_some())
+                && *a.item.addr.ip() == ip
+        }) {
             self.jobs
-                .spawn(async move { Job::NativeHeader(tcp::request(stream).await) });
+                .spawn(async move { Job::NativeHeader(tcp::incoming(stream).await) });
         }
     }
 }
@@ -66,6 +67,14 @@ impl Engine {
         &self,
         addr: Addr,
         uid: &str,
+    ) -> Result<(&nwt_directory::Worker, u16)> {
+        self.native_endpoint(addr, uid, false)
+    }
+    pub(super) fn native_endpoint(
+        &self,
+        addr: Addr,
+        uid: &str,
+        folder: bool,
     ) -> Result<(&nwt_directory::Worker, u16)> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
         if self.policy.require_secure
@@ -79,7 +88,12 @@ impl Engine {
         if peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
             return Err(Error::Offline);
         }
-        let port = peer.native_file_port.ok_or(Error::Offline)?;
+        let port = if folder {
+            peer.native_info.folder_port
+        } else {
+            peer.native_file_port
+        }
+        .ok_or(Error::Offline)?;
         let service = self
             .native
             .as_ref()
@@ -167,6 +181,7 @@ impl Engine {
             w.hold(*addr.ip(), true);
         }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
+            folder: None,
             device,
             port,
             fid,
@@ -289,6 +304,7 @@ impl Engine {
             w.hold(*addr.ip(), true);
         }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
+            folder: None,
             device,
             port,
             fid,
@@ -339,6 +355,7 @@ impl Engine {
         };
         let Some(a) = self.pool.active.values().find(|a| {
             a.item.outgoing
+                && !a.item.folder
                 && a.item.stage == Stage::Waiting
                 && a.item.addr.ip() == remote.ip()
                 && a.native.as_ref().is_some_and(|n| n.fid == fid)
@@ -395,9 +412,9 @@ impl Engine {
                 a.item.addr == addr
                     && a.item.outgoing == outgoing
                     && a.item.packet == task
-                    && a.native
-                        .as_ref()
-                        .is_some_and(|n| stage == Stage::Failed || n.digest.is_none())
+                    && a.native.as_ref().is_some_and(|n| {
+                        stage == Stage::Failed || (n.folder.is_none() && n.digest.is_none())
+                    })
             })
             .map(|a| a.item.uid.clone())
         {
@@ -437,6 +454,19 @@ impl Engine {
         });
     }
     pub(super) fn signal_file(&self, item: &Transfer, n: &Native, op: Option<u8>) {
+        if let Some(task) = &n.folder {
+            if let Some(op) = op
+                && let Ok((service, _)) = self.native_endpoint(item.addr, &n.device, true)
+            {
+                let _ = service.file(
+                    *item.addr.ip(),
+                    &n.device,
+                    None,
+                    codec::folder_op(task, !item.outgoing, op),
+                );
+            }
+            return;
+        }
         // Inline images use message ACKs, never the file task operation namespace.
         if n.digest.is_some() {
             return;

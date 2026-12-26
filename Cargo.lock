@@ -4648,6 +4648,7 @@ dependencies = [
  "if-addrs",
  "md-5",
  "roxmltree",
+ "rustix",
  "rusty_enet",
  "serde",
  "serde_json",

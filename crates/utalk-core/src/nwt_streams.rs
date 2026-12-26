@@ -59,13 +59,37 @@ async fn send(tcp: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
     timeout(IDLE, tcp.write_all(bytes)).await?
 }
 
-pub(super) async fn request(mut tcp: TcpStream) -> io::Result<(TcpStream, u64)> {
-    let b = timeout(Duration::from_secs(5), receive(&mut tcp, 1, 500)).await??;
+pub(super) enum Request {
+    File(u64),
+    Folder(crate::nwt_folders::Hello),
+}
+pub(super) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Request)> {
+    let b = timeout(Duration::from_secs(5), async {
+        let len = tcp.read_u32().await?;
+        let family = tcp.read_u32().await?;
+        if !matches!((family, len), (1, 500) | (2, 684)) || tcp.read_u32().await? != 1 {
+            return Err(invalid());
+        }
+        let mut b = vec![0; len as usize];
+        tcp.read_exact(&mut b[12..]).await?;
+        Ok(b)
+    })
+    .await??;
+    if b.len() == 684 {
+        return Ok((tcp, Request::Folder(crate::nwt_folders::Hello::parse(&b)?)));
+    }
     let id = field(&b, 52);
     if id == 0 {
         return Err(invalid());
     }
-    Ok((tcp, id))
+    Ok((tcp, Request::File(id)))
+}
+#[cfg(test)]
+pub(super) async fn request(tcp: TcpStream) -> io::Result<(TcpStream, u64)> {
+    match incoming(tcp).await? {
+        (tcp, Request::File(id)) => Ok((tcp, id)),
+        _ => Err(invalid()),
+    }
 }
 pub(super) async fn upload(
     mut tcp: TcpStream,

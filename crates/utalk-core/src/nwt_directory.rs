@@ -292,11 +292,7 @@ impl Directory {
                     .is_some_and(|c| c.uid == uid && c.seen.elapsed() <= TTL)
                     && let Some(conn) = self.sessions.get_mut(&ip)
                     && conn.state.sent
-                    && if file {
-                        conn.state.port.is_some()
-                    } else {
-                        conn.state.chat
-                    }
+                    && conn.state.supports(&bytes, file)
                     && self
                         .host
                         .peer_mut(conn.peer)
