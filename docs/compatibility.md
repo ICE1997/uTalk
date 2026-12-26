@@ -1,5 +1,45 @@
 # uTalk 互通记录
 
+## v0.9.6 原生单聊图片与文件，Rust 内置服务
+
+**验证范围** Windows x64 本机回环。关闭飞鸽/飞秋互通的目标场景通过两个回环端点模拟，另与公开互通实现交叉核对。未向办公网联系人发送附件，尚未用内网通官方客户端完成双机验收。
+
+### 实现与互通范围
+
+- 内网通会话、名片、文字和附件传输都在 Rust 主程序内完成。构建、打包和运行无需 Python，仍使用 WebView2 显示桌面界面。协议参考 teahouse 的[控制报文](https://github.com/skyjt/teahouse/blob/85ce282dc8f447b45624cb8cab7b0305396e90f0/native/nwt/wire.py)、[文件传输](https://github.com/skyjt/teahouse/blob/85ce282dc8f447b45624cb8cab7b0305396e90f0/native/nwt/files.py)和[图片处理](https://github.com/skyjt/teahouse/blob/85ce282dc8f447b45624cb8cab7b0305396e90f0/native/nwt/images.py)。使用 rusty_enet、roxmltree 和 RustCrypto 库。旧版测试回执由 v0.9.5 对合成的 1005 报文生成，MSG_ID 为 123。
+- UDP 9011 发现设备，UDP 9012 承载名片、就绪、附件邀请和操作。原生传输使用单独的动态 TCP 监听端口。仅对同一来源地址、设备标识匹配且会话有效的联系人使用本次名片中的文件端口。对端没有回复 IPMsg 上线请求时仍可工作。原生会话失效、切换地址范围或启用「仅加密」时取消关联传输。
+- 1009 邀请使用独立的任务和文件编号。1010、1011 处理拒绝、取消和同意。收到文件并保存成功后发送 1012 完成通知。发送端的完成状态表示文件已写入 TCP 流，不保证远端已保存。
+- 1004 消息通过图片编号和 MD5 引用图片。1005 确认收到邀请，图片字节通过 TCP 获取。uTalk 在用户确认后才接收，图片最多 16 MiB，核对类型和摘要后保存。MD5 只用于兼容原协议的图片标识，无法验证对端身份。图片邀请没有普通文件的拒收命令，拒绝图片仅停止本机接收。
+- 支持在线直连，未实现文件夹、密码保护、离线文件和反向连接。内网通原生协议不提供 uTalk 加密会话的身份保证。双方防火墙须允许对应应用在受信网络中使用动态 TCP 端口。
+
+### 本机结果
+
+| 项目 | 已验证内容 |
+| --- | --- |
+| Rust 回环 | 无 IPMsg 应答时双向发送图片、普通文件并比对内容。覆盖中文文件名、多个数据块、接收前不连接、同名不覆盖、重复邀请只显示一次、双方拒收、错误文件号和切换安全策略 |
+| 公开实现 | 在 127.0.0.1 和 127.0.0.2 上，Rust 与使用 C ENet 的参考端交换名片，调用上游控制报文及直连传输函数，分别双向核对 140003 字节文件和 68 字节 PNG。未加载表情目录。参考端只用于开发期对照 |
+| 输入校验 | 无效端口、缺失文件能力、隐藏消息、带密码或离线邀请、错号、长度不一致、偏移不连续、截断和图片摘要不匹配 |
+| Edge 界面 | 模拟桌面接口，核对选择文件、粘贴预览、确认发送、图片等待接收、失去文件能力时隐藏入口。真实 TCP 传输单独验证 |
+
+在 Windows x64 仓库根目录执行以下命令，回环 UDP 9011、9012 需可用。
+
+```powershell
+cargo test --workspace --locked
+cargo test --locked -p utalk-core --lib directory_loopback -- --ignored --test-threads=1
+cargo test --locked -p utalk-core --test nwt -- --ignored
+pnpm test:ui
+```
+
+### 官方客户端待验收
+
+1. 在两台获准测试的设备上分别运行 uTalk 与内网通经典版 3.4.3055。关闭内网通的飞鸽/飞秋互通。刷新，核对姓名、部门和「原生图文与文件」。
+2. 双向发送多行中文、粘贴截图、中文文件名的多分块附件。核对图片预览和文件 SHA-256。分别测试拒绝、取消和重名保存。
+3. 重启两端检查记录与重新发现，再开启 IPMsg 互通检查联系人和附件是否重复。双机长测另行验收。
+
+---
+
+以下为历史版本记录，仅代表当时的实现和验证范围。
+
 ## v0.9.5 内网通原生文字单聊
 
 **结果** 在本机两个回环端点上，没有 IPMsg 上线应答时可以通过 ENet 双向收发文字并确认送达。已与公开实现的报文构造和解析函数交叉检查。未在真实内网通客户端上验证，本轮没有向办公网联系人发送任何消息。
@@ -33,7 +73,7 @@
 - 参考 [公开公告与名片字段](https://github.com/skyjt/teahouse/blob/85ce282dc8f447b45624cb8cab7b0305396e90f0/native/nwt/wire.py) 和 [会话顺序](https://github.com/skyjt/teahouse/blob/85ce282dc8f447b45624cb8cab7b0305396e90f0/native/nwt/endpoint.py)。修正 304 字节公告中的 16 位 ASCII 实例字段和标志。UDP 9011 只接受配置范围内的公告或应答。仅向实际来源的标准 UDP 9012 发起名片交换，忽略正文内的其他目标。
 - ENet 连接发送类型 4 设备卡、1000 名片和 1018 就绪通知。核对公告中的设备标识和同一端点就绪通知的 USER_ID，若收到设备卡也要一致。取 INFO/NAME、INFO/DEPARTMENT，处理 1003 资料变更和 1017 退出。原生通知只影响名片，不能延长聊天在线时间或授予发送能力。
 - 参考 [IPMsg 兼容字段](https://github.com/skyjt/teahouse/blob/85ce282dc8f447b45624cb8cab7b0305396e90f0/src/main/net/compat/ipmsg.ts)，`1@shiyeline` 上线和应答中仅额外接收分组后的 32 位非全零十六进制标识。标识保存在本机联系人和关联资料中，备份可能包含该字段。其他尾部不解析。姓名和部门来自对方自述，设备标识不作为公钥或聊天授权。
-- 独立名片进程使用 [PyENet](https://pypi.org/project/pyenet/1.3.17/) 和未修改的上游 Python 编解码模块。来源、许可证及构建方式见 [名片服务](../native-directory/README.md)。未实现原生文字、文件、群聊、离线消息和历史名单同步。内网通聊天及文件仍使用已有的 IPMsg 互通。
+- 独立名片进程使用 [PyENet](https://pypi.org/project/pyenet/1.3.17/) 和未修改的上游 Python 编解码模块。相关代码保存在 Git 标签 `v0.9.4` 中。未实现原生文字、文件、群聊、离线消息和历史名单同步。内网通聊天及文件仍使用已有的 IPMsg 互通。
 
 ### 本机验证
 
@@ -45,16 +85,7 @@
 | 离线和迁移 | 不聊天也可保存名片。换 IP 更新地址，地址复用保留不同标识的旧设备。覆盖部门清空、旧版导入、备份恢复、重启。联系人缓存不授予在线状态，聊天记录不随标识移动 |
 | 界面 | 仅发现、仅名片、互通、离线状态，父级部门筛选、离线群发排除、换地址合并和窄窗口布局 |
 
-在 Windows x64 仓库根目录执行，须有可用回环端口。两个 9012 用例需串行执行。
-
-```powershell
-python.exe -I -B native-directory/prepare.py .local/nwt-runtime
-.local/nwt-runtime/python.exe -I -B .local/nwt-runtime/test_directory.py
-cargo test -p utalk-core --lib directory_process -- --ignored --test-threads=1
-cargo test -p utalk-core --test nwt -- --ignored
-cargo test -p utalk-storage directory_
-pnpm test:ui
-```
+旧版独立服务的验证命令见对应版本标签。当前版本使用本文开头的 Rust 回环测试。
 
 ### 待补的真实客户端验收
 
