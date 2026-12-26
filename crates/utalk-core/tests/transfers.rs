@@ -521,3 +521,47 @@ async fn only_three_downloads_start_until_a_worker_is_free() {
     a.stop().await.unwrap();
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[tokio::test]
+async fn a_slow_recipient_does_not_block_another_contact() {
+    let (sender, mut events, b, mut rb, first) = pair().await;
+    let mut cfg = Config::local("C".into());
+    cfg.targets.push(sender.addr());
+    let (c, mut rc) = launch(cfg).await;
+    c.discover().await.unwrap();
+    let other = peer(&mut events).await;
+    peer(&mut rc).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("batch.txt");
+    fs::write(&path, b"test").unwrap();
+    for _ in 0..4 {
+        sender
+            .offer(
+                first.addr,
+                first.user.clone(),
+                first.host.clone(),
+                path.clone(),
+                false,
+            )
+            .await
+            .unwrap();
+    }
+    for _ in 0..3 {
+        stage(&mut rb, Stage::Waiting).await;
+    }
+    sender
+        .offer(other.addr, other.user, other.host, path, false)
+        .await
+        .unwrap();
+    let t = stage(&mut rc, Stage::Waiting).await;
+    c.accept(t.uid, dir.path().into()).await.unwrap();
+    assert_eq!(stage(&mut rc, Stage::Completed).await.done, 4);
+    assert!(
+        timeout(Duration::from_millis(200), rb.recv())
+            .await
+            .is_err()
+    );
+    sender.stop().await.unwrap();
+    b.stop().await.unwrap();
+    c.stop().await.unwrap();
+}

@@ -137,8 +137,19 @@ pub(super) struct Pool {
     ready: VecDeque<(String, StreamJob)>,
 }
 impl Pool {
-    fn advertised(&self) -> usize {
-        self.active.values().filter(|a| a.item.outgoing).count() - self.offers.len()
+    fn can_advertise(&self, addr: Addr) -> bool {
+        // Waiting for a person to click Accept must not block other contacts.
+        // A queued upload with an open TCP request already used an invitation.
+        self.active
+            .values()
+            .filter(|a| {
+                a.item.addr == addr
+                    && a.item.outgoing
+                    && (a.item.stage != Stage::Queued || a.source.is_none())
+            })
+            .take(PARALLEL)
+            .count()
+            < PARALLEL
     }
     pub fn can_add(&self, n: usize) -> bool {
         self.listener.is_some() && self.active.len() + n <= MAX_OFFERS
@@ -177,7 +188,13 @@ impl Engine {
             files: vec![meta],
             receipt: true,
         };
-        let (id, deferred) = if self.pool.advertised() < PARALLEL && self.pool.offers.is_empty() {
+        let (id, deferred) = if self.pool.can_advertise(addr)
+            && !self
+                .pool
+                .offers
+                .iter()
+                .any(|(id, _)| self.pool.active[id].item.addr == addr)
+        {
             (self.send_packet(addr, &msg, peer.charset).await?, None)
         } else {
             let (id, bytes) = self.packet(&msg, peer.charset)?;
@@ -238,10 +255,16 @@ impl Engine {
     }
 
     pub(super) async fn promote(&mut self) {
-        while self.pool.advertised() < PARALLEL && self.pending.len() < 256 {
-            let Some((uid, bytes)) = self.pool.offers.pop_front() else {
+        while !self.pool.offers.is_empty() && self.pending.len() < 256 {
+            let Some(index) = self
+                .pool
+                .offers
+                .iter()
+                .position(|(uid, _)| self.pool.can_advertise(self.pool.active[uid].item.addr))
+            else {
                 break;
             };
+            let (uid, bytes) = self.pool.offers.remove(index).unwrap();
             let t = &self.pool.active[&uid].item;
             if let Err(e) = self.dispatch(t.addr, t.packet, bytes).await {
                 self.end(&uid, Stage::Failed, Some(e.to_string()));
