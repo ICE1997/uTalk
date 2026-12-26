@@ -40,6 +40,17 @@ pub struct Tray {
     last_alert: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
+impl Tray {
+    pub fn available(&self) -> bool {
+        self.available.load(Ordering::Relaxed)
+    }
+
+    pub fn configure(&self, close_to_tray: bool, notifications: bool) {
+        self.close_to_tray.store(close_to_tray, Ordering::Relaxed);
+        self.notifications.store(notifications, Ordering::Relaxed);
+    }
+}
+
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -301,8 +312,6 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     };
     let hwnd = window.hwnd()?.0;
     let tray = app.state::<Tray>();
-    tray.close_to_tray.store(true, Ordering::Relaxed);
-    tray.notifications.store(true, Ordering::Relaxed);
     if unsafe { SetWindowSubclass(hwnd, Some(subclass), ICON_ID as usize, 0) } == 0 {
         return Ok(());
     }
@@ -313,7 +322,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         if let WindowEvent::CloseRequested { api, .. } = event {
             let state = handle.state::<Tray>();
             if state.close_to_tray.load(Ordering::Relaxed)
-                && state.available.load(Ordering::Relaxed)
+                && state.available()
                 && let Some(main) = handle.get_webview_window("main")
                 && main.hide().is_ok()
             {
@@ -368,6 +377,7 @@ mod tests {
             .any_thread()
             .manage(Tray::default())
             .setup(|app| {
+                app.state::<Tray>().configure(true, false);
                 install(app.handle())?;
                 Ok(())
             })

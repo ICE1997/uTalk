@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod files;
+mod settings;
 #[cfg(windows)]
 mod tray;
 use std::net::SocketAddrV4;
@@ -267,6 +268,8 @@ fn main() {
             app.manage(db);
             #[cfg(windows)]
             {
+                let (close, notify) = settings::preferences().unwrap_or((true, false));
+                app.state::<tray::Tray>().configure(close, notify);
                 tray::install(app.handle())?;
                 tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
             }
@@ -280,6 +283,8 @@ fn main() {
             threads,
             history,
             mark_read,
+            settings::desktop_settings,
+            settings::set_desktop_setting,
             files::choose_file,
             files::send_file,
             files::send_image,

@@ -26,8 +26,7 @@ import {
   EmptyDescription,
   EmptyContent,
 } from "@/components/ui/empty";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Preferences } from "./Preferences";
 import { Separator } from "@/components/ui/separator";
 import { Contacts } from "./Contacts";
 import { Conversation } from "./Conversation";
@@ -82,66 +81,6 @@ function Welcome() {
       </EmptyContent>
       <p>{mode === "local" ? "127.0.0.1" : "UDP 2425"} · IPMsg</p>
     </Empty>
-  );
-}
-
-function Preferences({ close }: { close: () => void }) {
-  const { nick, mode, bound, busy, save, disconnect } = useSession();
-  const [name, setName] = useState(nick);
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>连接设置</DialogTitle>
-        <DialogDescription>
-          {mode
-            ? "断开后可修改昵称，聊天记录会保留在本机。"
-            : "消息以明文传输并保存在本机，请仅在可信局域网使用。"}
-        </DialogDescription>
-      </DialogHeader>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!mode && name.trim()) {
-            save(name.trim());
-            close();
-          }
-        }}
-      >
-        <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="nick">显示昵称</FieldLabel>
-            <Input
-              id="nick"
-              required
-              maxLength={24}
-              value={name}
-              disabled={!!mode}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </Field>
-          {mode ? (
-            <>
-              <p>UDP · {bound}</p>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={async () => {
-                  await disconnect();
-                  close();
-                }}
-              >
-                断开连接
-              </Button>
-            </>
-          ) : (
-            <Button type="submit" disabled={!name.trim()}>
-              保存
-            </Button>
-          )}
-        </FieldGroup>
-      </form>
-    </>
   );
 }
 
@@ -276,7 +215,13 @@ export function App() {
         }}
       >
         <DialogContent
-          className={modal === "transfers" ? "transfer-dialog" : ""}
+          className={
+            modal === "transfers"
+              ? "transfer-dialog"
+              : modal === "settings"
+                ? "settings-dialog"
+                : ""
+          }
         >
           {modal === "transfers" ? (
             <Transfers />
