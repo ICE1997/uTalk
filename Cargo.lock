@@ -4050,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "utalk"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "imagesize",
@@ -4071,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "tokio",
@@ -4080,7 +4080,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "if-addrs",
  "serde",
@@ -4093,7 +4093,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "encoding_rs",
  "serde",
@@ -4102,7 +4102,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-storage"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
