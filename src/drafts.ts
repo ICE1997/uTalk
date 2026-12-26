@@ -1,11 +1,41 @@
 import { create } from "zustand";
 import type { Contact, Peer } from "./session";
 
+export type Choice = {
+  kind: "file";
+  token: string;
+  name: string;
+  size: number;
+  items?: number | null;
+  picture?: boolean;
+  url?: string;
+};
+export type Media =
+  Choice | { kind: "image"; name: string; url: string; size: number };
+export type Block = Media | { kind: "text"; text: string };
+export function blocksOf(draft?: Draft): Block[] {
+  return (
+    draft?.parts ?? (draft?.text ? [{ kind: "text", text: draft.text }] : [])
+  );
+}
+export function plain(parts: Block[]) {
+  return parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n");
+}
 export type Draft = {
+  // Only the text projection lives in localStorage. Selection credentials and
+  // clipboard pixels are tied to the running application.
+  parts?: Block[];
+  missing?: number;
   peer: Peer;
   hidden?: boolean;
   text: string;
-  reply?: { name?: string; id: number; mine: boolean; excerpt: string };
+  reply?: {
+    image?: string;
+    name?: string;
+    id: number;
+    mine: boolean;
+    excerpt: string;
+  };
   at: number;
 };
 const prefix = "utalk.draft.";
@@ -16,7 +46,7 @@ function restore() {
     try {
       const data = JSON.parse(localStorage.getItem(name) ?? "null");
       if (data?.peer?.addr && typeof data.text === "string")
-        drafts[name.slice(prefix.length)] = data;
+        drafts[name.slice(prefix.length)] = { ...data, parts: undefined };
     } catch {
       /* Ignore a damaged draft without losing other conversations. */
     }
@@ -27,11 +57,16 @@ function restore() {
 export const useDrafts = create<{
   entries: Record<string, Draft>;
   error: string;
-  update: (p: Contact, text: string, reply?: Draft["reply"]) => void;
+  update: (
+    p: Contact,
+    text: string,
+    reply?: Draft["reply"],
+    parts?: Block[],
+  ) => void;
 }>((set) => ({
   entries: restore(),
   error: "",
-  update: (p, text, reply) =>
+  update: (p, text, reply, parts) =>
     set((s) => {
       const {
         addr,
@@ -46,7 +81,8 @@ export const useDrafts = create<{
         key,
       } = p;
       const entries = { ...s.entries };
-      const entry = {
+      const count = parts?.filter((part) => part.kind !== "text").length ?? 0;
+      const entry: Draft = {
         hidden: !p.last && !!p.hidden,
         peer: {
           addr,
@@ -63,11 +99,15 @@ export const useDrafts = create<{
         reply,
         at: Date.now(),
       };
-      if (text || reply) entries[key] = entry;
+      if (text || reply || count)
+        entries[key] = count ? { ...entry, parts } : entry;
       else delete entries[key];
       try {
         if (entries[key])
-          localStorage.setItem(prefix + key, JSON.stringify(entry));
+          localStorage.setItem(
+            prefix + key,
+            JSON.stringify({ ...entry, missing: count || undefined }),
+          );
         else localStorage.removeItem(prefix + key);
         return { entries, error: "" };
       } catch {

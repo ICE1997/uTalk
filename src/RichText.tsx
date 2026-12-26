@@ -1,0 +1,372 @@
+import {
+  useRef,
+  useLayoutEffect,
+  useImperativeHandle,
+  useState,
+  type Ref,
+} from "react";
+import { Editor, Node, type JSONContent } from "@tiptap/core";
+import Document from "@tiptap/extension-document";
+import Text from "@tiptap/extension-text";
+import { UndoRedo } from "@tiptap/extensions";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
+import { joined, mention, type Seat } from "./rooms";
+import type { Block, Media } from "./drafts";
+import { formatSize } from "./Transfers";
+
+export type EditorControl = {
+  insert: (text: string) => void;
+  attach: (items: Media[]) => void;
+  focus: () => void;
+};
+type Props = {
+  ref: Ref<EditorControl>;
+  initial: Block[];
+  seat?: Seat;
+  locked: boolean;
+  ctrl: boolean;
+  change: (parts: Block[]) => void;
+  submit: () => void;
+  paste: (files: File[]) => void;
+};
+function parts(doc: PMNode) {
+  const list: Block[] = [];
+  doc.forEach((n) =>
+    list.push(n.isText ? { kind: "text", text: n.text! } : n.attrs.media),
+  );
+  return list;
+}
+function content(part: Block): JSONContent {
+  return part.kind === "text"
+    ? { type: "text", text: part.text }
+    : { type: "attachment", attrs: { media: part } };
+}
+
+// Clipboard HTML never carries local selection tokens or image bytes.
+const Attachment = Node.create({
+  name: "attachment",
+  inline: true,
+  group: "inline",
+  atom: true,
+  selectable: true,
+  addAttributes: () => ({ media: { default: null, rendered: false } }),
+  renderHTML: ({ node }) => ["span", {}, "[" + node.attrs.media.name + "]"],
+  addNodeView() {
+    return ({ node, editor, getPos }) => {
+      const media: Media = node.attrs.media;
+      const dom = document.createElement("span");
+      dom.className = "compose-attachment";
+      dom.contentEditable = "false";
+      dom.title = media.name + " · " + formatSize(media.size);
+      if (media.url) {
+        const img = document.createElement("img");
+        img.alt = "待发送图片";
+        img.src = media.url;
+        img.draggable = false;
+        dom.append(img);
+      } else {
+        const label = document.createElement("span");
+        label.textContent = media.name;
+        const info = document.createElement("small");
+        info.textContent =
+          (media.kind === "file" && media.items
+            ? "文件夹 · " + media.items + " 项 · "
+            : "文件 · ") + formatSize(media.size);
+        dom.append(label, info);
+      }
+      const actions = document.createElement("span");
+      actions.className = "compose-controls";
+      const control = (name: string, symbol: string, direction: number) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.title = name + " " + media.name;
+        button.setAttribute("aria-label", button.title);
+        button.textContent = symbol;
+        button.onmousedown = (e) => e.preventDefault();
+        button.onclick = () => {
+          const pos = getPos();
+          if (pos === undefined || !editor.isEditable) return;
+          const { tr, doc } = editor.state;
+          const at = doc.resolve(pos);
+          if (!direction) tr.delete(pos, pos + 1);
+          else {
+            const other =
+              direction < 0 ? at.nodeBefore : doc.resolve(pos + 1).nodeAfter;
+            if (!other) return;
+            const start = direction < 0 ? pos - other.nodeSize : pos;
+            tr.replaceWith(
+              start,
+              start + 1 + other.nodeSize,
+              Fragment.fromArray(direction < 0 ? [node, other] : [other, node]),
+            );
+          }
+          editor.view.dispatch(tr.scrollIntoView());
+          editor.view.focus();
+        };
+        actions.append(button);
+      };
+      control("前移", "←", -1);
+      control("后移", "→", 1);
+      control("移除", "×", 0);
+      dom.append(actions);
+      return {
+        dom,
+        stopEvent: (e) => actions.contains(e.target as HTMLElement),
+        ignoreMutation: () => true,
+      };
+    };
+  },
+});
+
+type Options = { from: number; to: number; values: string[]; active: number };
+function candidates(editor: Editor, seat?: Seat): Options | null {
+  if (!seat || !editor.isFocused || editor.view.composing) return null;
+  const { selection, doc } = editor.state;
+  if (!selection.empty) return null;
+  const to = selection.from;
+  const value = doc.textBetween(Math.max(0, to - 66), to, "", " ");
+  const match = /(?:^|[\s，。！？、,!?：:；;（）()])@([^\s@]{0,48})$/u.exec(
+    value,
+  );
+  if (!match) return null;
+  const query = match[1].toLowerCase();
+  const values = joined(seat)
+    .filter(
+      (m) =>
+        m.id !== seat.me &&
+        (m.nick.toLowerCase().includes(query) || m.id.includes(query)),
+    )
+    .slice(0, 7)
+    .map((m) => mention(seat, m));
+  return values.length
+    ? { from: to - match[1].length - 1, to, values, active: 0 }
+    : null;
+}
+export default function RichText(props: Props) {
+  const root = useRef<HTMLDivElement>(null);
+  const editor = useRef<Editor | null>(null);
+  const latest = useRef(props);
+  const [options, display] = useState<Options | null>(null);
+  const choices = useRef<Options | null>(null);
+  const show = (next: Options | null) => {
+    choices.current = next;
+    display(next);
+  };
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  function choose(index: number) {
+    const e = editor.current;
+    const match = choices.current;
+    if (!e || !match || !e.isEditable) return;
+    e.view.dispatch(
+      e.state.tr
+        .insertText(match.values[index] + " ", match.from, match.to)
+        .scrollIntoView(),
+    );
+    e.view.focus();
+    show(null);
+  }
+  useImperativeHandle(
+    props.ref,
+    () => ({
+      focus: () => editor.current?.view.focus(),
+      insert(value) {
+        const e = editor.current;
+        if (!e?.isEditable) return;
+        e.view.dispatch(e.state.tr.insertText(value).scrollIntoView());
+        e.view.focus();
+      },
+      attach(items) {
+        const e = editor.current;
+        if (!e || !items.length) return;
+        const { from, to } = e.state.selection;
+        const fragment = Fragment.fromArray(
+          items.map((media) => e.schema.nodes.attachment.create({ media })),
+        );
+        const tr = e.state.tr.replaceWith(from, to, fragment);
+        e.view.dispatch(
+          tr
+            .setSelection(TextSelection.create(tr.doc, from + fragment.size))
+            .scrollIntoView(),
+        );
+        e.view.focus();
+      },
+    }),
+    [],
+  );
+  useLayoutEffect(() => {
+    const updateOptions = (e: Editor) =>
+      show(candidates(e, latest.current.seat));
+    const e = new Editor({
+      element: root.current!,
+      extensions: [
+        Document.extend({ content: "inline*", whitespace: "pre" }),
+        Text,
+        Attachment,
+        UndoRedo.configure({ depth: 32 }),
+      ],
+      content: { type: "doc", content: latest.current.initial.map(content) },
+      injectCSS: false,
+      enableInputRules: false,
+      enablePasteRules: false,
+      editorProps: {
+        attributes: {
+          "aria-label": "输入消息",
+          role: "textbox",
+          "aria-multiline": "true",
+          "aria-placeholder": "输入消息…",
+          spellcheck: "false",
+        },
+        clipboardTextSerializer: (s) =>
+          s.content.textBetween(
+            0,
+            s.content.size,
+            "\n",
+            (n) => "[" + n.attrs.media.name + "]",
+          ),
+        handleDOMEvents: {
+          // Chromium splits multiline insertText into block DOM mutations.
+          // Our schema has only inline content, so preserve the original LF here.
+          beforeinput: (view, event) => {
+            if (
+              !view.editable ||
+              event.isComposing ||
+              !event.cancelable ||
+              event.inputType !== "insertText" ||
+              !event.data ||
+              !/[\r\n]/.test(event.data)
+            )
+              return false;
+            const range = event.getTargetRanges()[0];
+            const from = range
+              ? view.posAtDOM(range.startContainer, range.startOffset)
+              : view.state.selection.from;
+            const to = range
+              ? view.posAtDOM(range.endContainer, range.endOffset)
+              : view.state.selection.to;
+            event.preventDefault();
+            const text = event.data.replace(/\r\n?/g, "\n");
+            const tr = view.state.tr.insertText(text, from, to);
+            view.dispatch(
+              tr
+                .setSelection(TextSelection.create(tr.doc, from + text.length))
+                .scrollIntoView(),
+            );
+            return true;
+          },
+          drop: (_view, event) => {
+            event.preventDefault();
+            return true;
+          },
+          paste: (view, event) => {
+            const data = event.clipboardData;
+            if (!data) return false;
+            event.preventDefault();
+            if (!view.editable) return true;
+            const images = Array.from(data.files).filter((f) =>
+              f.type.startsWith("image/"),
+            );
+            if (images.length) latest.current.paste(images);
+            else {
+              const text = data.getData("text/plain").replace(/\r\n?/g, "\n");
+              if (text)
+                view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+            }
+            return true;
+          },
+          compositionend: () => {
+            requestAnimationFrame(() => {
+              if (!e.isDestroyed) updateOptions(e);
+            });
+            return false;
+          },
+        },
+        handleKeyDown(view, event) {
+          if (event.isComposing || event.keyCode === 229 || view.composing)
+            return false;
+          const opt = choices.current;
+          if (opt) {
+            if (event.key === "Escape") {
+              show(null);
+              return true;
+            }
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              show({
+                ...opt,
+                active:
+                  (opt.active +
+                    (event.key === "ArrowUp" ? -1 : 1) +
+                    opt.values.length) %
+                  opt.values.length,
+              });
+              return true;
+            }
+            if (event.key === "Enter" || event.key === "Tab") {
+              choose(opt.active);
+              return true;
+            }
+          }
+          if (event.key !== "Enter") return false;
+          if (
+            !event.shiftKey &&
+            !event.altKey &&
+            (event.ctrlKey || event.metaKey) === latest.current.ctrl
+          )
+            latest.current.submit();
+          else view.dispatch(view.state.tr.insertText("\n").scrollIntoView());
+          return true;
+        },
+      },
+      onBlur: () => show(null),
+      onUpdate: ({ editor }) => {
+        latest.current.change(parts(editor.state.doc));
+        updateOptions(editor);
+      },
+      onSelectionUpdate: ({ editor }) => updateOptions(editor),
+    });
+    editor.current = e;
+    return () => {
+      editor.current = null;
+      e.destroy();
+    };
+  }, []);
+  useLayoutEffect(() => {
+    editor.current?.setEditable(!props.locked, false);
+  }, [props.locked]);
+  // A history clear can discard the draft while the editor remains mounted.
+  useLayoutEffect(() => {
+    const e = editor.current;
+    if (e && !props.initial.length && e.state.doc.content.size) {
+      e.view.updateState(
+        EditorState.create({ schema: e.schema, plugins: e.state.plugins }),
+      );
+      show(null);
+    }
+  }, [props.initial]);
+  return (
+    <section className="rich-wrap">
+      {options && (
+        <div role="listbox" aria-label="提及群成员" className="mention-options">
+          {options.values.map((v, i) => (
+            <button
+              role="option"
+              key={v + i}
+              aria-selected={i === options.active}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(i)}
+            >
+              {v}
+            </button>
+          ))}
+        </div>
+      )}
+      <div
+        ref={root}
+        className="rich-editor"
+        data-empty={!props.initial.length}
+      />
+    </section>
+  );
+}

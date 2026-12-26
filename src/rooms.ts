@@ -27,6 +27,7 @@ export type Delivery = {
   status: string;
 };
 export type PostDetails = {
+  document?: string;
   id: string;
   author: Member;
   mentions: string[];
@@ -62,6 +63,23 @@ export const mention = (s: Seat, m: Member) =>
   (s.room.members.filter((o) => o.nick === m.nick).length > 1
     ? "·" + m.id.slice(-5)
     : "");
+export function mentionsFor(seat: Seat, text: string) {
+  const boundary = (ch?: string) =>
+    !ch || /[\s，。！？、,!?：:；;（）()]/u.test(ch);
+  const matches = (name: string) => {
+    for (
+      let i = text.indexOf(name);
+      i >= 0;
+      i = text.indexOf(name, i + name.length)
+    ) {
+      if (boundary(text[i - 1]) && boundary(text[i + name.length])) return true;
+    }
+    return false;
+  };
+  return joined(seat)
+    .filter((m) => m.id !== seat.me && m.nick && matches(mention(seat, m)))
+    .map((m) => m.id);
+}
 export const joined = (s: Seat) => s.room.members.filter((m) => m.joined);
 export function asRoom(
   seat: Seat,

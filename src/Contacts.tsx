@@ -219,7 +219,10 @@ export function Contacts({
             ) : recent && drafts[p.key] ? (
               <>
                 <b className="text-primary">[草稿] </b>
-                {drafts[p.key].text || "引用回复"}
+                {drafts[p.key].text ||
+                  (drafts[p.key].parts || drafts[p.key].missing
+                    ? "待发送附件"
+                    : "引用回复")}
               </>
             ) : recent && p.last ? (
               (!p.last.transfer && p.last.status === "timeout"

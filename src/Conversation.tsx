@@ -26,6 +26,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useMemo,
   Fragment,
   useEffect,
   useLayoutEffect,
@@ -34,6 +35,8 @@ import {
 } from "react";
 import {
   Monitor,
+  Copy,
+  Forward,
   ArrowLeft,
   Reply,
   Ellipsis,
@@ -44,7 +47,6 @@ import {
   Clock,
   CircleAlert,
   Search,
-  Send,
   X,
   ArrowDown,
 } from "lucide-react";
@@ -58,7 +60,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
+import { ImagePreview, isImage } from "./ImagePreview";
 import { Input } from "@/components/ui/input";
 import {
   useSession,
@@ -74,8 +76,27 @@ import {
 } from "./session";
 import { ContactEditor } from "./ContactEditor";
 
-import { Composer } from "./Attachments";
+const Composer = lazy(() => import("./Attachments"));
 import { FileCard } from "./Transfers";
+
+function ReplyImage({ uid }: { uid: string }) {
+  const [url, set] = useState("");
+  useEffect(() => {
+    let live = true;
+    set("");
+    void invoke<string>("preview", { uid })
+      .then((v) => {
+        if (live) set(v);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [uid]);
+  return url ? (
+    <img className="size-8 rounded object-cover" alt="引用图片" src={url} />
+  ) : null;
+}
 
 const Outbox = lazy(() => import("./Outbox"));
 
@@ -99,8 +120,6 @@ function dateLabel(at: number) {
 
 function sameRun(prev: Message, m: Message) {
   return (
-    !prev.transfer &&
-    !prev.recalled &&
     !!prev.status === !!m.status &&
     prev.details?.author.id === m.details?.author.id &&
     m.at >= prev.at &&
@@ -110,6 +129,7 @@ function sameRun(prev: Message, m: Message) {
 }
 const MessageRow = memo(function MessageRow({
   grouped,
+  gallery,
   selected,
   onMenu,
   act,
@@ -121,6 +141,7 @@ const MessageRow = memo(function MessageRow({
   retry,
 }: {
   grouped: boolean;
+  gallery: boolean;
   selected: boolean | null;
   onMenu: (menu: MenuAt) => void;
   act: Act;
@@ -138,7 +159,17 @@ const MessageRow = memo(function MessageRow({
   );
   const me = useSession((s) => s.peers[thread]?.seat?.me);
   const [expanded, setExpanded] = useState(false);
+  const [unfolded, unfold] = useState(false);
   const body = expanded && m.original_text ? m.original_text : m.text;
+  const preview = useMemo(() => {
+    if (query || m.transfer || m.recalled) return body;
+    const lines = body.split("\n", 13);
+    const start = lines.length > 12 ? lines.slice(0, 12).join("\n") : body;
+    return start.length > 600
+      ? Array.from(start).slice(0, 600).join("")
+      : start;
+  }, [body, query, m.transfer, m.recalled]);
+  const folded = !unfolded && preview !== body;
   const index = query ? m.text.toLowerCase().indexOf(query.toLowerCase()) : -1;
   const Status =
     m.status === "timeout"
@@ -188,7 +219,11 @@ const MessageRow = memo(function MessageRow({
       {m.recalled ? (
         <span className="recalled">消息已撤回</span>
       ) : m.transfer ? (
-        <FileCard thread={thread} item={latest ?? m.transfer} />
+        gallery ? (
+          <ImagePreview item={latest ?? m.transfer} />
+        ) : (
+          <FileCard thread={thread} item={latest ?? m.transfer} />
+        )
       ) : (
         <div className="bubble">
           {m.quote && (
@@ -206,13 +241,26 @@ const MessageRow = memo(function MessageRow({
             </button>
           )}
           {index < 0 ? (
-            body
+            folded ? (
+              preview + "…"
+            ) : (
+              body
+            )
           ) : (
             <>
               {body.slice(0, index)}
               <mark>{body.slice(index, index + query.length)}</mark>
               {body.slice(index + query.length)}
             </>
+          )}
+          {preview !== body && (
+            <button
+              className="fold-toggle"
+              aria-expanded={!folded}
+              onClick={() => unfold(!unfolded)}
+            >
+              {folded ? "展开全文" : "收起全文"}
+            </button>
           )}
         </div>
       )}
@@ -240,12 +288,29 @@ const MessageRow = memo(function MessageRow({
         {selected === null && !m.recalled && (
           <span className="line-tools">
             <button
+              aria-label="快捷复制"
+              title={m.transfer ? "复制文件名" : "复制"}
+              onClick={() => act("copy", [m])}
+            >
+              <Copy />
+            </button>
+            <button
               aria-label="引用消息"
               title="引用"
               onClick={() => act("reply", [m])}
             >
               <Reply />
             </button>
+            {(!m.transfer ||
+              (!m.transfer.folder && m.transfer.stage === "completed")) && (
+              <button
+                aria-label="快捷转发"
+                title="转发"
+                onClick={() => act("forward", [m])}
+              >
+                <Forward />
+              </button>
+            )}
             <button
               aria-label="消息操作"
               title="更多"
@@ -296,7 +361,6 @@ export function Conversation({
   const update = useDrafts((s) => s.update);
   const text = draft?.text || "";
   const reply = draft?.reply;
-  const editor = useRef<HTMLTextAreaElement>(null);
   const [panel, setPanel] = useState(false);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
@@ -349,25 +413,11 @@ export function Conversation({
     };
   }, [checkText]);
   const tooLong =
-    p.native_chat &&
+    (p.native_chat || !!p.seat?.native) &&
     Array.from(text).length +
       (reply ? Array.from(reply.excerpt).length + 3 : 0) >
       4096;
   const incompatible = !!checkText && unsupported === checkText;
-  function insert(emoji: string) {
-    const el = editor.current;
-    if (!el) return;
-    const start = el.selectionStart;
-    update(
-      p,
-      text.slice(0, start) + emoji + text.slice(el.selectionEnd),
-      reply,
-    );
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(start + emoji.length, start + emoji.length);
-    });
-  }
   const [sending, setSending] = useState(false);
   const [retry, setRetry] = useState<Message | null>(null);
   const [searching, setSearching] = useState(false);
@@ -406,6 +456,7 @@ export function Conversation({
   const last = page.messages.at(-1)?.id;
   const lastStage = page.messages.at(-1)?.transfer?.stage;
   const silent = muted.includes(p.key);
+  const peerName = displayName(p);
   const act = useCallback<Act>(
     (action, items) => {
       setMenu(null);
@@ -467,20 +518,40 @@ export function Conversation({
       }
       if (action === "reply") {
         const m = items[0];
-        update(person, current?.text || "", {
-          id: m.id,
-          mine: m.status !== null,
-          name: m.details?.author.nick,
-          excerpt: Array.from(m.text.replace(/[\r\n]/g, " "))
-            .slice(0, 120)
-            .join(""),
-        });
+        update(
+          person,
+          current?.text || "",
+          {
+            id: m.id,
+            mine: m.status !== null,
+            name: m.details?.author.nick,
+            image:
+              m.transfer &&
+              isImage(m.transfer) &&
+              m.transfer.stage === "completed"
+                ? m.transfer.uid
+                : undefined,
+            excerpt: Array.from(
+              (m.transfer ? m.transfer.file.name : m.text).replace(
+                /[\r\n]/g,
+                " ",
+              ),
+            )
+              .slice(0, 120)
+              .join(""),
+          },
+          current?.parts,
+        );
         setSearching(false);
         setFilter("");
         setChecks(null);
         if (useSession.getState().query || useSession.getState().anchor)
           void load("");
-        requestAnimationFrame(() => editor.current?.focus());
+        requestAnimationFrame(() =>
+          document
+            .querySelector<HTMLElement>('footer [role="textbox"]')
+            ?.focus(),
+        );
         return;
       }
       if (action === "star") {
@@ -501,7 +572,7 @@ export function Conversation({
     [p.key, manage, silent, load, update],
   );
   const canSend =
-    !!text.trim() &&
+    !!(text.trim() || draft?.parts) &&
     !incompatible &&
     !tooLong &&
     p.online &&
@@ -511,6 +582,96 @@ export function Conversation({
     !busy;
   const canRetry =
     !!mode && p.online && canText(p) && !p.changed && !sending && !busy;
+  // Avoid regrouping the entire loaded history on every editor keystroke.
+  const timeline = useMemo(() => {
+    const messages = page.messages;
+    const photo = (m: Message) =>
+      !query &&
+      !m.recalled &&
+      m.transfer?.file.image &&
+      isImage(m.transfer) &&
+      m.transfer.stage === "completed" &&
+      m.transfer.file.size <= 16 * 1024 * 1024;
+    const rows = [];
+    for (let i = 0; i < messages.length; i++) {
+      const first = messages[i];
+      const prev = messages[i - 1];
+      const date = dateLabel(first.at);
+      const unread = firstUnread === first.id && !query;
+      const same = prev && !query && !unread && sameRun(prev, first);
+      const shared =
+        same &&
+        !!first.details?.document &&
+        first.details.document === prev.details?.document;
+      if (
+        shared &&
+        prev.recalled &&
+        first.recalled &&
+        !checks &&
+        anchor !== first.id
+      )
+        continue;
+      const run = [first];
+      if (photo(first)) {
+        while (i + 1 < messages.length && run.length < 9) {
+          const next = messages[i + 1];
+          if (!photo(next) || firstUnread === next.id || !sameRun(first, next))
+            break;
+          run.push(next);
+          i++;
+        }
+      }
+      const gallery = run.length > 1;
+      const grouped =
+        same &&
+        !first.recalled &&
+        !prev.recalled &&
+        (shared || (!first.transfer && !prev.transfer));
+      const items = run.map((m, j) => (
+        <MessageRow
+          key={m.id}
+          grouped={j > 0 || !!grouped}
+          gallery={gallery}
+          thread={p.key}
+          name={peerName}
+          selected={checks ? checks.includes(m.id) : null}
+          onToggle={toggle}
+          onMenu={setMenu}
+          act={act}
+          m={m}
+          query={query}
+          retry={canRetry ? setRetry : undefined}
+        />
+      ));
+      rows.push(
+        <Fragment key={first.id}>
+          {(!prev || date !== dateLabel(prev.at)) && (
+            <time className="date-line">{date}</time>
+          )}
+          {unread && <div className="unread-divider">以下为未读消息</div>}
+          {gallery ? (
+            <div className="photo-series" data-mine={!!first.status}>
+              {items}
+            </div>
+          ) : (
+            items
+          )}
+        </Fragment>,
+      );
+    }
+    return rows;
+  }, [
+    page.messages,
+    query,
+    firstUnread,
+    checks,
+    anchor,
+    p.key,
+    peerName,
+    toggle,
+    act,
+    canRetry,
+  ]);
   async function resend() {
     if (!canRetry || !retry || retry.transfer || retry.status !== "timeout")
       return;
@@ -532,7 +693,7 @@ export function Conversation({
     setSending(false);
   }
   async function submit() {
-    if (!canSend) return;
+    if (!canSend || draft?.parts) return;
     setSending(true);
     if (await send(p.key, text, reply?.id)) {
       if (useDrafts.getState().entries[p.key] === draft) update(p, "");
@@ -585,6 +746,15 @@ export function Conversation({
       el.scrollTop = el.scrollHeight;
     }
   }, [last, lastStage, loading, atBottom, anchor]);
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el || !atBottom || anchor || loading || query) return;
+    const observer = new ResizeObserver(() => {
+      if (oldHeight.current === null) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [atBottom, anchor, loading, query]);
   useEffect(() => {
     if (
       !last ||
@@ -885,35 +1055,7 @@ export function Conversation({
             )}
           </Empty>
         )}
-        {page.messages.map((m, i) => (
-          <Fragment key={m.id}>
-            {(!i || dateLabel(m.at) !== dateLabel(page.messages[i - 1].at)) && (
-              <time className="date-line">{dateLabel(m.at)}</time>
-            )}
-            {firstUnread === m.id && !query && (
-              <div className="unread-divider">以下为未读消息</div>
-            )}
-            <MessageRow
-              grouped={
-                i > 0 &&
-                firstUnread !== m.id &&
-                !query &&
-                !m.recalled &&
-                !m.transfer &&
-                sameRun(page.messages[i - 1], m)
-              }
-              thread={p.key}
-              name={displayName(p)}
-              selected={checks ? checks.includes(m.id) : null}
-              onToggle={toggle}
-              onMenu={setMenu}
-              act={act}
-              m={m}
-              query={query}
-              retry={canRetry ? setRetry : undefined}
-            />
-          </Fragment>
-        ))}
+        {timeline}
       </div>
       <Dialog
         open={!!retry}
@@ -973,67 +1115,52 @@ export function Conversation({
             暂未建立原生文字连接。请检查 UDP 9012 后刷新联系人。
           </div>
         ) : p.online ? (
-          <Composer
-            key={p.key + (!canFiles(p) ? ":text" : ":full")}
-            contact={p}
-            insert={insert}
-            jump={jump}
-            sendButton={
-              <Button disabled={!canSend} onClick={submit}>
-                <Send data-icon="inline-start" />
-                发送
-              </Button>
-            }
-          >
-            {reply && (
-              <section className="reply-draft">
-                <p className="truncate">
-                  <b>回复 {reply.mine ? "我" : reply.name || displayName(p)}</b>
-                  　{reply.excerpt}
+          <Suspense fallback={<footer>正在加载编辑器…</footer>}>
+            <Composer
+              key={p.key + (!canFiles(p) ? ":text" : ":full")}
+              contact={p}
+              jump={jump}
+              submit={submit}
+              sending={sending}
+              canSend={canSend}
+            >
+              {reply && (
+                <section className="reply-draft">
+                  {reply.image && <ReplyImage uid={reply.image} />}
+                  <p className="truncate">
+                    <b>
+                      回复 {reply.mine ? "我" : reply.name || displayName(p)}
+                    </b>
+                    　{reply.excerpt}
+                  </p>
+                  <button
+                    aria-label="取消引用"
+                    onClick={() => update(p, text, undefined, draft?.parts)}
+                  >
+                    <X className="size-4" />
+                  </button>
+                </section>
+              )}
+              {reply && !p.replies && (
+                <p className="hint">对方将收到带引用摘要的普通文字。</p>
+              )}
+              {tooLong && (
+                <p role="status" className="file-error">
+                  原生文字最多 4096 个字符（含引用），请分条发送。
                 </p>
-                <button aria-label="取消引用" onClick={() => update(p, text)}>
-                  <X className="size-4" />
-                </button>
-              </section>
-            )}
-            {reply && !p.replies && (
-              <p className="hint">对方将收到带引用摘要的普通文字。</p>
-            )}
-            {tooLong && (
-              <p role="status" className="file-error">
-                原生文字最多 4096 个字符（含引用），请分条发送。
-              </p>
-            )}
-            {incompatible && (
-              <p role="status" className="file-error">
-                对方使用 GBK，当前文字或引用含无法发送的字符，请修改后再发。
-              </p>
-            )}
-            {draftError && (
-              <p role="status" className="file-error">
-                {draftError}
-              </p>
-            )}
-            <Textarea
-              ref={editor}
-              placeholder="输入消息…"
-              aria-label="输入消息"
-              value={text}
-              readOnly={sending}
-              onChange={(e) => update(p, e.target.value, reply)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  !e.nativeEvent.isComposing &&
-                  e.keyCode !== 229
-                ) {
-                  e.preventDefault();
-                  void submit();
-                }
-              }}
-            />
-          </Composer>
+              )}
+              {incompatible && (
+                <p role="status" className="file-error">
+                  对方使用 GBK，当前文字或引用含无法发送的字符，请修改后再发。
+                </p>
+              )}
+              {draftError && (
+                <p role="status" className="file-error">
+                  {draftError}
+                </p>
+              )}
+            </Composer>
+          </Suspense>
         ) : (
           <div className="offline-panel">
             <small>

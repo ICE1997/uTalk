@@ -228,13 +228,18 @@ function desktop() {
     messages[key].push(message);
     announce({ type: "message", key, message });
   };
-  window.imagePost = () => {
+  window.receiveText = (text) => {
+    const message = msg(35, text);
+    messages.a.push(message);
+    announce({ type: "message", key: "a", message });
+  };
+  window.imagePost = (id = 36) => {
     const image = {
       ...doc,
-      uid: "image",
+      uid: id === 36 ? "image" : "image" + id,
       file: { name: "样图.png", size: 80, image: true },
     };
-    const message = { ...msg(36, "[图片] 样图.png"), transfer: image };
+    const message = { ...msg(id, "[图片] 样图.png"), transfer: image };
     messages.a.push(message);
     announce({ type: "message", key: "a", message });
   };
@@ -533,8 +538,8 @@ function desktop() {
           });
           return;
         }
-        case "send_files":
-          return [];
+        case "send_composition":
+          return window.report ?? { submitted: args.draft.parts.length };
         case "transfer_limits":
           if (args?.limits) window.limits = args.limits;
           return window.limits ?? { parallel: 3, uploadKib: 0, downloadKib: 0 };
@@ -550,7 +555,6 @@ function desktop() {
         case "retry_file":
         case "pause_file":
         case "cancel_file":
-        case "send_image":
         case "accept_file":
           return;
         case "image_policy":
@@ -654,6 +658,15 @@ function desktop() {
               .length ?? 0
           );
         case "history":
+          if (key === "a" && window.largeHistory) {
+            const start = args.before ? 1 : 151;
+            return {
+              messages: Array.from({ length: 150 }, (_, i) =>
+                msg(start + i, "历史消息 " + (start + i), i % 3 === 1),
+              ),
+              more: !args.before,
+            };
+          }
           return {
             messages: (messages[key] ?? []).filter((m) =>
               m.text.includes(args.query),
@@ -750,7 +763,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v017-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v018-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -771,6 +784,195 @@ async function screen(t) {
   };
 }
 
+async function pasteImages(edit, count = 2) {
+  await edit.evaluate(async (el, count) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 110;
+    canvas.height = 82;
+    const ctx = canvas.getContext("2d");
+    const data = new DataTransfer();
+    for (let i = 0; i < count; i++) {
+      ctx.fillStyle = i ? "#225595" : "#08715d";
+      ctx.fillRect(0, 0, 110, 82);
+      ctx.fillStyle = "white";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("QG 0" + (i + 1), 20, 50);
+      const blob = await new Promise((r) => canvas.toBlob(r));
+      data.items.add(
+        new File([blob], "QG" + i + ".png", { type: "image/png" }),
+      );
+    }
+    el.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, count);
+}
+
+test("编辑器图文混排、调整顺序、跨会话和部分提交后重试", async (t) => {
+  const { page, click, edit, shot } = await screen(t);
+  await edit.fill("请看下面两张图");
+  await edit.press("End");
+  await pasteImages(edit);
+  await page.getByAltText("待发送图片").nth(1).waitFor();
+  await edit.press("End");
+  await page.keyboard.insertText("这两版你觉得哪版好？");
+  await page.getByTitle("前移 QG1.png").click();
+  const cards = () =>
+    edit
+      .locator(".compose-attachment")
+      .evaluateAll((els) => els.map((e) => e.title.split(" · ")[0]));
+  assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
+  await page.getByText("陈松", { exact: true }).first().click();
+  assert.deepEqual(await cards(), []);
+  await page.getByText("林清", { exact: true }).first().click();
+  await page.getByAltText("待发送图片").nth(1).waitFor();
+  assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
+  assert.doesNotMatch(
+    await page.evaluate(() => JSON.stringify(localStorage)),
+    /data:image|QG[01]\.png/,
+  );
+  await shot("rich-editor");
+  await page.getByTitle("移除 QG1.png").click();
+  assert.deepEqual(await cards(), ["QG0.png"]);
+  await edit.press("Control+z");
+  assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
+  await click("发送");
+  await page.evaluate(
+    () => (window.report = { submitted: 2, error: "模拟中断" }),
+  );
+  await shot("rich-review");
+  await click("确认发送");
+  await page.getByText(/剩余内容仍在草稿/).waitFor();
+  assert.deepEqual(await cards(), ["QG0.png"]);
+  await page.evaluate(() => delete window.report);
+  await click("发送");
+  await click("确认发送");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  const attempts = await page.evaluate(() =>
+    window.calls
+      .filter((c) => c.cmd === "send_composition")
+      .map((c) => c.args.draft.parts),
+  );
+  assert.deepEqual(
+    attempts[0].map((p) => p.kind),
+    ["text", "image", "image", "text"],
+  );
+  assert.deepEqual(attempts[1], attempts[0].slice(2));
+  assert.equal((await edit.innerText()).trim(), "");
+});
+
+test("编辑器快捷键、输入法确认和重启后的附件提示", async (t) => {
+  const { page, click, edit, open } = await screen(t);
+  await click("发送快捷键");
+  await click("Ctrl + Enter 发送");
+  await edit.fill("第一行");
+  await edit.press("End");
+  await edit.press("Enter");
+  await page.keyboard.insertText("第二行");
+  await edit.dispatchEvent("keydown", {
+    key: "Enter",
+    ctrlKey: true,
+    isComposing: true,
+  });
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "send_message").length,
+    ),
+    0,
+  );
+  await edit.press("Control+Enter");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "send_message"),
+  );
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "send_message").args.text,
+    ),
+    "第一行\n第二行",
+  );
+  await edit.fill("明天再发");
+  await edit.press("End");
+  await pasteImages(edit, 1);
+  await page.getByAltText("待发送图片").waitFor();
+  await page.reload({ waitUntil: "networkidle" });
+  await open();
+  await page.getByText(/重新添加 1 个附件/).waitFor();
+  assert.equal((await edit.innerText()).trim(), "明天再发");
+  assert.equal(await page.getByAltText("待发送图片").count(), 0);
+});
+
+test("编辑器长文折叠保留完整复制，连续图片可独立引用", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const text = "一段长文".repeat(180) + "结尾";
+  await page.evaluate((text) => window.receiveText(text), text);
+  await click("展开全文");
+  await page.getByText(/结尾/).waitFor();
+  await click("收起全文");
+  const line = page.locator(".line").filter({ hasText: "展开全文" });
+  await line.getByLabel("快捷复制").click();
+  assert.equal(await page.evaluate(() => window.copied), text);
+  await page.evaluate(() => {
+    window.imagePost();
+    window.imagePost(37);
+  });
+  const gallery = page.locator(".photo-series");
+  await gallery.getByLabel("放大图片").nth(1).waitFor();
+  await gallery.getByLabel("引用消息").last().click();
+  await page.getByAltText("引用图片").waitFor();
+  await shot("photo-series");
+});
+
+test("编辑器调整高度时跟随最新消息，上翻历史保留阅读位置", async (t) => {
+  const { page, click, edit } = await screen(t);
+  await page.evaluate(() => (window.largeHistory = true));
+  await page.getByText("陈松", { exact: true }).first().click();
+  await page.getByText("林清", { exact: true }).first().click();
+  const log = page.getByRole("log");
+  const gap = () =>
+    log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  const frame = () =>
+    page.evaluate(
+      () =>
+        new Promise((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => r())),
+        ),
+    );
+  await log.getByText("历史消息 300", { exact: true }).waitFor();
+  const handle = page.getByLabel("调整输入框高度");
+  const height = (await edit.boundingBox()).height;
+  await handle.press("ArrowUp");
+  await frame();
+  assert.ok((await edit.boundingBox()).height > height);
+  assert.ok((await gap()) < 2);
+  const offset = () =>
+    log
+      .locator('[data-id="151"]')
+      .evaluate((el) => el.getBoundingClientRect().top);
+  const previous = await log.evaluate((el) => {
+    el.scrollTop = 22;
+    return el.querySelector('[data-id="151"]').getBoundingClientRect().top;
+  });
+  await log.locator('[data-id="1"]').waitFor();
+  await frame();
+  assert.ok(
+    Math.abs((await offset()) - previous) < 2,
+    "位置变化 " + previous + " → " + (await offset()),
+  );
+  await edit.fill("翻页后不应回到底部");
+  await frame();
+  assert.ok(
+    Math.abs((await offset()) - previous) < 2,
+    "位置变化 " + previous + " → " + (await offset()),
+  );
+  await click("回到最新");
+  await frame();
+  assert.ok((await gap()) < 2);
+});
+
 test("草稿跨会话、重载、引用回复定位和 GBK 表情检查", async (t) => {
   const { page, click, entry, menu, open, shot, edit } = await screen(t);
   await edit.fill("可以，周五下午发。");
@@ -778,7 +980,7 @@ test("草稿跨会话、重载、引用回复定位和 GBK 表情检查", async 
   await shot("menu");
   await entry("引用");
   await page.getByText("陈松", { exact: true }).first().click();
-  assert.equal(await edit.inputValue(), "");
+  assert.equal(await edit.innerText().then((s) => s.trimEnd()), "");
   await click("表情");
   await click("😀");
   await page.getByText(/当前文字或引用/).waitFor();
@@ -787,7 +989,10 @@ test("草稿跨会话、重载、引用回复定位和 GBK 表情检查", async 
   );
   await page.reload({ waitUntil: "networkidle" });
   await open();
-  assert.equal(await edit.inputValue(), "可以，周五下午发。");
+  assert.equal(
+    await edit.innerText().then((s) => s.trimEnd()),
+    "可以，周五下午发。",
+  );
   await page.locator(".reply-draft").waitFor();
   await click("表情");
   await shot("emoji");
@@ -795,7 +1000,7 @@ test("草稿跨会话、重载、引用回复定位和 GBK 表情检查", async 
   await click("发送");
   await page.locator(".quoted").waitFor();
   await shot("reply");
-  assert.equal(await edit.inputValue(), "");
+  assert.equal(await edit.innerText().then((s) => s.trimEnd()), "");
   await page.locator(".quoted").click();
   await page.locator('.located[data-id="4"]').waitFor();
   await click("回到最新");
@@ -1012,12 +1217,14 @@ test("收藏图片表情、预览后取消、删除表情", async (t) => {
   await click("表情");
   await click("发送自定义表情 1");
   await page.getByAltText("待发送图片").waitFor();
-  await click("取消");
+  await click("移除 自定义表情.png");
   await click("表情");
   await click("移除自定义表情 1");
   assert.equal(await page.getByText("自定义表情", { exact: true }).count(), 0);
   assert.equal(
-    await page.evaluate(() => window.calls.some((c) => c.cmd === "send_image")),
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "send_composition"),
+    ),
     false,
   );
 });
@@ -1183,20 +1390,26 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
   );
   await button.click();
   await page.getByText(/文件夹 · 18 项/).waitFor();
+  await click("发送");
   await page.getByText(/包含隐藏文件|包括隐藏文件/).waitFor();
   await shot("folder-confirm");
-  await click("取消");
+  await click("返回编辑");
   assert.equal(
-    await page.evaluate(() => window.calls.some((c) => c.cmd === "send_files")),
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "send_composition"),
+    ),
     false,
   );
-  await button.click();
+  await click("发送");
   await click("确认发送");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   const sent = await page.evaluate(
-    () => window.calls.find((c) => c.cmd === "send_files").args,
+    () => window.calls.find((c) => c.cmd === "send_composition").args.draft,
   );
-  assert.deepEqual(sent.tokens, ["folder-token"]);
+  assert.deepEqual(
+    sent.parts.map((p) => p.token),
+    ["folder-token"],
+  );
   assert.equal(sent.peer.native_info.folder_port, 49202);
   await page.evaluate(() =>
     window.receiveNative("[文件夹] 资料.png", {
@@ -1593,6 +1806,7 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
     .getByText(/内网通 · 原生图文与文件 · 192.0.2.13:9012 · UTF-8/)
     .waitFor();
   await click("选择文件");
+  await click("发送");
   await click("确认发送");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await edit.evaluate(async (el) => {
@@ -1620,19 +1834,25 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
     );
   });
   await page.getByAltText("待发送图片").waitFor();
+  await click("发送");
   assert.equal(await page.getByText(/作为 PNG 文件发送/).count(), 0);
   await click("确认发送");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   const calls = await page.evaluate(() =>
-    window.calls.filter((c) => ["send_image", "send_files"].includes(c.cmd)),
+    window.calls
+      .filter((c) => c.cmd === "send_composition")
+      .map((c) => c.args.draft),
   );
   assert.deepEqual(
-    calls.map((c) => c.cmd),
-    ["send_files", "send_image"],
+    calls.map((c) => c.parts[0].kind),
+    ["file", "image"],
   );
-  assert.deepEqual(calls[0].args.tokens, ["picked"]);
-  assert(calls[1].args.data.startsWith("iVBOR"));
-  for (const { args } of calls) {
+  assert.deepEqual(
+    calls[0].parts.map((p) => p.token),
+    ["picked"],
+  );
+  assert(calls[1].parts[0].data.startsWith("iVBOR"));
+  for (const args of calls) {
     assert.equal(args.peer.discovery_only, true);
     assert.equal(args.peer.nwt_uid, "a".repeat(32));
     assert.equal(args.peer.native_file_port, 49201);
@@ -2111,28 +2331,60 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   assert.equal(await fileLine.getByText("评审附件.bin").count(), 0);
   await page.getByRole("button", { name: "截图", exact: true }).waitFor();
   await shot("native-group-chat");
+  await edit.fill("@李");
+  await page.getByRole("option", { name: "@李川" }).waitFor();
+  await shot("mentions");
+  await edit.press("Enter");
+  assert.match(await edit.innerText(), /@李川/);
+  await page.keyboard.insertText(" 请看");
+  await pasteImages(edit, 1);
+  await page.getByAltText("待发送图片").waitFor();
+  await page.keyboard.insertText("a@李川 不能误识别");
+  await click("发送");
+  await dialog.getByText(/合成群图文/).waitFor();
+  await click("确认发送");
+  await dialog.waitFor({ state: "hidden" });
+  const mixed = await page.evaluate(
+    () =>
+      window.calls.filter((c) => c.cmd === "send_composition").at(-1).args
+        .draft,
+  );
+  assert.equal(mixed.room.id, create.id);
+  assert.deepEqual(
+    mixed.parts.map((p) => p.kind),
+    ["text", "image", "text"],
+  );
+  assert.equal(mixed.parts[0].mentions.length, 1);
+  assert.equal(mixed.parts[2].mentions.length, 0);
   await click("提及成员");
   await dialog.getByLabel("搜索群成员").fill("李川");
   await dialog.getByText("@李川").click();
-  assert.match(await edit.inputValue(), /@李川/);
+  assert.match(await edit.innerText().then((s) => s.trimEnd()), /@李川/);
   await edit.fill("");
   for (const [label, token] of [
     ["选择文件", "picked"],
     ["选择文件夹", "folder-token"],
   ]) {
+    await edit.fill("附件说明 " + token);
+    await edit.press("End");
     await click(label);
-    await dialog.getByText(/请保持在线/).waitFor();
-    await dialog.getByPlaceholder(/添加说明/).fill("附件说明 " + token);
+    await click("发送");
+    await dialog.getByText(/离线成员不会补发/).waitFor();
     if (token === "folder-token") await shot("native-group-folder");
     await click("确认发送");
     await dialog.waitFor({ state: "hidden" });
     const args = await page.evaluate(
-      () => window.calls.filter((c) => c.cmd === "send_files").at(-1).args,
+      () =>
+        window.calls.filter((c) => c.cmd === "send_composition").at(-1).args
+          .draft,
     );
-    assert.equal(args.caption, "附件说明 " + token);
+    assert.equal(args.parts[0].text, "附件说明 " + token);
     assert.equal(args.room.id, create.id);
     assert.equal(args.room.version, create.version + 1);
-    assert.deepEqual(args.tokens, [token]);
+    assert.deepEqual(
+      args.parts.slice(1).map((p) => p.token),
+      [token],
+    );
   }
   await click("群成员与管理");
   await dialog.getByText(/2 人在线/).waitFor();

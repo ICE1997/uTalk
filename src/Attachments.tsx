@@ -2,22 +2,30 @@ import {
   useState,
   useEffect,
   useEffectEvent,
-  type ClipboardEvent,
+  useRef,
   type ReactNode,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
+  ChevronDown,
   FileText,
   Folder,
   FolderUp,
   Paperclip,
   Scissors,
   Send,
-  X,
   Files,
 } from "lucide-react";
-import { Textarea } from "@/components/ui/textarea";
+import RichText, { type EditorControl } from "./RichText";
+import {
+  useDrafts,
+  plain,
+  blocksOf,
+  type Media,
+  type Choice,
+  type Block,
+} from "./drafts";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -28,7 +36,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { MemberPicker } from "./RoomActions";
-import { target } from "./rooms";
+import { target, mentionsFor } from "./rooms";
 import { Emoji } from "./Emoji";
 import { formatSize } from "./Transfers";
 import {
@@ -40,16 +48,9 @@ import {
   type Contact,
 } from "./session";
 
-type Picked = {
-  items?: number | null;
-  token: string;
-  name: string;
-  size: number;
-};
-type Draft = Picked[] | { url: string; size: number };
 const limit = 16 * 1024 * 1024;
 
-async function png(file: File): Promise<Draft> {
+async function png(file: File): Promise<Media> {
   if (file.size > limit) throw Error("粘贴图片不能超过 16 MB");
   const img = await createImageBitmap(file);
   try {
@@ -78,56 +79,108 @@ async function png(file: File): Promise<Draft> {
       reader.onerror = () => reject(Error("无法读取图片"));
       reader.readAsDataURL(blob);
     });
-    return { url, size: blob.size };
+    return {
+      kind: "image",
+      name: file.name || "剪贴板图片.png",
+      url,
+      size: blob.size,
+    };
   } finally {
     img.close();
   }
 }
 
-export function Composer({
+const hotkey = "utalk.sendKey";
+const pending = new Set<string>();
+function wire(parts: Block[], contact: Contact) {
+  return parts.map((part) => {
+    if (part.kind === "text")
+      return {
+        kind: part.kind,
+        text: part.text,
+        mentions: contact.seat ? mentionsFor(contact.seat, part.text) : [],
+      };
+    if (part.kind === "image")
+      return { kind: part.kind, data: part.url.split(",")[1] };
+    return { kind: part.kind, token: part.token, picture: !!part.picture };
+  });
+}
+function canPicture(item: Choice) {
+  return (
+    !item.items && item.size <= limit && /\.(png|jpe?g|webp)$/i.test(item.name)
+  );
+}
+
+export default function Composer({
   contact,
-  insert,
   children,
-  sendButton,
+  canSend,
+  submit,
+  sending,
   jump,
 }: {
   contact: Contact;
-  insert: (value: string) => void;
   children: ReactNode;
-  sendButton: ReactNode;
+  canSend: boolean;
+  submit: () => Promise<void>;
+  sending: boolean;
   jump: () => void;
 }) {
+  const editor = useRef<EditorControl>(null);
+  const key = contact.key;
+  const draft = useDrafts((s) => s.entries[key]);
+  const parts = blocksOf(draft);
+  const media = parts.filter((p): p is Media => p.kind !== "text");
+  const hasFolder = media.some((p) => p.kind === "file" && p.items);
   const textOnly = !canFiles(contact);
   const folders = canFolders(contact);
   const nativeRoom = !!contact.seat?.native;
-  const [caption, setCaption] = useState("");
-  const [pictures, setPictures] = useState<string[]>([]);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [ctrl, setCtrl] = useState(
+    () => localStorage.getItem(hotkey) === "ctrl",
+  );
+  const [settings, settingsOpen] = useState(false);
+  const [height, resize] = useState(
+    () => Number(localStorage.getItem("utalk.composerHeight")) || 0,
+  );
+  const [revision, reset] = useState(0);
+  const [working, lock] = useState(false);
+  const busy = working || sending;
+  const [error, report] = useState("");
   const [snipping, setSnipping] = useState(false);
-  function close() {
-    setDraft(null);
-    setCaption("");
-    setPictures([]);
-    setError("");
+  const [confirm, review] = useState<Block[] | null>(null);
+  const recipient = useRef<Contact | null>(null);
+  const [hover, setHover] = useState(false);
+  function change(list: Block[]) {
+    const store = useDrafts.getState();
+    store.update(contact, plain(list), store.entries[key]?.reply, list);
+    report("");
   }
-  async function prepare(action: () => Promise<Draft | null>) {
-    if (busy) return;
-    setBusy(true);
+  function insert(text: string) {
+    editor.current?.insert(text);
+  }
+  function add(items: Media[]) {
+    const all = [...media, ...items];
+    if (all.length > 32) throw Error("每批最多 32 个附件");
+    if (all.reduce((n, m) => n + (m.url?.length ?? 0), 0) > 64 * 1024 * 1024)
+      throw Error("预览和粘贴图片总量过大，请分批发送");
+    editor.current?.attach(items);
+  }
+  async function prepare(action: () => Promise<Media[]>) {
+    if (busy || confirm) return;
+    lock(true);
     setSnipping(false);
+    report("");
     try {
-      setDraft(await action());
+      add(await action());
     } catch (e) {
-      useSession.setState({ error: String(e) });
+      report(String(e));
     } finally {
-      setBusy(false);
+      lock(false);
     }
   }
-  const [hover, setHover] = useState(false);
   function choose(dropToken?: string, folder = false) {
     return prepare(async () => {
-      const picked = await invoke<Picked[]>("choose_files", {
+      const picked = await invoke<Choice[]>("choose_files", {
         dropToken,
         folder,
       });
@@ -135,7 +188,40 @@ export function Composer({
         throw Error("当前会话不支持文件夹传输");
       if (picked.some((f) => !f.items) && textOnly)
         throw Error("当前联系人不支持单文件传输");
-      return picked.length ? picked : null;
+      let remaining = 32 * 1024 * 1024;
+      for (const f of picked) {
+        f.kind = "file";
+        if (canPicture(f) && f.size <= remaining) {
+          try {
+            f.url = await invoke<string>("preview_selection", {
+              token: f.token,
+            });
+            remaining -= f.size;
+          } catch {
+            /* It can still be sent as a file. */
+          }
+        }
+      }
+      return picked;
+    });
+  }
+  function paste(images: File[]) {
+    if (textOnly) {
+      report("当前连接仅支持文字，对方未提供文件传输端口。");
+      return;
+    }
+    void prepare(async () => {
+      if (images.length + media.length > 32) throw Error("每批最多 32 个附件");
+      const list: Media[] = [];
+      let bytes = 0;
+      for (const file of images) {
+        const img = await png(file);
+        bytes += img.size;
+        if (bytes > 48 * 1024 * 1024)
+          throw Error("粘贴图片合计过大，请分批发送");
+        list.push(img);
+      }
+      return list;
     });
   }
   type DragInfo = [[number, number] | null, string | null];
@@ -148,7 +234,7 @@ export function Composer({
       );
     const inside =
       !!target?.closest(".conversation") &&
-      !draft &&
+      !confirm &&
       !busy &&
       !document.querySelector('[role="dialog"]');
     setHover(inside && !token);
@@ -165,80 +251,163 @@ export function Composer({
       void stop.then((fn) => fn()).catch(() => {});
     };
   }, [textOnly, folders]);
-  function paste(e: ClipboardEvent) {
-    const image = Array.from(e.clipboardData.files).find((f) =>
-      f.type.startsWith("image/"),
-    );
-    if (!image || draft) return;
-    e.preventDefault();
-    if (textOnly) {
-      useSession.setState({
-        error: "当前连接仅支持文字，对方未提供文件传输端口。",
-      });
-      return;
-    }
-    void prepare(() => png(image));
-  }
   async function screenshot() {
     try {
       await invoke("screen_clip");
       setSnipping(true);
-      document.querySelector<HTMLTextAreaElement>("footer textarea")?.focus();
+      editor.current?.focus();
     } catch (e) {
       useSession.setState({ error: String(e) });
     }
   }
-  async function send() {
-    if (!draft || busy) return;
-    const peer = peerInfo(contact);
-    setBusy(true);
-    setError("");
-    try {
-      if ("url" in draft)
-        await invoke("send_image", {
-          peer,
-          data: draft.url.split(",")[1],
-          caption: nativeRoom ? caption : undefined,
-          room: target(contact.seat),
-        });
-      else {
-        const failures = await invoke<{ token: string; reason: string }[]>(
-          "send_files",
-          {
-            peer,
-            room: target(contact.seat),
-            caption: nativeRoom ? caption : undefined,
-            pictures: nativeRoom ? pictures : undefined,
-            tokens: draft.map((f) => f.token),
-          },
-        );
-        if (failures.length) {
-          const reasons = failures.map(
-            (f) =>
-              draft.find((p) => p.token === f.token)?.name + " · " + f.reason,
-          );
-          useSession.setState({
-            error:
-              "已提交 " +
-              (draft.length - failures.length) +
-              " 个，" +
-              failures.length +
-              " 个未提交。" +
-              reasons.slice(0, 2).join("。"),
-          });
-        }
+
+  async function request() {
+    if (!canSend || busy || pending.has(key)) return;
+    report("");
+    if (!media.length) {
+      await submit();
+      if (!useDrafts.getState().entries[key]) {
+        reset((v) => v + 1);
+        requestAnimationFrame(() => editor.current?.focus());
       }
-      close();
-      jump();
+      return;
+    }
+    if (draft?.reply && !draft.text.trim()) {
+      report("引用消息时请填写回复文字");
+      return;
+    }
+    if (
+      (hasFolder && !folders) ||
+      media.some((m) => textOnly && (m.kind === "image" || !m.items))
+    ) {
+      report("当前连接不支持草稿中的附件，请移除或等待重新连接");
+      return;
+    }
+    recipient.current = contact;
+    review(parts.filter((p) => p.kind !== "text" || p.text.trim()));
+  }
+  async function send() {
+    if (!confirm || busy || !canSend || pending.has(key)) return;
+    const current = useSession.getState().peers[key];
+    const before = recipient.current;
+    if (
+      !current?.online ||
+      current.changed ||
+      !before ||
+      before.addr !== current.addr ||
+      before.nwt_uid !== current.nwt_uid ||
+      before.fingerprint !== current.fingerprint ||
+      before.node !== current.node ||
+      before.seat?.room.version !== current.seat?.room.version ||
+      useDrafts.getState().entries[key] !== draft
+    ) {
+      review(null);
+      report("会话已变化，请重新确认");
+      return;
+    }
+    pending.add(key);
+    lock(true);
+    report("");
+    try {
+      const result = await invoke<{ submitted: number; error?: string }>(
+        "send_composition",
+        {
+          draft: {
+            peer: peerInfo(contact),
+            key,
+            room: target(contact.seat),
+            parts: wire(confirm, contact),
+            reply: draft?.reply?.id,
+          },
+        },
+      );
+      if (result.submitted > 0) {
+        const left = confirm.slice(result.submitted);
+        const store = useDrafts.getState();
+        if (store.entries[key] === draft) {
+          const replied = confirm
+            .slice(0, result.submitted)
+            .some((p) => p.kind === "text");
+          store.update(
+            contact,
+            plain(left),
+            replied ? undefined : draft?.reply,
+            left,
+          );
+        }
+        review(null);
+        reset((v) => v + 1);
+        jump();
+      }
+      if (result.error)
+        report(
+          "已提交 " +
+            result.submitted +
+            " 项，剩余内容仍在草稿中。" +
+            result.error,
+        );
     } catch (e) {
-      setError(String(e));
+      report(String(e));
     } finally {
-      setBusy(false);
+      pending.delete(key);
+      lock(false);
     }
   }
-  const hasFolder = Array.isArray(draft) && draft.some((f) => f.items);
+
   return (
-    <footer onPaste={paste}>
+    <footer
+      className="composer"
+      style={
+        height
+          ? ({ "--composer-height": height + "px" } as React.CSSProperties)
+          : undefined
+      }
+    >
+      <button
+        className="composer-grip"
+        aria-label="调整输入框高度"
+        title="上下拖动调整输入框高度，双击恢复自动高度"
+        onDoubleClick={() => {
+          resize(0);
+          localStorage.removeItem("utalk.composerHeight");
+        }}
+        onPointerDown={(event) => {
+          const node = event.currentTarget;
+          node.setPointerCapture(event.pointerId);
+          const y = event.clientY;
+          const h = node
+            .parentElement!.querySelector(".rich-editor")!
+            .getBoundingClientRect().height;
+          node.onpointermove = (e) =>
+            resize(
+              Math.max(52, Math.min(innerHeight * 0.4, h + y - e.clientY)),
+            );
+          node.onlostpointercapture = () => {
+            node.onpointermove = null;
+            localStorage.setItem(
+              "utalk.composerHeight",
+              String(
+                node.parentElement?.querySelector(".rich-editor")
+                  ?.clientHeight ?? 0,
+              ),
+            );
+          };
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            event.preventDefault();
+            resize((v) =>
+              Math.max(
+                52,
+                Math.min(
+                  innerHeight * 0.4,
+                  (v || 76) + (event.key === "ArrowUp" ? 16 : -16),
+                ),
+              ),
+            );
+          }
+        }}
+      />
       {hover && (
         <div className="file-drop">
           <Files />
@@ -247,7 +416,28 @@ export function Composer({
         </div>
       )}
       {children}
-      <div>
+      {!!draft?.missing && (
+        <p className="hint">
+          重启后需重新添加 {draft.missing} 个附件，文字已保留。
+        </p>
+      )}
+      {error && !confirm && (
+        <p className="file-error" role="alert">
+          {error}
+        </p>
+      )}
+      <RichText
+        key={revision}
+        ref={editor}
+        initial={parts}
+        locked={busy}
+        seat={contact.seat}
+        ctrl={ctrl}
+        change={change}
+        paste={paste}
+        submit={() => void request()}
+      />
+      <div className="compose-toolbar">
         <div className="file-tools">
           {contact.seat && <MemberPicker seat={contact.seat} insert={insert} />}
           <Emoji
@@ -255,7 +445,14 @@ export function Composer({
               textOnly
                 ? undefined
                 : (url) =>
-                    setDraft({ url, size: atob(url.split(",")[1]).length })
+                    void prepare(async () => [
+                      {
+                        kind: "image",
+                        name: "自定义表情.png",
+                        url,
+                        size: atob(url.split(",")[1]).length,
+                      },
+                    ])
             }
             insert={insert}
             legacy={!contact.native_chat && contact.charset === "Gbk"}
@@ -296,44 +493,82 @@ export function Composer({
               <Scissors />
             </Button>
           )}
+
           <small className={snipping ? "clip-hint" : ""} aria-live="polite">
-            {textOnly
-              ? "原生文字 · Enter 发送 · Shift + Enter 换行"
-              : snipping
-                ? "截图后按 Ctrl + V 粘贴"
-                : nativeRoom
-                  ? "可拖入文件或文件夹 · Enter 发送"
-                  : "Enter 发送 · Shift + Enter 换行"}
+            {snipping
+              ? "截图后按 Ctrl + V 粘贴"
+              : (textOnly ? "原生文字 · " : "") +
+                (ctrl
+                  ? "Ctrl + Enter 发送 · Enter 换行"
+                  : "Enter 发送 · Shift + Enter 换行")}
           </small>
         </div>
-        {sendButton}
+        <section className="compose-send">
+          <Button disabled={!canSend || busy} onClick={request}>
+            <Send />
+            发送
+          </Button>
+          <Button
+            aria-label="发送快捷键"
+            aria-expanded={settings}
+            onClick={() => settingsOpen(!settings)}
+          >
+            <ChevronDown />
+          </Button>
+          {settings && (
+            <div
+              className="send-options"
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget))
+                  settingsOpen(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") settingsOpen(false);
+              }}
+            >
+              {[false, true].map((v) => (
+                <button
+                  key={String(v)}
+                  autoFocus={ctrl === v}
+                  aria-pressed={ctrl === v}
+                  onClick={() => {
+                    localStorage.setItem(hotkey, v ? "ctrl" : "enter");
+                    setCtrl(v);
+                    settingsOpen(false);
+                    editor.current?.focus();
+                  }}
+                >
+                  {v ? "Ctrl + Enter 发送" : "Enter 发送"}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
       <Dialog
-        open={!!draft}
-        onOpenChange={(value) => {
-          if (!value && !busy) close();
+        open={!!confirm}
+        onOpenChange={(v) => {
+          if (!v && !busy) {
+            review(null);
+            report("");
+          }
         }}
       >
-        {draft && (
+        {confirm && (
           <DialogContent className="batch-dialog">
             <DialogHeader>
               <DialogTitle>
-                {"url" in draft
-                  ? "发送图片"
+                {confirm.length > 1
+                  ? "按顺序发送"
                   : hasFolder
-                    ? draft.length === 1
-                      ? "发送文件夹"
-                      : "发送附件"
-                    : "发送文件"}
+                    ? "发送文件夹"
+                    : confirm[0].kind === "image"
+                      ? "发送图片"
+                      : "发送文件"}
               </DialogTitle>
               <DialogDescription className="truncate">
-                发送给 {displayName(contact)} ·{" "}
-                {Array.isArray(draft)
-                  ? (hasFolder && draft.length === 1
-                      ? "文件夹 · "
-                      : draft.length + (hasFolder ? " 项 · " : " 个文件 · ")) +
-                    formatSize(draft.reduce((total, f) => total + f.size, 0))
-                  : formatSize(draft.size)}
+                发送给 {displayName(contact)} · {media.length} 个附件 ·{" "}
+                {formatSize(media.reduce((n, p) => n + p.size, 0))}
               </DialogDescription>
               {hasFolder && (
                 <p className="hint">
@@ -343,98 +578,97 @@ export function Composer({
               )}
               {contact.seat && (
                 <p className="hint">
-                  {nativeRoom
-                    ? "仅向当前在线且支持接收的群成员发送，离线成员不会补发。请保持在线直至传输完成。"
-                    : "将逐一邀请当前在线的已加入成员接收，离线成员不会补发。"}
+                  仅向当前在线且支持接收的群成员发送，离线成员不会补发。
                 </p>
               )}
-              {"url" in draft &&
+              {media.some((p) => p.kind === "image") &&
+                !nativeRoom &&
                 !contact.native_file_port &&
                 !contact.clipboard && (
-                  <p className="text-sm text-muted-foreground">
+                  <p className="hint">
                     这张图片将作为 PNG 文件发送，对方接收后即可查看。
                   </p>
                 )}
+              {confirm.length > 1 && (
+                <p className="hint">
+                  {nativeRoom
+                    ? "连续的文字和图片合成群图文，每条最多 16 张图片。文件和文件夹单独发送。"
+                    : "按下列顺序提交，文件的接收时间由对方决定。"}
+                </p>
+              )}
             </DialogHeader>
-            {"url" in draft ? (
-              <img className="preview-draft" src={draft.url} alt="待发送图片" />
-            ) : (
-              <div className="draft-list">
-                {draft.map((f) => (
-                  <div className="file-top" key={f.token}>
-                    <span
-                      className="file-icon"
-                      data-kind={f.items ? "folder" : undefined}
-                    >
-                      {f.items ? <Folder /> : <FileText />}
-                    </span>
+            <div className="draft-list compose-review">
+              {confirm.map((item, i) =>
+                item.kind === "text" ? (
+                  <p key={i}>{item.text}</p>
+                ) : (
+                  <div key={i} className="file-top">
+                    {item.url ? (
+                      <img
+                        className="review-image"
+                        src={item.url}
+                        alt="图片预览"
+                      />
+                    ) : (
+                      <span className="file-icon">
+                        {item.kind === "file" && item.items ? (
+                          <Folder />
+                        ) : (
+                          <FileText />
+                        )}
+                      </span>
+                    )}
                     <div className="min-w-0 flex-1">
-                      <strong className="block wrap-anywhere">{f.name}</strong>
-                      <small className="text-muted-foreground">
-                        {f.items ? `文件夹 · ${f.items} 项 · ` : ""}
-                        {formatSize(f.size)}
+                      <strong className="block wrap-anywhere">
+                        {item.name}
+                      </strong>
+                      <small>
+                        {item.kind === "file" && item.items
+                          ? "文件夹 · " + item.items + " 项 · "
+                          : ""}
+                        {formatSize(item.size)}
                       </small>
                     </div>
-                    {nativeRoom &&
-                      !f.items &&
-                      /\.(png|jpg|jpeg|gif|webp|bmp)$/i.test(f.name) && (
-                        <label className="flex items-center gap-1 text-xs">
-                          <input
-                            type="checkbox"
-                            checked={pictures.includes(f.token)}
-                            disabled={busy}
-                            onChange={(e) =>
-                              setPictures(
-                                e.target.checked
-                                  ? [...pictures, f.token]
-                                  : pictures.filter((id) => id !== f.token),
-                              )
-                            }
-                          />
-                          作为图片
-                        </label>
-                      )}
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={"移除 " + f.name}
-                      disabled={busy}
-                      onClick={() =>
-                        draft.length === 1
-                          ? close()
-                          : setDraft(draft.filter((p) => p.token !== f.token))
-                      }
-                    >
-                      <X />
-                    </Button>
+                    {item.kind === "file" && canPicture(item) && !!item.url && (
+                      <label className="flex items-center gap-1 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={!!item.picture}
+                          disabled={busy}
+                          onChange={(event) =>
+                            review(
+                              confirm.map((p, index) =>
+                                index === i
+                                  ? { ...item, picture: event.target.checked }
+                                  : p,
+                              ),
+                            )
+                          }
+                        />
+                        作为图片
+                      </label>
+                    )}
                   </div>
-                ))}
-              </div>
-            )}
-            {nativeRoom && (
-              <Textarea
-                aria-label="群附件说明"
-                value={caption}
-                onChange={(e) => setCaption(e.target.value)}
-                placeholder="添加说明（可选），将先发送文字，再按顺序发送附件"
-                maxLength={4096}
-                disabled={busy}
-                className="min-h-16 max-h-32"
-              />
-            )}
-            {Array.isArray(draft) && draft.length > 1 && (
-              <p className="hint">每项单独邀请对方接收，最多同时传输 3 个。</p>
-            )}
+                ),
+              )}
+            </div>
             {error && (
-              <p role="status" className="file-error">
+              <p role="alert" className="file-error">
                 {error}
               </p>
             )}
             <DialogFooter>
-              <Button variant="outline" disabled={busy} onClick={close}>
-                取消
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  review(null);
+                  report("");
+                }}
+              >
+                返回编辑
               </Button>
-              <Button disabled={busy} onClick={send}>
+              <Button disabled={busy || !canSend} onClick={send}>
                 <Send />
                 {busy ? "发送中…" : "确认发送"}
               </Button>

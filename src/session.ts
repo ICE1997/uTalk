@@ -2,8 +2,7 @@ import {
   asRoom,
   refreshRooms,
   target,
-  mention,
-  joined,
+  mentionsFor,
   type Seat,
   type PostDetails,
 } from "./rooms";
@@ -465,12 +464,17 @@ export const useSession = create<Session>((set, get) => ({
     ) {
       useDrafts
         .getState()
-        .update(p, change.action === "clear" ? "" : draft?.text || "");
+        .update(
+          p,
+          change.action === "clear" ? "" : draft?.text || "",
+          undefined,
+          change.action === "clear" ? undefined : draft?.parts,
+        );
     }
     if (change.action === "hide" && draft && !p.last) {
       useDrafts
         .getState()
-        .update({ ...p, hidden: true }, draft.text, draft.reply);
+        .update({ ...p, hidden: true }, draft.text, draft.reply, draft.parts);
     }
     const through =
       change.action === "delete" ? Math.max(...change.ids) : change.through;
@@ -708,14 +712,7 @@ export const useSession = create<Session>((set, get) => ({
     try {
       if (p.seat) {
         const seat = p.seat;
-        const mentions = joined(seat)
-          .filter(
-            (m) =>
-              m.id !== seat.me &&
-              (text.endsWith(mention(seat, m)) ||
-                text.includes(mention(seat, m) + " ")),
-          )
-          .map((m) => m.id);
+        const mentions = mentionsFor(seat, text);
         await invoke("post_room", {
           room: target(seat),
           text,
@@ -829,7 +826,7 @@ export const useSession = create<Session>((set, get) => ({
       const drafts = useDrafts.getState();
       const draft = drafts.entries[key];
       if (draft?.reply?.id === event.message.id)
-        drafts.update(current, draft.text);
+        drafts.update(current, draft.text, undefined, draft.parts);
     }
     set((s) => {
       const patch = (p: Partial<Contact>, detail: string) => ({
