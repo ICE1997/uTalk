@@ -43,6 +43,8 @@ pub struct Journal {
     echo: Option<SocketAddrV4>,
     live: HashMap<SocketAddrV4, (String, Peer)>,
     pending: HashMap<(SocketAddrV4, u64), (String, i64)>,
+    // A download can outlive the live peer or its address assignment.
+    transfers: HashMap<String, String>,
 }
 
 impl Journal {
@@ -52,6 +54,7 @@ impl Journal {
             echo,
             live: HashMap::new(),
             pending: HashMap::new(),
+            transfers: HashMap::new(),
         }
     }
 
@@ -107,8 +110,9 @@ impl Journal {
                 if self.echo.is_some_and(|a| a != item.addr) {
                     return Ok(None);
                 }
-                let (key, peer) = self.live.get(&item.addr).ok_or(Error::NoPeer)?;
                 if item.stage == Stage::Waiting {
+                    let (key, peer) = self.live.get(&item.addr).ok_or(Error::NoPeer)?;
+                    let uid = item.uid.clone();
                     let kind = if item.file.image { "图片" } else { "文件" };
                     let label = format!("[{kind}] {}", item.file.name);
                     let message = self
@@ -122,19 +126,24 @@ impl Journal {
                             Some(Box::new(item)),
                         )
                         .await?;
+                    self.transfers.insert(uid, key.clone());
                     Notice::Message {
                         key: key.clone(),
                         message,
                     }
                 } else {
                     // A transfer can report many progress events per second. Persist only terminal states.
-                    if item.stage != Stage::Transferring {
-                        self.db.finish_file(&item).await?
-                    }
-                    Notice::Transfer {
-                        key: key.clone(),
-                        item,
-                    }
+                    let key = if item.stage == Stage::Transferring {
+                        self.transfers
+                            .get(&item.uid)
+                            .cloned()
+                            .ok_or(Error::NoPeer)?
+                    } else {
+                        let key = self.transfers.remove(&item.uid).ok_or(Error::NoPeer)?;
+                        self.db.finish_file(&item).await?;
+                        key
+                    };
+                    Notice::Transfer { key, item }
                 }
             }
             Event::Warning { detail } => Notice::Warning { detail },

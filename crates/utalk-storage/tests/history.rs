@@ -289,6 +289,10 @@ async fn attachment_uses_one_message_survives_search_and_cancels_after_restart()
     for stage in [Stage::Waiting, Stage::Transferring, Stage::Completed] {
         item.stage = stage;
         if stage == Stage::Completed {
+            j.push(Event::Offline { addr: p.addr }).await.unwrap();
+            let mut other = p.clone();
+            other.host = "new-host".into();
+            assert_ne!(key, online(&mut j, other).await);
             item.done = 20;
             item.path = Some(dir.path().join("表格.csv"));
         }
@@ -301,6 +305,9 @@ async fn attachment_uses_one_message_survives_search_and_cancels_after_restart()
             matches!(notice, Notice::Message { .. }),
             stage == Stage::Waiting
         );
+        if let Notice::Transfer { key: actual, .. } = notice {
+            assert_eq!(actual, key);
+        }
     }
     let page = db.page(&key, None, "表格").await.unwrap();
     assert_eq!(page.messages.len(), 1);
@@ -308,6 +315,7 @@ async fn attachment_uses_one_message_survives_search_and_cancels_after_restart()
     let thread = db.threads().await.unwrap().pop().unwrap();
     assert_eq!(thread.unread, 1);
     assert_eq!(thread.last.transfer.unwrap().stage, Stage::Completed);
+    online(&mut j, p.clone()).await;
     item.uid = "second".into();
     item.outgoing = true;
     item.stage = Stage::Waiting;

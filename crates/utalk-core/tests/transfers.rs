@@ -289,6 +289,43 @@ async fn nwt_rejection_checks_peer_packet_and_file_before_closing() {
 }
 
 #[tokio::test]
+async fn udp_exit_does_not_truncate_the_last_bytes_of_a_tcp_download() {
+    let (a, mut rx) = launch(Config::local("recv".into())).await;
+    let (listener, sock) = loop {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        if let Ok(sock) = UdpSocket::bind(listener.local_addr().unwrap()).await {
+            break (listener, sock);
+        }
+    };
+    sock.send_to(b"1:44:u:h:2097440:\0\x31:note.bin:5:0:1:\x07\0", a.addr())
+        .await
+        .unwrap();
+    peer(&mut rx).await;
+    let invite = stage(&mut rx, Stage::Waiting).await;
+    let dir = tempfile::tempdir().unwrap();
+    a.accept(invite.uid, dir.path().into()).await.unwrap();
+    let (mut tcp, _) = timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    while tcp.read_u8().await.unwrap() != 0 {}
+    tcp.write_all(b"he").await.unwrap();
+    sock.send_to(b"1:45:u:h:2:\0", a.addr()).await.unwrap();
+    loop {
+        match event(&mut rx).await {
+            Event::Offline { .. } => break,
+            Event::Transfer { item } => assert_eq!(item.stage, Stage::Transferring),
+            _ => {}
+        }
+    }
+    tcp.write_all(b"llo").await.unwrap();
+    tcp.shutdown().await.unwrap();
+    let item = stage(&mut rx, Stage::Completed).await;
+    assert_eq!(fs::read(item.path.unwrap()).unwrap(), b"hello");
+    a.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn cancel_in_flight_removes_partial_download_and_keeps_existing_file() {
     let (a, mut rx) = launch(Config::local("QA".into())).await;
     let (listener, sock) = loop {

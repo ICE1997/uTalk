@@ -413,7 +413,7 @@ impl Engine {
         }
     }
     fn offline(&mut self, addr: Addr) {
-        self.terminate(|t| t.addr == addr, Stage::Cancelled);
+        self.peer_left(addr);
         if self.peers.remove(&addr).is_some() {
             (self.emit)(Event::Offline { addr })
         }

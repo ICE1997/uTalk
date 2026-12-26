@@ -96,6 +96,7 @@ impl Handle {
 
 struct Active {
     item: Transfer,
+    detached: bool,
     since: Instant,
     source: Option<File>,
     count: streams::Counter,
@@ -178,6 +179,7 @@ impl Engine {
             item.uid.clone(),
             Active {
                 item: item.clone(),
+                detached: false,
                 source,
                 since: Instant::now(),
                 count: Default::default(),
@@ -324,11 +326,28 @@ impl Engine {
             self.end(&uid, stage, None)
         }
     }
+    pub(super) fn peer_left(&mut self, addr: Addr) {
+        // UDP EXIT can overtake the tail of an accepted TCP download. Let the
+        // existing stream finish or time out; never signal a new owner of this IP.
+        self.terminate(
+            |t| t.addr == addr && (t.outgoing || t.stage == Stage::Waiting),
+            Stage::Cancelled,
+        );
+        for a in self
+            .pool
+            .active
+            .values_mut()
+            .filter(|a| a.item.addr == addr)
+        {
+            a.detached = true;
+        }
+    }
     pub(super) async fn cancel_file(&mut self, uid: &str) -> Result<()> {
         let a = self.pool.active.get(uid).ok_or(Error::Inactive)?;
         let (addr, packet, outgoing) = (a.item.addr, a.item.packet, a.item.outgoing);
         let file = a.item.file.id;
         let rejecting = !outgoing && a.task.is_none();
+        let detached = a.detached;
         self.end(
             uid,
             if rejecting {
@@ -338,6 +357,9 @@ impl Engine {
             },
             None,
         );
+        if detached {
+            return Ok(());
+        }
         if rejecting
             && self
                 .peers
