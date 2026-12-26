@@ -229,3 +229,53 @@ async fn actual_udp_round_trip_persists_in_order() {
     assert!(messages[1].status.is_none());
     db.close().await;
 }
+
+#[tokio::test]
+async fn attachment_uses_one_message_survives_search_and_cancels_after_restart() {
+    use utalk_core::{Stage, Transfer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite3");
+    let db = History::open(&path).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let p = peer(2425);
+    let key = online(&mut j, p.clone()).await;
+    let mut item:Transfer=serde_json::from_value(serde_json::json!({
+        "uid":"first","addr":p.addr,"packet":42,"file":{"id":17,"name":"表格.csv","size":20,"modified":0,"image":false},
+        "stage":"waiting","done":0,"outgoing":false
+    })).unwrap();
+    for stage in [Stage::Waiting, Stage::Transferring, Stage::Completed] {
+        item.stage = stage;
+        if stage == Stage::Completed {
+            item.done = 20;
+            item.path = Some(dir.path().join("表格.csv"));
+        }
+        let notice = j
+            .push(Event::Transfer { item: item.clone() })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            matches!(notice, Notice::Message { .. }),
+            stage == Stage::Waiting
+        );
+    }
+    let page = db.page(&key, None, "表格").await.unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].transfer.as_ref().unwrap().done, 20);
+    let thread = db.threads().await.unwrap().pop().unwrap();
+    assert_eq!(thread.unread, 1);
+    assert_eq!(thread.last.transfer.unwrap().stage, Stage::Completed);
+    item.uid = "second".into();
+    item.outgoing = true;
+    item.stage = Stage::Waiting;
+    j.push(Event::Transfer { item }).await.unwrap();
+    drop(j);
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    let rows = db.recent_transfers().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].item.stage, Stage::Cancelled);
+    assert_eq!(db.transfer("first").await.unwrap().stage, Stage::Completed);
+    assert_eq!(db.threads().await.unwrap()[0].unread, 1);
+    db.close().await;
+}

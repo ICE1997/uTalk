@@ -16,3 +16,9 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS message_order ON messages(thread, id);
 CREATE INDEX IF NOT EXISTS incoming_order ON messages(thread, id) WHERE status IS NULL;
 CREATE INDEX IF NOT EXISTS awaiting_ack ON messages(id) WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS attachments (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    uid TEXT UNIQUE NOT NULL,
+    data TEXT NOT NULL
+);

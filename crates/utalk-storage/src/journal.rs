@@ -2,7 +2,7 @@
 use super::{Error, History, Message, Result};
 use serde::Serialize;
 use std::{collections::HashMap, net::SocketAddrV4};
-use utalk_core::{Event, Peer};
+use utalk_core::{Event, Peer, Stage, Transfer};
 
 pub const ECHO_KEY: &str = "local:echo";
 
@@ -24,6 +24,10 @@ pub enum Notice {
         key: String,
         id: i64,
         delivered: bool,
+    },
+    Transfer {
+        key: String,
+        item: Transfer,
     },
     Warning {
         detail: String,
@@ -75,7 +79,7 @@ impl Journal {
                     return Ok(None);
                 }
                 let (key, peer) = self.live.get(&addr).ok_or(Error::NoPeer)?;
-                let message = self.db.append(key, peer, id, text, outgoing).await?;
+                let message = self.db.append(key, peer, id, text, outgoing, None).await?;
                 if outgoing {
                     self.pending.insert((addr, id), (key.clone(), message.id));
                 }
@@ -95,7 +99,40 @@ impl Journal {
                     delivered,
                 }
             }
-            Event::Transfer { .. } => return Ok(None),
+            Event::Transfer { item } => {
+                if self.echo.is_some_and(|a| a != item.addr) {
+                    return Ok(None);
+                }
+                let (key, peer) = self.live.get(&item.addr).ok_or(Error::NoPeer)?;
+                if item.stage == Stage::Waiting {
+                    let kind = if item.file.image { "图片" } else { "文件" };
+                    let label = format!("[{kind}] {}", item.file.name);
+                    let message = self
+                        .db
+                        .append(
+                            key,
+                            peer,
+                            item.packet,
+                            label,
+                            item.outgoing,
+                            Some(Box::new(item)),
+                        )
+                        .await?;
+                    Notice::Message {
+                        key: key.clone(),
+                        message,
+                    }
+                } else {
+                    // A transfer can report many progress events per second. Persist only terminal states.
+                    if item.stage != Stage::Transferring {
+                        self.db.finish_file(&item).await?
+                    }
+                    Notice::Transfer {
+                        key: key.clone(),
+                        item,
+                    }
+                }
+            }
             Event::Warning { detail } => Notice::Warning { detail },
         }))
     }

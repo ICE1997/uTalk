@@ -11,7 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
-use utalk_core::Peer;
+use utalk_core::{Peer, Stage, Transfer};
 
 pub mod journal;
 pub const PAGE_SIZE: i64 = 50;
@@ -34,6 +34,14 @@ pub struct Message {
     pub text: String,
     pub at: i64,
     pub status: Option<String>,
+    pub transfer: Option<Box<Transfer>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TransferRecord {
+    pub key: String,
+    pub at: i64,
+    pub item: Transfer,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +68,10 @@ fn message(row: &SqliteRow) -> Result<Message> {
         text: row.try_get("body")?,
         at: row.try_get("sent_at")?,
         status: row.try_get("status")?,
+        transfer: row
+            .try_get::<Option<&str>, _>("data")?
+            .map(serde_json::from_str)
+            .transpose()?,
     })
 }
 
@@ -83,6 +95,12 @@ impl History {
         sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending'")
             .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "UPDATE attachments SET data=json_set(data,'$.stage','cancelled')
+            WHERE json_extract(data,'$.stage') IN ('waiting','transferring')",
+        )
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(Self(db))
     }
@@ -92,12 +110,12 @@ impl History {
 
     pub async fn threads(&self) -> Result<Vec<Thread>> {
         let rows = sqlx::query(
-            "SELECT c.thread, c.peer_json, m.id, m.packet, m.body, m.sent_at, m.status,
+            "SELECT c.thread, c.peer_json, m.id, m.packet, m.body, m.sent_at, m.status,a.data,
             (SELECT count(*) FROM messages u WHERE u.thread=c.thread
                AND u.status IS NULL AND u.id>c.read_through) AS unread
             FROM conversations c JOIN messages m ON m.id=(
                 SELECT max(id) FROM messages t WHERE t.thread=c.thread
-            ) ORDER BY m.id DESC",
+            ) LEFT JOIN attachments a ON a.message_id=m.id ORDER BY m.id DESC",
         )
         .fetch_all(&self.0)
         .await?;
@@ -116,7 +134,7 @@ impl History {
     pub async fn page(&self, key: &str, before: Option<i64>, query: &str) -> Result<Page> {
         // instr treats %, _ and quotes literally, including in Chinese text.
         let rows = sqlx::query(
-            "SELECT id, packet, body, sent_at, status FROM messages
+            "SELECT id, packet, body, sent_at, status, data FROM messages LEFT JOIN attachments ON message_id=id
             WHERE thread=?1 AND id<?2 AND (?3='' OR instr(lower(body),lower(?3))>0)
             ORDER BY id DESC LIMIT ?4",
         )
@@ -157,6 +175,7 @@ impl History {
         packet: u64,
         text: String,
         mine: bool,
+        transfer: Option<Box<Transfer>>,
     ) -> Result<Message> {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -184,6 +203,14 @@ impl History {
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();
+        if let Some(item) = &transfer {
+            sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")
+                .bind(id)
+                .bind(&item.uid)
+                .bind(serde_json::to_string(item)?)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(Message {
             id,
@@ -191,7 +218,48 @@ impl History {
             text,
             at,
             status,
+            transfer,
         })
+    }
+
+    async fn finish_file(&self, item: &Transfer) -> Result<()> {
+        let mut tx = self.0.begin().await?;
+        sqlx::query("UPDATE attachments SET data=? WHERE uid=?")
+            .bind(serde_json::to_string(item)?)
+            .bind(&item.uid)
+            .execute(&mut *tx)
+            .await?;
+        if item.outgoing {
+            sqlx::query("UPDATE messages SET status=? WHERE id=(SELECT message_id FROM attachments WHERE uid=?)")
+                .bind(if item.stage==Stage::Completed{"delivered"}else{"timeout"}).bind(&item.uid)
+                .execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+    pub async fn recent_transfers(&self) -> Result<Vec<TransferRecord>> {
+        let rows = sqlx::query(
+            "SELECT thread,sent_at,data FROM attachments JOIN messages ON message_id=id
+            ORDER BY message_id DESC LIMIT 100",
+        )
+        .fetch_all(&self.0)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(TransferRecord {
+                    key: r.try_get("thread")?,
+                    at: r.try_get("sent_at")?,
+                    item: serde_json::from_str(r.try_get("data")?)?,
+                })
+            })
+            .collect()
+    }
+    pub async fn transfer(&self, uid: &str) -> Result<Transfer> {
+        let row = sqlx::query("SELECT data FROM attachments WHERE uid=?")
+            .bind(uid)
+            .fetch_one(&self.0)
+            .await?;
+        Ok(serde_json::from_str(row.try_get("data")?)?)
     }
 
     async fn finish(&self, id: i64, delivered: bool) -> Result<()> {
