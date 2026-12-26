@@ -357,6 +357,19 @@ async fn attachment_uses_one_message_survives_search_and_cancels_after_restart()
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].item.stage, Stage::Cancelled);
     assert_eq!(rows[1].item.stage, Stage::Cancelled);
+    let interrupted = db
+        .file_page(utalk_storage::FileFilter {
+            status: utalk_storage::FileStatus::Interrupted,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(interrupted.len(), 2);
+    assert!(
+        interrupted
+            .iter()
+            .all(|r| r.item.interrupted && !r.item.paused)
+    );
     assert_eq!(db.transfer("first").await.unwrap().stage, Stage::Completed);
     assert_eq!(db.threads().await.unwrap()[0].unread, 1);
     db.close().await;

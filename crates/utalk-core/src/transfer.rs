@@ -61,6 +61,8 @@ pub struct Transfer {
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
+    pub interrupted: bool,
+    #[serde(default)]
     pub items: u64,
     #[serde(default)]
     pub items_done: u64,
@@ -121,9 +123,38 @@ impl Source {
 }
 impl Handle {
     pub async fn accept(&self, uid: String, dir: PathBuf) -> Result<()> {
-        self.request(Action::Accept(uid, dir, None)).await
+        self.request(Action::Accept(uid, dir, None, Conflict::Rename))
+            .await
+    }
+    pub async fn accept_unless_exists(&self, uid: String, dir: PathBuf) -> Result<()> {
+        self.request(Action::Accept(uid, dir, None, Conflict::Skip))
+            .await
+    }
+    pub async fn accept_as_unless_exists(&self, uid: String, destination: PathBuf) -> Result<()> {
+        self.accept_named(uid, destination, Conflict::Skip).await
     }
     pub async fn accept_as(&self, uid: String, destination: PathBuf) -> Result<()> {
+        self.accept_named(uid, destination, Conflict::Rename).await
+    }
+    /// Destination must come from the native overwrite confirmation dialog.
+    pub async fn accept_confirmed(&self, uid: String, destination: PathBuf) -> Result<()> {
+        let policy = match tokio::fs::symlink_metadata(&destination).await {
+            Ok(m) if m.is_file() => Conflict::Replace {
+                len: m.len(),
+                modified: m.modified()?,
+            },
+            Ok(_) => return Err(Error::File),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Conflict::Skip,
+            Err(e) => return Err(e.into()),
+        };
+        self.accept_named(uid, destination, policy).await
+    }
+    async fn accept_named(
+        &self,
+        uid: String,
+        destination: PathBuf,
+        policy: Conflict,
+    ) -> Result<()> {
         let name = destination
             .file_name()
             .and_then(|n| n.to_str())
@@ -133,7 +164,8 @@ impl Handle {
         if !dir.is_absolute() || name.contains(['/', '\\', ':']) {
             return Err(Error::File);
         }
-        self.request(Action::Accept(uid, dir, Some(name))).await
+        self.request(Action::Accept(uid, dir, Some(name), policy))
+            .await
     }
     pub async fn pause(&self, uid: String, paused: bool) -> Result<()> {
         self.request(Action::Pause(uid, paused)).await
@@ -143,7 +175,19 @@ impl Handle {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) enum Conflict {
+    #[default]
+    Rename,
+    Skip,
+    Replace {
+        len: u64,
+        modified: std::time::SystemTime,
+    },
+}
+
 struct Active {
+    conflict: Conflict,
     native: Option<native::Native>,
     tree: Option<Folder>,
     waiting_share: Option<oneshot::Sender<u64>>,
@@ -285,6 +329,7 @@ impl Engine {
             retained: 0,
             bps: 0,
             paused: false,
+            interrupted: false,
             items: 0,
             items_done: 0,
             stage: if deferred.is_some() {
@@ -301,6 +346,7 @@ impl Engine {
         self.pool.active.insert(
             item.uid.clone(),
             Active {
+                conflict: Conflict::Rename,
                 native: None,
                 tree: None,
                 waiting_folder: None,
@@ -416,16 +462,25 @@ impl Engine {
         });
         Ok(())
     }
-    pub(super) fn accept_file(
+    pub(super) async fn accept_file(
         &mut self,
         uid: String,
         dir: PathBuf,
         name: Option<String>,
+        conflict: Conflict,
     ) -> Result<()> {
-        let a = self.pool.active.get(&uid).ok_or(Error::Inactive)?;
+        let a = self.pool.active.get_mut(&uid).ok_or(Error::Inactive)?;
         if a.item.outgoing || a.item.stage != Stage::Waiting {
             return Err(Error::Inactive);
         }
+        let target = dir.join(name.as_deref().unwrap_or(&a.item.file.name));
+        if matches!(conflict, Conflict::Skip) && tokio::fs::try_exists(&target).await? {
+            return self
+                .cancel_with_detail(&uid, Some("已跳过同名项目".into()))
+                .await;
+        }
+        a.conflict = conflict;
+        let a = &self.pool.active[&uid];
         if a.item.folder {
             if name.is_some() {
                 return Err(Error::Folder("请为文件夹选择接收目录"));
@@ -563,7 +618,11 @@ impl Engine {
                     return;
                 };
                 let result = result.and_then(|nwt_folders::Download(staging, link)| {
-                    a.item.path = Some(folders::publish(staging, &a.item.file.name)?);
+                    a.item.path = Some(folders::publish(
+                        staging,
+                        &a.item.file.name,
+                        matches!(a.conflict, Conflict::Skip),
+                    )?);
                     Ok(link)
                 });
                 match result {
@@ -612,6 +671,7 @@ impl Engine {
                 a.item.path = Some(streams::publish(
                     tmp,
                     a.save_as.as_deref().unwrap_or(&a.item.file.name),
+                    a.conflict,
                 )?)
             }
             Ok(())
@@ -715,6 +775,9 @@ impl Engine {
         }
     }
     pub(super) async fn cancel_file(&mut self, uid: &str) -> Result<()> {
+        self.cancel_with_detail(uid, None).await
+    }
+    async fn cancel_with_detail(&mut self, uid: &str, detail: Option<String>) -> Result<()> {
         let a = self.pool.active.get(uid).ok_or(Error::Inactive)?;
         let (addr, packet, outgoing) = (a.item.addr, a.item.packet, a.item.outgoing);
         let file = a.item.file.id;
@@ -732,7 +795,7 @@ impl Engine {
             } else {
                 Stage::Cancelled
             },
-            None,
+            detail,
         );
         if detached {
             return Ok(());

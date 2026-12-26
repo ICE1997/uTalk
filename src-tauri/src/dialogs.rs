@@ -6,6 +6,8 @@ pub enum Picker {
     Files,
     Folder,
     Save(String),
+    ConfirmSave(String),
+    SkipSave(String),
     Backup,
     Restore,
 }
@@ -63,14 +65,25 @@ fn native(owner: isize, kind: Picker) -> windows::core::Result<Vec<PathBuf>> {
         let _guard = Apartment;
         let common =
             FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
-        if matches!(kind, Picker::Save(_) | Picker::Backup) {
+        let overwrite = matches!(kind, Picker::ConfirmSave(_));
+        if matches!(
+            kind,
+            Picker::Save(_) | Picker::ConfirmSave(_) | Picker::SkipSave(_) | Picker::Backup
+        ) {
             let (name, title) = match kind {
+                Picker::SkipSave(name) => (name, "另存为（同名时跳过）"),
+                Picker::ConfirmSave(name) => (name, "选择接收位置（确认后覆盖同名文件）"),
                 Picker::Save(name) => (name, "另存为（同名时自动编号）"),
                 _ => ("uTalk.utbackup".into(), "创建备份（请使用新文件名）"),
             };
             let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
             d.SetTitle(&HSTRING::from(title))?;
-            d.SetOptions((d.GetOptions()? | common) & !FOS_OVERWRITEPROMPT)?;
+            let flags = d.GetOptions()? | common;
+            d.SetOptions(if overwrite {
+                flags | FOS_OVERWRITEPROMPT | FOS_NODEREFERENCELINKS
+            } else {
+                flags & !FOS_OVERWRITEPROMPT
+            })?;
             d.SetFileName(&HSTRING::from(name))?;
             if !show(&d, owner)? {
                 return Ok(vec![]);

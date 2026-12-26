@@ -314,6 +314,7 @@ pub(crate) async fn verify_batch(
                     app.state(),
                     t.uid.clone(),
                     None,
+                    None,
                 )
                 .await?;
             }

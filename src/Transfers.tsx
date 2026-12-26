@@ -154,6 +154,7 @@ export function FileCard({
   compact?: boolean;
 }) {
   const directory = useSession((s) => s.directory);
+  const [collision, setCollision] = useState("rename");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
@@ -177,7 +178,7 @@ export function FileCard({
     completed: outgoing ? "已发送" : "已保存",
     rejected: outgoing ? "对方已拒绝" : "已拒绝",
     expired: imageConfirmed ? "图片消息已送达" : "已过期",
-    cancelled: "已取消",
+    cancelled: item.interrupted ? "已中断" : "已取消",
     failed: "传输失败",
   }[stage];
   const image = isImage(item);
@@ -207,6 +208,7 @@ export function FileCard({
     try {
       const path = await invoke<string | null>(cmd, {
         uid: item.uid,
+        ...(cmd === "accept_file" ? { collision } : {}),
         ...(cmd === "pause_file" ? { paused: !item.paused } : {}),
         ...(saveAs ? { saveAs } : {}),
       });
@@ -362,11 +364,32 @@ export function FileCard({
           重新选择原文件夹发送，对方可在原目录尝试续传。
         </p>
       )}
+      {item.interrupted && (
+        <p className="hint mt-1">
+          {outgoing
+            ? "上次会话已结束，请重新选择原文件或文件夹发送。"
+            : item.group_share
+              ? "上次接收已中断。发送方仍在线且分享有效时，可从原卡片重试。"
+              : "上次接收已中断，请对方重新发送，再选择原接收目录。"}
+        </p>
+      )}
       {ask && (
         <div className="file-actions">
           <span title={directory} className="truncate">
-            保存到 {directory}
+            {collision === "replace"
+              ? "将在保存窗口中选择目标并确认覆盖"
+              : "保存到 " + directory}
           </span>
+          <select
+            disabled={busy}
+            aria-label="同名处理"
+            value={collision}
+            onChange={(e) => setCollision(e.target.value)}
+          >
+            <option value="rename">同名自动改名</option>
+            <option value="skip">同名跳过</option>
+            {!item.folder && <option value="replace">确认后覆盖</option>}
+          </select>
           <Button
             variant="ghost"
             disabled={busy}
@@ -375,17 +398,19 @@ export function FileCard({
           >
             拒绝
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => run("accept_file", true)}
-          >
-            {item.folder ? "选目录" : "另存为"}
-          </Button>
+          {collision !== "replace" && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => run("accept_file", true)}
+            >
+              {item.folder ? "选目录" : "另存为"}
+            </Button>
+          )}
           <Button size="sm" disabled={busy} onClick={() => run("accept_file")}>
             <Download />
-            接收
+            {collision === "replace" ? "选择文件…" : "接收"}
           </Button>
         </div>
       )}
@@ -413,6 +438,7 @@ export function FileCard({
 const statuses = {
   all: "全部",
   active: "进行中",
+  interrupted: "已中断",
   completed: "已完成",
   failed: "失败",
   cancelled: "已取消",
@@ -475,7 +501,8 @@ function Archive({ filter }: { filter: Filter }) {
         (filter.status === "all" ||
           (filter.status === "active"
             ? inProgress(t)
-            : t.stage === filter.status ||
+            : (filter.status === "interrupted" && t.interrupted) ||
+              t.stage === filter.status ||
               (filter.status === "failed" && t.stage === "expired"))),
     )
     .sort((a, b) => b.id - a.id);

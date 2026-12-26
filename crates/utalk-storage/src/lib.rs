@@ -201,7 +201,7 @@ impl History {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "UPDATE attachments SET data=json_set(data,'$.stage','cancelled')
+            "UPDATE attachments SET data=json_set(data,'$.stage','cancelled','$.interrupted',json('true'),'$.paused',json('false'),'$.bps',0)
             WHERE json_extract(data,'$.stage') IN ('queued','waiting','transferring')",
         )
         .execute(&mut *tx)

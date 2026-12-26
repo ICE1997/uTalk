@@ -14,7 +14,12 @@ mod nwt_text;
 pub mod rooms;
 pub mod secure;
 mod streams;
-pub use streams::publish as publish_download;
+pub fn publish_download(
+    tmp: tempfile::TempPath,
+    name: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    streams::publish(tmp, name, transfer::Conflict::Rename)
+}
 mod transfer;
 use serde::Serialize;
 use std::{
@@ -199,7 +204,12 @@ enum Action {
     OfferFolder(Addr, Option<String>, Box<Folder>),
     NativeOffer(Addr, String, Box<transfer::Source>, Option<[u8; 16]>),
     Pause(String, bool),
-    Accept(String, std::path::PathBuf, Option<String>),
+    Accept(
+        String,
+        std::path::PathBuf,
+        Option<String>,
+        transfer::Conflict,
+    ),
     Cancel(String),
     RetryGroup(Box<Transfer>),
     Stop,
@@ -1198,7 +1208,7 @@ impl Engine {
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
                         Action::Pause(uid,paused)=>self.pause_file(&uid,paused),
-                        Action::Accept(uid,dir,name)=>self.accept_file(uid,dir,name),
+                        Action::Accept(uid,dir,name,policy)=>self.accept_file(uid,dir,name,policy).await,
                         Action::RetryGroup(item)=>self.retry_group(*item),
                         Action::Cancel(uid)=>self.cancel_file(&uid).await,
                         Action::Stop=>break Some(reply)

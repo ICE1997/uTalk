@@ -220,9 +220,12 @@ fn publish_to(from: &Path, to: &Path) -> io::Result<()> {
 fn publish_to(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
-pub(crate) fn publish(staging: TempDir, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn publish(staging: TempDir, name: &str, skip: bool) -> io::Result<PathBuf> {
     component(name)?;
     for index in 0..1000 {
+        if skip && index > 0 {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         let target = staging.path().with_file_name(if index == 0 {
             name.to_owned()
         } else {

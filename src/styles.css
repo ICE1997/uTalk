@@ -1192,6 +1192,7 @@ mark {
   align-items: center;
   gap: 0.55rem;
 }
+.file-actions select,
 .archive-search select {
   min-width: 0;
   max-width: 7.5rem;

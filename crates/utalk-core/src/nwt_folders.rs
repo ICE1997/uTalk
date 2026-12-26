@@ -517,7 +517,7 @@ mod tests {
                     end[11] = 7;
                     client.write_all(&end).await.unwrap();
                     let Download(tree, link) = recv.await.unwrap().unwrap();
-                    let root = folders::publish(tree, "result").unwrap();
+                    let root = folders::publish(tree, "result", false).unwrap();
                     finish(link).await.unwrap();
                     client.read_exact(&mut end).await.unwrap();
                     assert_eq!(end[11], 8);

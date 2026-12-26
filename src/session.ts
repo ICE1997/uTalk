@@ -144,6 +144,7 @@ export type Transfer = {
   retained?: number;
   bps?: number;
   paused?: boolean;
+  interrupted?: boolean;
   items?: number;
   items_done?: number;
   path: string | null;

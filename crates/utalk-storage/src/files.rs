@@ -21,6 +21,7 @@ pub enum FileStatus {
     Completed,
     Failed,
     Cancelled,
+    Interrupted,
     Rejected,
 }
 
@@ -53,6 +54,7 @@ impl History {
             FileStatus::All => "",
             FileStatus::Completed => "completed",
             FileStatus::Failed => "failed",
+            FileStatus::Interrupted => "interrupted",
             FileStatus::Cancelled => "cancelled",
             FileStatus::Rejected => "rejected",
         };
@@ -62,7 +64,7 @@ impl History {
              AND (?3='' OR instr(lower(json_extract(data,'$.file.name')),lower(?3))>0)
              AND (?4 IS NULL OR (status IS NOT NULL)=?4)
              AND (?5=0 OR {IMAGE_SQL})
-             AND (?6='' OR json_extract(data,'$.stage')=?6 OR (?6='failed' AND json_extract(data,'$.stage')='expired'))
+             AND (?6='' OR (?6='interrupted' AND json_extract(data,'$.interrupted')=1) OR json_extract(data,'$.stage')=?6 OR (?6='failed' AND json_extract(data,'$.stage')='expired'))
              ORDER BY message_id DESC LIMIT 100"
         );
         let rows = sqlx::query(&sql)

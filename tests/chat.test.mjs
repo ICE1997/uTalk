@@ -1095,12 +1095,17 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
   const card = page.locator(".file-card").last();
   assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await shot("folder-small");
+  const collision = card.getByLabel("同名处理");
+  assert.equal(await collision.inputValue(), "rename");
+  assert.equal(await collision.locator("option[value=replace]").count(), 0);
+  await collision.selectOption("skip");
   await click("选目录");
   await page.waitForFunction(() =>
     window.calls.some(
       (c) =>
         c.cmd === "accept_file" &&
         c.args.saveAs === true &&
+        c.args.collision === "skip" &&
         c.args.uid === "dir-1",
     ),
   );
@@ -1110,14 +1115,20 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
       folder: true,
       file: { name: "进行中", image: false, size: 1540096 },
       stage: "transferring",
-      done: 1024, items_done: 3, items: 9,
-      outgoing: false, path: null,
+      done: 1024,
+      items_done: 3,
+      items: 9,
+      outgoing: false,
+      path: null,
     }),
   );
   await page.getByText(/3\/9 项/).waitFor();
   await click("暂停");
   await page.waitForFunction(() =>
-    window.calls.some((c) => c.cmd === "pause_file" && c.args.uid === "folder-copy" && c.args.paused),
+    window.calls.some(
+      (c) =>
+        c.cmd === "pause_file" && c.args.uid === "folder-copy" && c.args.paused,
+    ),
   );
   await page.evaluate(() => window.presence("media"));
   await button.waitFor({ state: "detached" });
@@ -1249,6 +1260,10 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   await page.getByText("图片消息已送达").waitFor();
   await page.getByText(/可能已有缓存/).waitFor();
   await shot("native-files");
+  const policy = page.getByLabel("同名处理");
+  await policy.selectOption("replace");
+  await page.getByRole("button", { name: "选择文件…", exact: true }).waitFor();
+  await policy.selectOption("rename");
   await click("接收");
   await page.waitForFunction(() =>
     window.calls.some(
@@ -1572,7 +1587,9 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
   await click("开始记录命令号");
   await diagnostic.getByText("接收 · 9876 · 未识别").waitFor();
   await click("停止并清空");
-  await diagnostic.getByLabel("原生命令", { exact: true }).waitFor({ state: "detached" });
+  await diagnostic
+    .getByLabel("原生命令", { exact: true })
+    .waitFor({ state: "detached" });
   await diagnostic.locator("summary").click();
   await diagnostic.getByText("原生会话断开").waitFor();
   await shot("diagnostics");

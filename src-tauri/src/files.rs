@@ -217,6 +217,14 @@ pub(crate) async fn screen_clip() -> Result<(), String> {
     }
     Err("无法启动截图工具，请按 Win + Shift + S 截图后粘贴".into())
 }
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Collision {
+    Rename,
+    Skip,
+    Replace,
+}
+
 #[tauri::command]
 pub(crate) async fn accept_file(
     window: tauri::Window,
@@ -224,25 +232,47 @@ pub(crate) async fn accept_file(
     state: State<'_, Connection>,
     uid: String,
     save_as: Option<bool>,
+    collision: Option<Collision>,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
-    if save_as == Some(true) {
+    let policy = collision.unwrap_or(Collision::Rename);
+    let dir = if save_as == Some(true) || matches!(policy, Collision::Replace) {
         let item = db.transfer(&uid).await.map_err(error)?;
         if item.outgoing || item.stage != Stage::Waiting {
             return Err("邀请已失效".into());
         }
-        if item.folder {
-            if let Some(parent) = pick(&window, Picker::Folder).await?.pop() {
-                handle.accept(uid, parent).await.map_err(error)?
-            }
-            return Ok(());
+        if !item.folder {
+            let picker = if matches!(policy, Collision::Replace) {
+                Picker::ConfirmSave(item.file.name)
+            } else if matches!(policy, Collision::Skip) {
+                Picker::SkipSave(item.file.name)
+            } else {
+                Picker::Save(item.file.name)
+            };
+            let Some(to) = pick(&window, picker).await?.pop() else {
+                return Ok(());
+            };
+            return if matches!(policy, Collision::Replace) {
+                handle.accept_confirmed(uid, to).await.map_err(error)
+            } else if matches!(policy, Collision::Skip) {
+                handle.accept_as_unless_exists(uid, to).await.map_err(error)
+            } else {
+                handle.accept_as(uid, to).await.map_err(error)
+            };
         }
-        let Some(to) = pick(&window, Picker::Save(item.file.name)).await?.pop() else {
+        if matches!(policy, Collision::Replace) {
+            return Err("不支持覆盖整个文件夹".into());
+        }
+        let Some(parent) = pick(&window, Picker::Folder).await?.pop() else {
             return Ok(());
         };
-        handle.accept_as(uid, to).await.map_err(error)
+        parent
     } else {
-        let dir = download_root(window.app_handle(), &db).await?;
+        download_root(window.app_handle(), &db).await?
+    };
+    if matches!(policy, Collision::Skip) {
+        handle.accept_unless_exists(uid, dir).await.map_err(error)
+    } else {
         handle.accept(uid, dir).await.map_err(error)
     }
 }

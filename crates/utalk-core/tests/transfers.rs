@@ -450,6 +450,17 @@ async fn batch_promotes_in_order_and_cancels_without_advertising() {
     stage(&mut ra, Stage::Completed).await;
     assert_eq!(stage(&mut ra, Stage::Waiting).await.uid, queued[2].uid);
     assert_eq!(stage(&mut rb, Stage::Waiting).await.file.name, "样本 5.txt");
+    b.accept_unless_exists(waiting[2].uid.clone(), dir.path().to_path_buf())
+        .await
+        .unwrap();
+    assert_eq!(
+        stage(&mut rb, Stage::Rejected).await.detail.as_deref(),
+        Some("已跳过同名项目")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("样本 2.txt")).unwrap(),
+        "样本 2.txt"
+    );
     a.stop().await.unwrap();
     b.stop().await.unwrap();
 }
