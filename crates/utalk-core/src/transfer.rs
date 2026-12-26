@@ -56,6 +56,13 @@ impl Handle {
         path: PathBuf,
         image: bool,
     ) -> Result<()> {
+        let source = Source::open(path, image).await?;
+        self.request(Action::Offer(to, user, host, Box::new(source)))
+            .await
+    }
+}
+impl Source {
+    pub(super) async fn open(path: PathBuf, image: bool) -> Result<Self> {
         let name = path
             .file_name()
             .and_then(|v| v.to_str())
@@ -81,15 +88,10 @@ impl Handle {
                 .as_secs(),
         };
         meta.validate()?;
-        self.request(Action::Offer(
-            to,
-            user,
-            host,
-            Box::new(Source { file, meta, path }),
-        ))
-        .await
+        Ok(Source { file, meta, path })
     }
-
+}
+impl Handle {
     pub async fn accept(&self, uid: String, dir: PathBuf) -> Result<()> {
         self.request(Action::Accept(uid, dir, None)).await
     }
@@ -173,7 +175,8 @@ impl Engine {
         user: String,
         host: String,
         source: Source,
-    ) -> Result<()> {
+        space: Option<String>,
+    ) -> Result<Transfer> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
         if peer.user != user || peer.host != host {
             return Err(Error::Offline);
@@ -183,10 +186,17 @@ impl Engine {
         }
         let mut meta = source.meta.clone();
         meta.image &= peer.clipboard;
-        let msg = Body::Files {
-            content: String::new(),
-            files: vec![meta],
-            receipt: true,
+        let msg = if let Some(data) = space {
+            Body::Space {
+                data,
+                file: Some(meta),
+            }
+        } else {
+            Body::Files {
+                content: String::new(),
+                files: vec![meta],
+                receipt: true,
+            }
         };
         let (id, deferred) = if self.pool.can_advertise(addr)
             && !self
@@ -200,14 +210,13 @@ impl Engine {
             let (id, bytes) = self.packet(&msg, peer.charset)?;
             (id, Some(bytes))
         };
-        self.invite(
+        Ok(self.invite(
             addr,
             id,
             source.meta,
             Some((source.file, source.path)),
             deferred,
-        );
-        Ok(())
+        ))
     }
 
     pub(super) fn invite(
@@ -217,7 +226,7 @@ impl Engine {
         file: FileMeta,
         source: Option<(File, PathBuf)>,
         deferred: Option<Vec<u8>>,
-    ) {
+    ) -> Transfer {
         let (source, path) = source.unzip();
         let item = Transfer {
             uid: Uuid::new_v4().to_string(),
@@ -251,7 +260,7 @@ impl Engine {
                 task: None,
             },
         );
-        (self.emit)(Event::Transfer { item });
+        item
     }
 
     pub(super) async fn promote(&mut self) {

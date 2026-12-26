@@ -96,6 +96,10 @@ pub enum Body {
         files: Vec<FileMeta>,
         receipt: bool,
     },
+    Space {
+        data: String,
+        file: Option<FileMeta>,
+    },
     GetFile {
         packet: u64,
         file: u32,
@@ -120,6 +124,7 @@ pub struct Packet {
     pub files: bool,
     pub clipboard: bool,
     pub replies: bool,
+    pub node: Option<String>,
 }
 
 /// New dialects can map their frames to the same domain events.
@@ -130,6 +135,7 @@ pub trait Codec: Send + Sync {
 
 pub struct IpMsg {
     transfers: bool,
+    node: Option<String>,
     user: String,
     host: String,
 }
@@ -162,6 +168,12 @@ fn legacy(s: &str) -> Result<Vec<u8>, Error> {
     Ok(bytes.into_owned())
 }
 
+pub fn valid_id(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 fn field(s: &str) -> bool {
     !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control)
 }
@@ -175,9 +187,18 @@ impl IpMsg {
         }
         Ok(Self {
             transfers: false,
+            node: None,
             user: user.into(),
             host: host.into(),
         })
+    }
+
+    pub fn with_node(mut self, node: Option<String>) -> Result<Self, Error> {
+        if node.as_deref().is_some_and(|v| !valid_id(v)) {
+            return Err(Error::Invalid);
+        }
+        self.node = node;
+        Ok(self)
     }
 
     pub fn enable_transfers(mut self) -> Self {
@@ -225,6 +246,8 @@ impl Codec for IpMsg {
         let mut user = decode_text(user_bytes, encoding)?;
         let mut host = decode_text(host_bytes, encoding)?;
         let mut replies = false;
+        let mut node = None;
+        let mut spaces = false;
         let body = match mode {
             1 | 3 | 4 => {
                 let kind = match mode {
@@ -250,11 +273,11 @@ impl Codec for IpMsg {
                                 "HN" => host = value.into(),
                                 "NN" => nick = value.into(),
                                 "GN" => group = value.into(),
-                                "UT" if client == Client::IpMsg
-                                    && value.split(',').any(|v| v == "reply/1") =>
-                                {
-                                    replies = true
+                                "UT" if client == Client::IpMsg => {
+                                    replies = value.split(',').any(|v| v == "reply/1");
+                                    spaces = value.split(',').any(|v| v == "room/1");
                                 }
+                                "UI" if valid_id(value) => node = Some(value.to_owned()),
                                 _ => {}
                             }
                         }
@@ -269,6 +292,23 @@ impl Codec for IpMsg {
                 Body::Online { kind, nick, group }
             }
             2 => Body::Exit,
+            246 if client == Client::IpMsg && cmd == (246 | UTF8 | SEND_CHECK) => {
+                let data = decode_text(
+                    first.strip_prefix(b"UT8:").ok_or(Error::Invalid)?,
+                    Charset::Utf8,
+                )?;
+                let file = match extra.next() {
+                    None | Some([]) => None,
+                    Some(raw) => {
+                        let mut files = FileMeta::parse(raw, Charset::Utf8)?;
+                        if files.len() != 1 {
+                            return Err(Error::Invalid);
+                        }
+                        files.pop()
+                    }
+                };
+                Body::Space { data, file }
+            }
             32 if cmd & (ENCRYPT | ATTACH | SECRET) == 0 && !first.is_empty() => {
                 let content = decode_text(first, encoding)?.replace("\r\n", "\n");
                 let receipt = cmd & SEND_CHECK != 0;
@@ -338,6 +378,7 @@ impl Codec for IpMsg {
             files: cmd & ATTACH != 0,
             clipboard: cmd & CLIPBOARD != 0,
             replies,
+            node: if spaces { node } else { None },
         })
     }
 
@@ -353,10 +394,15 @@ impl Codec for IpMsg {
                     Presence::Answer => 3,
                     Presence::Absence => 4,
                 };
+                let ut = self
+                    .node
+                    .as_ref()
+                    .map(|id| format!(",room/1\nUI:{id}"))
+                    .unwrap_or_default();
                 let mut extra = legacy(&format!("{nick}\0{group}\0"))?;
                 extra.extend_from_slice(
                     format!(
-                        "\nUN:{}\nHN:{}\nNN:{nick}\nGN:{group}\nUT:reply/1\n",
+                        "\nUN:{}\nHN:{}\nNN:{nick}\nGN:{group}\nUT:reply/1{ut}\n",
                         self.user, self.host
                     )
                     .as_bytes(),
@@ -392,6 +438,17 @@ impl Codec for IpMsg {
                     32 | ATTACH | flags | if *receipt { SEND_CHECK } else { 0 },
                     data,
                 )
+            }
+            Body::Space { data, file } => {
+                if charset != Charset::Utf8 || data.contains('\0') || self.node.is_none() {
+                    return Err(Error::Invalid);
+                }
+                let mut buf = format!("UT8:{data}").into_bytes();
+                if let Some(f) = file {
+                    buf.push(0);
+                    buf.extend(f.encode(charset)?);
+                }
+                (246 | UTF8 | SEND_CHECK, buf)
             }
             Body::GetFile {
                 packet,

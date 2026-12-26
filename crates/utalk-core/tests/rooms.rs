@@ -1,0 +1,221 @@
+use std::time::Duration;
+use tokio::{
+    sync::mpsc::{self, UnboundedReceiver},
+    time::timeout,
+};
+use utalk_core::{rooms::*, *};
+use utalk_protocol::{Body, Codec, IpMsg, Presence};
+
+struct ClientNode {
+    id: String,
+    h: Handle,
+    rx: UnboundedReceiver<Event>,
+}
+impl ClientNode {
+    async fn new(name: &str) -> Self {
+        let id = new_id();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let book = Book {
+            me: id.clone(),
+            ..Default::default()
+        };
+        let h = rooms::start(Config::local(name.into()), book, move |e| {
+            let _ = tx.send(e);
+        })
+        .await
+        .unwrap();
+        Self { id, h, rx }
+    }
+    async fn wait(&mut self, mut accept: impl FnMut(&Event) -> bool) -> Event {
+        timeout(Duration::from_secs(4), async {
+            loop {
+                let e = self.rx.recv().await.unwrap();
+                if accept(&e) {
+                    return e;
+                }
+            }
+        })
+        .await
+        .expect("room event timed out")
+    }
+    async fn version(&mut self, v: u32, state: State) {
+        self.wait(|e|matches!(e,Event::Space(u) if matches!(&**u, Update::Roster(s) if s.room.version==v && s.state==state))).await;
+    }
+    async fn message(&mut self) -> Update {
+        let Event::Space(u) = self
+            .wait(|e| matches!(e,Event::Space(u) if matches!(&**u,Update::Message{..})))
+            .await
+        else {
+            panic!()
+        };
+        *u
+    }
+}
+fn edit(id: &str, version: u32, members: Vec<String>) -> Edit {
+    Edit::Save {
+        id: id.into(),
+        version,
+        name: "研发群".into(),
+        members,
+        announcement: "周五例会".into(),
+    }
+}
+fn post(room: &str, version: u32) -> Post {
+    Post {
+        room: room.into(),
+        version,
+        id: new_id(),
+        text: "中文🙂".into(),
+        mentions: vec![],
+        reply: None,
+    }
+}
+
+#[tokio::test]
+async fn three_nodes_membership_receipts_files_and_stale_rosters() {
+    let (mut a, mut b, mut c) = (
+        ClientNode::new("甲").await,
+        ClientNode::new("乙").await,
+        ClientNode::new("丙").await,
+    );
+    a.h.set_targets(vec![b.h.addr(), c.h.addr()]).await.unwrap();
+    b.h.set_targets(vec![c.h.addr()]).await.unwrap();
+    for node in [&mut a, &mut b, &mut c] {
+        for _ in 0..2 {
+            node.wait(|e| matches!(e,Event::Online{peer} if peer.node.is_some()))
+                .await;
+        }
+    }
+    let id = new_id();
+    assert!(
+        a.h.edit_room(edit(&id, 0, vec![b.id.clone(); 32]))
+            .await
+            .is_err()
+    );
+    a.h.edit_room(edit(&id, 0, vec![b.id.clone(), c.id.clone()]))
+        .await
+        .unwrap();
+    b.version(1, State::Invited).await;
+    c.version(1, State::Invited).await;
+    assert!(b.h.post(post(&id, 1), None).await.is_err());
+    b.h.edit_room(Edit::Join { id: id.clone() }).await.unwrap();
+    b.version(2, State::Active).await;
+    c.h.edit_room(Edit::Join { id: id.clone() }).await.unwrap();
+    for node in [&mut a, &mut b, &mut c] {
+        node.version(3, State::Active).await;
+    }
+    assert!(c.h.edit_room(edit(&id, 3, vec![])).await.is_err());
+    assert!(c.h.post(post(&new_id(), 3), None).await.is_err());
+    let mut text = post(&id, 3);
+    text.mentions.push(c.id.clone());
+    b.h.post(text.clone(), None).await.unwrap();
+    let Update::Message { details, .. } = b.message().await else {
+        panic!()
+    };
+    assert_eq!(details.deliveries.len(), 2);
+    for receiver in [&mut a, &mut c] {
+        let Update::Message {
+            details,
+            text: body,
+            ..
+        } = receiver.message().await
+        else {
+            panic!()
+        };
+        assert_eq!(details.id, text.id);
+        assert_eq!(details.author.id, b.id);
+        assert_eq!(details.mentions, text.mentions);
+        assert_eq!(body, text.text);
+    }
+    for _ in 0..2 {
+        b.wait(|e|matches!(e,Event::Delivered{addr,id} if details.deliveries.iter().any(|d|d.route==Some((*addr,*id))))).await;
+    }
+    b.h.recall(
+        Some(id.clone()),
+        text.id.clone(),
+        vec![a.id.clone(), c.id.clone()],
+    )
+    .await
+    .unwrap();
+    c.wait(|e|matches!(e,Event::Space(u) if matches!(&**u,Update::Recall{target,author,..} if target==&text.id&&author==&b.id))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("中文 文件.bin");
+    std::fs::write(&path, b"room payload").unwrap();
+    a.h.post(post(&id, 3), Some((path, false))).await.unwrap();
+    let Update::Message { file: Some(f), .. } = c.message().await else {
+        panic!()
+    };
+    let dest = dir.path().join("recv");
+    c.h.accept(f.uid.clone(), dest.clone()).await.unwrap();
+    c.wait(
+        |e| matches!(e,Event::Transfer{item} if item.uid==f.uid && item.stage==Stage::Completed),
+    )
+    .await;
+    assert_eq!(
+        std::fs::read(dest.join("中文 文件.bin")).unwrap(),
+        b"room payload"
+    );
+    a.h.edit_room(edit(&id, 3, vec![b.id.clone()]))
+        .await
+        .unwrap();
+    c.version(4, State::Removed).await;
+    b.version(4, State::Active).await;
+    assert!(c.h.post(post(&id, 4), None).await.is_err());
+    assert!(b.h.post(post(&id, 3), None).await.is_err());
+    b.h.post(post(&id, 4), None).await.unwrap();
+    let Update::Message { details, .. } = b.message().await else {
+        panic!()
+    };
+    assert_eq!(details.deliveries.len(), 1);
+    b.h.edit_room(Edit::Leave { id: id.clone() }).await.unwrap();
+    a.version(5, State::Active).await;
+    for h in [a.h, b.h, c.h] {
+        h.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cannot_invite_legacy_client_and_duplicate_controls_are_idempotent() {
+    let mut a = ClientNode::new("甲").await;
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let id = new_id();
+    let online = Body::Online {
+        kind: Presence::Answer,
+        nick: "乙".into(),
+        group: "".into(),
+    };
+    let codec = IpMsg::new("b", "pc").unwrap();
+    udp.send_to(&codec.encode(1, &online, Charset::Gbk).unwrap(), a.h.addr())
+        .await
+        .unwrap();
+    a.wait(|e| matches!(e,Event::Online{peer} if peer.node.is_none()))
+        .await;
+    assert!(
+        a.h.edit_room(edit(&new_id(), 0, vec![id.clone()]))
+            .await
+            .is_err()
+    );
+    let codec = codec.with_node(Some(id.clone())).unwrap();
+    udp.send_to(&codec.encode(2, &online, Charset::Gbk).unwrap(), a.h.addr())
+        .await
+        .unwrap();
+    a.wait(|e| matches!(e,Event::Online{peer} if peer.node.is_some()))
+        .await;
+    let room = new_id();
+    let data=serde_json::json!({"from":id,"to":a.id,"body":{"Roster":{"id":room,"owner":id,"name":"组","announcement":"","version":1,"members":[{"id":id,"nick":"乙","joined":true},{"id":a.id,"nick":"甲","joined":false}]}}}).to_string();
+    let wire = codec
+        .encode(3, &Body::Space { data, file: None }, Charset::Utf8)
+        .unwrap();
+    for _ in 0..2 {
+        udp.send_to(&wire, a.h.addr()).await.unwrap();
+        let mut buf = [0; 1024];
+        let n = timeout(Duration::from_secs(1), udp.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(codec.decode(&buf[..n]).unwrap().body, Body::Ack(3));
+    }
+    a.version(1, State::Invited).await;
+    assert!(a.rx.try_recv().is_err());
+    a.h.stop().await.unwrap();
+}

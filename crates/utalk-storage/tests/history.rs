@@ -20,6 +20,7 @@ fn peer(port: u16) -> Peer {
         charset: Charset::Gbk,
         clipboard: false,
         replies: false,
+        node: None,
     }
 }
 

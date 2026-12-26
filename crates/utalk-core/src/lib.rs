@@ -1,5 +1,6 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
 pub mod network;
+pub mod rooms;
 mod streams;
 pub use streams::publish as publish_download;
 mod transfer;
@@ -34,6 +35,8 @@ const MAX_PEERS: usize = 2048;
 pub enum Error {
     #[error("UDP 端口已被占用。请关闭占用端口的程序，或使用本机测试。")]
     Busy,
+    #[error("{0}")]
+    Room(&'static str),
     #[error("请选择非空的普通文件")]
     File,
     #[error("文件服务未启用或传输任务过多")]
@@ -68,11 +71,14 @@ pub struct Peer {
     pub clipboard: bool,
     #[serde(default)]
     pub replies: bool,
+    #[serde(default)]
+    pub node: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
+    Space(Box<rooms::Update>),
     Online {
         peer: Peer,
     },
@@ -113,6 +119,7 @@ pub enum Event {
 }
 
 enum Action {
+    Space(Box<rooms::Command>),
     Discover,
     Targets(Vec<Addr>),
     Send(Addr, String, Option<(String, String)>, Option<Quote>),
@@ -220,6 +227,7 @@ impl Config {
 }
 
 struct Engine {
+    rooms: rooms::Book,
     socket: UdpSocket,
     faulty: Arc<AtomicBool>,
     pool: transfer::Pool,
@@ -242,7 +250,7 @@ pub async fn start_with_files(
     cfg: Config,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
-    launch(cfg, None, emit).await
+    launch(cfg, None, None, emit).await
 }
 fn identity() -> Result<IpMsg> {
     let name = std::env::var("COMPUTERNAME")
@@ -298,6 +306,7 @@ async fn reserve_pair(
 async fn launch(
     cfg: Config,
     codec: Option<Box<dyn Codec>>,
+    seed: Option<rooms::Book>,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
     Config::validate_nick(&cfg.nick)?;
@@ -327,7 +336,7 @@ async fn launch(
         }
     }
     let (tx, rx) = mpsc::channel(64);
-    let seed = SystemTime::now()
+    let sequence = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u32;
@@ -335,7 +344,7 @@ async fn launch(
     let codec: Box<dyn Codec> = if let Some(codec) = codec {
         codec
     } else {
-        let codec = identity()?;
+        let codec = identity()?.with_node(seed.as_ref().map(|s| s.me.clone()))?;
         let listener = match reserved {
             Some(l) => Ok(l),
             None => tokio::net::TcpListener::bind(addr).await,
@@ -356,6 +365,7 @@ async fn launch(
     let files = pool.listener.is_some();
     let faulty = Arc::new(AtomicBool::new(false));
     let engine = Engine {
+        rooms: seed.unwrap_or_default(),
         faulty: faulty.clone(),
         pool,
         socket,
@@ -365,7 +375,7 @@ async fn launch(
         peers: HashMap::new(),
         pending: HashMap::new(),
         seen: HashMap::new(),
-        seq: seed & 0x7fff_ffff,
+        seq: sequence & 0x7fff_ffff,
         emit: Box::new(emit),
     };
     tokio::spawn(engine.run(rx));
@@ -394,7 +404,7 @@ pub async fn start_with(
     codec: Box<dyn Codec>,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
-    launch(cfg, Some(codec), emit).await
+    launch(cfg, Some(codec), None, emit).await
 }
 
 impl Engine {
@@ -498,11 +508,9 @@ impl Engine {
         Ok(())
     }
     fn update(&mut self, peer: Peer) {
-        if self
-            .peers
-            .get(&peer.addr)
-            .is_some_and(|(old, _)| old.user != peer.user || old.host != peer.host)
-        {
+        if self.peers.get(&peer.addr).is_some_and(|(old, _)| {
+            old.user != peer.user || old.host != peer.host || old.node != peer.node
+        }) {
             self.offline(peer.addr);
             self.seen.retain(|(a, _), _| *a != peer.addr);
         }
@@ -532,7 +540,20 @@ impl Engine {
         }
         let id = p.id;
         match p.body {
+            Body::Space { data, file } => {
+                if self.peers.get(&addr).is_some_and(|(peer, _)| {
+                    peer.user == p.user && peer.host == p.host && peer.node.is_some()
+                }) {
+                    self.receive_space(addr, id, data, file).await?;
+                }
+            }
             Body::Online { kind, nick, group } => {
+                let sync = p.node.is_some()
+                    && (kind == Presence::Entry
+                        || self
+                            .peers
+                            .get(&addr)
+                            .is_none_or(|(old, _)| old.node != p.node));
                 self.update(Peer {
                     addr,
                     nick,
@@ -543,10 +564,14 @@ impl Engine {
                     charset: p.charset,
                     clipboard: p.clipboard,
                     replies: p.replies,
+                    node: p.node,
                 });
                 if kind == Presence::Entry {
                     let (_, bytes) = self.packet(&self.online(Presence::Answer), Charset::Gbk)?;
                     self.socket.send_to(&bytes, addr).await?;
+                }
+                if sync {
+                    self.sync_rooms(addr).await;
                 }
             }
             Body::GetFile { .. } => {}
@@ -634,6 +659,7 @@ impl Engine {
                         charset: p.charset,
                         clipboard: false,
                         replies: false,
+                        node: None,
                     });
                 }
                 if !self.seen.contains_key(&(addr, id)) {
@@ -664,7 +690,8 @@ impl Engine {
                         });
                     }
                     for file in files {
-                        self.invite(addr, id, file, None, None);
+                        let item = self.invite(addr, id, file, None, None);
+                        (self.emit)(Event::Transfer { item });
                     }
                 }
                 // A lost receipt causes retransmission. ACK every copy, display only once.
@@ -733,7 +760,8 @@ impl Engine {
                             self.announce(self.online(Presence::Entry)).await
                         },
                         Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
-                        Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source).await,
+                        Action::Space(cmd)=>self.room_command(*cmd).await,
+                        Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
                         Action::Accept(uid,dir,name)=>self.accept_file(uid,dir,name),
                         Action::Cancel(uid)=>self.cancel_file(&uid).await,
                         Action::Stop=>break Some(reply)

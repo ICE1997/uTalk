@@ -4084,6 +4084,7 @@ version = "0.7.0"
 dependencies = [
  "if-addrs",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
