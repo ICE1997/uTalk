@@ -1,4 +1,4 @@
-# uTalk 0.3.1
+# uTalk 0.4.0
 
 Windows 优先的无服务器局域网单聊原型。使用 Tauri 2、Rust、Tokio、React、TypeScript、Vite、Tailwind CSS、shadcn/ui、Zustand、SQLx 与 SQLite。内网通兼容性和互通验证见 [测试记录](docs/compatibility.md)。
 
@@ -12,6 +12,16 @@ Windows 优先的无服务器局域网单聊原型。使用 Tauri 2、Rust、Tok
 **端口冲突** 同一台电脑上的内网通、uTalk 命令行和桌面端可能争用 UDP 2425。不会强制退出已有程序。可选择「本机测试」，或将一个客户端放在另一台电脑或具有独立 IP 的虚拟机中。若多个网卡、VPN 或 VLAN 阻止广播，先用单一对端地址验证。
 
 **使用边界** 本版只有明文消息和未认证的协议回执，适合可信测试网络。「已送达」表示收到对应地址与报文号的 ACK。未确认的消息也可能已送达。对端可能保存记录。文件同样明文传输。群聊、飞秋适配和加密均未启用。
+
+## Windows 桌面偏好
+
+在左下角点「设置」。昵称断开后可修改，桌面偏好的三个开关随时可用，修改立即生效。
+
+- **新消息通知**默认开启。窗口隐藏、最小化或失焦时收到新文字或附件邀请，Windows 通知仅显示未读总数。连续消息每 3 秒最多提醒一次，弹窗受系统通知设置影响。关闭提醒后仍保留未读计数。
+- **关闭窗口时最小化到托盘**默认开启。关闭主窗口会保持当前连接和文件传输。左键单击托盘图标或再次打开同版本程序可唤回窗口。右键选择「退出 uTalk」可断开并退出。若关闭此开关或托盘不可用，关闭窗口会退出程序。升级前请先从托盘彻底退出旧版。
+- **开机自启动**默认关闭。开启后，当前用户登录 Windows 时打开主窗口，仍需手动开始发现。移走程序前建议关闭，换目录后可重新开启以更新路径。启动项为当前用户注册表 `Software\Microsoft\Windows\CurrentVersion\Run` 下的 `local.utalk.desktop`，另两个偏好保存在当前用户的 `Software\local.utalk.desktop` 下。
+
+有未读消息时，托盘图标带红点，悬停提示和窗口标题显示未读总数。「会话」右上角可切换「只看未读」。点击通知或托盘菜单中的「查看未读消息」会打开最近有更新的未读会话。正在编辑消息或打开弹窗时会保留当前操作。
 
 ## 文件与图片
 
@@ -50,6 +60,8 @@ pnpm desktop
 . .\scripts\env.ps1
 cargo fmt --all -- --check
 cargo test --workspace --locked
+# 在有 Windows 桌面和 WebView2 的会话中额外验证托盘、单实例、回声、临时注册表项
+cargo test -p utalk --locked -- --ignored
 cargo clippy --workspace --all-targets --locked -- -D warnings
 pnpm build
 cargo build -p utalk-cli --release --locked
