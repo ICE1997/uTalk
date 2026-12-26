@@ -58,6 +58,8 @@ pub struct Peer {
     pub group: String,
     pub client: Client,
     pub charset: Charset,
+    #[serde(default)]
+    pub clipboard: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -361,7 +363,6 @@ impl Engine {
         }
     }
     fn offline(&mut self, addr: Addr) {
-        self.pool.images.remove(&addr);
         self.terminate(|t| t.addr == addr, Stage::Cancelled);
         if self.peers.remove(&addr).is_some() {
             (self.emit)(Event::Offline { addr })
@@ -390,12 +391,8 @@ impl Engine {
                     group,
                     client: p.client,
                     charset: p.charset,
+                    clipboard: p.clipboard,
                 });
-                if p.clipboard {
-                    self.pool.images.insert(addr);
-                } else {
-                    self.pool.images.remove(&addr);
-                }
                 if kind == Presence::Entry {
                     let (_, bytes) = self.packet(&self.online(Presence::Answer), Charset::Gbk)?;
                     self.socket.send_to(&bytes, addr).await?;
@@ -449,6 +446,7 @@ impl Engine {
                         group: String::new(),
                         client: p.client,
                         charset: p.charset,
+                        clipboard: false,
                     });
                 }
                 if !self.seen.contains_key(&(addr, id)) {

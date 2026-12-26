@@ -170,6 +170,11 @@ export function Composer({
               <DialogDescription className="truncate">
                 发送给 {contact.nick} · {formatSize(draft.size)}
               </DialogDescription>
+              {"url" in draft && !contact.clipboard && (
+                <p className="text-sm text-muted-foreground">
+                  这张图片将作为 PNG 文件发送，对方接收后即可查看。
+                </p>
+              )}
             </DialogHeader>
             {"url" in draft ? (
               <img className="preview-draft" src={draft.url} alt="待发送图片" />

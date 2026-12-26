@@ -12,6 +12,7 @@ export type Peer = {
   host: string;
   client: "内网通" | "IPMsg";
   charset: "Gbk" | "Utf8";
+  clipboard: boolean;
 };
 export type Transfer = {
   uid: string;

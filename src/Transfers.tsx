@@ -112,7 +112,8 @@ export function FileCard({
     cancelled: "已取消",
     failed: "传输失败",
   }[stage];
-  const Icon = file.image ? ImageIcon : FileText;
+  const png = file.image || file.name.toLowerCase().endsWith(".png");
+  const Icon = png ? ImageIcon : FileText;
   async function run(cmd: "accept_file" | "cancel_file" | "reveal") {
     if (busy) return;
     setBusy(true);
@@ -127,9 +128,10 @@ export function FileCard({
   }
   return (
     <section className="file-card" data-stage={stage}>
-      {!compact && file.image && stage === "completed" && (
-        <ImagePreview item={item} />
-      )}
+      {!compact &&
+        png &&
+        file.size <= 16 * 1024 * 1024 &&
+        stage === "completed" && <ImagePreview item={item} />}
       <div className="file-top">
         <span className="file-icon">
           <Icon />

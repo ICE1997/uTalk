@@ -223,10 +223,20 @@ pub(crate) async fn recent_transfers(
     db.recent_transfers().await.map_err(error)
 }
 
+fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
+    size <= IMAGE_LIMIT as u64
+        && (clipboard
+            || std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("png")))
+}
+
 // The renderer can only request paths from completed transfers by local UUID.
 async fn saved(db: &History, uid: &str, image: bool) -> Result<PathBuf, String> {
     let item = db.transfer(uid).await.map_err(error)?;
-    if item.stage != Stage::Completed || (image && !item.file.image) {
+    if item.stage != Stage::Completed
+        || (image && !previewable(&item.file.name, item.file.image, item.file.size))
+    {
         return Err("文件不可用".into());
     }
     let path = item.path.ok_or("没有保存路径")?;
@@ -275,6 +285,13 @@ pub(crate) async fn reveal(db: State<'_, History>, uid: String) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plain_png_attachments_can_be_previewed_after_transfer() {
+        assert!(previewable("中文 截图.PNG", false, 100));
+        assert!(!previewable("name.png.exe", false, 100));
+        assert!(!previewable("file.png", false, IMAGE_LIMIT as u64 + 1));
+        assert!(!valid_png(b"not an actual png, regardless of the filename"));
+    }
     #[test]
     fn png_bounds_and_private_selection() {
         let mut data = include_bytes!("../icons/icon.png").to_vec();

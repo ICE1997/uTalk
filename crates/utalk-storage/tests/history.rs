@@ -18,6 +18,7 @@ fn peer(port: u16) -> Peer {
         group: "研发".into(),
         client: Client::Nwt,
         charset: Charset::Gbk,
+        clipboard: false,
     }
 }
 async fn online(j: &mut Journal, peer: Peer) -> String {
@@ -278,4 +279,11 @@ async fn attachment_uses_one_message_survives_search_and_cancels_after_restart()
     assert_eq!(db.transfer("first").await.unwrap().stage, Stage::Completed);
     assert_eq!(db.threads().await.unwrap()[0].unread, 1);
     db.close().await;
+}
+#[test]
+fn v03_peer_without_clipboard_capability_defaults_to_file_fallback() {
+    let mut old = serde_json::to_value(peer(2425)).unwrap();
+    old.as_object_mut().unwrap().remove("clipboard");
+    let restored: Peer = serde_json::from_value(old).unwrap();
+    assert_eq!(restored, peer(2425));
 }

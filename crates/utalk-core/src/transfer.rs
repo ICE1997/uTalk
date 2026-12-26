@@ -110,7 +110,6 @@ pub(super) enum Job {
 pub(super) struct Pool {
     pub listener: Option<TcpListener>,
     pub jobs: JoinSet<Job>,
-    pub images: HashSet<Addr>,
     active: HashMap<String, Active>,
 }
 impl Pool {
@@ -145,7 +144,7 @@ impl Engine {
             return Err(Error::Capacity);
         }
         let mut meta = source.meta.clone();
-        meta.image &= self.pool.images.contains(&addr);
+        meta.image &= peer.clipboard;
         let msg = Body::Files {
             content: String::new(),
             files: vec![meta],

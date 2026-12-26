@@ -334,3 +334,37 @@ async fn cancel_in_flight_removes_partial_download_and_keeps_existing_file() {
     assert_eq!(fs::read(old).unwrap(), b"original");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[tokio::test]
+async fn clipboard_to_nwt_uses_regular_png_until_capability_is_advertised() {
+    let (a, mut rx) = launch(Config::local("QA".into())).await;
+    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("测试.png");
+    fs::write(&path, b"png fixture").unwrap();
+    for (cmd, enabled) in [(3u32, false), (3 | 0x08000000, true)] {
+        let entry = format!("1@shiyeline:77:u:h:{cmd}:peer\0group\0");
+        sock.send_to(entry.as_bytes(), a.addr()).await.unwrap();
+        let p = peer(&mut rx).await;
+        assert_eq!(p.clipboard, enabled);
+        a.offer(p.addr, p.user, p.host, path.clone(), true)
+            .await
+            .unwrap();
+        let mut data = [0u8; 512];
+        let n = timeout(Duration::from_secs(2), sock.recv(&mut data))
+            .await
+            .unwrap()
+            .unwrap();
+        let decoded = IpMsg::new("u", "h").unwrap().decode(&data[..n]).unwrap();
+        let Body::Files { files, .. } = decoded.body else {
+            panic!()
+        };
+        assert_eq!(files[0].name, "测试.png");
+        assert_eq!(files[0].image, enabled);
+        let local = stage(&mut rx, Stage::Waiting).await;
+        assert!(local.file.image);
+        a.cancel(local.uid).await.unwrap();
+        stage(&mut rx, Stage::Cancelled).await;
+    }
+    a.stop().await.unwrap()
+}
