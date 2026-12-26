@@ -535,7 +535,10 @@ impl Directory {
                     self.settings.diagnostics.record(Signal::Reconnected)
                 }
                 if !events.is_empty() {
-                    conn.last = Instant::now()
+                    conn.last = Instant::now();
+                    if conn.state.sent {
+                        contact.seen = conn.last;
+                    }
                 }
                 for payload in events {
                     if payload == Payload::Quit {

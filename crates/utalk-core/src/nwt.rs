@@ -538,6 +538,11 @@ impl Engine {
         {
             return;
         }
+        // Confirmed activity can outlive a missed discovery broadcast. Only
+        // renew the current device after checking its route, policy and TTL.
+        if let Some(seen) = self.native.as_mut().and_then(|n| n.seen.get_mut(&ip)) {
+            seen.when = Instant::now();
+        }
         // Native traffic must not extend the IPMsg lease of a dual-protocol peer.
         if peer.discovery_only {
             *last = Instant::now();

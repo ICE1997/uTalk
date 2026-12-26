@@ -710,16 +710,19 @@ impl Session {
                         .split('/')
                         .map(str::trim)
                         .collect();
-                    self.department = if parts.len() <= 3
+                    // An empty element explicitly clears the department. A malformed
+                    // partial update must not remove the user's last valid group.
+                    if parts == [""] {
+                        self.department.clear();
+                    } else if parts.len() <= 3
                         && parts.iter().all(|s| {
                             !s.is_empty()
                                 && s.chars().count() <= 32
                                 && !s.chars().any(char::is_control)
-                        }) {
-                        parts.join("/")
-                    } else {
-                        String::new()
-                    };
+                        })
+                    {
+                        self.department = parts.join("/");
+                    }
                 }
                 if code == 1000 {
                     self.initial = true;
@@ -961,6 +964,16 @@ mod tests {
         assert!(
             matches!(&session.receive(&uid,patch).unwrap()[..],[Payload::Profile{info,department,..}] if department=="总部/设计/一组" && info.signature=="设计 & 研发" && info.custom_avatar && info.status==Some(NativeStatus::Busy))
         );
+        for dept in ["总部 / 研发 / 平台", "总部//平台", "总部/研发/平台/第四层"]
+        {
+            let patch = encode(
+                1003,
+                format!("<NAME>新设备</NAME><DEPARTMENT>{dept}</DEPARTMENT>"),
+            );
+            assert!(
+                matches!(&session.receive(&uid,patch).unwrap()[..],[Payload::Profile{name,department,..}] if name=="新设备" && department=="总部/研发/平台")
+            );
+        }
         let reset = encode(1003, r#"<SIGN/><DEPARTMENT/><USER_FACE id="0"/>"#.into());
         assert!(
             matches!(&session.receive(&uid,reset).unwrap()[..],[Payload::Profile{info,department,..}] if department.is_empty() && info.signature.is_empty() && !info.custom_avatar && info.status==Some(NativeStatus::Busy))

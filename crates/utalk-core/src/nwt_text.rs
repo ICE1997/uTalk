@@ -153,3 +153,24 @@ impl Engine {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reordered_classic_messages_deduplicate_only_identical_documents_in_window() {
+        let mut seen = RecentMessages::default();
+        for id in [7, 4, 6, 5] {
+            assert_eq!(seen.accept("a", id, &"正文", true), Some(true));
+            assert_eq!(seen.accept("a", id, &"正文", false), Some(false));
+        }
+        assert_eq!(seen.accept("b", 4, &"正文", true), Some(true));
+        assert_eq!(seen.accept("a", 4, &"新正文", true), Some(true));
+        assert_eq!(seen.accept("a", 8, &"正文", false), None);
+        assert_eq!(seen.accept("a", 8, &"正文", true), Some(true));
+        seen.expire(Instant::now() + Duration::from_secs(121));
+        assert!(seen.entries.is_empty());
+        assert_eq!(seen.accept("a", 4, &"正文", true), Some(true));
+    }
+}
