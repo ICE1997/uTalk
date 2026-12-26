@@ -26,6 +26,7 @@ fn peer(port: u16) -> Peer {
         discovery_only: false,
         nwt_uid: None,
         native_profile: false,
+        native_info: Default::default(),
         native_chat: false,
         native_file_port: None,
         nwt_thread: false,
@@ -1171,6 +1172,9 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     card.native_profile = true;
     card.native_chat = true;
     card.native_file_port = Some(53121);
+    card.native_info.signature = "本机测试".into();
+    card.native_info.status = Some(utalk_core::NativeStatus::Away);
+    card.native_info.custom_avatar = true;
     let key = online(&mut journal, card.clone()).await;
     let id = (1u64 << 61) + 127;
     journal
@@ -1201,6 +1205,24 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     let mut journal = Journal::new(db.clone(), None);
     let restored = db.nwt_contacts().await.unwrap().remove(0);
     assert_eq!(restored.key, key);
+    assert_eq!(restored.peer.native_info.signature, "本机测试");
+    assert!(restored.peer.native_info.custom_avatar);
+    assert!(restored.peer.native_info.status.is_none());
+    // Multiple discoveries, even before a live card arrives, must preserve the
+    // saved name and signature without elevating a placeholder into a session.
+    let mut beacon = Peer::nwt_device(addr);
+    beacon.nwt_uid = card.nwt_uid.clone();
+    for _ in 0..2 {
+        assert_eq!(online(&mut journal, beacon.clone()).await, key);
+        let cached = db.nwt_contacts().await.unwrap().remove(0).peer;
+        assert_eq!(
+            (cached.nick.as_str(), cached.native_info.signature.as_str()),
+            ("林工", "本机测试")
+        );
+        assert!(
+            cached.native_profile && cached.native_info.status.is_none() && !cached.native_chat
+        );
+    }
     assert!(
         restored.peer.native_profile
             && !restored.peer.native_chat

@@ -1,6 +1,6 @@
 //! Classic ENet documents. This legacy wire format does not authenticate a peer.
 //! Protocol references and the independent v0.9.5 fixture are in docs/compatibility.md.
-use super::nwt_text::valid_text;
+use super::{NativeInfo, NativeStatus, nwt_text::valid_text};
 use roxmltree::Node;
 use serde_json::{Value, json};
 use utalk_protocol::nwt as wire;
@@ -17,6 +17,7 @@ pub(super) enum Payload {
     Profile {
         name: String,
         department: String,
+        info: NativeInfo,
         chat: bool,
         port: Option<u16>,
     },
@@ -74,6 +75,7 @@ fn transform(body: &mut [u8], send: bool) {
 fn tag(code: u32) -> Option<&'static str> {
     Some(match code {
         1000 => "X_HANDSHARK",
+        1001 => "X_CHANGE_STATUS",
         1003 => "X_CHANGE_INFO",
         1004 => "X_SEND_MSG",
         1005 => "X_SEND_MSG_ACK",
@@ -103,6 +105,8 @@ fn encode(code: u32, body: String) -> Vec<u8> {
     bytes
 }
 
+// Classic 3.4.3055 disconnects after the compact handshake. Retain the
+// complete field set, including empty entries for unsupported features.
 pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<u8>; 2] {
     let (name, department) = (escape(name), escape(department));
     let now = super::SystemTime::now()
@@ -115,9 +119,23 @@ pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<
         encode(
             1000,
             format!(
-                "<FEATURE><MAJOR>3</MAJOR><MINOR>4</MINOR><BUILD>3055</BUILD><APP>1</APP><MSG>2:1</MSG><FILE_TRAN>{files}</FILE_TRAN><QGROUP/></FEATURE>\
- <INFO><CORP_ID>{uid}</CORP_ID><CORP_TIME>{now}</CORP_TIME><NAME>{name}</NAME><DEPARTMENT>{department}</DEPARTMENT><GROUP>Default</GROUP><STATUS>0</STATUS><ACTIVE_SEND>0</ACTIVE_SEND></INFO>\
- <NET><FILE_TRAN_TCP_PORT>{port}</FILE_TRAN_TCP_PORT><FILE_TRAN_ENET_PORT>0</FILE_TRAN_ENET_PORT><FILE_TRAN_TCP_REVERSE_PORT>0</FILE_TRAN_TCP_REVERSE_PORT><FILE_TRAN_ENET_REVERSE_PORT>0</FILE_TRAN_ENET_REVERSE_PORT></NET>"
+                "<FEATURE><MAJOR>3</MAJOR><MINOR>4</MINOR><BUILD>3055</BUILD><APP>1</APP>\
+                 <MSG>2:1</MSG><FILE_TRAN>{files}</FILE_TRAN><FOLDER_TRAN></FOLDER_TRAN>\
+                 <REMOTE_ASSISTANCE></REMOTE_ASSISTANCE><FILE_SHARE></FILE_SHARE>\
+                 <QGROUP></QGROUP><QGROUP_MSG></QGROUP_MSG><QGROUP_FILE></QGROUP_FILE>\
+                 <QGROUP_FOLDER></QGROUP_FOLDER><OFFLINE_MSG></OFFLINE_MSG><OFFLINE_FILE></OFFLINE_FILE>\
+                 <LAN_UPDATE></LAN_UPDATE><HIDE_RECORD></HIDE_RECORD></FEATURE>\
+                 <INFO><CORP_ID>{uid}</CORP_ID><CORP_TIME>{now}</CORP_TIME><NAME>{name}</NAME>\
+                 <GROUP>Default</GROUP><CORPORATION></CORPORATION><DEPARTMENT>{department}</DEPARTMENT>\
+                 <SEX>0</SEX><POST></POST><TEL></TEL><MOBILE></MOBILE><EMAIL></EMAIL>\
+                 <SIGN></SIGN><SYS_FACE>0</SYS_FACE><USER_FACE id=\"0\"></USER_FACE>\
+                 <STATUS>0</STATUS><ACTIVE_SEND>0</ACTIVE_SEND><ONLINE_POPUP>0</ONLINE_POPUP>\
+                 <HIDE_IP>0</HIDE_IP><COLOR_NAME>0</COLOR_NAME><SORT_NAME>0</SORT_NAME><DECORATE_NAME>0</DECORATE_NAME></INFO>\
+                 <NET><FILE_TRAN_TCP_PORT>{port}</FILE_TRAN_TCP_PORT><FILE_TRAN_ENET_PORT>0</FILE_TRAN_ENET_PORT>\
+                 <FOLDER_TRAN_TCP_PORT>0</FOLDER_TRAN_TCP_PORT><FOLDER_TRAN_ENET_PORT>0</FOLDER_TRAN_ENET_PORT>\
+                 <FILE_TRAN_TCP_REVERSE_PORT>0</FILE_TRAN_TCP_REVERSE_PORT><FILE_TRAN_ENET_REVERSE_PORT>0</FILE_TRAN_ENET_REVERSE_PORT>\
+                 <FOLDER_TRAN_TCP_REVERSE_PORT>0</FOLDER_TRAN_TCP_REVERSE_PORT><FOLDER_TRAN_ENET_REVERSE_PORT>0</FOLDER_TRAN_ENET_REVERSE_PORT>\
+                 <LAN_UPDATE_HTTP_PORT>0</LAN_UPDATE_HTTP_PORT></NET>"
             ),
         ),
         encode(1018, format!("<USER_ID>{uid}</USER_ID><PARAM>0</PARAM>")),
@@ -292,6 +310,35 @@ fn file(root: Node) -> Option<Offer> {
     })
 }
 
+fn status(node: Node) -> Option<NativeStatus> {
+    Some(match field(node, "STATUS")?.trim() {
+        "0" => NativeStatus::Available,
+        "1" => NativeStatus::Busy,
+        "2" => NativeStatus::Meeting,
+        "3" => NativeStatus::Away,
+        _ => return None,
+    })
+}
+
+impl NativeInfo {
+    fn update(&mut self, info: Node) {
+        if child(info, "STATUS").is_some() {
+            self.status = status(info);
+        }
+        if let Some(sign) = child(info, "SIGN") {
+            let value = sign.text().unwrap_or_default().trim();
+            if value.chars().count() <= 256 && !value.chars().any(char::is_control) {
+                self.signature = value.to_owned();
+            }
+        }
+        // The ID indicates that the user set a photo. Do not fetch or store
+        // remote image data, paths or untrusted IDs from a profile.
+        if let Some(face) = child(info, "USER_FACE") {
+            self.custom_avatar = face.attribute("id").and_then(number).is_some();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     pub ready: bool,
@@ -299,6 +346,7 @@ pub(super) struct Session {
     pub port: Option<u16>,
     pub sent: bool,
     initial: bool,
+    info: NativeInfo,
     name: String,
     department: String,
 }
@@ -348,6 +396,15 @@ impl Session {
                 }
                 self.ready = true;
             }
+            1001 if self.sent => {
+                let Some(next) = status(root) else {
+                    return Ok(vec![]);
+                };
+                if self.info.status == Some(next) {
+                    return Ok(vec![]);
+                }
+                self.info.status = Some(next);
+            }
             1000 | 1003 => {
                 if code == 1003 && !self.sent {
                     return Ok(vec![]);
@@ -357,6 +414,12 @@ impl Session {
                 } else {
                     child(root, "INFO").unwrap_or(root)
                 };
+                if code == 1000 {
+                    self.info = NativeInfo::default();
+                    self.name.clear();
+                    self.department.clear();
+                }
+                self.info.update(info);
                 if let Some(name) = field(info, "NAME").map(str::trim).filter(|s| {
                     !s.is_empty() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
                 }) {
@@ -430,6 +493,7 @@ impl Session {
             Ok(vec![Payload::Profile {
                 name: self.name.clone(),
                 department: self.department.clone(),
+                info: self.info.clone(),
                 chat: self.chat,
                 port: self.port,
             }])
@@ -442,6 +506,77 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Structure observed in a disposable Classic 3.4.3055 profile with IPMsg
+    // disabled. The fixture contains only synthetic identifiers and names.
+    #[test]
+    fn classic_handshake_and_live_card_changes() {
+        let fixture = include_str!("../tests/fixtures/nwt-3055-profile.xml").trim();
+        let fixture = roxmltree::Document::parse(fixture).unwrap();
+        let expected = fixture.root_element();
+        let uid = "b".repeat(32);
+        let [mut ours, ready] = hello(&uid, "A & B", "部门/测试", 9013);
+        transform(&mut ours[8..], false);
+        let sent = roxmltree::Document::parse(std::str::from_utf8(&ours[8..]).unwrap()).unwrap();
+        let actual = sent.root_element();
+        let names = |node: Node| {
+            node.descendants()
+                .filter(Node::is_element)
+                .map(|n| n.tag_name().name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(actual), names(expected));
+        assert_eq!(
+            child(child(actual, "INFO").unwrap(), "USER_FACE")
+                .unwrap()
+                .attribute("id"),
+            Some("0")
+        );
+        assert_eq!(
+            field(child(actual, "NET").unwrap(), "FILE_TRAN_TCP_PORT"),
+            Some("13603")
+        );
+        let mut session = Session::default();
+        let change = |value: &str| encode(1001, format!("<STATUS>{value}</STATUS>"));
+        assert!(session.receive(&uid, change("1")).unwrap().is_empty());
+        let body = expected
+            .children()
+            .filter(Node::is_element)
+            .map(|e| &fixture.input_text()[e.range()])
+            .collect::<String>();
+        assert!(
+            session
+                .receive(&uid, encode(1000, body))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            matches!(&session.receive(&uid,ready).unwrap()[..],[Payload::Profile{ name,department,chat:true,port:Some(9013),info }] if name=="测试设备" && department=="总部/设计/一组" && info.status==Some(NativeStatus::Available))
+        );
+        for (id, state) in [
+            ("1", NativeStatus::Busy),
+            ("2", NativeStatus::Meeting),
+            ("3", NativeStatus::Away),
+            ("0", NativeStatus::Available),
+        ] {
+            assert!(
+                matches!(&session.receive(&uid,change(id)).unwrap()[..],[Payload::Profile{info,..}] if info.status==Some(state))
+            );
+            assert!(session.receive(&uid, change(id)).unwrap().is_empty());
+        }
+        assert!(session.receive(&uid, change("9")).unwrap().is_empty());
+        let patch = encode(
+            1003,
+            r#"<SIGN>设计 &amp; 研发</SIGN><USER_FACE id="123"/><STATUS>1</STATUS>"#.into(),
+        );
+        assert!(
+            matches!(&session.receive(&uid,patch).unwrap()[..],[Payload::Profile{info,department,..}] if department=="总部/设计/一组" && info.signature=="设计 & 研发" && info.custom_avatar && info.status==Some(NativeStatus::Busy))
+        );
+        let reset = encode(1003, r#"<SIGN/><DEPARTMENT/><USER_FACE id="0"/>"#.into());
+        assert!(
+            matches!(&session.receive(&uid,reset).unwrap()[..],[Payload::Profile{info,department,..}] if department.is_empty() && info.signature.is_empty() && !info.custom_avatar && info.status==Some(NativeStatus::Busy))
+        );
+    }
+
     #[test]
     fn legacy_fixture_and_session_gates() {
         let mut old=hex::decode("0000003d000003ed69e9b754d98ba061ca62f3adf3e714e4f8ca7b8a5b67be1474f62a31bc582f40429761ace28e52eea8324cf6624946ba5f41434b3e").unwrap();

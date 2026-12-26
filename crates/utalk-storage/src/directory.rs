@@ -40,6 +40,7 @@ impl History {
                 // persisted the sender's ephemeral file port as part of the peer.
                 peer.native_chat = false;
                 peer.native_file_port = None;
+                peer.native_info.status = None;
                 Ok(DirectoryEntry {
                     key: journal::peer_key(&peer)?,
                     peer,
@@ -85,8 +86,16 @@ impl History {
             }
         }
         let mut saved = peer.clone();
+        let mut has_cached_card = false;
         if let Some(old) = previous {
             let same_device = peer.nwt_uid.is_some() && peer.nwt_uid == old.nwt_uid;
+            has_cached_card = same_device && old.native_profile && !peer.native_profile;
+            if has_cached_card {
+                saved.native_info = old.native_info;
+                saved.native_info.status = None;
+                // An explicit empty department also wins over older IPMsg data.
+                saved.group.clone_from(&old.group);
+            }
             let same_login =
                 old.addr == peer.addr && old.user == peer.user && old.host == peer.host;
             saved.nwt_thread = same_device
@@ -136,6 +145,8 @@ impl History {
             saved.nwt_thread = true;
         }
         let mut cached = saved.clone();
+        cached.native_profile |= has_cached_card;
+        cached.native_info.status = None;
         cached.native_chat = false;
         cached.native_file_port = None;
         let json = serde_json::to_string(&cached)?;
@@ -189,7 +200,8 @@ impl History {
                 peer.nick = name.into()
             }
             if !department.is_empty()
-                && ((peer.discovery_only && !peer.native_profile) || !known_group(&peer.group))
+                && !peer.native_profile
+                && (peer.discovery_only || !known_group(&peer.group))
             {
                 peer.group = department
                     .split('/')

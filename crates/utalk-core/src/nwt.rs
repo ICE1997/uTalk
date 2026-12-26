@@ -184,6 +184,7 @@ impl Peer {
             discovery_only: true,
             nwt_uid: None,
             native_profile: false,
+            native_info: Default::default(),
             native_chat: false,
             native_file_port: None,
             nwt_thread: false,
@@ -376,6 +377,7 @@ impl Engine {
             }
             if old.native_profile && old.nwt_uid.is_some() && old.nwt_uid == peer.nwt_uid {
                 peer.native_profile = true;
+                peer.native_info.clone_from(&old.native_info);
                 peer.native_chat = old.native_chat;
                 peer.native_file_port = old.native_file_port;
                 peer.nick.clone_from(&old.nick);
@@ -452,6 +454,7 @@ impl Engine {
             Payload::Profile {
                 name,
                 department,
+                info,
                 chat,
                 port,
             } => {
@@ -473,13 +476,19 @@ impl Engine {
                 let changed_port = peer.native_file_port.is_some() && peer.native_file_port != port;
                 if !peer.native_profile
                     || peer.nick != name
+                    || peer.native_info != info
                     || peer.group != department
                     || peer.native_chat != chat
                     || peer.native_file_port != port
                 {
-                    if peer.native_profile && (peer.nick != name || peer.group != department) {
+                    if peer.native_profile
+                        && (peer.nick != name
+                            || peer.group != department
+                            || peer.native_info != info)
+                    {
                         self.diagnostics.record(Signal::ProfileUpdated)
                     }
+                    peer.native_info = info;
                     peer.nick = name;
                     peer.group = department;
                     peer.native_profile = true;

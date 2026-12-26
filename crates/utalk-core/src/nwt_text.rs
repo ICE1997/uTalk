@@ -134,10 +134,13 @@ impl Engine {
     pub(super) fn disable_native_chat(&mut self, target: Option<Addr>) {
         self.stop_native_files(target);
         for (peer, _) in self.peers.values_mut() {
-            if (peer.native_chat || peer.native_file_port.is_some())
+            if (peer.native_chat
+                || peer.native_file_port.is_some()
+                || peer.native_info.status.is_some())
                 && target.is_none_or(|addr| addr == peer.addr)
             {
                 peer.native_chat = false;
+                peer.native_info.status = None;
                 peer.native_file_port = None;
                 (self.emit)(Event::Online { peer: peer.clone() });
             }

@@ -292,6 +292,7 @@ mod tests {
             discovery_only: false,
             nwt_uid: None,
             native_profile: false,
+            native_info: Default::default(),
             native_chat: false,
             native_file_port: None,
             nwt_thread: false,

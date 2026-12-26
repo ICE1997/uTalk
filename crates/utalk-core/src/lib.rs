@@ -68,6 +68,24 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
+/// Self-reported Classic metadata. It never grants online or sending capabilities.
+#[derive(Clone, Debug, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct NativeInfo {
+    pub signature: String,
+    pub status: Option<NativeStatus>,
+    pub custom_avatar: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum NativeStatus {
+    Available,
+    Busy,
+    Meeting,
+    Away,
+}
+
 #[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct Peer {
     #[serde(default)]
@@ -77,6 +95,8 @@ pub struct Peer {
     pub nwt_uid: Option<String>,
     #[serde(default)]
     pub native_profile: bool,
+    #[serde(default)]
+    pub native_info: NativeInfo,
     /// The live ENet session advertised direct text. Do not infer file support.
     #[serde(default)]
     pub native_chat: bool,
@@ -795,6 +815,7 @@ impl Engine {
                     discovery_only: false,
                     nwt_uid: p.nwt_uid,
                     native_profile: false,
+                    native_info: Default::default(),
                     native_chat: false,
                     native_file_port: None,
                     nwt_thread: false,
@@ -906,6 +927,7 @@ impl Engine {
                         discovery_only: false,
                         nwt_uid: None,
                         native_profile: false,
+                        native_info: Default::default(),
                         native_chat: false,
                         native_file_port: None,
                         nwt_thread: false,
