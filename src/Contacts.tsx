@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ListFilter, RefreshCw, Search } from "lucide-react";
+import { ListFilter, RefreshCw, Search, UserRoundPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
@@ -21,10 +21,12 @@ export function Contacts({
   open,
   onSelect,
   onSettings,
+  onAdd,
 }: {
   open: boolean;
   onSelect: (key: string) => void;
   onSettings: () => void;
+  onAdd: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -62,16 +64,27 @@ export function Contacts({
             <ListFilter />
           </Button>
         ) : (
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label="刷新联系人"
-            title={mode ? "刷新联系人" : "开始发现"}
-            disabled={busy}
-            onClick={refresh}
-          >
-            <RefreshCw className={busy ? "animate-spin" : ""} />
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="添加联系人"
+              title="通过 IP 添加联系人"
+              onClick={onAdd}
+            >
+              <UserRoundPlus />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="刷新联系人"
+              title={mode ? "刷新联系人" : "开始发现"}
+              disabled={busy}
+              onClick={refresh}
+            >
+              <RefreshCw className={busy ? "animate-spin" : ""} />
+            </Button>
+          </div>
         )}
       </header>
       <label className="searchbox">

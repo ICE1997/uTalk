@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
-import { Bell, Monitor, PanelBottomClose } from "lucide-react";
+import {
+  Bell,
+  Monitor,
+  PanelBottomClose,
+  ChevronRight,
+  Network,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DialogDescription,
@@ -30,7 +36,7 @@ const options = [
     id: "autostart",
     icon: Monitor,
     name: "开机自启动",
-    hint: "登录 Windows 后打开主窗口，手动连接局域网。",
+    hint: "登录 Windows 后打开 uTalk。自动上线需单独开启。",
   },
 ] as const;
 type Option = (typeof options)[number]["id"];
@@ -123,8 +129,15 @@ function DesktopOptions() {
   );
 }
 
-export function Preferences({ close }: { close: () => void }) {
-  const { nick, mode, bound, busy, save, disconnect } = useSession();
+export function Preferences({
+  close,
+  openNetwork,
+}: {
+  close: () => void;
+  openNetwork: () => void;
+}) {
+  const { nick, mode, bound, busy, save, disconnect, waiting, network } =
+    useSession();
   const [name, setName] = useState(nick);
   return (
     <>
@@ -150,8 +163,10 @@ export function Preferences({ close }: { close: () => void }) {
             <FieldLabel htmlFor="nick">显示昵称</FieldLabel>
             {mode && (
               <small className="truncate">
-                <i data-active="true" />
-                {mode === "local" ? "本机测试" : "在线"} · {bound}
+                <i data-active={!waiting} />
+                {waiting
+                  ? "等待重连"
+                  : (mode === "local" ? "本机测试" : "在线") + " · " + bound}
               </small>
             )}
           </div>
@@ -186,6 +201,16 @@ export function Preferences({ close }: { close: () => void }) {
       </form>
       <Separator />
       <DesktopOptions />
+      <button className="network-link" onClick={openNetwork}>
+        <span>
+          <Network />
+          网络与连接
+        </span>
+        <span>
+          {network?.prefs.autoConnect ? "启动时上线" : "手动上线"}
+          <ChevronRight />
+        </span>
+      </button>
     </>
   );
 }

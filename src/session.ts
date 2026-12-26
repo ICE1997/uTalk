@@ -492,6 +492,14 @@ async function initialize() {
       if (useSession.getState().mode !== "lan") return;
       useSession.setState((s) => ({
         ...payload,
+        ...(payload.waiting && {
+          peers: Object.fromEntries(
+            Object.entries(s.peers).map(([key, p]) => [
+              key,
+              { ...p, online: false },
+            ]),
+          ),
+        }),
         log: addLog(s.log, payload.waiting || "正在监听 " + payload.bound),
       }));
     }),

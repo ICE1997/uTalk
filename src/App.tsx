@@ -12,13 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
   Empty,
   EmptyHeader,
@@ -27,6 +21,7 @@ import {
   EmptyContent,
 } from "@/components/ui/empty";
 import { Preferences } from "./Preferences";
+import { NetworkPanel, type NetworkTab } from "./NetworkPanel";
 import { Separator } from "@/components/ui/separator";
 import { Contacts } from "./Contacts";
 import { Conversation } from "./Conversation";
@@ -91,11 +86,13 @@ function Welcome() {
 }
 
 export function App() {
-  const [modal, setModal] = useState<"settings" | "logs" | "transfers" | null>(
-    null,
-  );
+  const [modal, setModal] = useState<
+    "settings" | NetworkTab | "transfers" | null
+  >(null);
   const [drawer, setDrawer] = useState(false);
-  const { peers, selected, log, select, error, tab, unreadJump } = useSession();
+  const { peers, selected, select, error, tab, unreadJump } = useSession();
+  const networkOpen =
+    modal === "logs" || modal === "network" || modal === "addresses";
   const contact = peers[selected];
   const tasks = useSession(
     (s) => s.transfers.filter((r) => inProgress(r.item)).length,
@@ -156,8 +153,8 @@ export function App() {
           size="icon"
           variant="ghost"
           aria-label="连接日志"
-          title="连接日志"
-          aria-pressed={modal === "logs"}
+          title="网络诊断与连接日志"
+          aria-pressed={networkOpen}
           onClick={() => setModal("logs")}
         >
           <Activity />
@@ -185,6 +182,7 @@ export function App() {
         open={drawer}
         onSelect={choose}
         onSettings={() => setModal("settings")}
+        onAdd={() => setModal("addresses")}
       />
       <main>
         {contact ? (
@@ -226,30 +224,21 @@ export function App() {
               ? "transfer-dialog"
               : modal === "settings"
                 ? "settings-dialog"
-                : ""
+                : networkOpen
+                  ? "network-dialog"
+                  : ""
           }
         >
           {modal === "transfers" ? (
             <Transfers />
           ) : modal === "settings" ? (
-            <Preferences close={() => setModal(null)} />
-          ) : (
-            <>
-              <DialogHeader>
-                <DialogTitle>连接日志</DialogTitle>
-                <DialogDescription>
-                  最近 100 条网络事件，不记录消息正文。
-                </DialogDescription>
-              </DialogHeader>
-              <div className="log">
-                {log.length ? (
-                  log.map((l, i) => <p key={i}>{l}</p>)
-                ) : (
-                  <Empty>暂无网络事件</Empty>
-                )}
-              </div>
-            </>
-          )}
+            <Preferences
+              close={() => setModal(null)}
+              openNetwork={() => setModal("network")}
+            />
+          ) : modal ? (
+            <NetworkPanel initial={modal} />
+          ) : null}
         </DialogContent>
       </Dialog>
     </div>
