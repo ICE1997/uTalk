@@ -846,9 +846,10 @@ function desktop() {
   };
 }
 
-async function screen(t) {
+async function screen(t, scale = 1) {
   const page = await browser.newPage({
     viewport: { width: 1080, height: 720 },
+    deviceScaleFactor: scale,
     locale: "zh-CN",
   });
   const errors = [];
@@ -2898,12 +2899,14 @@ test("网络偏好在断开后可以切换设备发现和部门，保留现有�
   await click("保存名片");
   await modal.getByText("名片已保存").waitFor();
   assert.equal(await page.evaluate(() => window.ownCard.status), 2);
+  await page.locator(".self-avatar img").waitFor();
   await shot("native-card");
   await click("移除头像");
   assert.equal(await modal.getByText("名片已保存").count(), 0);
   await click("保存名片");
   await modal.getByText("名片已保存").waitFor();
   assert.equal(await page.evaluate(() => window.ownCard.avatar), null);
+  assert.equal(await page.locator(".self-avatar img").count(), 0);
   await modal.getByText("我的内网通名片").click();
   const dept = modal.getByLabel("我的部门");
   assert(await dept.isDisabled());
@@ -3061,4 +3064,95 @@ test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
   await shot("recent");
   await rows.first().press("Alt+ArrowDown");
   assert.deepEqual(await rows.locator("strong").allTextContents(), initial);
+});
+test("外观主题跟随系统、字号与密度重启后保留", async (t) => {
+  const { page, click, shot, edit } = await screen(t);
+  await page.emulateMedia({ colorScheme: "light" });
+  await click("个人设置");
+  await click("外观与聊天");
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("button", { name: "跟随系统", pressed: true })
+    .waitFor();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator("html.dark").waitFor();
+  await click("深色");
+  await page.emulateMedia({ colorScheme: "light" });
+  await click("18 px");
+  await click("紧凑");
+  await shot("theme");
+  await click("桌面与文件");
+  await dialog.getByText("文件接收目录").waitFor();
+  await shot("desktop");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await edit.fill("收到，周五下午发。");
+  await shot("dark");
+  await page.reload({ waitUntil: "networkidle" });
+  assert.equal(
+    await page.locator('html.dark[data-density="compact"]').count(),
+    1,
+  );
+  await click("开始发现");
+  await page.getByText("林清", { exact: true }).first().click();
+  await edit.waitFor();
+  assert.equal(
+    await page
+      .locator(".bubble")
+      .first()
+      .evaluate((e) => getComputedStyle(e).fontSize),
+    "18px",
+  );
+  await page.setViewportSize({ width: 760, height: 510 });
+  await shot("dark760");
+  await click("文件传输");
+  await dialog.getByText("文件传输中心", { exact: true }).waitFor();
+  await shot("dark-transfers");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await click("设置");
+  await click("外观与聊天");
+  await page.setViewportSize({ width: 390, height: 680 });
+  await shot("theme-narrow");
+  assert(
+    await dialog.evaluate((e) =>
+      [
+        e,
+        ...e.querySelectorAll(".preferences-content,.preferences-menu"),
+      ].every((x) => x.scrollWidth <= x.clientWidth + 1),
+    ),
+  );
+  await click("恢复默认外观");
+  await page
+    .locator('html[data-theme="system"][data-density="standard"]:not(.dark)')
+    .waitFor();
+});
+
+test("高 DPI 下的会话栏、快捷操作和窄窗口", async (t) => {
+  const { page, click, shot, edit } = await screen(t, 1.5);
+  await click("会话");
+  await edit.fill("文档收到了，我整理一下。");
+  await shot("scaled");
+  await page.setViewportSize({ width: 760, height: 510 });
+  const divider = page.getByRole("separator", { name: "调整列表宽度" });
+  await divider.press("End");
+  assert.equal(await page.evaluate(() => window.devicePixelRatio), 1.5);
+  await page.locator('.line[data-id="4"]').hover();
+  await shot("scaled-min");
+  const overflow = await page.evaluate(() =>
+    [
+      "aside",
+      "main",
+      ".conversation",
+      ".messages",
+      ".composer",
+      ".compose-toolbar",
+    ].flatMap((selector) => {
+      const { clientWidth, scrollWidth } = document.querySelector(selector);
+      return scrollWidth > clientWidth + 1
+        ? [{ selector, clientWidth, scrollWidth }]
+        : [];
+    }),
+  );
+  assert.deepEqual(overflow, []);
 });

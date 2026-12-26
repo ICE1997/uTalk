@@ -1,9 +1,35 @@
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { create } from "zustand";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { UserRound, Camera } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 type Card = { avatar: string | null; signature: string; status: number };
+// This is the saved local profile only. Never fetch a peer avatar on render.
+const usePortrait = create<{ avatar?: string | null }>(() => ({}));
+export function loadPortrait() {
+  if (!isTauri()) return;
+  void invoke<Card>("own_card")
+    .then((card) => {
+      if (usePortrait.getState().avatar === undefined)
+        usePortrait.setState({ avatar: card.avatar });
+    })
+    .catch(() => {
+      /* Keep the fallback initial if the profile is unavailable. */
+    });
+}
+export function Portrait() {
+  const avatar = usePortrait((s) => s.avatar);
+  return avatar ? (
+    <img
+      alt=""
+      className="own-portrait"
+      src={"data:image/png;base64," + avatar}
+    />
+  ) : (
+    "我"
+  );
+}
 const labels = ["在线", "忙碌", "开会中", "离开"];
 
 async function square(file: File) {
@@ -43,8 +69,12 @@ export function OwnCard() {
     setBusy(true);
     setNotice("");
     try {
-      setCard(await fn());
-      if (saved) setNotice("名片已保存");
+      const value = await fn();
+      setCard(value);
+      if (saved) {
+        usePortrait.setState({ avatar: value.avatar });
+        setNotice("名片已保存");
+      }
     } catch (e) {
       setNotice(String(e));
     } finally {

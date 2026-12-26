@@ -38,7 +38,15 @@ function read(): Appearance {
         : defaults.width,
   };
 }
+const system = window.matchMedia("(prefers-color-scheme: dark)");
+function resolveTheme(theme: Appearance["theme"]) {
+  document.documentElement.classList.toggle(
+    "dark",
+    theme === "dark" || (theme === "system" && system.matches),
+  );
+}
 function apply(a: Appearance) {
+  resolveTheme(a.theme);
   const root = document.documentElement;
   root.dataset.theme = a.theme;
   root.dataset.density = a.compact ? "compact" : "standard";
@@ -77,6 +85,12 @@ export const useAppearance = create<{
     reorder: (pins) => set({ pins, issue: save(orderKey, pins) }),
   };
 });
+const followSystem = () => resolveTheme(useAppearance.getState().value.theme);
+system.addEventListener("change", followSystem);
+if (import.meta.hot)
+  import.meta.hot.dispose(() =>
+    system.removeEventListener("change", followSystem),
+  );
 export function avatarTone(name: string) {
   return ((name.codePointAt(0) ?? 0) + 1) % 6;
 }

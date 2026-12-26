@@ -1,4 +1,4 @@
-import { ListDivider, usePinnedRows } from "./PaneControls";
+import { usePinnedRows } from "./PaneControls";
 import { avatarTone, useAppearance } from "./appearance";
 import { GroupButtons } from "./RoomActions";
 import { groupStatus, joined } from "./rooms";
@@ -267,7 +267,6 @@ export function Contacts({
   }
   return (
     <aside data-open={open} data-list={tab}>
-      <ListDivider />
       <header>
         <h2>
           {rooms

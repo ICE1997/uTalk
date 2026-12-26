@@ -1,3 +1,4 @@
+import { Portrait } from "./OwnCard";
 import { GroupRoster } from "./GroupRoster";
 import { avatarTone } from "./appearance";
 import { RecoveryHint } from "./TransferActivity";
@@ -222,7 +223,7 @@ const MessageRow = memo(function MessageRow({
           className="message-face"
           data-tone={m.status ? "self" : avatarTone(sender)}
         >
-          {Array.from(sender)[0]}
+          {m.status ? <Portrait /> : Array.from(sender)[0]}
         </span>
       )}
       {selected !== null && (
@@ -939,7 +940,10 @@ export function Conversation({
               )}
             </h2>
             <div className="peer-security">
-              <p className="truncate">
+              <p
+                className="truncate"
+                title={p.seat ? groupType(p.seat) : displayEndpoint(p)}
+              >
                 <i
                   data-active={p.online && !p.changed && canText(p)}
                   data-pending={p.online && !canText(p)}

@@ -3,7 +3,7 @@
   margin: 0.64rem 0.86rem 0.1rem;
   padding: 3px;
   border-radius: 0.6rem;
-  background: #edf2f1;
+  background: var(--color-muted);
   gap: 2px;
 }
 .presence-filter button {
@@ -14,7 +14,7 @@
   gap: 0.32rem;
   padding: 0.32rem 0;
   border-radius: 0.44rem;
-  color: #50615e;
+  color: var(--shade);
   font-size: 0.81rem;
 }
 .presence-filter span {
@@ -23,7 +23,7 @@
 }
 .presence-filter button[aria-pressed="true"] {
   color: var(--color-primary);
-  background: white;
+  background: var(--color-background);
   box-shadow: 0 1px 3px #15483616;
   font-weight: 600;
 }
@@ -37,10 +37,10 @@
 }
 .contact-section .contact-section {
   margin-left: 0.85rem;
-  border-left: 1px solid #e1ebe8;
+  border-left: 1px solid var(--color-input);
 }
 .contact-section[data-depth="0"] > .department-heading {
-  color: #253f39;
+  color: var(--color-foreground);
 }
 .contact-section {
   min-width: 0;
@@ -59,7 +59,7 @@
   padding: 0.46rem 0.5rem;
   border-radius: 0.4rem;
   text-align: left;
-  color: #4d6460;
+  color: var(--shade);
   font-size: 0.84rem;
 }
 .department-heading:enabled:hover {
@@ -78,9 +78,9 @@ i[data-pending="true"] {
   background: #d89126;
 }
 .nwt-pending {
-  color: #77521d;
+  color: var(--warn-fg);
   font-size: 0.9rem;
-  background: #fffbf0;
+  background: var(--warn-bg);
 }
 .directory textarea {
   margin-block: 0.7rem 0.25rem;
@@ -146,11 +146,11 @@ i[data-pending="true"] {
   text-align: center;
   overflow-wrap: anywhere;
   font-size: 0.9rem;
-  color: #516363;
+  color: var(--shade);
 }
 .device-summary strong {
   font-size: 1.1rem;
-  color: #1f3633;
+  color: var(--color-foreground);
 }
 .device-summary span {
   display: grid;
@@ -158,11 +158,11 @@ i[data-pending="true"] {
   width: 3.8rem;
   height: 3.8rem;
   border-radius: 1.1rem;
-  background: #d7f3eb;
-  color: #166754;
+  background: var(--surface-selected);
+  color: var(--color-primary);
   margin-bottom: 0.4rem;
 }
 .device-summary small {
   font-size: 0.82rem;
-  color: #647774;
+  color: var(--shade);
 }

@@ -270,11 +270,13 @@ export function FileCard({
             data-kind={
               item.folder
                 ? "folder"
-                : Icon === FileArchive
-                  ? "archive"
-                  : Icon === FileText
-                    ? "document"
-                    : "other"
+                : Icon === FileSpreadsheet
+                  ? "sheet"
+                  : Icon === FileArchive
+                    ? "archive"
+                    : Icon === FileText
+                      ? "document"
+                      : "other"
             }
           >
             <Icon />

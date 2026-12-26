@@ -16,8 +16,8 @@
   font-weight: 550;
   line-height: 1.5;
   flex-shrink: 0;
-  color: #11665b;
-  background: #e7f6ef;
+  color: var(--color-primary);
+  background: var(--surface-selected);
   border-radius: 1rem;
   padding: 0.08rem 0.42rem;
   gap: 0.22rem;
@@ -26,12 +26,12 @@
   box-shadow: 0 0 0 1px currentColor;
 }
 .device-badge[data-level="private"] {
-  color: #2f6081;
-  background: #ecf4fa;
+  color: var(--note-fg);
+  background: var(--note-bg);
 }
 .device-badge[data-level="legacy"] {
-  color: #87530c;
-  background: #fff3d9;
+  color: var(--warn-fg);
+  background: var(--warn-bg);
 }
 .device-badge[data-level="alert"],
 .security-confirm,
@@ -41,7 +41,7 @@
   color: var(--color-destructive);
 }
 .device-badge[data-level="alert"] {
-  background: #fff0eb;
+  background: var(--danger-bg);
 }
 .device-badge svg,
 .fingerprint svg,
@@ -62,7 +62,7 @@
   flex: 1;
   justify-content: center;
   padding: 0.5rem 0.2rem;
-  color: #55666d;
+  color: var(--shade);
   border-radius: 0.5rem;
 }
 .security-tabs svg,
@@ -73,7 +73,7 @@
 .security-tabs [aria-pressed="true"] {
   font-weight: 600;
   color: var(--color-primary);
-  background: white;
+  background: var(--color-background);
   box-shadow: 0 1px 0.28rem #2033331a;
 }
 .security-body,
@@ -110,7 +110,7 @@
 .security-item code,
 .security-confirm p,
 .lock-page p {
-  color: #586872;
+  color: var(--shade);
   font-size: 0.82rem;
   line-height: 1.65;
   overflow-wrap: anywhere;
@@ -127,10 +127,10 @@
   border-radius: 0.68rem;
 }
 .security-confirm {
-  background: #fff5e8;
+  background: var(--warn-bg);
 }
 .security-confirm p {
-  color: #854915;
+  color: var(--warn-fg);
   margin-bottom: 0.65rem;
 }
 .security-confirm button + button {
@@ -143,7 +143,7 @@
   justify-content: space-between;
 }
 .security-row select {
-  background: white;
+  background: var(--color-background);
   border: 1px solid var(--color-border);
   border-radius: 0.5rem;
   padding: 0.4rem 0.55rem;
@@ -155,8 +155,8 @@
   accent-color: var(--color-primary);
 }
 .fingerprint {
-  color: #135647;
-  background: #edf7f3;
+  color: var(--color-primary);
+  background: var(--tint);
 }
 .fingerprint button {
   font-size: 0.8rem;
@@ -175,18 +175,18 @@
 .device-state {
   display: flex;
   gap: 0.65rem;
-  background: #f3f7fb;
+  background: var(--note-bg);
 }
 .device-state svg {
-  color: #396c8f;
+  color: var(--note-fg);
   flex: none;
   width: 1.28rem;
 }
 .device-state[data-warning="true"] {
-  background: #fff5e8;
+  background: var(--warn-bg);
 }
 .device-state[data-warning="true"] svg {
-  color: #975915;
+  color: var(--warn-fg);
 }
 .device-state p {
   margin-top: 0.3rem;
@@ -207,7 +207,7 @@
   display: grid;
   gap: 1rem;
   text-align: center;
-  background: white;
+  background: var(--color-background);
   width: min(22rem, 92vw);
   box-shadow: 0 8px 40px #093a3010;
   border: 1px solid var(--color-border);
@@ -221,8 +221,8 @@
   height: 2rem;
 }
 .offline-panel[role="alert"] {
-  background: #fff5ec;
-  color: #91420d;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
   font-size: 0.88rem;
 }
 .lock-page h1 {

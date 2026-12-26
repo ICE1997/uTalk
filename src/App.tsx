@@ -1,3 +1,4 @@
+import { Portrait, loadPortrait } from "./OwnCard";
 import { Security } from "./Security";
 import { Library } from "./Library";
 import { lazy, Suspense, useState, useEffect, useRef } from "react";
@@ -24,17 +25,22 @@ import {
   EmptyContent,
 } from "@/components/ui/empty";
 import { Preferences } from "./Preferences";
-import { NetworkPanel, type NetworkTab } from "./NetworkPanel";
+import type { NetworkTab } from "./NetworkPanel";
 import { Separator } from "@/components/ui/separator";
 import { UsersRound as GroupIcon } from "lucide-react";
 import { Contacts } from "./Contacts";
+import { ListDivider } from "./PaneControls";
 import { Conversation } from "./Conversation";
 import { useSession, inProgress } from "./session";
 import bubbles from "./bubbles.svg";
 
+const NetworkPanel = lazy(async () => ({
+  default: (await import("./NetworkPanel")).NetworkPanel,
+}));
 const Transfers = lazy(() => import("./TransferCenter"));
 
 function SelfButton({ open }: { open: () => void }) {
+  useEffect(loadPortrait, []);
   const online = useSession((s) => !!s.mode && !s.waiting);
   const name = useSession((s) => s.customNick ?? s.deviceNick);
   return (
@@ -45,7 +51,8 @@ function SelfButton({ open }: { open: () => void }) {
       title={name + " · 个人设置"}
       aria-label="个人设置"
     >
-      我<i data-active={online} />
+      <Portrait />
+      <i data-active={online} />
     </button>
   );
 }
@@ -263,13 +270,16 @@ export function App() {
           onClick={() => setDrawer(false)}
         />
       )}
-      <Contacts
-        key={tab + unreadJump}
-        open={drawer}
-        onSelect={choose}
-        onSettings={() => setModal("settings")}
-        onAdd={() => setModal("addresses")}
-      />
+      <div className="list-pane">
+        <Contacts
+          key={tab + unreadJump}
+          open={drawer}
+          onSelect={choose}
+          onSettings={() => setModal("settings")}
+          onAdd={() => setModal("addresses")}
+        />
+        <ListDivider />
+      </div>
       <main>
         {contact ? (
           <Conversation
@@ -315,7 +325,7 @@ export function App() {
                 : modal === "security"
                   ? "settings-dialog security-dialog"
                   : modal === "settings"
-                    ? "settings-dialog"
+                    ? "settings-dialog preferences-dialog"
                     : networkOpen
                       ? "network-dialog"
                       : ""
@@ -344,7 +354,9 @@ export function App() {
               openNetwork={() => setModal("network")}
             />
           ) : modal ? (
-            <NetworkPanel initial={modal} />
+            <Suspense fallback={<span role="status">正在加载网络设置…</span>}>
+              <NetworkPanel initial={modal} />
+            </Suspense>
           ) : null}
         </DialogContent>
       </Dialog>
