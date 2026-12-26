@@ -81,6 +81,21 @@ function desktop() {
   const handlers = {};
   let seat;
   const announce = (event) => handlers["utalk-event"](event);
+  window.mockTransfer = ({ id, item }) =>
+    announce({
+      type: "message",
+      key: "a",
+      message: {
+        ...msg(id, "[文件] " + item.file.name, item.outgoing),
+        transfer: item,
+      },
+    });
+  window.mockRecall = (id) =>
+    announce({
+      type: "revised",
+      key: "a",
+      message: { ...msg(id, "消息已撤回"), recalled: true },
+    });
   window.receiveNwt = (raw) => {
     const message = {
       ...msg(75 + messages.b.length, raw === "2" ? "2" : "1"),
@@ -181,6 +196,37 @@ function desktop() {
     };
     messages["room:" + id] = [];
     announce({ type: "room", seat });
+  };
+  window.roomFile = () => {
+    const key = "room:" + seat.room.id;
+    const message = {
+      ...msg(12, "[文件] 评审附件.bin", true),
+      at: Date.now(),
+      details: details("three", me, [
+        {
+          uid: "group-id",
+          member: seat.room.members[1],
+          status: "delivered",
+          summary: {
+            done: 1048576,
+            resumed: 0,
+            repeated: true,
+            elapsed_ms: 2000,
+          },
+        },
+      ]),
+      transfer: {
+        ...doc,
+        uid: "group-id",
+        file: { name: "评审附件.bin", size: 1048576, image: false },
+        classic_document: "three",
+        group_share: { room: seat.room.id, post: "three", member: lin.id },
+        done: 1048576,
+        outgoing: true,
+      },
+    };
+    messages[key].push(message);
+    announce({ type: "message", key, message });
   };
   window.imagePost = () => {
     const image = {
@@ -477,12 +523,33 @@ function desktop() {
           announce({
             type: "revised",
             key,
-            message: { ...m, text: "消息已撤回", recalled: true, quote: null },
+            message: {
+              ...m,
+              transfer: null,
+              text: "消息已撤回",
+              recalled: true,
+              quote: null,
+            },
           });
           return;
         }
         case "send_files":
           return [];
+        case "transfer_limits":
+          if (args?.limits) window.limits = args.limits;
+          return window.limits ?? { parallel: 3, uploadKib: 0, downloadKib: 0 };
+        case "checkpoints":
+          return { directory: "D:/Files", entries: window.parts ?? [] };
+        case "clean_checkpoints":
+          window.parts = window.parts.filter(
+            (p) => !args.entries.some((e) => e.name === p.name),
+          );
+          return args.entries.length;
+        case "file_page":
+          return window.tasks ?? [];
+        case "retry_file":
+        case "pause_file":
+        case "cancel_file":
         case "send_image":
         case "accept_file":
           return;
@@ -683,7 +750,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v016-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v017-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1269,6 +1336,125 @@ test("手动标记未读、首条未读定位和全部已读", async (t) => {
   await page.getByText("以下为未读消息").waitFor();
   await click("跳到首条未读");
   await shot("unread");
+});
+
+test("传输中心调速、批量操作、恢复确认和断点清理", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    window.parts = [1, 9].map((n) => ({
+      name: ".utalk-" + String(n).repeat(32) + "-" + "a".repeat(64) + ".part",
+      bytes: 65536,
+      modified: Date.now() - n * 86400000,
+    }));
+    const tasks = [
+      "transferring",
+      "transferring",
+      "cancelled",
+      "completed",
+      "failed",
+      "transferring",
+    ].map((stage, i) => ({
+      key: "a",
+      id: 100 + i,
+      at: Date.now() - i * 1500,
+      item: {
+        uid: "tx" + i,
+        file: { name: "会议资料" + i + ".bin", size: 1048576, image: false },
+        done: stage === "completed" ? 1048576 : 524288,
+        elapsed_ms: 2000,
+        bps: 262144,
+        paused: i === 1,
+        stage,
+        outgoing: i === 2 || i === 4,
+        interrupted: i === 2,
+        path: null,
+      },
+    }));
+    for (const row of tasks)
+      if (row.item.stage === "transferring") window.mockTransfer(row);
+    window.tasks = tasks.filter((row) => row.item.stage !== "transferring");
+  });
+  await click("文件传输");
+  const dialog = page.getByRole("dialog").first();
+  await dialog.getByRole("button", { name: "进行中 (3)" }).waitFor();
+  await dialog.getByText(/平均 512 KB\/s · 完整传输/).waitFor();
+  await shot("transfers");
+  await page.evaluate(() => window.mockRecall(103));
+  await dialog.getByText("会议资料3.bin").waitFor({ state: "hidden" });
+  await click("传输设置");
+  await page.getByLabel("最大并发任务").selectOption("4");
+  await page.getByLabel("下载限速").fill("8");
+  await click("保存传输设置");
+  await page.getByText(/限速请输入/).waitFor();
+  await page.getByLabel("下载限速").fill("256");
+  await shot("limits");
+  await click("保存传输设置");
+  await page.getByLabel("下载限速").waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.limits), {
+    parallel: 4,
+    uploadKib: 0,
+    downloadKib: 256,
+  });
+  await click("恢复中断任务（1）");
+  await page.getByRole("button", { name: "确认恢复中断任务" }).waitFor();
+  assert.equal(
+    await page.evaluate(() => window.calls.some((c) => c.cmd === "retry_file")),
+    false,
+  );
+  await click("确认恢复中断任务");
+  await page.getByText("已处理 1 项", { exact: true }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls.filter((c) => c.cmd === "retry_file").map((c) => c.args.uid),
+    ),
+    ["tx2"],
+  );
+  await click("批量操作");
+  await page.getByLabel("全选（0）").check();
+  await page.setViewportSize({ width: 760, height: 510 });
+  await shot("batch-transfers");
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await click("批量暂停");
+  await page.getByText("已处理 2 项", { exact: true }).waitFor();
+  assert.deepEqual(
+    (
+      await page.evaluate(() =>
+        window.calls
+          .filter((c) => c.cmd === "pause_file")
+          .map((c) => c.args.uid),
+      )
+    ).sort(),
+    ["tx0", "tx5"],
+  );
+  await click("批量操作");
+  await page.getByLabel("选择 会议资料1.bin").check();
+  await click("批量继续");
+  await page.getByText("已处理 1 项", { exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.calls.filter((c) => c.cmd === "pause_file").at(-1).args.paused,
+    ),
+    false,
+  );
+  await click("批量操作");
+  await page.getByLabel("选择 会议资料0.bin").check();
+  await click("批量取消任务");
+  await click("确认取消任务");
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "cancel_file").length,
+    ),
+    1,
+  );
+  await click("断点管理");
+  await click("选中 7 天前的断点");
+  await shot("checkpoints");
+  await page.getByRole("button", { name: /清理所选（1/ }).click();
+  assert.equal(await page.evaluate(() => window.parts.length), 2);
+  await page.getByRole("button", { name: /确认清理（1/ }).click();
+  await page.getByText(/已清理 1 个断点/).waitFor();
+  assert.equal(await page.evaluate(() => window.parts.length), 1);
 });
 
 test("原生图片预览支持滚轮、拖拽和双击复位", async (t) => {
@@ -1911,6 +2097,18 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   await shot("native-recall");
   await click("确认撤回");
   await page.locator('.line[data-id="11"]').getByText(/撤回/).waitFor();
+  await page.evaluate(() => window.roomFile());
+  const fileLine = page.locator('.line[data-id="12"]');
+  await fileLine.getByText("已发送 1/1").click();
+  await dialog.getByText(/平均 512 KB\/s · 从头重传/).waitFor();
+  await page.keyboard.press("Escape");
+  await menu(12);
+  await page.getByRole("menuitem", { name: "撤回" }).click();
+  await dialog.getByText(/对方已保存的文件和离线副本仍会保留/).waitFor();
+  await shot("native-file-recall");
+  await click("确认撤回");
+  await fileLine.getByText(/撤回/).waitFor();
+  assert.equal(await fileLine.getByText("评审附件.bin").count(), 0);
   await page.getByRole("button", { name: "截图", exact: true }).waitFor();
   await shot("native-group-chat");
   await click("提及成员");

@@ -1,6 +1,6 @@
 import { Security } from "./Security";
 import { Library } from "./Library";
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect } from "react";
 import {
   Activity,
   Star,
@@ -30,9 +30,10 @@ import { Separator } from "@/components/ui/separator";
 import { UsersRound as GroupIcon } from "lucide-react";
 import { Contacts } from "./Contacts";
 import { Conversation } from "./Conversation";
-import { Transfers } from "./Transfers";
 import { useSession, inProgress } from "./session";
 import bubbles from "./bubbles.svg";
+
+const Transfers = lazy(() => import("./TransferCenter"));
 
 function Welcome() {
   const { mode, busy, connect, disconnect, refresh, waiting, network } =
@@ -308,7 +309,9 @@ export function App() {
               }}
             />
           ) : modal === "transfers" ? (
-            <Transfers thread={fileKey} />
+            <Suspense fallback={null}>
+              <Transfers thread={fileKey} />
+            </Suspense>
           ) : modal === "security" ? (
             <Security back={() => setModal("settings")} />
           ) : modal === "settings" ? (
