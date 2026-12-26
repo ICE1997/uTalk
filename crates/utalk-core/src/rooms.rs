@@ -200,6 +200,7 @@ pub enum Edit {
 pub(super) enum Command {
     Edit(Edit),
     Send(Post, Option<(PathBuf, bool)>),
+    SendFolder(Post, Box<Folder>),
     Recall {
         room: Option<String>,
         target: String,
@@ -244,6 +245,11 @@ impl Handle {
     }
     pub async fn edit_room(&self, edit: Edit) -> Result<()> {
         self.space(Command::Edit(edit)).await
+    }
+    pub async fn post_folder(&self, post: Post, tree: Folder) -> Result<()> {
+        check(post.room.starts_with("nwt:"))?;
+        tree.verify().await?;
+        self.space(Command::SendFolder(post, Box::new(tree))).await
     }
     pub async fn post(&self, post: Post, file: Option<(PathBuf, bool)>) -> Result<()> {
         self.space(Command::Send(post, file)).await
@@ -467,6 +473,7 @@ impl Engine {
                     Ok(())
                 }
             }
+            Command::SendFolder(..) => Err(Error::Folder("群文件夹仅支持内网通原生群")),
             Command::Send(post, file) => self.publish(post, file).await,
             Command::Recall {
                 room,

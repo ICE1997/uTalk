@@ -130,7 +130,7 @@ pub(super) fn parse(code: u32, root: Node) -> Option<Frame> {
         )?),
         3011 => {
             let mid = number(field(root, "MSG_ID")?)?;
-            let Payload::Message { parts, .. } = content(root, mid)? else {
+            let Payload::Message { parts, .. } = content(root, mid, true)? else {
                 return None;
             };
             let json: Value = serde_json::from_str(field(root, "MSG")?).ok()?;

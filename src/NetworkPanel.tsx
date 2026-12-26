@@ -309,7 +309,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                 <label htmlFor="native-only">仅使用内网通原生协议</label>
                 <p id="native-only-note">
                   适合 2425
-                  被占用时使用。保留内网通单聊、原生群聊、图片和单聊文件。停用飞鸽互通、uTalk
+                  被占用时使用。保留内网通单聊和原生群聊，支持图片、文件和文件夹。停用飞鸽互通、uTalk
                   加密聊天及 uTalk 群。仍需 UDP 9011 和 9012。
                 </p>
               </div>

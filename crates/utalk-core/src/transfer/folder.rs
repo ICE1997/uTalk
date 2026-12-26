@@ -50,6 +50,7 @@ impl Engine {
             w.hold(*item.addr.ip(), true)
         }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(native::Native {
+            share: None,
             device,
             port,
             fid: 0,
@@ -166,7 +167,10 @@ impl Engine {
             a.item.addr == addr
                 && a.item.outgoing == receiver
                 && a.native.as_ref().is_some_and(|n| {
-                    n.folder.as_deref() == Some(task) && n.device == device && port == n.port
+                    n.share.is_none()
+                        && n.folder.as_deref() == Some(task)
+                        && n.device == device
+                        && port == n.port
                 })
         }) else {
             return;
@@ -178,22 +182,28 @@ impl Engine {
                 self.end(&uid, Stage::Rejected, None)
             }
             2 if receiver && a.item.stage == Stage::Waiting => {
-                let Some(folder) = a.tree.take() else { return };
-                let count = a.count.clone();
-                let bind = *self.cfg.bind.ip();
-                let target = Addr::new(*addr.ip(), port);
-                let task = task.to_owned();
-                self.enqueue(uid.clone(), async move {
-                    let sent = async {
-                        let stream = secure::connect(bind, target).await?;
-                        wire::upload(Link::Legacy(stream), task, folder, count).await
-                    }
-                    .await;
-                    Job::Done(uid, sent.map(|_| None))
-                })
+                self.send_folder_stream(uid, task.to_owned())
             }
             _ => {}
         }
+    }
+    pub(super) fn send_folder_stream(&mut self, uid: String, task: String) {
+        let a = self.pool.active.get_mut(&uid).unwrap();
+        let addr = a.item.addr;
+        let port = a.native.as_ref().unwrap().port;
+        let Some(folder) = a.tree.take() else { return };
+        let count = a.count.clone();
+        let bind = *self.cfg.bind.ip();
+        let target = Addr::new(*addr.ip(), port);
+
+        self.enqueue(uid.clone(), async move {
+            let sent = async {
+                let stream = secure::connect(bind, target).await?;
+                wire::upload(Link::Legacy(stream), task, folder, count).await
+            }
+            .await;
+            Job::Done(uid, sent.map(|_| None))
+        })
     }
 
     pub(super) fn folder_stream(&mut self, stream: TcpStream, hello: wire::Hello) {
@@ -203,7 +213,10 @@ impl Engine {
         let Some(a) = self.pool.active.values().find(|a| {
             a.waiting_folder.is_some()
                 && a.item.addr.ip() == remote.ip()
-                && a.item.file.size == hello.total
+                && (a.item.file.size == hello.total
+                    || (a.item.file.size == 0
+                        && hello.total <= 9_007_199_254_740_991
+                        && a.native.as_ref().is_some_and(|n| n.share.is_some())))
                 && a.native.as_ref().and_then(|n| n.folder.as_ref()) == Some(&hello.task)
         }) else {
             return;
@@ -214,14 +227,9 @@ impl Engine {
             return;
         }
         let uid = a.item.uid.clone();
-        if let Some(tx) = self
-            .pool
-            .active
-            .get_mut(&uid)
-            .unwrap()
-            .waiting_folder
-            .take()
-        {
+        let a = self.pool.active.get_mut(&uid).unwrap();
+        a.item.file.size = hello.total;
+        if let Some(tx) = a.waiting_folder.take() {
             let _ = tx.send((stream, hello));
         }
     }
@@ -235,11 +243,12 @@ impl Engine {
         let packet = a.item.packet;
         if let Some(n) = &a.native {
             let task = n.folder.clone().ok_or(Error::Inactive)?;
-            let count = count.with_source(resume::Source::Classic(format!(
-                "folder/{}/{}\0{root}\0{total}",
-                addr.ip(),
-                n.device
-            )));
+            let prefix = self
+                .room_files
+                .get(&uid)
+                .map(|(room, _)| format!("{room}/"))
+                .unwrap_or_default();
+            let sender = format!("{prefix}folder/{}/{}\0{root}", addr.ip(), n.device);
             let (service, port) = self.native_endpoint(addr, &n.device, true)?;
             if n.port != port {
                 return Err(Error::Inactive);
@@ -249,7 +258,10 @@ impl Engine {
                 *addr.ip(),
                 &n.device,
                 None,
-                codec::folder_op(&task, true, 2),
+                match &n.share {
+                    Some(id) => codec::share::request(packet, id, Some(&task)),
+                    None => codec::folder_op(&task, true, 2),
+                },
             )?;
             self.pool.active.get_mut(&uid).unwrap().waiting_folder = Some(tx);
             self.enqueue(uid.clone(), async move {
@@ -257,6 +269,11 @@ impl Engine {
                     let (tcp, hello) = tokio::time::timeout(Duration::from_secs(45), rx)
                         .await?
                         .map_err(io::Error::other)?;
+                    let total = hello.total;
+                    // Group cards can have a zero placeholder. Scope checkpoints
+                    // to the actual tree size supplied by the matched TCP hello.
+                    let count =
+                        count.with_source(resume::Source::Classic(format!("{sender}\0{total}")));
                     wire::download(Link::Legacy(tcp), Some(hello), &task, &dir, total, count).await
                 }
                 .await;

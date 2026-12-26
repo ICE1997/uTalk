@@ -6,6 +6,7 @@ use crate::{nwt_codec as codec, nwt_streams as tcp};
 #[derive(Clone)]
 pub(super) struct Native {
     pub(super) device: String,
+    pub(super) share: Option<String>,
     pub(super) port: u16,
     pub(super) folder: Option<String>,
     pub(super) fid: u64,
@@ -181,6 +182,7 @@ impl Engine {
             w.hold(*addr.ip(), true);
         }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
+            share: None,
             folder: None,
             device,
             port,
@@ -194,10 +196,11 @@ impl Engine {
             !a.item.outgoing
                 && a.item.addr == addr
                 && a.native.as_ref().is_some_and(|n| {
-                    n.fid == offer.fid
-                        || (offer.digest.is_none()
-                            && n.digest.is_none()
-                            && a.item.packet == offer.task)
+                    n.share.is_none()
+                        && (n.fid == offer.fid
+                            || (offer.digest.is_none()
+                                && n.digest.is_none()
+                                && a.item.packet == offer.task))
                 })
         })
     }
@@ -237,6 +240,7 @@ impl Engine {
         if first {
             for part in parts {
                 match part {
+                    Part::Share(_) => return,
                     Part::Text(text) => (self.emit)(Event::Incoming { addr, id, text }),
                     Part::Image(offer) => self.enqueue_offer(
                         addr,
@@ -304,6 +308,7 @@ impl Engine {
             w.hold(*addr.ip(), true);
         }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
+            share: None,
             folder: None,
             device,
             port,
@@ -326,20 +331,39 @@ impl Engine {
         if port != n.port {
             return Err(Error::Inactive);
         }
-        if n.digest.is_none() {
+        let ticket = if let Some(id) = &n.share {
             service.file(
                 *addr.ip(),
                 &n.device,
                 None,
-                codec::operation(a.item.packet, true, 2),
-            )?
-        }
+                codec::share::request(a.item.packet, id, None),
+            )?;
+            Some(oneshot::channel())
+        } else {
+            if n.digest.is_none() {
+                service.file(
+                    *addr.ip(),
+                    &n.device,
+                    None,
+                    codec::operation(a.item.packet, true, 2),
+                )?
+            }
+            None
+        };
         let a = self.pool.active.get_mut(&uid).unwrap();
+        let reply = ticket.map(|(tx, rx)| {
+            a.waiting_share = Some(tx);
+            rx
+        });
         a.save_as = name;
         let size = a.item.file.size;
         let count = if n.digest.is_none() {
             a.count.with_source(resume::Source::Classic(format!(
-                "file/{}/{}\0{}",
+                "{}/{}/{}\0{}",
+                self.room_files
+                    .get(&uid)
+                    .map(|(room, _)| room.as_str())
+                    .unwrap_or("file"),
                 addr.ip(),
                 n.device,
                 a.item.file.name
@@ -352,13 +376,25 @@ impl Engine {
         self.enqueue(uid.clone(), async move {
             Job::NativeDownload(
                 uid,
-                tcp::download(bind, tcp_addr, &dir, n.fid, size, n.digest, count).await,
+                async {
+                    let fid = match reply {
+                        Some(rx) => tokio::time::timeout(Duration::from_secs(30), rx)
+                            .await?
+                            .map_err(io::Error::other)?,
+                        None => n.fid,
+                    };
+                    tcp::download(bind, tcp_addr, &dir, fid, size, n.digest, count).await
+                }
+                .await,
             )
         });
         Ok(())
     }
 
     pub(super) fn serve_native(&mut self, stream: TcpStream, fid: u64) {
+        if fid == 0 {
+            return;
+        }
         let Ok(SocketAddr::V4(remote)) = stream.peer_addr() else {
             return;
         };
@@ -422,7 +458,10 @@ impl Engine {
                     && a.item.outgoing == outgoing
                     && a.item.packet == task
                     && a.native.as_ref().is_some_and(|n| {
-                        stage == Stage::Failed || (n.folder.is_none() && n.digest.is_none())
+                        // Failed is a local enqueue error. Only direct transfers
+                        // take remote cancel/reject controls from 1010/1011.
+                        stage == Stage::Failed
+                            || (n.share.is_none() && n.folder.is_none() && n.digest.is_none())
                     })
             })
             .map(|a| a.item.uid.clone())
@@ -463,6 +502,9 @@ impl Engine {
         });
     }
     pub(super) fn signal_file(&self, item: &Transfer, n: &Native, op: Option<u8>) {
+        if n.share.is_some() {
+            return;
+        }
         if let Some(task) = &n.folder {
             if let Some(op) = op
                 && let Ok((service, _)) = self.native_endpoint(item.addr, &n.device, true)

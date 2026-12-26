@@ -70,6 +70,55 @@ async fn directory_loopback_native_group() {
         .unwrap()
 }
 
+async fn room_file(events: &mut Rx<Event>, outgoing: bool, folder: bool) -> Transfer {
+    let Update::Message {
+        file: Some(item),
+        details,
+        ..
+    } = next_room(events).await
+    else {
+        panic!("missing group share")
+    };
+    assert_eq!(item.outgoing, outgoing);
+    assert_eq!(item.folder, folder);
+    assert!(!item.file.image);
+    if outgoing {
+        assert_eq!(details.deliveries[0].uid.as_ref(), Some(&item.uid));
+    }
+    *item
+}
+
+// Simulate the persisted result of a previous interrupted group transfer.
+// A re-offer always has a new share ID, folder channel and file ID.
+async fn checkpoint(
+    out: &std::path::Path,
+    sender: String,
+    relative: &str,
+    modified: u64,
+    data: &[u8],
+) {
+    use crate::{
+        resume::{Cache, Source},
+        streams::Counter,
+    };
+    let mut cache = Cache::new(out, Counter::default().with_source(Source::Classic(sender))).await;
+    let (file, path) = tempfile::NamedTempFile::new_in(out).unwrap().into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+    let part = cache
+        .prepare(&path, &mut file, relative, data.len() as u64, modified)
+        .await
+        .unwrap();
+    cache
+        .part(part)
+        .write(&mut file, &data[..32768])
+        .await
+        .unwrap();
+    file.sync_all().await.unwrap();
+    drop(file);
+    let loss = std::io::ErrorKind::ConnectionReset;
+    assert!(cache.finish::<()>(Err(loss.into())).await.is_err());
+}
+
 async fn roundtrip() {
     let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
     let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);
@@ -139,12 +188,72 @@ async fn roundtrip() {
     let path = dir.path().join("test.png");
     let image = include_bytes!("../../../../src-tauri/icons/icon.png");
     std::fs::write(&path, image).unwrap();
-    assert!(
-        owner
-            .post(post(&joined, ""), Some((path.clone(), false)))
-            .await
-            .is_err()
+    // File and folder cards stay in their room, even in opposite directions.
+    let root = dir.path().join("设计 & 文档");
+    std::fs::create_dir_all(root.join("空目录")).unwrap();
+    let data = vec![0x5a; 70_000];
+    std::fs::write(root.join("记录.bin"), &data).unwrap();
+    let tree = crate::Folder::inspect(root.clone()).await.unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    owner
+        .post(post(&joined, ""), Some((root.join("记录.bin"), false)))
+        .await
+        .unwrap();
+    let sent = room_file(&mut left, true, false).await;
+    let file = room_file(&mut right, false, false).await;
+    assert_eq!(file.file.name, "记录.bin");
+    assert_eq!(file.file.size, 70_000);
+    user.post_folder(post(&active, ""), tree).await.unwrap();
+    let tree_sent = room_file(&mut right, true, true).await;
+    let folder = room_file(&mut left, false, true).await;
+    assert_eq!(folder.file.size, 0);
+    assert_eq!(folder.file.name, "设计 & 文档");
+    checkpoint(
+        &out,
+        format!("{id}/{}/{x}\0记录.bin", a.ip()),
+        "",
+        sent.file.modified,
+        &data,
+    )
+    .await;
+    checkpoint(
+        &out,
+        format!("{id}/folder/{}/{y}\0设计 & 文档\0{}", b.ip(), data.len()),
+        "记录.bin",
+        sent.file.modified,
+        &data,
+    )
+    .await;
+    user.accept(file.uid.clone(), out.clone()).await.unwrap();
+    owner.accept(folder.uid.clone(), out.clone()).await.unwrap();
+    for (events, upload, download) in [(&mut left, sent, folder), (&mut right, tree_sent, file)] {
+        let mut pending = std::collections::HashSet::from([upload.uid, download.uid]);
+        while !pending.is_empty() {
+            if let Event::Transfer { item } = events.recv().await.unwrap()
+                && pending.contains(&item.uid)
+            {
+                assert!(
+                    matches!(
+                        item.stage,
+                        Stage::Queued | Stage::Transferring | Stage::Completed
+                    ),
+                    "{item:?}"
+                );
+                if item.stage == Stage::Completed {
+                    assert_eq!(item.file.size, 70_000);
+                    assert_eq!(item.resumed, 32_768 - 4_096);
+                    pending.remove(&item.uid);
+                }
+            }
+        }
+    }
+    assert_eq!(std::fs::read(out.join("记录.bin")).unwrap(), data);
+    assert_eq!(
+        std::fs::read(out.join("设计 & 文档/记录.bin")).unwrap(),
+        data
     );
+    assert!(out.join("设计 & 文档/空目录").is_dir());
     owner
         .post(post(&joined, ""), Some((path, true)))
         .await
@@ -179,11 +288,19 @@ async fn roundtrip() {
         updated.room.announcement
     );
     owner
+        .post(post(&updated, ""), Some((root.join("记录.bin"), false)))
+        .await
+        .unwrap();
+    let revoked = room_file(&mut left, true, false).await;
+    let stale = room_file(&mut right, false, false).await;
+    owner
         .edit_room(save(updated.room.version, vec![]))
         .await
         .unwrap();
     let removed = roster(&mut left).await;
     assert_eq!(roster(&mut right).await.state, State::Removed);
+    assert!(user.accept(stale.uid, out).await.is_err());
+    assert!(owner.cancel(revoked.uid).await.is_err());
     assert!(user.post(post(&active, "已移出"), None).await.is_err());
     owner
         .edit_room(save(removed.room.version, vec![y.clone()]))

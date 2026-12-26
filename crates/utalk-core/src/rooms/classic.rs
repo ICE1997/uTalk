@@ -42,7 +42,7 @@ impl Command {
     pub(super) fn classic(&self) -> bool {
         let id = match self {
             Self::Edit(Edit::Save { id, .. } | Edit::Join { id } | Edit::Leave { id }) => id,
-            Self::Send(post, _) => &post.room,
+            Self::Send(post, _) | Self::SendFolder(post, _) => &post.room,
             Self::Recall { room, .. } => {
                 return room.as_ref().is_some_and(|id| id.starts_with("nwt:"));
             }
@@ -352,7 +352,12 @@ impl Engine {
                 revise(&mut s);
                 self.remember(s);
             }
-            Command::Send(post, file) => return self.publish_classic(post, file).await,
+            Command::Send(post, file) => return self.publish_classic(post, file, None).await,
+            Command::SendFolder(post, tree) => {
+                return self
+                    .publish_classic(post, Some((tree.root.clone(), false)), Some(&tree))
+                    .await;
+            }
             Command::Recall { .. } => return Err(Error::Room("内网通原生群不支持撤回")),
         }
         Ok(())
@@ -535,10 +540,18 @@ impl Engine {
             })
             .collect();
         let port = self.native_route(addr, &uid).ok().map(|(_, p)| p);
-        let admit = images.is_empty()
-            || (port.is_some()
-                && self.pool.has_capacity(images.len())
-                && images.iter().all(|o| !self.active_native_id(addr, o)));
+        let share_port = match parts.as_slice() {
+            [Part::Share(offer)] => self.share_port(addr, &uid, offer),
+            _ => None,
+        };
+        let admit = if matches!(parts.as_slice(), [Part::Share(_)]) {
+            share_port.is_some()
+        } else {
+            images.is_empty()
+                || (port.is_some()
+                    && self.pool.has_capacity(images.len())
+                    && images.iter().all(|o| !self.active_native_id(addr, o)))
+        };
         // Classic counters can restart. Use the document UUID if present,
         // otherwise distinguish documents by body. This is a storage key only.
         let identity = mid.unwrap_or_else(|| format!("{parts:?}"));
@@ -564,6 +577,18 @@ impl Engine {
             let id = hex::encode(Md5::digest(format!("{scope}:{packet}:{index}:{identity}")));
             let (text, file) = match part {
                 Part::Text(text) => (text, None),
+                Part::Share(offer) => {
+                    let item = self.incoming_share(
+                        addr,
+                        uid.clone(),
+                        share_port.expect("admitted share"),
+                        offer,
+                    );
+                    self.room_files
+                        .insert(item.uid.clone(), (s.room.id.clone(), uid.clone()));
+                    let kind = if item.folder { "文件夹" } else { "文件" };
+                    (format!("[{kind}] {}", item.file.name), Some(Box::new(item)))
+                }
                 Part::Image(offer) => {
                     let item = self.native_item(addr, uid.clone(), port.unwrap(), offer);
                     self.room_files
@@ -590,15 +615,20 @@ impl Engine {
         &mut self,
         mut post: Post,
         file: Option<(PathBuf, bool)>,
+        tree: Option<&Folder>,
     ) -> Result<()> {
         let seat = self.classic_seat(&post.room)?;
         check(current(&seat))?;
         if let Some((path, image)) = &file {
-            if !image {
-                return Err(Error::Room("经典版未声明群文件能力，请向成员分别发送文件"));
-            }
+            let kind = if *image {
+                "图片"
+            } else if tree.is_some() {
+                "文件夹"
+            } else {
+                "文件"
+            };
             post.text = format!(
-                "[图片] {}",
+                "[{kind}] {}",
                 path.file_name()
                     .and_then(|v| v.to_str())
                     .ok_or(Error::File)?
@@ -638,11 +668,15 @@ impl Engine {
             };
             if let Some(addr) = self.group_peer(&m.id).map(|p| p.addr) {
                 d.status = "failed".into();
-                if let Some((path, _)) = &file {
-                    if let Ok(item) = self
-                        .group_image(addr, m.id.clone(), path.clone(), &post.room)
-                        .await
-                    {
+                if let Some((path, image)) = &file {
+                    let offered = if *image {
+                        self.group_image(addr, m.id.clone(), path.clone(), &post.room)
+                            .await
+                    } else {
+                        self.group_share(addr, m.id.clone(), path.clone(), tree, &post.room)
+                            .await
+                    };
+                    if let Ok(item) = offered {
                         d.uid = Some(item.uid.clone());
                         self.room_files
                             .insert(item.uid.clone(), (post.room.clone(), m.id.clone()));

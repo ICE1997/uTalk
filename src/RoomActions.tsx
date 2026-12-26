@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Megaphone,
@@ -46,6 +46,7 @@ import {
   groupType,
   waitingForOwner,
   type Seat,
+  type Member,
 } from "./rooms";
 import { formatSize } from "./Transfers";
 
@@ -242,7 +243,7 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
             {results.length
               ? "送达以对方回执为准。文件需对方接收，关窗后可在单聊中查看。"
               : scope
-                ? "经典版未声明群文件能力。仅列出可收文件的在线成员，确认后分别发送到单聊。"
+                ? "确认后分别发送到单聊。要在群里共享附件，请使用群聊输入框下方的文件按钮。"
                 : batch
                   ? "分别发送到单聊，收件人看不到其他人。支持内网通和旧版 uTalk。"
                   : native
@@ -563,6 +564,42 @@ export function GroupButtons({ open }: { open: (key: string) => void }) {
     </div>
   );
 }
+function MemberList({
+  members,
+  children,
+}: {
+  members: Member[];
+  children: (member: Member) => ReactNode;
+}) {
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const matches = members.filter(
+    (m) =>
+      m.nick.toLowerCase().includes(term) || m.id.toLowerCase().includes(term),
+  );
+  return (
+    <>
+      {!!members.length && (
+        <Input
+          type="search"
+          aria-label="搜索群成员"
+          placeholder="搜索昵称或设备编号"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      )}
+      <div className="room-list">
+        {matches.map(children)}
+        {!matches.length && (
+          <small className="text-muted-foreground">
+            {members.length ? "没有匹配的群成员" : "暂无其他已加入的成员"}
+          </small>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const { room, me, state } = seat;
   const { peers, mode, manage, muted, network } = useSession();
@@ -632,8 +669,8 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
             <p>{room.announcement}</p>
           </div>
         )}
-        <div className="room-list">
-          {room.members.map((m) => {
+        <MemberList members={room.members}>
+          {(m) => {
             const peer = memberPeer(m.id);
             return (
               <div key={m.id} className="room-row">
@@ -655,8 +692,8 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
                 <small>{(m.id === me ? can : peer) ? "在线" : "离线"}</small>
               </div>
             );
-          })}
-        </div>
+          }}
+        </MemberList>
         {owner && state === "active" && (
           <Button
             disabled={!can}
@@ -762,27 +799,26 @@ export function MemberPicker({
           <DialogHeader>
             <DialogTitle>提及成员</DialogTitle>
             <DialogDescription>
-              选中后会在输入框中插入成员昵称。
+              {seat.native
+                ? "将插入 @昵称，以普通文字发给内网通成员。"
+                : "选中后会在输入框中插入成员昵称。"}
             </DialogDescription>
           </DialogHeader>
-          <div className="room-list">
-            {joined(seat)
-              .filter((m) => m.id !== seat.me)
-              .map((m) => (
-                <button
-                  key={m.id}
-                  className="room-row"
-                  onClick={() => {
-                    setOpen(false);
-                    insert(mention(seat, m) + " ");
-                  }}
-                >
-                  <span className="mini-face">{m.nick[0]}</span>
-                  {mention(seat, m)}
-                </button>
-              ))}
-            {joined(seat).length < 2 && <small>暂无其他已加入的成员</small>}
-          </div>
+          <MemberList members={joined(seat).filter((m) => m.id !== seat.me)}>
+            {(m) => (
+              <button
+                key={m.id}
+                className="room-row"
+                onClick={() => {
+                  setOpen(false);
+                  insert(mention(seat, m) + " ");
+                }}
+              >
+                <span className="mini-face">{m.nick[0]}</span>
+                {mention(seat, m)}
+              </button>
+            )}
+          </MemberList>
         </DialogContent>
       </Dialog>
     </>

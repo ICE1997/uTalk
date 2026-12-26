@@ -1,5 +1,6 @@
 mod folder;
 mod native;
+mod share;
 pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
 use super::*;
 use serde::Deserialize;
@@ -127,6 +128,7 @@ impl Handle {
 struct Active {
     native: Option<native::Native>,
     tree: Option<Folder>,
+    waiting_share: Option<oneshot::Sender<u64>>,
     waiting_folder: Option<oneshot::Sender<(TcpStream, nwt_folders::Hello)>>,
     item: Transfer,
     detached: bool,
@@ -279,6 +281,7 @@ impl Engine {
                 native: None,
                 tree: None,
                 waiting_folder: None,
+                waiting_share: None,
                 item: item.clone(),
                 detached: false,
                 source,

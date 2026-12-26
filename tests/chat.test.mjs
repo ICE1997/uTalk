@@ -615,7 +615,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v012-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v013-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1641,15 +1641,38 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   await menu(11);
   assert.equal(await page.getByRole("menuitem", { name: "撤回" }).count(), 0);
   await page.keyboard.press("Escape");
-  assert.equal(
-    await page.getByRole("button", { name: "选择文件", exact: true }).count(),
-    0,
-  );
   await page.getByRole("button", { name: "截图", exact: true }).waitFor();
   await shot("native-group-chat");
+  await click("提及成员");
+  await dialog.getByLabel("搜索群成员").fill("李川");
+  await dialog.getByText("@李川").click();
+  assert.match(await edit.inputValue(), /@李川/);
+  await edit.fill("");
+  for (const [label, token] of [
+    ["选择文件", "picked"],
+    ["选择文件夹", "folder-token"],
+  ]) {
+    await click(label);
+    await dialog.getByText(/请保持在线/).waitFor();
+    if (token === "folder-token") await shot("native-group-folder");
+    await click("确认发送");
+    await dialog.waitFor({ state: "hidden" });
+    const args = await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "send_files").at(-1).args,
+    );
+    assert.equal(args.room.id, create.id);
+    assert.equal(args.room.version, create.version + 1);
+    assert.deepEqual(args.tokens, [token]);
+  }
   await click("群成员与管理");
   await dialog.getByText(/2 人在线/).waitFor();
   await shot("native-group-panel");
+  const search = dialog.getByLabel("搜索群成员");
+  await search.fill("没有这个人");
+  await dialog.getByText("没有匹配的群成员").waitFor();
+  await search.fill("AAAAAA");
+  await dialog.getByText("李川", { exact: true }).waitFor();
+  assert.equal(await dialog.locator(".room-row").count(), 1);
   await click("分别发送文件");
   await dialog.getByText(/分别发送到单聊/).waitFor();
   await dialog.getByText("收件人 1 / 32").waitFor();

@@ -11,11 +11,13 @@ use xtea::{
 };
 
 pub(crate) mod group;
+pub(crate) mod share;
 
 pub(super) const LIMIT: usize = 65536;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Payload {
+    Share(share::Control),
     Group(Box<group::Frame>),
     Profile {
         name: String,
@@ -52,6 +54,7 @@ pub(super) enum Payload {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Part {
+    Share(share::Attachment),
     Text(String),
     Image(Offer),
 }
@@ -166,6 +169,10 @@ fn tag(code: u32) -> Option<&'static str> {
         1015 => "X_OPERATE_RECV_FOLDER",
         1017 => "X_QUIT",
         1018 => "X_READY",
+        5004 => "X_SHARE_DOWNLOAD_FILE",
+        5005 => "X_SHARE_DOWNLOAD_FILE_RSP",
+        5006 => "X_SHARE_DOWNLOAD_FOLDER",
+        5007 => "X_SHARE_DOWNLOAD_FOLDER_RSP",
         3000..=3011 => group::TAGS[(code - 3000) as usize],
         _ => return None,
     })
@@ -226,7 +233,8 @@ pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<
 }
 
 fn rich_text(part: Value) -> String {
-    let content = json!({"app":"shiyeline","type":"0","ver":"6.0","id":Uuid::new_v4().simple().to_string(),"dt":[part],"ft":{"n":"微软雅黑","s":"9","c":"0x000000","b":"0","i":"0","u":"0"}});
+    let dt = if part.is_array() { part } else { json!([part]) };
+    let content = json!({"app":"shiyeline","type":"0","ver":"6.0","id":Uuid::new_v4().simple().to_string(),"dt":dt,"ft":{"n":"微软雅黑","s":"9","c":"0x000000","b":"0","i":"0","u":"0"}});
     escape(&content.to_string()).replace(' ', "&nbsp;")
 }
 pub(super) fn message(id: u64, part: Value) -> Vec<u8> {
@@ -309,7 +317,7 @@ fn link(mut value: &Value) -> Option<&str> {
         && !s.chars().any(|c| c.is_whitespace() || c.is_control()))
     .then_some(s)
 }
-fn content(root: Node, id: u64) -> Option<Payload> {
+fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
     if field(root, "HIDE_RECORD").unwrap_or("0") != "0" {
         return None;
     }
@@ -321,6 +329,15 @@ fn content(root: Node, id: u64) -> Option<Payload> {
         return None;
     }
     let parts = body["dt"].as_array()?;
+    if parts.iter().any(|p| p.get("file2").is_some()) {
+        if !group {
+            return None;
+        }
+        return Some(Payload::Message {
+            message: id,
+            parts: vec![Part::Share(share::attachment(parts)?)],
+        });
+    }
     if !(1..=256).contains(&parts.len()) {
         return None;
     }
@@ -490,6 +507,13 @@ impl Session {
             .map(|p| u32::from_be_bytes(p.try_into().unwrap()));
         match code {
             Some(1013..=1015) => self.info.folder_port.is_some(),
+            Some(3011) => {
+                self.chat
+                    && self.info.groups
+                    && (self.port.is_some() || self.info.folder_port.is_some())
+            }
+            Some(5004 | 5005) => self.chat && self.info.groups && self.port.is_some(),
+            Some(5006 | 5007) => self.chat && self.info.groups && self.info.folder_port.is_some(),
             _ => self.port.is_some(),
         }
     }
@@ -639,6 +663,12 @@ impl Session {
             }
             _ if !self.sent => return Ok(vec![]),
             1017 => return Ok(vec![Payload::Quit]),
+            5004..=5007 if self.chat && self.info.groups => {
+                return Ok(share::parse(code, root)
+                    .map(Payload::Share)
+                    .into_iter()
+                    .collect());
+            }
             3000..=3011 if self.chat && self.info.groups => {
                 return Ok(group::parse(code, root)
                     .map(Box::new)
@@ -653,7 +683,7 @@ impl Session {
                 return Ok(if code == 1005 {
                     vec![Payload::Ack { ack: id }]
                 } else {
-                    content(root, id).into_iter().collect()
+                    content(root, id, false).into_iter().collect()
                 });
             }
             1009 if self.port.is_some() => {

@@ -207,7 +207,8 @@ export function canFiles(p: Peer) {
   return !p.discovery_only || !!(p.native_file_port && p.nwt_uid);
 }
 export function canFolders(p: Contact) {
-  if (!p.online || p.seat || p.changed) return false;
+  if (!p.online || p.changed) return false;
+  if (p.seat) return p.seat.state === "active" && !!p.seat.native?.synced;
   return p.fingerprint
     ? !!p.folders
     : !!(p.nwt_uid && p.native_profile && p.native_info?.folder_port);

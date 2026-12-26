@@ -127,7 +127,7 @@ export function Composer({
         folder,
       });
       if (picked.some((f) => f.items) && !folders)
-        throw Error("文件夹仅支持已启用目录传输的单聊联系人");
+        throw Error("当前会话不支持文件夹传输");
       if (picked.some((f) => !f.items) && textOnly)
         throw Error("当前联系人不支持单文件传输");
       return picked.length ? picked : null;
@@ -150,7 +150,7 @@ export function Composer({
     if (inside && token) void choose(token);
   });
   useEffect(() => {
-    if ((textOnly && !folders) || nativeRoom || !isTauri()) return;
+    if ((textOnly && !folders) || !isTauri()) return;
     let alive = true;
     const stop = listen<DragInfo>("utalk-drag", ({ payload }) => {
       if (alive) drag(payload);
@@ -159,7 +159,7 @@ export function Composer({
       alive = false;
       void stop.then((fn) => fn()).catch(() => {});
     };
-  }, [textOnly, nativeRoom, folders]);
+  }, [textOnly, folders]);
   function paste(e: ClipboardEvent) {
     const image = Array.from(e.clipboardData.files).find((f) =>
       f.type.startsWith("image/"),
@@ -252,7 +252,7 @@ export function Composer({
             insert={insert}
             legacy={!contact.native_chat && contact.charset === "Gbk"}
           />
-          {!textOnly && !nativeRoom && (
+          {!textOnly && (
             <Button
               size="icon"
               variant="ghost"
@@ -294,7 +294,7 @@ export function Composer({
               : snipping
                 ? "截图后按 Ctrl + V 粘贴"
                 : nativeRoom
-                  ? "支持粘贴图片 · Enter 发送"
+                  ? "可拖入文件或文件夹 · Enter 发送"
                   : "Enter 发送 · Shift + Enter 换行"}
           </small>
         </div>
@@ -335,7 +335,9 @@ export function Composer({
               )}
               {contact.seat && (
                 <p className="hint">
-                  将逐一邀请当前在线的已加入成员接收，离线成员不会补发。
+                  {nativeRoom
+                    ? "仅向当前在线且支持接收的群成员发送，离线成员不会补发。请保持在线直至传输完成。"
+                    : "将逐一邀请当前在线的已加入成员接收，离线成员不会补发。"}
                 </p>
               )}
               {"url" in draft &&

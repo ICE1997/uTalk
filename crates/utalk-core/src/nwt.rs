@@ -570,6 +570,9 @@ impl Engine {
                     self.stop_native_files(Some(addr))
                 }
             }
+            Payload::Share(control) if peer.native_chat && peer.native_info.groups => {
+                self.share_control(addr, &uid, control)
+            }
             Payload::Group(frame) if peer.native_chat && peer.native_info.groups => {
                 self.classic_receive(&uid, *frame)
             }

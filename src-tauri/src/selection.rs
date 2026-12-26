@@ -160,8 +160,11 @@ impl Picked {
         room: Option<&crate::rooms::Target>,
     ) -> Result<(), String> {
         if let Some(tree) = &self.folder {
-            if room.is_some() {
-                return Err("文件夹仅支持单聊，请单独选择联系人".into());
+            if let Some(room) = room {
+                return handle
+                    .post_folder(room.clone().post(), tree.clone())
+                    .await
+                    .map_err(|e| e.to_string());
             }
             return handle
                 .offer_folder_for(peer, tree.clone())

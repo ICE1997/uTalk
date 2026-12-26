@@ -42,23 +42,40 @@ async fn command(
                 })
                 .await
         }
-        "text" | "image" => {
-            handle
-                .post(
-                    Post {
-                        room: id,
-                        version,
-                        id: new_id(),
-                        text: "uTalk-QG hello & 群消息".into(),
-                        mentions: vec![],
-                        reply: None,
-                    },
-                    (cmd == "image").then(|| ("sample.png".into(), true)),
-                )
-                .await
+        "text" | "image" | "file" | "folder" => {
+            let post = Post {
+                room: id,
+                version,
+                id: new_id(),
+                text: "uTalk-QG hello & 群消息".into(),
+                mentions: vec![],
+                reply: None,
+            };
+            let dir = std::env::current_dir()?;
+            match cmd {
+                "folder" => {
+                    handle
+                        .post_folder(
+                            post,
+                            utalk_core::Folder::inspect(dir.join("sample-tree")).await?,
+                        )
+                        .await
+                }
+                "file" => {
+                    handle
+                        .post(post, Some((dir.join("sample.bin"), false)))
+                        .await
+                }
+                "image" => {
+                    handle
+                        .post(post, Some((dir.join("sample.png"), true)))
+                        .await
+                }
+                _ => handle.post(post, None).await,
+            }
         }
         _ => Err(utalk_core::Error::Room(
-            "可用命令 create, join, text, image, rename, leave, stop",
+            "可用命令 create, join, text, image, file, folder, accept, rename, leave, stop",
         )),
     }
 }
@@ -93,6 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     let mut contact = None::<String>;
     let mut group = None::<Seat>;
+    let mut pending = None;
     let (tx, mut input) = mpsc::channel(1);
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
@@ -111,6 +129,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             line=input.recv()=>{
                 let Some(line)=line else{break};
                 if line.trim()=="stop"{break}
+                if line.trim()=="accept" {
+                  if let Some(uid)=pending.take(){
+                    println!("{:?}",h.accept(uid,std::env::current_dir()?.join("received")).await);
+                  }
+                  continue
+                }
                 if let Some(uid)=contact.as_deref(){
                     println!("{:?}",command(&h,line.trim(),uid,group.as_ref()).await);
                 }else{println!("waiting for isolated Classic session")}
@@ -152,13 +176,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(t) = file
                         && !t.outgoing
                     {
-                        h.accept(t.uid, std::env::current_dir()?).await?;
+                        println!("Enter accept to receive this attachment in ./received");
+                        pending = Some(t.uid);
                     }
                 }
                 _ => (),
             },
-            Some(Event::Transfer { item }) if item.stage == Stage::Completed => {
-                println!("TRANSFER {} {}", item.file.name, item.file.size)
+            Some(Event::Transfer { item })
+                if matches!(item.stage, Stage::Completed | Stage::Failed) =>
+            {
+                println!(
+                    "TRANSFER {:?} {} {} resumed={} retained={}",
+                    item.stage, item.file.name, item.file.size, item.resumed, item.retained
+                )
             }
             Some(Event::Warning { detail }) => println!("warning {detail}"),
             None => break,
