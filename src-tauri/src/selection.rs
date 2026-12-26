@@ -211,9 +211,15 @@ pub(crate) async fn verify_batch(
         return Err("drop token replay".into());
     }
     let selected = selected.into_iter().skip(1).map(|p| p.token).collect();
-    if !send_files(app.state(), peer.addr, peer.user, peer.host, selected)
-        .await?
-        .is_empty()
+    if !send_files(
+        app.state(),
+        peer.addr,
+        peer.user.clone(),
+        peer.host.clone(),
+        selected,
+    )
+    .await?
+    .is_empty()
     {
         return Err("batch failed".into());
     }
@@ -242,6 +248,61 @@ pub(crate) async fn verify_batch(
                 if std::fs::read(path).map_err(|e| e.to_string())? != vec![i; 262144] {
                     return Err("wrong file bytes".into());
                 }
+            }
+            // Simulate an earlier failed transfer of a real file. A retry
+            // must create a new invitation for the same peer only.
+            let original = items.iter().find(|r| r.item.outgoing).unwrap();
+            let mut failed = original.item.clone();
+            let mut journal =
+                utalk_storage::journal::Journal::new(db.inner().clone(), Some(peer.addr));
+            journal
+                .push(utalk_core::Event::Online { peer })
+                .await
+                .map_err(|e| e.to_string())?;
+            failed.uid = Uuid::new_v4().to_string();
+            for stage in [Stage::Waiting, Stage::Failed] {
+                failed.stage = stage;
+                journal
+                    .push(utalk_core::Event::Transfer {
+                        item: failed.clone(),
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            if crate::files::retry_file(app.state(), db.clone(), "other".into(), failed.uid.clone())
+                .await
+                .is_ok()
+            {
+                return Err("wrong recipient accepted".into());
+            }
+            crate::files::retry_file(
+                app.state(),
+                db.clone(),
+                original.key.clone(),
+                failed.uid.clone(),
+            )
+            .await?;
+            loop {
+                let rows = db.recent_transfers().await.map_err(|e| e.to_string())?;
+                if rows.len() == 15
+                    && rows[0].item.stage == Stage::Waiting
+                    && !rows[0].item.outgoing
+                    && rows[1].item.stage == Stage::Completed
+                {
+                    if rows[1].item.packet == failed.packet || rows[2].item.stage != Stage::Failed {
+                        return Err("retry did not preserve original record".into());
+                    }
+                    crate::files::cancel_file(app.state(), rows[0].item.uid.clone()).await?;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+            std::fs::write(failed.path.unwrap(), b"changed").map_err(|e| e.to_string())?;
+            if crate::files::retry_file(app.state(), db.clone(), original.key.clone(), failed.uid)
+                .await
+                .is_ok()
+            {
+                return Err("modified file was retried".into());
             }
             return Ok(());
         }
