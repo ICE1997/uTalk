@@ -286,7 +286,7 @@ h1 {
   font-size: 1.08rem;
   color: var(--hint);
 }
-main [role="alert"] {
+.layout main > [role="alert"] {
   display: flex;
   align-items: center;
   gap: 0.5rem;

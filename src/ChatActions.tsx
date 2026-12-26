@@ -323,6 +323,7 @@ export function ConfirmAction({
                   addr: peer.addr,
                   user: peer.user,
                   host: peer.host,
+                  fingerprint: peer.fingerprint,
                   text: m.text,
                 });
               sent++;

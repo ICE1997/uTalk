@@ -1,3 +1,4 @@
+import { DeviceBadge } from "./DeviceBadge";
 import { UsersRound, Pin } from "lucide-react";
 import { DeliveryInfo, RoomPanel } from "./RoomActions";
 import { joined, states, localRoom } from "./rooms";
@@ -384,8 +385,13 @@ export function Conversation({
     [p.key, manage, silent, load, update],
   );
   const canSend =
-    !!text.trim() && !incompatible && p.online && !sending && !busy;
-  const canRetry = !!mode && p.online && !sending && !busy;
+    !!text.trim() &&
+    !incompatible &&
+    p.online &&
+    !p.changed &&
+    !sending &&
+    !busy;
+  const canRetry = !!mode && p.online && !p.changed && !sending && !busy;
   async function resend() {
     if (!canRetry || !retry || retry.transfer || retry.status !== "timeout")
       return;
@@ -526,21 +532,23 @@ export function Conversation({
               />
             )}
           </h2>
-          <p className="truncate">
-            <i data-active={p.online} />
-            {p.seat ? (
-              joined(p.seat).length +
-              " 位成员 · " +
-              (p.online ? "群聊" : states[p.seat.state]) +
-              " · 明文"
-            ) : (
-              <>
-                {p.online ? p.client : "离线"} ·{" "}
-                {p.key === "local:echo" ? "本机测试" : p.addr} · {charset(p)} ·
-                明文
-              </>
-            )}
-          </p>
+          <div className="peer-security">
+            <p className="truncate">
+              <i data-active={p.online && !p.changed} />
+              {p.seat ? (
+                joined(p.seat).length +
+                " 位成员 · " +
+                (p.online ? "群聊" : states[p.seat.state]) +
+                " · 群聊未端到端加密"
+              ) : (
+                <>
+                  {p.online ? p.client : "离线"} ·{" "}
+                  {p.key === "local:echo" ? "本机测试" : p.addr} · {charset(p)}
+                </>
+              )}
+            </p>
+            {!p.seat && <DeviceBadge key={p.key} person={p} />}
+          </div>
         </div>
         {p.seat ? (
           <Button
@@ -733,7 +741,11 @@ export function Conversation({
         />
       ) : (
         !searching &&
-        (p.online ? (
+        (p.changed ? (
+          <div className="offline-panel" role="alert">
+            设备身份有变，已暂停收发。请先核对指纹。
+          </div>
+        ) : p.online ? (
           <Composer
             contact={p}
             insert={insert}

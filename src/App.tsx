@@ -1,3 +1,4 @@
+import { Security } from "./Security";
 import { Library } from "./Library";
 import { useState, useEffect } from "react";
 import {
@@ -91,7 +92,13 @@ function Welcome() {
 
 export function App() {
   const [modal, setModal] = useState<
-    "settings" | NetworkTab | "transfers" | "search" | "stars" | null
+    | "settings"
+    | "security"
+    | NetworkTab
+    | "transfers"
+    | "search"
+    | "stars"
+    | null
   >(null);
   const [fileKey, setFileKey] = useState("");
   const [drawer, setDrawer] = useState(false);
@@ -281,11 +288,13 @@ export function App() {
               ? "library-dialog"
               : modal === "transfers"
                 ? "transfer-dialog"
-                : modal === "settings"
-                  ? "settings-dialog"
-                  : networkOpen
-                    ? "network-dialog"
-                    : ""
+                : modal === "security"
+                  ? "settings-dialog security-dialog"
+                  : modal === "settings"
+                    ? "settings-dialog"
+                    : networkOpen
+                      ? "network-dialog"
+                      : ""
           }
         >
           {library ? (
@@ -300,8 +309,11 @@ export function App() {
             />
           ) : modal === "transfers" ? (
             <Transfers thread={fileKey} />
+          ) : modal === "security" ? (
+            <Security back={() => setModal("settings")} />
           ) : modal === "settings" ? (
             <Preferences
+              openSecurity={() => setModal("security")}
               close={() => setModal(null)}
               openNetwork={() => setModal("network")}
             />

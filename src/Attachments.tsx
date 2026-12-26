@@ -148,7 +148,7 @@ export function Composer({
   }
   async function send() {
     if (!draft || busy) return;
-    const { addr, user, host } = contact;
+    const { addr, user, host, fingerprint } = contact;
     setBusy(true);
     setError("");
     try {
@@ -157,6 +157,7 @@ export function Composer({
           addr,
           user,
           host,
+          fingerprint,
           data: draft.url.split(",")[1],
           room: target(contact.seat),
         });
@@ -167,6 +168,7 @@ export function Composer({
             addr,
             user,
             host,
+            fingerprint,
             room: target(contact.seat),
             tokens: draft.map((f) => f.token),
           },

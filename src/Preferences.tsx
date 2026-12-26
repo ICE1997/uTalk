@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
+  ShieldCheck,
   Bell,
   Monitor,
   PanelBottomClose,
@@ -25,7 +26,7 @@ const options = [
     id: "notifications",
     icon: Bell,
     name: "新消息通知",
-    hint: "窗口在后台时提醒，仅显示未读总数。",
+    hint: "窗口在后台时提醒，默认仅显示未读总数。",
   },
   {
     id: "closeToTray",
@@ -181,9 +182,11 @@ function DownloadFolder() {
 export function Preferences({
   close,
   openNetwork,
+  openSecurity,
 }: {
   close: () => void;
   openNetwork: () => void;
+  openSecurity: () => void;
 }) {
   const { nick, mode, bound, busy, save, disconnect, waiting, network } =
     useSession();
@@ -195,7 +198,7 @@ export function Preferences({
         <DialogDescription>
           {mode
             ? "断开后可修改昵称，聊天记录会保留在本机。"
-            : "消息以明文传输并保存在本机，请仅在可信局域网使用。"}
+            : "新版单聊支持加密，旧客户端使用明文。聊天记录保存在本机。"}
         </DialogDescription>
       </DialogHeader>
       <form
@@ -233,7 +236,8 @@ export function Preferences({
                 type="button"
                 variant="outline"
                 disabled={busy}
-                onClick={async () => {
+                onClick={async (event) => {
+                  event.preventDefault();
                   await disconnect();
                   close();
                 }}
@@ -249,6 +253,20 @@ export function Preferences({
         </Field>
       </form>
       <Separator />
+      <button
+        className="network-link"
+        onClick={openSecurity}
+        aria-label="安全与隐私"
+      >
+        <span>
+          <ShieldCheck />
+          安全与隐私
+        </span>
+        <span>
+          设备、应用锁与备份
+          <ChevronRight />
+        </span>
+      </button>
       <DesktopOptions />
       <DownloadFolder />
       <button className="network-link" onClick={openNetwork}>

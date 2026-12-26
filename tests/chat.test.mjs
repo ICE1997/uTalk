@@ -29,6 +29,8 @@ function desktop() {
   const peers = {
     a: {
       node: "a".repeat(32),
+      fingerprint:
+        "9b35dc61c88b41eab332fa0ad4e9b6aabf6c79757628497240e0abb391ec832a",
       nick: "林清",
       addr: "192.0.2.11:2425",
       user: "qing",
@@ -123,12 +125,61 @@ function desktop() {
       window.copied = t;
     },
   });
+  let locked = false;
+  const security = {
+    minutes: 0,
+    days: 0,
+    previews: false,
+    fingerprint:
+      "a2010273140c4834a000c0cc03e0b1193de304e101e12c146c4b2ff1d4de13b0",
+    policy: { trusted: [], blocked: [] },
+  };
+  window.replaceDevice = () =>
+    announce({
+      type: "online",
+      key: "a",
+      peer: { ...peers.a, changed: true, fingerprint: "ef".repeat(32) },
+    });
   window.__TAURI_INTERNALS__ = {
     transformCallback: (callback) => callback,
     invoke: async (cmd, args = {}) => {
       calls.push({ cmd, args });
       const { key, change, id, text, filter } = args;
       switch (cmd) {
+        case "lock_status":
+          if (args.lock) locked = true;
+          return locked;
+        case "unlock":
+          if (args.pin !== "123456") throw Error("PIN 不正确");
+          locked = false;
+          return;
+        case "security_info":
+          return structuredClone(security);
+        case "desktop_settings":
+          return {
+            trayAvailable: true,
+            notifications: true,
+            closeToTray: true,
+            autostart: false,
+            moved: false,
+          };
+        case "set_privacy":
+          security.minutes = args.minutes;
+          security.days = args.days;
+          security.previews = args.previews;
+          return structuredClone(security);
+        case "history_archive":
+          return null;
+        case "device_action":
+          if (args.action === "trust") {
+            if (!args.peer.fingerprint.endsWith(args.confirm))
+              throw Error("末 8 位不匹配");
+            security.policy.trusted.push(args.peer);
+          }
+          if (args.action === "block") security.policy.blocked.push(args.peer);
+          if (args.action === "unblock") security.policy.blocked = [];
+          if (args.action === "forget") security.policy.trusted = [];
+          return structuredClone(security);
         case "plugin:event|listen":
           handlers[args.event] = (payload) => args.handler({ payload });
           return 1;
@@ -348,6 +399,9 @@ async function screen(t) {
   });
   await page.addInitScript(desktop);
   await page.goto(server.resolvedUrls.local[0], { waitUntil: "networkidle" });
+  assert.ok(page.url().startsWith(server.resolvedUrls.local[0]));
+  assert.match(await page.title(), /uTalk/i);
+  assert.equal(await page.locator("vite-error-overlay").count(), 0);
   const click = (name) =>
     page.getByRole("button", { name, exact: true }).click();
   const entry = (name) =>
@@ -357,7 +411,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v08-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v09-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -646,5 +700,98 @@ test("小窗口可选择成员并取消创建，未发出邀请", async (t) => {
     !(await page.evaluate(() =>
       window.calls.some((c) => c.cmd === "edit_room"),
     )),
+  );
+});
+
+test("设备指纹验证、明文提示与身份变化拦截", async (t) => {
+  const { page, click, shot, edit } = await screen(t);
+  await click("设备安全 · 加密 · 未验证");
+  await shot("device");
+  const code = page.getByPlaceholder("末 8 位");
+  await code.fill("00000000");
+  await click("确认验证");
+  await page.getByText(/末 8 位不匹配/).waitFor();
+  await code.fill("91ec832a");
+  await click("确认验证");
+  await page.getByText("加密 · 已验证", { exact: true }).last().waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByText("陈松", { exact: true }).first().click();
+  await click("设备安全 · 明文");
+  await page.getByText(/旧版协议/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByText("林清", { exact: true }).first().click();
+  await page.evaluate(() => window.replaceDevice());
+  await page.getByText(/已暂停收发/).waitFor();
+  assert.equal(await edit.count(), 0);
+  await shot("changed");
+});
+
+test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
+  const { page, click, shot, edit } = await screen(t);
+  await click("设备安全 · 加密 · 未验证");
+  await click("拉黑设备");
+  await click("确认拉黑");
+  await click("设置");
+  await click("安全与隐私");
+  await shot("security");
+  await click("解除拉黑");
+  await click("确认解除拉黑");
+  await page.getByText(/这里会列出/).waitFor();
+  await click("备份");
+  assert.ok(await page.getByRole("button", { name: "创建备份" }).isDisabled());
+  await click("隐私");
+  await page.getByLabel("自动锁定").selectOption("1");
+  await page.getByLabel("新 PIN").fill("123456");
+  await page.getByLabel("重复 PIN").fill("123456");
+  await page.getByLabel("聊天记录保留").selectOption("30");
+  assert.ok(
+    await page.getByRole("button", { name: "保存隐私设置" }).isDisabled(),
+  );
+  await page.getByLabel(/我了解/).check();
+  await click("保存隐私设置");
+  await page.getByText("隐私设置已保存").waitFor();
+  await shot("privacy");
+  await click("立即锁定");
+  await page.getByText("uTalk 已锁定").waitFor();
+  assert.equal(await edit.count(), 0);
+  await shot("locked");
+  await page.getByLabel("应用 PIN").fill("567890");
+  await click("解锁");
+  await page.getByText("Error: PIN 不正确").waitFor();
+  await page.getByLabel("应用 PIN").fill("123456");
+  await click("解锁");
+  await edit.waitFor();
+  await click("设置");
+  await click("断开连接");
+  await click("设置");
+  await click("安全与隐私");
+  await click("备份");
+  await click("恢复备份");
+  await click("取消");
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "history_archive").length,
+    ),
+    0,
+  );
+});
+test("小窗口设备指纹和隐私设置不溢出", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.setViewportSize({ width: 390, height: 680 });
+  await click("设备安全 · 加密 · 未验证");
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  await shot("small-device");
+  assert.ok(
+    await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await page.keyboard.press("Escape");
+  await click("返回主页");
+  await click("设置");
+  await click("安全与隐私");
+  await click("隐私");
+  await shot("small-privacy");
+  assert.ok(
+    await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
   );
 });

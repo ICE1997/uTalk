@@ -36,6 +36,8 @@ export type Details = {
 };
 type Profile = Details & { key: string; peer: Peer };
 export type Peer = {
+  fingerprint?: string | null;
+  changed?: boolean;
   node?: string | null;
   addr: string;
   nick: string;
@@ -48,6 +50,8 @@ export type Peer = {
   replies?: boolean;
 };
 export function peerInfo({
+  fingerprint,
+  changed,
   addr,
   nick,
   user,
@@ -60,6 +64,8 @@ export function peerInfo({
   node,
 }: Peer): Peer {
   return {
+    fingerprint,
+    changed,
     addr,
     nick,
     user,
@@ -532,7 +538,7 @@ export const useSession = create<Session>((set, get) => ({
   },
   async send(key, text, reply) {
     const p = get().peers[key];
-    if (!p?.online || !get().mode) return false;
+    if (!p?.online || p.changed || !get().mode) return false;
     set({ error: "" });
     try {
       if (p.seat) {
@@ -563,6 +569,7 @@ export const useSession = create<Session>((set, get) => ({
           addr: p.addr,
           user: p.user,
           host: p.host,
+          fingerprint: p.fingerprint,
           text,
         });
       return true;
@@ -757,6 +764,22 @@ async function loadPeers() {
   return peers;
 }
 
+export async function reloadHistory() {
+  const [peers, transfers, muted] = await Promise.all([
+    loadPeers(),
+    invoke<TransferRecord[]>("recent_transfers"),
+    invoke<string[]>("muted_threads"),
+  ]);
+  request++;
+  useSession.setState((s) => ({
+    ...offline(s),
+    peers,
+    transfers,
+    muted,
+    tab: preferredTab(peers),
+  }));
+}
+
 async function initialize() {
   // A manual WebView reload invalidates its previous event subscription.
   await invoke("disconnect");
@@ -824,7 +847,8 @@ async function initialize() {
     });
   return network?.startup;
 }
-if (isTauri()) {
+export function startSession() {
+  if (!isTauri() || ready) return;
   void useSession
     .getState()
     .setDirectory()
