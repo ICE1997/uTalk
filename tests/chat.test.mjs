@@ -624,7 +624,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v013-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v014-" + name + ".png"),
         animations: "disabled",
       });
   };
