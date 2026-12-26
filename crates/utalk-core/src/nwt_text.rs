@@ -4,7 +4,7 @@ use super::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use uuid::Uuid;
 
-const MAX_TEXT: usize = 4096;
+pub(super) const MAX_TEXT: usize = 4096;
 const RECEIPT_WAIT: Duration = Duration::from_secs(8);
 
 pub(super) fn valid_text(s: &str) -> bool {
@@ -17,25 +17,31 @@ pub(super) fn valid_text(s: &str) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct RecentText {
+pub(super) struct RecentMessages {
     // Some Classic clients restart the counter after reconnecting. Distinguish
     // different bodies without retaining a second copy of the conversation.
     entries: HashMap<(String, u64, u64), Instant>,
 }
-impl RecentText {
+impl RecentMessages {
     pub fn expire(&mut self, now: Instant) {
         self.entries
             .retain(|_, received| now.duration_since(*received) < Duration::from_secs(120));
     }
 
-    pub(super) fn accept(&mut self, uid: &str, id: u64, text: &str) -> Option<bool> {
+    pub(super) fn accept(
+        &mut self,
+        uid: &str,
+        id: u64,
+        body: &impl Hash,
+        admissible: bool,
+    ) -> Option<bool> {
         let mut hash = DefaultHasher::new();
-        text.hash(&mut hash);
+        body.hash(&mut hash);
         let key = (uid.to_owned(), id, hash.finish());
         if self.entries.contains_key(&key) {
             return Some(false);
         }
-        if self.entries.len() >= 16384 {
+        if !admissible || self.entries.len() >= 16384 {
             return None;
         }
         self.entries.insert(key, Instant::now());
@@ -99,25 +105,6 @@ impl Engine {
             Event::Outgoing { addr, id, text }
         });
         Ok(())
-    }
-
-    pub(super) fn receive_native(&mut self, addr: Addr, uid: &str, id: u64, text: String) {
-        if id == 0 || !valid_text(&text) {
-            return;
-        }
-        let Some(native) = self.native.as_mut() else {
-            return;
-        };
-        let Some(first) = native.recent.accept(uid, id, &text) else {
-            return;
-        };
-        if first {
-            (self.emit)(Event::Incoming { addr, id, text });
-        }
-        // ACK every accepted copy, never generate a read receipt.
-        if let Some(service) = native.service(*addr.ip(), uid) {
-            service.ack(*addr.ip(), uid, id);
-        }
     }
 
     pub(super) fn native_receipt(&mut self, addr: Addr, id: u64, delivered: bool) {

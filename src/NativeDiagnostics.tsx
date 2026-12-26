@@ -17,6 +17,8 @@ const signals = {
   identityConflict: "同一地址的设备标识发生变化",
   nativeOnly: "互通已结束，原生连接保留",
   profileUpdated: "对方名片已更新",
+  duplicateMessage: "已忽略重复消息并再次确认",
+  messageDeferred: "未接收完整消息，请检查文件连接或队列",
   receiptTimeout: "原生文字回执超时",
   fileCompleted: "附件传输完成",
   fileFailed: "附件传输失败或已过期",

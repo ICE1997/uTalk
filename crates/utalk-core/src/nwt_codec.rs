@@ -23,7 +23,7 @@ pub(super) enum Payload {
     },
     Message {
         message: u64,
-        text: String,
+        parts: Vec<Part>,
     },
     Ack {
         ack: u64,
@@ -41,7 +41,12 @@ pub(super) enum Payload {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Part {
+    Text(String),
+    Image(Offer),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Offer {
     pub task: u64,
     pub fid: u64,
@@ -152,6 +157,14 @@ pub(super) fn message(id: u64, part: Value) -> Vec<u8> {
         ),
     )
 }
+#[cfg(test)]
+pub(super) fn mixed_fixture(id: u64) -> Vec<u8> {
+    let content = escape(include_str!("../tests/fixtures/nwt-3055-mixed.json"));
+    encode(
+        1004,
+        format!("<MSG_ID>{id}</MSG_ID><MSG>{content}</MSG><HIDE_RECORD>0</HIDE_RECORD>"),
+    )
+}
 pub(super) fn receipt(id: u64) -> Vec<u8> {
     encode(1005, format!("<MSG_ID>{id}</MSG_ID>"))
 }
@@ -215,7 +228,7 @@ fn link(mut value: &Value) -> Option<&str> {
         && !s.chars().any(|c| c.is_whitespace() || c.is_control()))
     .then_some(s)
 }
-fn content(root: Node, id: u64) -> Option<Vec<Payload>> {
+fn content(root: Node, id: u64) -> Option<Payload> {
     if field(root, "HIDE_RECORD").unwrap_or("0") != "0" {
         return None;
     }
@@ -231,7 +244,21 @@ fn content(root: Node, id: u64) -> Option<Vec<Payload>> {
         return None;
     }
     let mut text = String::new();
-    let mut media = vec![];
+    let mut output = vec![];
+    let mut images = std::collections::HashSet::new();
+    let mut total = 0;
+    let mut flush = |text: &mut String, output: &mut Vec<Part>| {
+        if !text.trim().is_empty() {
+            total += text.chars().count();
+            if total > super::nwt_text::MAX_TEXT || !valid_text(text) {
+                return None;
+            }
+            output.push(Part::Text(std::mem::take(text)));
+        } else {
+            text.clear()
+        }
+        Some(())
+    };
     let links = ["lnk", "link", "href", "url", "hyperlink"];
     for part in parts {
         if ["file", "file2", "retrieve"]
@@ -241,13 +268,17 @@ fn content(root: Node, id: u64) -> Option<Vec<Payload>> {
             return None;
         }
         if let Some(img) = part.get("img") {
-            if img["t"] != "feihu" || media.len() >= 16 {
+            if img["t"] != "feihu" || images.len() >= 16 {
                 return None;
             }
             let (fid, d) = img["v"].as_str()?.split_once('|')?;
             let fid = number(fid)?;
             let digest = hex::decode(d).ok()?.try_into().ok()?;
-            media.push(Payload::Offer(Offer {
+            if !images.insert(fid) {
+                return None;
+            }
+            flush(&mut text, &mut output)?;
+            output.push(Part::Image(Offer {
                 task: id,
                 fid,
                 name: format!("图片-{fid}.png"),
@@ -285,13 +316,11 @@ fn content(root: Node, id: u64) -> Option<Vec<Payload>> {
             }
         }
     }
-    if !text.trim().is_empty() {
-        if !valid_text(&text) {
-            return None;
-        }
-        media.push(Payload::Message { message: id, text });
-    }
-    Some(media)
+    flush(&mut text, &mut output)?;
+    (!output.is_empty()).then_some(Payload::Message {
+        message: id,
+        parts: output,
+    })
 }
 
 fn file(root: Node) -> Option<Offer> {
@@ -467,7 +496,7 @@ impl Session {
                 return Ok(if code == 1005 {
                     vec![Payload::Ack { ack: id }]
                 } else {
-                    content(root, id).unwrap_or_default()
+                    content(root, id).into_iter().collect()
                 });
             }
             1009 if self.port.is_some() => {
@@ -689,9 +718,17 @@ mod tests {
             .unwrap(),
             [Payload::Message {
                 message: 3,
-                text: "Hi \nhttps://test.local".into()
+                parts: vec![Part::Text("Hi \nhttps://test.local".into())]
             }]
         );
+        let picture = json!({"img":{"t":"feihu","v":"4|0123456789abcdef0123456789abcdef"}});
+        for invalid in [
+            json!([{"txt":"前文"},picture,picture]),
+            json!([{"txt":"x".repeat(3000)},picture,{"txt":"x".repeat(2000)}]),
+            json!([{"txt":"前文"},{"img":{"t":"feihu","v":"bad"}}]),
+        ] {
+            assert!(s.receive("", raw(invalid)).unwrap().is_empty());
+        }
         for bad in [
             json!({"img":{"t":"feihu","v":"1|00"}}),
             json!({"retrieve":true}),

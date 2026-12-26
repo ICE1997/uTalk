@@ -1,0 +1,12 @@
+{
+  "app": "shiyeline",
+  "type": "0",
+  "ver": "6.0",
+  "dt": [
+    { "txt": { "t": "normal", "v": "第一张" } },
+    { "img": { "t": "feihu", "v": "7401|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } },
+    { "txt": { "t": "normal", "v": "第二张" } },
+    { "img": { "t": "feihu", "v": "7402|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } },
+    { "txt": { "t": "normal", "v": "结束" } }
+  ]
+}

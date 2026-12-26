@@ -19,6 +19,8 @@ pub enum Signal {
     NativeOnly,
     ProfileUpdated,
     ReceiptTimeout,
+    DuplicateMessage,
+    MessageDeferred,
     FileCompleted,
     FileFailed,
     FileCancelled,

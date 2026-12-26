@@ -2,7 +2,7 @@
 //! owner of chat endpoints. A 9011 announcement cannot replace that identity.
 use super::nwt_codec::Payload;
 use super::nwt_directory::{NativeEvent, Settings, TTL, Worker};
-use super::nwt_text::RecentText;
+use super::nwt_text::RecentMessages;
 use super::*;
 use tokio::sync::mpsc::error::TryRecvError;
 use utalk_protocol::nwt::{self as wire, Presence as Beacon};
@@ -47,8 +47,8 @@ pub(super) struct Discovery {
     networks: Vec<(Ipv4Addr, u8, Ipv4Addr)>,
     // Throttle replies and IPMsg introductions separately from online expiry.
     seen: HashMap<Ipv4Addr, Observation>,
-    pub recent: RecentText,
-    pub offers: RecentText,
+    pub recent: RecentMessages,
+    pub offers: RecentMessages,
 }
 impl Discovery {
     pub async fn bind(ip: Ipv4Addr, port: u16, node: Option<&str>) -> io::Result<Self> {
@@ -76,8 +76,8 @@ impl Discovery {
 
             networks,
             seen: HashMap::new(),
-            recent: RecentText::default(),
-            offers: RecentText::default(),
+            recent: RecentMessages::default(),
+            offers: RecentMessages::default(),
         })
     }
     pub fn service(&self, ip: Ipv4Addr, uid: &str) -> Option<&Worker> {
@@ -500,8 +500,8 @@ impl Engine {
                     self.stop_native_files(Some(addr))
                 }
             }
-            Payload::Message { message, text } if peer.native_chat => {
-                self.receive_native(addr, &uid, message, text)
+            Payload::Message { message, parts } if peer.native_chat => {
+                self.receive_native(addr, &uid, message, parts)
             }
             Payload::Ack { ack } if peer.native_chat => self.native_receipt(addr, ack, true),
             Payload::Failed { failed } => {

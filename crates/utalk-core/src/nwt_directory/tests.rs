@@ -159,7 +159,7 @@ async fn profile_then_chat() {
     };
     assert_eq!(text, body);
     assert!(
-        matches!(receive_event(&mut other).await,Payload::Message{message,text} if message==id && text==body)
+        matches!(receive_event(&mut other).await,Payload::Message{message,parts} if message==id && parts==[codec::Part::Text(body.into())])
     );
     // An IPMsg receipt with the same number must not confirm a native message.
     let forged = format!("1@shiyeline:123:u:pc:33:{id}\0");
@@ -174,6 +174,29 @@ async fn profile_then_chat() {
     );
     other.ack(a, &uid, id);
     assert!(matches!(events.recv().await,Some(Event::Delivered{id:delivered,..}) if delivered==id));
+
+    // The application receipt belongs to its sender and number regardless
+    // of ordering. Duplicate receipts cannot complete a different pending send.
+    let mut sent = Vec::new();
+    for body in ["一", "二", "三"] {
+        handle
+            .native_text(addr, selected.clone(), body.into(), None)
+            .await
+            .unwrap();
+        let Some(Event::Outgoing { id, .. }) = events.recv().await else {
+            panic!()
+        };
+        assert!(
+            matches!(receive_event(&mut other).await,Payload::Message{message,..} if message==id)
+        );
+        sent.push(id);
+    }
+    for i in [2, 2, 0, 1, 0] {
+        other.ack(a, &uid, sent[i]);
+    }
+    for i in [2, 0, 1] {
+        assert!(matches!(events.recv().await,Some(Event::Delivered{id,..}) if id==sent[i]));
+    }
 
     let number = u64::MAX - 1;
     for _ in 0..2 {
@@ -209,7 +232,7 @@ async fn profile_then_chat() {
         panic!()
     };
     assert!(
-        matches!(receive_event(&mut other).await,Payload::Message{message,text} if message==reply_id && text=="> 新内容\n好的")
+        matches!(receive_event(&mut other).await,Payload::Message{message,parts} if message==reply_id && parts==[codec::Part::Text("> 新内容\n好的".into())])
     );
     // Do not send an IPMsg fallback after a missing ACK.
     assert!(matches!(events.recv().await,Some(Event::Timeout{id,..}) if id==reply_id));
@@ -425,8 +448,15 @@ async fn native_files() {
             .await
             .unwrap();
         handle.set_targets(vec![addr]).await.unwrap();
-        let Payload::Offer(invitation) = receive_event(&mut other).await else {
-            panic!()
+        let invitation = match receive_event(&mut other).await {
+            Payload::Offer(offer) if !image => offer,
+            Payload::Message { message, parts } if image && message == sent.packet => {
+                let [codec::Part::Image(offer)] = parts.as_slice() else {
+                    panic!()
+                };
+                offer.clone()
+            }
+            unexpected => panic!("{unexpected:?}"),
         };
         let digest = image.then(|| <[u8; 16]>::from(Md5::digest(&bytes)));
         assert_eq!(invitation.digest, digest);
@@ -530,6 +560,39 @@ async fn native_files() {
         assert_ne!(saved, path);
         assert_eq!(std::fs::read(saved).unwrap(), bytes);
     }
+    // Multiple fragments are admitted as one message. A retransmission while
+    // both images are still waiting must not add rows or acknowledge each part.
+    for _ in 0..2 {
+        other.file(a, &uid, None, codec::mixed_fixture(87)).unwrap();
+    }
+    let mut images = Vec::new();
+    for (i, expected) in ["第一张", "第二张", "结束"].iter().enumerate() {
+        assert!(
+            matches!(events.recv().await,Some(Event::Incoming{id:87,text,..}) if text==*expected)
+        );
+        if i < 2 {
+            let item = transfer_event(&mut events, Stage::Waiting).await;
+            assert_eq!(item.file.id, 7401 + i as u32);
+            assert!(item.file.image);
+            images.push(item.uid);
+        }
+    }
+    for _ in 0..2 {
+        assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 87 });
+    }
+    // A second message cannot partially display while reusing active file IDs.
+    other.file(a, &uid, None, codec::mixed_fixture(86)).unwrap();
+    other.message(a, &uid, 85, "第三条").unwrap();
+    assert!(matches!(events.recv().await,Some(Event::Incoming{id:85,text,..}) if text=="第三条"));
+    assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 85 });
+    for uid in images {
+        handle.cancel(uid).await.unwrap();
+        transfer_event(&mut events, Stage::Rejected).await;
+    }
+    let log = handle.diagnostics().await.unwrap().events;
+    assert!(log.iter().any(|e| e.signal == Signal::DuplicateMessage));
+    assert!(log.iter().any(|e| e.signal == Signal::MessageDeferred));
+
     let declined = codec::Offer {
         task: 88,
         fid: 89,

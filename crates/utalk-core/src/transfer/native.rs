@@ -10,6 +10,17 @@ pub(super) struct Native {
     pub(super) fid: u64,
     digest: Option<[u8; 16]>,
 }
+impl codec::Offer {
+    fn meta(&self) -> FileMeta {
+        FileMeta {
+            id: self.fid as u32,
+            name: self.name.clone(),
+            size: self.size,
+            image: self.digest.is_some(),
+            modified: 0,
+        }
+    }
+}
 impl Handle {
     pub async fn offer_for(&self, peer: &Peer, path: PathBuf, image: bool) -> Result<()> {
         let handle = self.expecting(peer.fingerprint.clone());
@@ -135,48 +146,101 @@ impl Engine {
         (self.emit)(Event::Transfer { item });
         Ok(())
     }
+    fn active_native_id(&self, addr: Addr, offer: &codec::Offer) -> bool {
+        self.pool.active.values().any(|a| {
+            !a.item.outgoing
+                && a.item.addr == addr
+                && a.native.as_ref().is_some_and(|n| {
+                    n.fid == offer.fid
+                        || (offer.digest.is_none()
+                            && n.digest.is_none()
+                            && a.item.packet == offer.task)
+                })
+        })
+    }
+
+    /// One 1004 document is one unit for admission, deduplication and delivery
+    /// receipts. Keep the sender's fragment order when expanding it for the UI.
+    pub(crate) fn receive_native(
+        &mut self,
+        addr: Addr,
+        device: &str,
+        id: u64,
+        parts: Vec<codec::Part>,
+    ) {
+        use codec::Part;
+        let mut images = 0;
+        let mut conflict = false;
+        for part in &parts {
+            if let Part::Image(offer) = part {
+                images += 1;
+                conflict |= self.active_native_id(addr, offer);
+            }
+        }
+        let port = if images > 0 {
+            self.native_route(addr, device).ok().map(|(_, p)| p)
+        } else {
+            None
+        };
+        let admissible = images == 0 || (!conflict && port.is_some() && self.pool.can_add(images));
+        let Some(native) = self.native.as_mut() else {
+            return;
+        };
+        let Some(first) = native.recent.accept(device, id, &parts, admissible) else {
+            self.diagnostics.record(Signal::MessageDeferred);
+            return;
+        };
+        if first {
+            for part in parts {
+                match part {
+                    Part::Text(text) => (self.emit)(Event::Incoming { addr, id, text }),
+                    Part::Image(offer) => self.enqueue_offer(
+                        addr,
+                        device.to_owned(),
+                        port.expect("preflighted image"),
+                        offer,
+                    ),
+                }
+            }
+        } else {
+            self.diagnostics.record(Signal::DuplicateMessage);
+        }
+        // A duplicate receives a fresh transport acknowledgement, even if the
+        // transfer queue has filled since the original arrived.
+        if let Some(w) = self
+            .native
+            .as_ref()
+            .and_then(|n| n.service(*addr.ip(), device))
+        {
+            w.ack(*addr.ip(), device, id);
+        }
+    }
+
+    // Ordinary files use a separate TASK_ID sequence and operation messages.
     pub(crate) fn invite_native(&mut self, addr: Addr, device: String, offer: codec::Offer) {
         let Ok((_, port)) = self.native_route(addr, &device) else {
             return;
         };
-        let codec::Offer {
-            task,
-            fid,
-            name,
-            size,
-            digest,
-        } = offer;
-        let image = digest.is_some();
-        let file = FileMeta {
-            id: fid as u32,
-            name,
-            size,
-            image,
-            modified: 0,
-        };
-        if file.validate().is_err() || !self.pool.can_add(1) || (!image && size == 0) {
+        if offer.size == 0
+            || offer.meta().validate().is_err()
+            || !self.pool.can_add(1)
+            || self.active_native_id(addr, &offer)
+        {
             return;
         }
         let Some(native) = self.native.as_mut() else {
             return;
         };
-        let Some(fresh) = native.offers.accept(&device, task, &fid.to_string()) else {
-            return;
-        };
-        if image && let Some(w) = native.service(*addr.ip(), &device) {
-            w.ack(*addr.ip(), &device, task);
+        if native.offers.accept(&device, offer.task, &offer.fid, true) == Some(true) {
+            self.enqueue_offer(addr, device, port, offer);
         }
-        if !fresh
-            || self.pool.active.values().any(|a| {
-                !a.item.outgoing
-                    && a.item.addr == addr
-                    && a.native
-                        .as_ref()
-                        .is_some_and(|n| n.fid == fid || (!image && a.item.packet == task))
-            })
-        {
-            return;
-        }
+    }
+
+    fn enqueue_offer(&mut self, addr: Addr, device: String, port: u16, offer: codec::Offer) {
+        let file = offer.meta();
+        let codec::Offer {
+            task, fid, digest, ..
+        } = offer;
         let item = self.invite(addr, task, file, None, None);
         if let Some(w) = self
             .native
