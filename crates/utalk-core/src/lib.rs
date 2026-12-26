@@ -249,6 +249,9 @@ pub struct Handle {
     tx: mpsc::Sender<Request>,
 }
 impl Handle {
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
     pub fn nwt_profiles(&self) -> bool {
         !self.tx.is_closed() && self.profiles.load(Ordering::Relaxed)
     }

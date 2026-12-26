@@ -7,6 +7,7 @@ use utalk_core::secure::{self, Identity, Policy};
 mod chat;
 mod rooms;
 use utalk_core::rooms::{self as room_core, Book, Edit, State as Membership, Update};
+mod composition;
 mod dialogs;
 mod files;
 mod network;
@@ -500,7 +501,8 @@ fn main() {
             settings::desktop_settings,
             settings::set_desktop_setting,
             selection::choose_files,
-            selection::send_files,
+            composition::send_composition,
+            selection::preview_selection,
             files::file_page,
             files::transfer_limits,
             files::checkpoints,
@@ -509,7 +511,6 @@ fn main() {
             files::retry_group_file,
             files::download_directory,
             files::save_copy,
-            files::send_image,
             files::screen_clip,
             files::accept_file,
             files::own_card,

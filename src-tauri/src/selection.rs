@@ -96,7 +96,7 @@ pub async fn choose_files(
     drop_token: Option<String>,
     folder: Option<bool>,
 ) -> Result<Vec<Picked>, String> {
-    let addr = node(&state).await?.addr();
+    let handle = node(&state).await?;
     let paths = if let Some(id) = drop_token {
         window
             .state::<DropSlot>()
@@ -122,16 +122,41 @@ pub async fn choose_files(
     let session = slot
         .session
         .as_mut()
-        .filter(|s| s.node.addr() == addr)
+        .filter(|s| s.node.same_session(&handle))
         .ok_or("已断开连接")?;
-    session.picked = files.clone();
+    remember(&mut session.picked, &files);
     Ok(files)
 }
 
-#[derive(Serialize)]
-pub struct Problem {
+// Bound pending, opaque choices across conversations. A cancelled picker
+// must never invalidate the draft in another thread.
+pub(crate) fn remember(pool: &mut Vec<Picked>, files: &[Picked]) {
+    pool.extend_from_slice(files);
+    let mut entries = pool.iter().filter_map(|f| f.items).sum::<usize>();
+    while pool.len() > 256 || entries > 40000 {
+        entries -= pool.remove(0).items.unwrap_or(0);
+    }
+}
+
+#[tauri::command]
+pub async fn preview_selection(
+    state: State<'_, Connection>,
     token: String,
-    reason: String,
+) -> Result<String, String> {
+    let file = state
+        .lock()
+        .await
+        .session
+        .as_ref()
+        .and_then(|s| {
+            s.picked
+                .iter()
+                .find(|f| f.token == token && f.folder.is_none() && f.size <= 16 * 1024 * 1024)
+        })
+        .cloned()
+        .ok_or("请重新选择图片")?;
+    file.check().await?;
+    crate::files::preview_path(file.path).await
 }
 pub(crate) fn take_selected(
     picked: &mut Vec<Picked>,
@@ -146,20 +171,47 @@ pub(crate) fn take_selected(
     {
         return Err("请重新选择要发送的文件".into());
     }
-    Ok(std::mem::take(picked)
-        .into_iter()
-        .filter(|f| tokens.contains(&f.token))
+    let chosen: Vec<_> = tokens
+        .iter()
+        .map(|id| picked.iter().find(|f| f.token == *id).unwrap())
+        .collect();
+    if chosen.iter().filter_map(|f| f.items).sum::<usize>() > 10000 {
+        return Err("每批文件夹合计最多 10000 项".into());
+    }
+    Ok(tokens
+        .iter()
+        .map(|id| picked.remove(picked.iter().position(|f| &f.token == id).unwrap()))
         .collect())
 }
 
 impl Picked {
+    pub(crate) async fn check(&self) -> Result<(), String> {
+        let meta = tokio::fs::symlink_metadata(&self.path)
+            .await
+            .map_err(|e| e.to_string())?;
+        if self.folder.is_some() {
+            if !meta.is_dir() {
+                return Err("文件夹已移动或变化，请重新选择".into());
+            }
+        } else if !meta.is_file()
+            || meta.len() != self.size
+            || meta.modified().ok() != Some(self.modified)
+        {
+            return Err("文件已移动或变化，请重新选择".into());
+        }
+        Ok(())
+    }
     pub(super) async fn send(
         &self,
         handle: &utalk_core::Handle,
         peer: &utalk_core::Peer,
         room: Option<&crate::rooms::Target>,
+        picture: bool,
     ) -> Result<(), String> {
         if let Some(tree) = &self.folder {
+            if picture {
+                return Err("文件夹不能作为图片发送".into());
+            }
             if let Some(room) = room {
                 return handle
                     .post_folder(room.clone().post(), tree.clone())
@@ -171,81 +223,19 @@ impl Picked {
                 .await
                 .map_err(|e| e.to_string());
         }
-        let meta = tokio::fs::symlink_metadata(&self.path)
-            .await
-            .map_err(|e| e.to_string())?;
-        if !meta.is_file() || meta.len() != self.size || meta.modified().ok() != Some(self.modified)
-        {
-            return Err("文件已移动或变化，请重新选择".into());
+        self.check().await?;
+        if picture {
+            crate::files::preview_path(self.path.clone()).await?;
         }
         if let Some(room) = room {
             handle
-                .post(room.clone().post(), Some((self.path.clone(), false)))
+                .post(room.clone().post(), Some((self.path.clone(), picture)))
                 .await
         } else {
-            handle.offer_for(peer, self.path.clone(), false).await
+            handle.offer_for(peer, self.path.clone(), picture).await
         }
         .map_err(|e| e.to_string())
     }
-}
-
-#[tauri::command]
-pub async fn send_files(
-    state: State<'_, Connection>,
-    peer: utalk_core::Peer,
-    tokens: Vec<String>,
-    room: Option<crate::rooms::Target>,
-    caption: Option<String>,
-    pictures: Option<Vec<String>>,
-) -> Result<Vec<Problem>, String> {
-    let (handle, selected) = {
-        let mut slot = state.lock().await;
-        let session = slot.session.as_mut().ok_or("已断开连接")?;
-        (
-            session.node.clone(),
-            take_selected(&mut session.picked, &tokens)?,
-        )
-    };
-    if let Some(room) = room.as_ref().filter(|room| room.id.starts_with("nwt:")) {
-        use utalk_core::rooms::Attachment;
-        let mut post = room.clone().post();
-        post.text = caption.unwrap_or_default();
-        let pictures = pictures.unwrap_or_default();
-        let mut files = Vec::new();
-        for p in selected {
-            if let Some(tree) = p.folder {
-                files.push(Attachment::Folder(tree));
-                continue;
-            }
-            let meta = tokio::fs::symlink_metadata(&p.path)
-                .await
-                .map_err(|e| e.to_string())?;
-            if !meta.is_file() || meta.len() != p.size || meta.modified().ok() != Some(p.modified) {
-                return Err("文件已变化，请重新选择".into());
-            }
-            files.push(if pictures.contains(&p.token) {
-                Attachment::Image(p.path)
-            } else {
-                Attachment::File(p.path)
-            });
-        }
-        handle
-            .post_bundle(post, files)
-            .await
-            .map_err(|e| e.to_string())?;
-        return Ok(vec![]);
-    }
-    let mut failures = vec![];
-    for p in selected {
-        let result = p.send(&handle, &peer, room.as_ref()).await;
-        if let Err(reason) = result {
-            failures.push(Problem {
-                token: p.token,
-                reason,
-            })
-        }
-    }
-    Ok(failures)
 }
 
 #[cfg(all(windows, test))]
@@ -295,12 +285,26 @@ pub(crate) async fn verify_batch(
     {
         return Err("drop token replay".into());
     }
-    let selected = selected.into_iter().skip(1).map(|p| p.token).collect();
-    if !send_files(app.state(), peer.clone(), selected, None, None, None)
-        .await?
-        .is_empty()
-    {
-        return Err("batch failed".into());
+    use crate::composition::{Composition, Part};
+    let parts = selected
+        .into_iter()
+        .skip(1)
+        .map(|p| Part::File {
+            token: p.token,
+            picture: false,
+        })
+        .collect();
+    let draft = Composition {
+        parts,
+        reply: None,
+        room: None,
+        key: utalk_storage::journal::ECHO_KEY.into(),
+        peer: peer.clone(),
+    };
+    let report =
+        crate::composition::send_composition(app.clone(), app.state(), db.clone(), draft).await?;
+    if report.submitted != 6 || report.error.is_some() {
+        return Err(format!("batch failed {:?}", report.error));
     }
     let mut accepted = std::collections::HashSet::new();
     loop {
@@ -456,9 +460,12 @@ mod tests {
         let c = files[2].token.clone();
         assert!(take_selected(&mut files, &[a.clone(), a.clone()]).is_err());
         assert!(take_selected(&mut files, &["bogus".to_owned()]).is_err());
-        let chosen = take_selected(&mut files, &[a.clone(), c]).unwrap();
+        let b = files[1].token.clone();
+        remember(&mut files, &[]);
+        let chosen = take_selected(&mut files, &[c, a.clone()]).unwrap();
         assert_eq!(chosen.len(), 2);
-        assert_eq!(chosen[1].name, "丙.txt");
+        assert_eq!(chosen[0].name, "丙.txt");
+        assert_eq!(take_selected(&mut files, &[b]).unwrap()[0].name, "乙.txt");
         assert!(take_selected(&mut files, &[a]).is_err());
     }
 }

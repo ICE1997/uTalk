@@ -47,6 +47,17 @@ pub async fn post_room(
     reply: Option<i64>,
     mentions: Vec<String>,
 ) -> Result<(), String> {
+    let post = compose_post(&db, room, text, reply, mentions).await?;
+    node(&state).await?.post(post, None).await.map_err(err)
+}
+
+pub(crate) async fn compose_post(
+    db: &History,
+    room: Target,
+    text: String,
+    reply: Option<i64>,
+    mentions: Vec<String>,
+) -> Result<Post, String> {
     let mut post = room.post();
     post.text = text;
     post.mentions = mentions;
@@ -66,7 +77,7 @@ pub async fn post_room(
             excerpt: Quote::excerpt(&m.text),
         });
     }
-    node(&state).await?.post(post, None).await.map_err(err)
+    Ok(post)
 }
 
 #[tauri::command]
@@ -193,7 +204,7 @@ async fn distribute(
             }
         }
         for file in files {
-            match file.send(handle, &p, None).await {
+            match file.send(handle, &p, None, false).await {
                 Ok(()) => report.sent += 1,
                 Err(e) => report.failures.push(e),
             }

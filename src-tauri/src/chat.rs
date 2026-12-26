@@ -70,14 +70,21 @@ pub async fn reply_message(
         }
         s.node.clone()
     };
-    let original = db.get_message(&key, id).await.map_err(err)?;
-    let quote = Quote {
+    let quote = quote_for(&db, &key, id).await?;
+    handle.text_for(&peer, text, Some(quote)).await.map_err(err)
+}
+
+pub(crate) async fn quote_for(db: &History, key: &str, id: i64) -> Result<Quote, String> {
+    let original = db.get_message(key, id).await.map_err(err)?;
+    if original.recalled {
+        return Err("原消息已撤回".into());
+    }
+    Ok(Quote {
         packet: original.packet.parse().map_err(err)?,
         mine: original.status.is_some(),
         excerpt: Quote::excerpt(&original.text),
         local: Some(id),
-    };
-    handle.text_for(&peer, text, Some(quote)).await.map_err(err)
+    })
 }
 
 #[tauri::command]

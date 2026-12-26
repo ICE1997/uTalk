@@ -241,16 +241,7 @@ fn valid_png(data: &[u8]) -> bool {
     w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * h <= 32_000_000
 }
 
-#[tauri::command]
-pub(crate) async fn send_image(
-    app: AppHandle,
-    state: State<'_, Connection>,
-    peer: utalk_core::Peer,
-    data: String,
-    room: Option<crate::rooms::Target>,
-    caption: Option<String>,
-) -> Result<(), String> {
-    let handle = node(&state).await?;
+pub(crate) fn decode_image(data: &str) -> Result<Vec<u8>, String> {
     if data.len() > IMAGE_LIMIT.div_ceil(3) * 4 {
         return Err("图片不能超过 16 MB".into());
     }
@@ -258,6 +249,15 @@ pub(crate) async fn send_image(
     if !valid_png(&bytes) {
         return Err("请粘贴有效的 PNG 图片，最多 3200 万像素".into());
     }
+    Ok(bytes)
+}
+pub(crate) async fn send_image(
+    app: &AppHandle,
+    handle: &utalk_core::Handle,
+    peer: &utalk_core::Peer,
+    bytes: &[u8],
+    room: Option<crate::rooms::Target>,
+) -> Result<(), String> {
     let dir = app
         .path()
         .app_local_data_dir()
@@ -267,17 +267,13 @@ pub(crate) async fn send_image(
     let path = dir.join(format!("图片-{}.png", Uuid::new_v4().simple()));
     let mut file = tokio::fs::File::create_new(&path).await.map_err(error)?;
     let result = async {
-        file.write_all(&bytes).await.map_err(error)?;
+        file.write_all(bytes).await.map_err(error)?;
         file.flush().await.map_err(error)?;
         drop(file);
         if let Some(room) = room {
-            let mut post = room.post();
-            if post.room.starts_with("nwt:") {
-                post.text = caption.unwrap_or_default();
-            }
-            handle.post(post, Some((path.clone(), true))).await
+            handle.post(room.post(), Some((path.clone(), true))).await
         } else {
-            handle.offer_for(&peer, path.clone(), true).await
+            handle.offer_for(peer, path.clone(), true).await
         }
         .map_err(error)
     }
@@ -508,6 +504,9 @@ pub(crate) async fn native_avatar(
 #[tauri::command]
 pub(crate) async fn preview(db: State<'_, History>, uid: String) -> Result<String, String> {
     let path = saved(&db, &uid, true).await?;
+    preview_path(path).await
+}
+pub(crate) async fn preview_path(path: PathBuf) -> Result<String, String> {
     let mut data = Vec::new();
     tokio::fs::File::open(path)
         .await
