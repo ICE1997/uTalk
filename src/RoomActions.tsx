@@ -38,7 +38,15 @@ import {
   type Contact,
   type Message,
 } from "./session";
-import { connected, joined, mention, states, type Seat } from "./rooms";
+import {
+  connected,
+  joined,
+  mention,
+  groupStatus,
+  groupType,
+  waitingForOwner,
+  type Seat,
+} from "./rooms";
 import { formatSize } from "./Transfers";
 
 const live = (peers: Record<string, Contact>) =>
@@ -46,29 +54,50 @@ const live = (peers: Record<string, Contact>) =>
     (p) => !p.seat && p.online && canText(p) && !p.changed,
   );
 
+const nativePeer = (p: Contact) =>
+  !!(p.native_chat && p.native_info?.groups && p.nwt_uid && !p.fingerprint);
+const fileMembers = (peers: Record<string, Contact>, seat: Seat) =>
+  live(peers).filter(
+    (p) =>
+      nativePeer(p) &&
+      p.native_file_port &&
+      joined(seat).some((m) => m.id === p.nwt_uid && m.id !== seat.me),
+  );
+
 type Picked = { token: string; name: string; size: number };
 type Report = { sent: number; failures: string[] };
 type Tracker = { p: Contact; messages: Message[]; report?: Report };
 type FormProps = {
   batch?: boolean;
+  scope?: Seat;
   seat?: Seat;
   close: () => void;
   open?: (key: string) => void;
 };
 
-export function RoomForm({ batch, seat, close, open }: FormProps) {
+export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
   const peers = useSession((s) => s.peers);
   const mode = useSession((s) => s.mode);
   const [base] = useState(seat);
-  const [id] = useState(
+  const prefs = useSession((s) => s.network?.prefs);
+  const only = mode === "lan" && !!prefs?.nativeOnly;
+  const [native, setNative] = useState(
+    () => !batch && (seat ? !!seat.native : only),
+  );
+  const [token] = useState(
     () => seat?.room.id ?? crypto.randomUUID().replaceAll("-", ""),
   );
+  const id = !base && native ? "nwt:" + token : token;
   const [name, setName] = useState(seat?.room.name || "");
   const [text, setText] = useState(seat?.room.announcement || "");
   const [files, setFiles] = useState<Picked[]>([]);
-  const [ids, setIds] = useState(
-    () =>
-      seat?.room.members.filter((m) => m.id !== seat.me).map((m) => m.id) ?? [],
+  const [ids, setIds] = useState(() =>
+    scope
+      ? fileMembers(peers, scope)
+          .slice(0, 32)
+          .map((p) => p.key)
+      : (seat?.room.members.filter((m) => m.id !== seat.me).map((m) => m.id) ??
+        []),
   );
   const [q, setQuery] = useState("");
   const [category, setCategory] = useState("");
@@ -78,8 +107,10 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
   const [results, setResults] = useState<Tracker[]>([]);
   const stop = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stop.current?.(), []);
-  const recipients = live(peers).filter((p) => batch || !!p.node);
-  const key = (p: Contact) => (batch ? p.key : p.node!);
+  const recipients = scope
+    ? fileMembers(peers, scope)
+    : live(peers).filter((p) => batch || (native ? nativePeer(p) : !!p.node));
+  const key = (p: Contact) => (batch ? p.key : native ? p.nwt_uid! : p.node!);
   const groupList = Array.from(new Set(recipients.map(group)));
   const options = recipients.filter(
     (p) =>
@@ -186,7 +217,13 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
       setBusy(false);
     }
   }
-  const title = batch ? "群发消息" : base ? "管理群聊" : "创建群聊";
+  const title = scope
+    ? "分别发送文件"
+    : batch
+      ? "群发消息"
+      : base
+        ? "管理群聊"
+        : "创建群聊";
   const Icon = batch ? Megaphone : UsersRound;
   return (
     <Dialog
@@ -204,9 +241,13 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
           <DialogDescription>
             {results.length
               ? "送达以对方回执为准。文件需对方接收，关窗后可在单聊中查看。"
-              : batch
-                ? "分别发送到单聊，收件人看不到其他人。支持内网通和旧版 uTalk。"
-                : "仅邀请支持群聊的在线 uTalk。受邀人确认后加入，含群主最多 32 人。"}
+              : scope
+                ? "经典版未声明群文件能力。仅列出可收文件的在线成员，确认后分别发送到单聊。"
+                : batch
+                  ? "分别发送到单聊，收件人看不到其他人。支持内网通和旧版 uTalk。"
+                  : native
+                    ? "邀请支持原生群聊的内网通设备。含群主最多 32 人，群消息未端到端加密。"
+                    : "仅邀请支持群聊的在线 uTalk。受邀人确认后加入，含群主最多 32 人。"}
           </DialogDescription>
         </DialogHeader>
         {results.length ? (
@@ -246,6 +287,36 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
           <>
             {!review && (
               <>
+                {!base &&
+                  !batch &&
+                  mode === "lan" &&
+                  !only &&
+                  prefs?.nwt !== false && (
+                    <div
+                      className="room-kind"
+                      role="group"
+                      aria-label="群聊协议"
+                    >
+                      {([false, true] as const).map((v) => (
+                        <button
+                          type="button"
+                          key={String(v)}
+                          aria-pressed={native === v}
+                          onClick={() => {
+                            if (v !== native) {
+                              setNative(v);
+                              setIds([]);
+                              setCategory("");
+                              setQuery("");
+                              setError("");
+                            }
+                          }}
+                        >
+                          {v ? "内网通原生群" : "uTalk 群"}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 {!batch && (
                   <Input
                     autoFocus
@@ -321,7 +392,9 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
                         ? "请先开始发现或连接本机测试"
                         : batch
                           ? "暂无匹配的在线联系人"
-                          : "暂无匹配的在线 uTalk v0.8 联系人"}
+                          : native
+                            ? "暂无支持原生群聊的在线设备"
+                            : "暂无匹配的在线 uTalk v0.8 联系人"}
                     </p>
                   )}
                 </div>
@@ -434,6 +507,10 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
                 textOnlyWithFiles ||
                 !mode ||
                 (!ids.length && !base) ||
+                (!!scope &&
+                  (!files.length ||
+                    scope.state !== "active" ||
+                    waitingForOwner(scope))) ||
                 (batch ? !text.trim() && !files.length : !name.trim())
               }
               onClick={submit}
@@ -456,9 +533,6 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
 }
 
 export function GroupButtons({ open }: { open: (key: string) => void }) {
-  const nativeOnly = useSession(
-    (s) => s.mode === "lan" && !!s.network?.prefs.nativeOnly,
-  );
   const [action, setAction] = useState<"batch" | "create" | null>(null);
   return (
     <div className="flex gap-1">
@@ -473,8 +547,7 @@ export function GroupButtons({ open }: { open: (key: string) => void }) {
       </Button>
       <Button
         aria-label="创建群聊"
-        disabled={nativeOnly}
-        title={nativeOnly ? "仅内网通原生模式不支持群聊" : "创建群聊"}
+        title="创建群聊"
         size="icon"
         onClick={() => setAction("create")}
       >
@@ -494,6 +567,11 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const { room, me, state } = seat;
   const { peers, mode, manage, muted, network } = useSession();
   const online = live(peers);
+  const memberPeer = (id: string) =>
+    online.find((p) =>
+      seat.native ? nativePeer(p) && p.nwt_uid === id : p.node === id,
+    );
+  const [batch, setBatch] = useState(false);
   const owner = me === room.owner;
   const key = "room:" + room.id;
   const [edit, setEdit] = useState(false);
@@ -501,8 +579,7 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const can =
-    connected(seat, mode) && !(mode === "lan" && network?.prefs.nativeOnly);
+  const can = connected(seat, mode, network?.prefs);
   const leave =
     state === "invited" ? "拒绝邀请" : owner ? "解散群聊" : "退出群聊";
   async function action(kind: "mute" | "join" | "leave") {
@@ -521,6 +598,7 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
       setBusy(false);
     }
   }
+  if (batch) return <RoomForm batch scope={seat} close={close} />;
   if (edit) return <RoomForm seat={seat} close={close} />;
   return (
     <Dialog
@@ -536,10 +614,11 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
         <DialogHeader>
           <DialogTitle className="pr-5 wrap-anywhere">{room.name}</DialogTitle>
           <DialogDescription>
-            {states[state]} · {joined(seat).length} 位成员 ·{" "}
+            {groupType(seat)} · {groupStatus(seat)} · {joined(seat).length}{" "}
+            位成员 ·{" "}
             {
               joined(seat).filter((m) =>
-                m.id === me ? can : online.some((p) => p.node === m.id),
+                m.id === me ? can : !!memberPeer(m.id),
               ).length
             }{" "}
             人在线
@@ -555,7 +634,7 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
         )}
         <div className="room-list">
           {room.members.map((m) => {
-            const peer = online.find((p) => p.node === m.id);
+            const peer = memberPeer(m.id);
             return (
               <div key={m.id} className="room-row">
                 <span className="mini-face">{m.nick[0]}</span>
@@ -592,8 +671,33 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
             管理群聊与邀请成员
           </Button>
         )}
+        {seat.native && state === "active" && !waitingForOwner(seat) && (
+          <Button
+            disabled={!can || !fileMembers(peers, seat).length}
+            variant="outline"
+            onClick={() => {
+              openingEditor.current = true;
+              setBatch(true);
+            }}
+          >
+            <FilePlus2 /> 分别发送文件
+          </Button>
+        )}
+        {waitingForOwner(seat) && (
+          <Button
+            disabled={!can || !memberPeer(room.owner) || busy}
+            onClick={() => action("join")}
+          >
+            重新同步成员
+          </Button>
+        )}
         {state === "invited" && (
-          <Button disabled={!can || busy} onClick={() => action("join")}>
+          <Button
+            disabled={
+              !can || busy || (!!seat.native && !memberPeer(room.owner))
+            }
+            onClick={() => action("join")}
+          >
             接受邀请
           </Button>
         )}
@@ -686,6 +790,7 @@ export function MemberPicker({
 }
 
 const labels: Record<string, string> = {
+  sent: "已发送",
   offline: "离线",
   pending: "待确认",
   delivered: "已送达",
@@ -697,14 +802,17 @@ export function DeliveryInfo({ m }: { m: Message }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const list = m.details!.deliveries;
-  const sent = list.filter((d) => d.status === "delivered").length;
-  const action = m.transfer ? "已发送" : "已送达";
+  const sent = list.filter(
+    (d) => d.status === "delivered" || d.status === "sent",
+  ).length;
+  const native = list.some((d) => d.status === "sent");
+  const action = m.transfer || native ? "已发送" : "已送达";
   return (
     <>
       <button
         className="delivery-button"
         onClick={() => setOpen(true)}
-        title="查看成员送达情况"
+        title={native ? "查看成员发送情况" : "查看成员送达情况"}
       >
         <CircleCheck />
         {action} {sent}/{list.length}
@@ -712,9 +820,12 @@ export function DeliveryInfo({ m }: { m: Message }) {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>成员送达情况</DialogTitle>
+            <DialogTitle>
+              {native ? "成员发送情况" : "成员送达情况"}
+            </DialogTitle>
             <DialogDescription>
-              {action} {sent} / {list.length} · 离线成员不会自动补发
+              {action} {sent} / {list.length} ·{" "}
+              {native ? "原生群文字无送达回执，" : ""}离线成员不会自动补发
             </DialogDescription>
           </DialogHeader>
           <div className="room-list">

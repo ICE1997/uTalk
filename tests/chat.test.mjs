@@ -159,9 +159,10 @@ function desktop() {
     mentions: [],
     deliveries,
   });
-  window.invite = () => {
-    const id = "f".repeat(32);
+  window.invite = (native = false) => {
+    const id = (native ? "nwt:" : "") + "f".repeat(32);
     seat = {
+      ...(native ? { native: { confirmed: false, synced: false } } : {}),
       state: "invited",
       me: me.id,
       room: {
@@ -169,7 +170,9 @@ function desktop() {
         name: "绘图小组",
         owner: lin.id,
         version: 1,
-        members: [lin, { ...me, joined: false }],
+        members: native
+          ? [{ ...lin, nick: "李川" }]
+          : [lin, { ...me, joined: false }],
         announcement: "周一同步",
       },
     };
@@ -327,7 +330,9 @@ function desktop() {
           const edit = args.edit;
           const key = "room:" + edit.id;
           if (edit.action === "save") {
+            const classic = edit.id.startsWith("nwt:");
             seat = {
+              ...(classic ? { native: { synced: true, confirmed: true } } : {}),
               state: "active",
               me: me.id,
               room: {
@@ -336,13 +341,25 @@ function desktop() {
                 name: edit.name,
                 announcement: edit.announcement,
                 owner: me.id,
-                members: [me, ...(edit.members.includes(lin.id) ? [lin] : [])],
+                members: [
+                  me,
+                  ...(edit.members.includes(lin.id)
+                    ? [classic ? { ...lin, nick: "李川" } : lin]
+                    : []),
+                ],
               },
             };
             messages[key] ??= [
               {
-                ...msg(10, "@uTalk 下午把终稿发到群里吧。"),
-                details: { ...details("one", lin), mentions: [me.id] },
+                ...msg(
+                  10,
+                  classic
+                    ? "周四请带上测试结果。"
+                    : "@uTalk 下午把终稿发到群里吧。",
+                ),
+                details: classic
+                  ? details("one", seat.room.members[1])
+                  : { ...details("one", lin), mentions: [me.id] },
               },
             ];
           } else if (edit.action === "leave") {
@@ -351,7 +368,15 @@ function desktop() {
             seat = {
               ...seat,
               state: "active",
-              room: { ...seat.room, members: [lin, me] },
+              ...(seat.native
+                ? {
+                    native: {
+                      confirmed: seat.state === "active",
+                      synced: seat.state === "active",
+                    },
+                  }
+                : {}),
+              room: { ...seat.room, members: [seat.room.members[0], me] },
             };
           announce({ type: "room", seat });
           return;
@@ -360,9 +385,15 @@ function desktop() {
           const key = "room:" + args.room.id;
           const message = {
             ...msg(11, text, true),
+            ...(seat.native ? { status: "sent" } : {}),
             at: Date.now(),
             details: {
-              ...details("two", me, [{ member: lin, status: "delivered" }]),
+              ...details("two", me, [
+                {
+                  member: seat.native ? seat.room.members[1] : lin,
+                  status: seat.native ? "sent" : "delivered",
+                },
+              ]),
               reply: args.reply
                 ? {
                     name: lin.nick,
@@ -575,7 +606,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v099-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v010-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1423,7 +1454,95 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
   await diagnostic.getByText(/已建立原生连接/).waitFor({ timeout: 7000 });
 });
 
-test("仅内网通原生模式显示实际服务端口，禁用群聊且保留原生单聊", async (t) => {
+test("原生群邀请要确认，等待群主期间禁发并可重试同步", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    window.presence("media", {
+      groups: true,
+      status: "available",
+      signature: "",
+      custom_avatar: false,
+    });
+    window.invite(true);
+  });
+  await click("群聊");
+  await page.getByText("绘图小组").click();
+  await click("查看邀请");
+  await click("接受邀请");
+  await page.getByText("等待群主上线并同步成员名单").waitFor();
+  assert.equal(await page.getByLabel("输入消息").count(), 0);
+  await click("查看群成员");
+  await click("重新同步成员");
+  await page.getByLabel("输入消息").waitFor();
+  await click("群成员与管理");
+  await click("退出群聊");
+  await click("确认退出群聊");
+  await page.locator(".offline-panel").getByText("已退出").waitFor();
+});
+
+test("两种群聊隔离设备，原生群只收录声明群消息能力的在线联系人", async (t) => {
+  const { page, click, shot, menu, edit } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await click("群聊");
+  await click("创建群聊");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("林清").click();
+  await click("内网通原生群");
+  await dialog.getByText("暂无支持原生群聊的在线设备").waitFor();
+  assert.equal(await dialog.getByText("林清").count(), 0);
+  await page.evaluate(() =>
+    window.presence("media", {
+      groups: true,
+      status: "available",
+      signature: "",
+      custom_avatar: false,
+    }),
+  );
+  await dialog.getByText("李川").click();
+  await dialog.getByLabel("群名称").fill("内网研发小组");
+  await dialog.getByLabel("群公告").fill("周四 14 点开会，请带上测试结果。");
+  await shot("native-group-create");
+  await page.setViewportSize({ width: 390, height: 680 });
+  assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("native-group-small");
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await click("下一步");
+  await click("创建并邀请");
+  await edit.fill("收到，周四见。");
+  await click("发送");
+  const create = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "edit_room").args.edit,
+  );
+  assert.match(create.id, /^nwt:[0-9a-f]{32}$/);
+  assert.deepEqual(create.members, ["a".repeat(32)]);
+  await page.getByText("已发送 1/1").click();
+  await dialog.getByText(/原生群文字无送达回执/).waitFor();
+  await page.keyboard.press("Escape");
+  await menu(11);
+  assert.equal(await page.getByRole("menuitem", { name: "撤回" }).count(), 0);
+  await page.keyboard.press("Escape");
+  assert.equal(
+    await page.getByRole("button", { name: "选择文件", exact: true }).count(),
+    0,
+  );
+  await page.getByRole("button", { name: "截图", exact: true }).waitFor();
+  await shot("native-group-chat");
+  await click("群成员与管理");
+  await dialog.getByText(/2 人在线/).waitFor();
+  await shot("native-group-panel");
+  await click("分别发送文件");
+  await dialog.getByText(/分别发送到单聊/).waitFor();
+  await dialog.getByText("收件人 1 / 32").waitFor();
+  assert.equal(await dialog.getByText("陈松").count(), 0);
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "send_batch").length,
+    ),
+    0,
+  );
+});
+
+test("仅内网通原生模式显示实际服务端口，可建原生群且保留原生单聊", async (t) => {
   const { page, click, shot } = await screen(t);
   await click("连接日志");
   await click("连接方式");
@@ -1451,7 +1570,13 @@ test("仅内网通原生模式显示实际服务端口，禁用群聊且保留�
   await page.setViewportSize({ width: 1080, height: 720 });
   await page.keyboard.press("Escape");
   await click("群聊");
-  assert(await page.getByRole("button", { name: "创建群聊" }).isDisabled());
+  await click("创建群聊");
+  await modal.getByText(/邀请支持原生群聊的内网通设备/).waitFor();
+  assert.equal(
+    await modal.getByRole("button", { name: "uTalk 群" }).count(),
+    0,
+  );
+  await click("取消");
   await click("联系人");
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.getByLabel("输入消息").waitFor();

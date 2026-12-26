@@ -1,4 +1,4 @@
-import type { Contact, Mode } from "./session";
+import type { Contact, Mode, NetworkPrefs } from "./session";
 
 export type Member = { id: string; nick: string; joined: boolean };
 export type Room = {
@@ -10,6 +10,7 @@ export type Room = {
   announcement: string;
 };
 export type Seat = {
+  native?: { synced: boolean; confirmed: boolean };
   me: string;
   room: Room;
   state: "active" | "invited" | "left" | "removed" | "closed";
@@ -30,9 +31,19 @@ export const states = {
   closed: "已解散",
 };
 export const bot = "00000000000000000000000000000001";
-export const localRoom = (s: Seat) => s.room.members.some((m) => m.id === bot);
-export const connected = (s: Seat, mode: Mode | null) =>
-  !!mode && localRoom(s) === (mode === "local");
+export const localRoom = (s: Seat) =>
+  !s.native && s.room.members.some((m) => m.id === bot);
+export const connected = (s: Seat, mode: Mode | null, prefs?: NetworkPrefs) =>
+  s.native
+    ? mode === "lan" && prefs?.nwt !== false
+    : !!mode &&
+      localRoom(s) === (mode === "local") &&
+      !(mode === "lan" && prefs?.nativeOnly);
+export const waitingForOwner = (s: Seat) =>
+  !!s.native && s.state === "active" && !s.native.synced;
+export const groupType = (s: Seat) => (s.native ? "内网通原生群" : "uTalk 群");
+export const groupStatus = (s: Seat) =>
+  waitingForOwner(s) ? "等待群主同步" : states[s.state];
 export const target = (s?: Seat) =>
   s ? { id: s.room.id, version: s.room.version } : undefined;
 export const mention = (s: Seat, m: Member) =>
@@ -46,6 +57,7 @@ export function asRoom(
   seat: Seat,
   mode: Mode | null,
   prior?: Contact,
+  prefs?: NetworkPrefs,
 ): Contact {
   const { room } = seat;
   return {
@@ -56,23 +68,37 @@ export function asRoom(
     nick: room.name,
     user: room.id,
     host: "room",
-    group: "群聊",
+    group: groupType(seat),
     client: "IPMsg",
     charset: "Utf8",
     clipboard: true,
     replies: true,
     unread: prior?.unread ?? 0,
-    online: seat.state === "active" && connected(seat, mode),
+    online:
+      seat.state === "active" &&
+      connected(seat, mode, prefs) &&
+      !waitingForOwner(seat),
   };
 }
 export function refreshRooms(
   peers: Record<string, Contact>,
   mode: Mode | null,
+  prefs?: NetworkPrefs,
+  reconnect = false,
 ) {
   return Object.fromEntries(
     Object.entries(peers).map(([key, p]) => [
       key,
-      p.seat ? asRoom(p.seat, mode, p) : p,
+      p.seat
+        ? asRoom(
+            reconnect && p.seat.native && p.seat.me !== p.seat.room.owner
+              ? { ...p.seat, native: { ...p.seat.native, synced: false } }
+              : p.seat,
+            mode,
+            p,
+            prefs,
+          )
+        : p,
     ]),
   );
 }

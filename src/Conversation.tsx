@@ -1,7 +1,14 @@
 import { DeviceBadge } from "./DeviceBadge";
 import { UsersRound, Pin } from "lucide-react";
 import { DeliveryInfo, RoomPanel } from "./RoomActions";
-import { joined, states, localRoom } from "./rooms";
+import {
+  joined,
+  states,
+  localRoom,
+  groupType,
+  groupStatus,
+  waitingForOwner,
+} from "./rooms";
 import { favoriteImage } from "./stickers";
 import { useDrafts } from "./drafts";
 import {
@@ -67,7 +74,12 @@ import { ContactEditor } from "./ContactEditor";
 import { Composer } from "./Attachments";
 import { FileCard } from "./Transfers";
 
-const status = { pending: "待确认", delivered: "已送达", timeout: "未确认" };
+const status = {
+  sent: "已发送",
+  pending: "待确认",
+  delivered: "已送达",
+  timeout: "未确认",
+};
 const clock = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
   minute: "2-digit",
@@ -584,7 +596,9 @@ export function Conversation({
               {p.seat ? (
                 joined(p.seat).length +
                 " 位成员 · " +
-                (p.online ? "群聊" : states[p.seat.state]) +
+                (p.online
+                  ? groupType(p.seat)
+                  : groupType(p.seat) + " · " + groupStatus(p.seat)) +
                 " · 群聊未端到端加密"
               ) : (
                 <>
@@ -661,7 +675,15 @@ export function Conversation({
           群公告<span className="truncate">{p.seat.room.announcement}</span>
         </button>
       )}
-      {menu && <Popup at={menu} act={act} close={closeMenu} muted={silent} />}
+      {menu && (
+        <Popup
+          nativeRoom={!!p.seat?.native}
+          at={menu}
+          act={act}
+          close={closeMenu}
+          muted={silent}
+        />
+      )}
       {prompt && (
         <ConfirmAction
           prompt={prompt}
@@ -903,7 +925,9 @@ export function Conversation({
             <small>
               {p.seat
                 ? p.seat.state === "active"
-                  ? "当前连接不可用于此群聊"
+                  ? waitingForOwner(p.seat) && mode === "lan"
+                    ? "等待群主上线并同步成员名单"
+                    : "当前连接不可用于此群聊"
                   : states[p.seat.state]
                 : draft
                   ? "联系人已离线，草稿已保留"
@@ -919,6 +943,11 @@ export function Conversation({
                 onClick={() => select(relocated.key)}
               >
                 查看新地址 {relocated.addr.split(":")[0]}
+              </Button>
+            )}
+            {p.seat && waitingForOwner(p.seat) && mode === "lan" && (
+              <Button size="sm" onClick={() => setPanel(true)}>
+                查看群成员
               </Button>
             )}
             {p.seat && p.seat.state === "invited" && (

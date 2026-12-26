@@ -58,11 +58,13 @@ export type Prompt = {
 export type Act = (action: Action, items: Message[]) => void;
 
 export function Popup({
+  nativeRoom,
   at,
   act,
   close,
   muted,
 }: {
+  nativeRoom?: boolean;
   at: MenuAt;
   act: Act;
   close: () => void;
@@ -141,7 +143,8 @@ export function Popup({
           {m.transfer?.stage === "completed" &&
             isImage(m.transfer) &&
             entry("sticker", "收藏为表情", <SmilePlus />)}
-          {!!m.status &&
+          {!nativeRoom &&
+            !!m.status &&
             !m.transfer &&
             (m.device || m.details) &&
             Date.now() - m.at < 120000 &&

@@ -55,6 +55,7 @@ export type Peer = {
   nwt_uid?: string | null;
   native_profile?: boolean;
   native_info?: {
+    groups?: boolean;
     signature: string;
     status: keyof typeof nativeStatuses | null;
     custom_avatar: boolean;
@@ -159,7 +160,7 @@ export type Message = {
   text: string;
   original_text?: string;
   at: number;
-  status: null | "pending" | "delivered" | "timeout";
+  status: null | "pending" | "delivered" | "sent" | "timeout";
 };
 type Thread = {
   hidden?: boolean;
@@ -602,10 +603,7 @@ export const useSession = create<Session>((set, get) => ({
       await ready;
       set({
         mode,
-        peers: refreshRooms(
-          get().peers,
-          mode === "lan" && get().network?.prefs.nativeOnly ? null : mode,
-        ),
+        peers: refreshRooms(get().peers, mode, get().network?.prefs, true),
         anchor: 0,
         selected: "",
         page: emptyPage,
@@ -712,7 +710,10 @@ export const useSession = create<Session>((set, get) => ({
     if (event.type === "room") {
       const key = "room:" + event.seat.room.id;
       set((s) => ({
-        peers: { ...s.peers, [key]: asRoom(event.seat, s.mode, s.peers[key]) },
+        peers: {
+          ...s.peers,
+          [key]: asRoom(event.seat, s.mode, s.peers[key], s.network?.prefs),
+        },
       }));
       return;
     }
@@ -1030,10 +1031,7 @@ async function initialize() {
       if (useSession.getState().mode !== "lan") return;
       useSession.setState((s) => ({
         ...payload,
-        peers: refreshRooms(
-          s.peers,
-          s.network?.prefs.nativeOnly ? null : "lan",
-        ),
+        peers: refreshRooms(s.peers, "lan", s.network?.prefs),
         ...(payload.waiting && {
           peers: Object.fromEntries(
             Object.entries(s.peers).map(([key, p]) => [

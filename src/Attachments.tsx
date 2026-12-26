@@ -82,6 +82,7 @@ export function Composer({
   jump: () => void;
 }) {
   const textOnly = !canFiles(contact);
+  const nativeRoom = !!contact.seat?.native;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -126,7 +127,7 @@ export function Composer({
     if (inside && token) void choose(token);
   });
   useEffect(() => {
-    if (textOnly || !isTauri()) return;
+    if (textOnly || nativeRoom || !isTauri()) return;
     let alive = true;
     const stop = listen<DragInfo>("utalk-drag", ({ payload }) => {
       if (alive) drag(payload);
@@ -135,7 +136,7 @@ export function Composer({
       alive = false;
       void stop.then((fn) => fn()).catch(() => {});
     };
-  }, [textOnly]);
+  }, [textOnly, nativeRoom]);
   function paste(e: ClipboardEvent) {
     const image = Array.from(e.clipboardData.files).find((f) =>
       f.type.startsWith("image/"),
@@ -229,16 +230,18 @@ export function Composer({
           />
           {!textOnly && (
             <>
-              <Button
-                size="icon"
-                variant="ghost"
-                title="选择文件，可多选或拖入聊天窗口"
-                aria-label="选择文件"
-                disabled={busy}
-                onClick={() => choose()}
-              >
-                <Paperclip />
-              </Button>
+              {!nativeRoom && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  title="选择文件，可多选或拖入聊天窗口"
+                  aria-label="选择文件"
+                  disabled={busy}
+                  onClick={() => choose()}
+                >
+                  <Paperclip />
+                </Button>
+              )}
               <Button
                 size="icon"
                 variant="ghost"
@@ -256,7 +259,9 @@ export function Composer({
               ? "原生文字 · Enter 发送 · Shift + Enter 换行"
               : snipping
                 ? "截图后按 Ctrl + V 粘贴"
-                : "Enter 发送 · Shift + Enter 换行"}
+                : nativeRoom
+                  ? "支持粘贴图片 · Enter 发送"
+                  : "Enter 发送 · Shift + Enter 换行"}
           </small>
         </div>
         {sendButton}

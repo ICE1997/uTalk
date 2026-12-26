@@ -1,5 +1,5 @@
 import { GroupButtons } from "./RoomActions";
-import { states, joined } from "./rooms";
+import { groupStatus, joined } from "./rooms";
 import { Monitor, UsersRound } from "lucide-react";
 import { useDrafts } from "./drafts";
 import { useMemo, useState } from "react";
@@ -209,7 +209,8 @@ export function Contacts({
           <small className="truncate">
             {rooms && p.seat ? (
               <>
-                {joined(p.seat).length} 人 · {states[p.seat.state]}
+                {p.seat.native ? "内网通 · " : ""}
+                {joined(p.seat).length} 人 · {groupStatus(p.seat)}
                 {p.seat.room.owner === p.seat.me ? " · 我创建" : ""}
               </>
             ) : recent && drafts[p.key] ? (
