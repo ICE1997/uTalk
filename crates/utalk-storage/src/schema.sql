@@ -88,6 +88,13 @@ CREATE TABLE IF NOT EXISTS nwt_promotion (
     visible_chars INTEGER NOT NULL CHECK(visible_chars>0)
 );
 CREATE INDEX IF NOT EXISTS classic_documents ON message_context(device) WHERE device IS NOT NULL;
+-- Native direct documents use nwt:<32-char peer>:<32-char document>
+-- and optional per-segment suffixes. Other messages retain their integer ID.
+CREATE VIEW IF NOT EXISTS incoming_units AS
+SELECT m.id, m.thread, CASE WHEN x.device LIKE 'nwt:%' AND x.details IS NULL
+   THEN substr(x.device,1,69) ELSE m.id END AS unit
+FROM messages m LEFT JOIN message_context x ON x.id=m.id
+WHERE m.status IS NULL;
 DROP VIEW IF EXISTS message_details;
 CREATE VIEW message_details AS
 SELECT m.id,m.thread,m.packet,

@@ -166,6 +166,12 @@ export const inProgress = (item: Transfer) =>
   item.stage === "queued" ||
   item.stage === "waiting" ||
   item.stage === "transferring";
+export function directDocument(m: Message) {
+  return !m.details && m.device?.startsWith("nwt:")
+    ? m.device.split(":").slice(0, 3).join(":")
+    : undefined;
+}
+
 export type Message = {
   device?: string | null;
   details?: PostDetails;
@@ -890,12 +896,18 @@ export const useSession = create<Session>((set, get) => ({
       if (event.type === "message") {
         const m = event.message;
         const incoming = m.status === null;
+        const document = directDocument(m);
+        const continuing =
+          document &&
+          current.unread > 0 &&
+          current.last?.status === null &&
+          document === directDocument(current.last);
         return {
           ...patch(
             {
               last: m,
               hidden: false,
-              unread: current.unread + Number(incoming),
+              unread: current.unread + Number(incoming && !continuing),
               first_unread: current.first_unread ?? (incoming ? m.id : null),
               mentioned:
                 current.mentioned ||

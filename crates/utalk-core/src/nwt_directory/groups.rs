@@ -352,7 +352,10 @@ async fn directory_loopback_direct_retrieve_both_directions() {
             assert_eq!(outgoing, mine);
         }
     }
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(15), check_documents())
+        .await
+        .unwrap();
+    async fn check_documents() {
         let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
         let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);
         let (x, y) = (new_id(), new_id());
@@ -367,69 +370,114 @@ async fn directory_loopback_direct_retrieve_both_directions() {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.png");
-        std::fs::write(&path,include_bytes!("../../../../src-tauri/icons/icon.png")).unwrap();
-        let text=|s:&str|rooms::Inline::Text{text:s.into(),mentions:vec![]};
-        let image=||rooms::Inline::Image(path.clone());
-        assert!(owner.native_rich(b,new_id(),vec![image(),text("不能错投")],None).await.is_err());
-        assert!(owner.native_rich(b,y.clone(),vec![text("不能部分提交"),image(),rooms::Inline::Image(dir.path().join("missing.png"))],None).await.is_err());
-        owner.native_rich(b,y.clone(),vec![text("上文"),image(),image(),text("下文")],None).await.unwrap();
-        let mut doc=None;
-        let mut packet=None;
-        for (events,mine) in [(&mut left,true),(&mut right,false)] {
-            let mut index=0;
-            let mut ids=std::collections::HashSet::new();
-            while index<4 {
-                let (mid,n)=match events.recv().await.unwrap(){
-                    Event::Outgoing {id,text,document,..} if mine=>{
-                        assert_eq!(text,if index==0{"上文"}else{"下文"});
-                        (document,id)
-                    },
-                    Event::Incoming {id,text,document,segment,..} if !mine=>{
-                        assert_eq!(index,segment);
-                        assert_eq!(text,if index==0{"上文"}else{"下文"});
-                        (document,id)
-                    },
-                    Event::Transfer{item} if !item.image_acknowledged=>{
-                        assert!(index==1||index==2);
-                        assert_eq!(item.outgoing,mine);
-                        assert!(ids.insert(item.file.id));
-                        (item.classic_document,item.packet)
+        std::fs::write(
+            &path,
+            include_bytes!("../../../../src-tauri/icons/icon.png"),
+        )
+        .unwrap();
+        let text = |s: &str| rooms::Inline::Text {
+            text: s.into(),
+            mentions: vec![],
+        };
+        let image = || rooms::Inline::Image(path.clone());
+        assert!(
+            owner
+                .native_rich(b, new_id(), vec![image(), text("不能错投")], None)
+                .await
+                .is_err()
+        );
+        assert!(
+            owner
+                .native_rich(
+                    b,
+                    y.clone(),
+                    vec![
+                        text("不能部分提交"),
+                        image(),
+                        rooms::Inline::Image(dir.path().join("missing.png"))
+                    ],
+                    None
+                )
+                .await
+                .is_err()
+        );
+        owner
+            .native_rich(
+                b,
+                y.clone(),
+                vec![text("上文"), image(), image(), text("下文")],
+                None,
+            )
+            .await
+            .unwrap();
+        let mut doc = None;
+        let mut packet = None;
+        for (events, mine) in [(&mut left, true), (&mut right, false)] {
+            let mut index = 0;
+            let mut ids = std::collections::HashSet::new();
+            while index < 4 {
+                let (mid, n) = match events.recv().await.unwrap() {
+                    Event::Outgoing {
+                        id, text, document, ..
+                    } if mine => {
+                        assert_eq!(text, if index == 0 { "上文" } else { "下文" });
+                        (document, id)
                     }
-                    _=>continue
+                    Event::Incoming {
+                        id,
+                        text,
+                        document,
+                        segment,
+                        ..
+                    } if !mine => {
+                        assert_eq!(index, segment);
+                        assert_eq!(text, if index == 0 { "上文" } else { "下文" });
+                        (document, id)
+                    }
+                    Event::Transfer { item } if !item.image_acknowledged => {
+                        assert!(index == 1 || index == 2);
+                        assert_eq!(item.outgoing, mine);
+                        assert!(ids.insert(item.file.id));
+                        (item.classic_document, item.packet)
+                    }
+                    _ => continue,
                 };
-                let mid=mid.unwrap();
-                assert_eq!(&mid,doc.get_or_insert(mid.clone()));
-                assert_eq!(n,*packet.get_or_insert(n));
-                index+=1;
+                let mid = mid.unwrap();
+                assert_eq!(&mid, doc.get_or_insert(mid.clone()));
+                assert_eq!(n, *packet.get_or_insert(n));
+                index += 1;
             }
         }
-        let mut ack=0;
-        let mut delivered=false;
-        while ack<2||!delivered {
+        let mut ack = 0;
+        let mut delivered = false;
+        while ack < 2 || !delivered {
             match left.recv().await.unwrap() {
-                Event::Delivered{id,..} if Some(id)==packet=>delivered=true,
-                Event::Transfer{item} if item.image_acknowledged=>ack+=1,
-                _=>()
+                Event::Delivered { id, .. } if Some(id) == packet => delivered = true,
+                Event::Transfer { item } if item.image_acknowledged => ack += 1,
+                _ => (),
             }
         }
-        let doc=doc.unwrap();
-        owner.recall_native(b,y.clone(),doc.clone()).await.unwrap();
-        for events in [&mut left,&mut right] {
-            let mut stopped=0;
+        let doc = doc.unwrap();
+        owner
+            .recall_native(b, y.clone(), doc.clone())
+            .await
+            .unwrap();
+        for events in [&mut left, &mut right] {
+            let mut stopped = 0;
             loop {
-                match events.recv().await.unwrap(){
-                    Event::Transfer{item} if item.stage==Stage::Cancelled=>stopped+=1,
-                    Event::Space(u) if matches!(*u,Update::Recall{ref target,..} if target==&doc)=>break,
-                    _=>()
+                match events.recv().await.unwrap() {
+                    Event::Transfer { item } if item.stage == Stage::Cancelled => stopped += 1,
+                    Event::Space(u) if matches!(*u,Update::Recall{ref target,..} if target==&doc) => {
+                        break;
+                    }
+                    _ => (),
                 }
             }
-            assert_eq!(stopped,2);
+            assert_eq!(stopped, 2);
         }
         user.stop().await.unwrap();
         owner.stop().await.unwrap();
-    })
-    .await
-    .unwrap()
+    }
 }
 
 async fn roundtrip() {

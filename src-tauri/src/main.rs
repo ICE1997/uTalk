@@ -199,6 +199,8 @@ async fn write_events(
     mut journal: Journal,
     mut rx: mpsc::UnboundedReceiver<Event>,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    let mut previous_document = None;
     while let Some(event) = rx.recv().await {
         let notice = match journal.push(event).await {
             Ok(Some(notice)) => notice,
@@ -223,7 +225,17 @@ async fn write_events(
         if let Notice::Message { key, message } = &notice
             && message.status.is_none()
         {
-            let muted = app.state::<History>().is_muted(key).await.unwrap_or(true);
+            // Each segment is stored separately, but only the first one
+            // should play a sound and show a notification preview.
+            let document = message
+                .device
+                .as_deref()
+                .filter(|d| message.details.is_none() && d.starts_with("nwt:"))
+                .and_then(|d| d.get(..69))
+                .map(|d| (key.clone(), d.to_owned()));
+            let continuation = document.is_some() && previous_document == document;
+            previous_document = document;
+            let muted = continuation || app.state::<History>().is_muted(key).await.unwrap_or(true);
             let preview =
                 (!muted && app.state::<security::Vault>().preview() && !message.text.is_empty())
                     .then(|| {

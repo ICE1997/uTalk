@@ -238,8 +238,8 @@ impl History {
     pub async fn threads(&self) -> Result<Vec<Thread>> {
         let rows = sqlx::query(
             "SELECT m.*, c.peer_json,coalesce(f.hidden,0) AS hidden,
-            (SELECT count(*) FROM messages u WHERE u.thread=c.thread
-               AND u.status IS NULL AND u.id>c.read_through) AS unread,
+            (SELECT count(DISTINCT u.unit) FROM incoming_units u WHERE u.thread=c.thread
+               AND u.id>c.read_through) AS unread,
             (SELECT min(u.id) FROM messages u WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through) AS first_unread,
             EXISTS(SELECT 1 FROM messages u JOIN message_context x ON x.id=u.id JOIN json_each(x.details,'$.mentions') j
                 WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through AND x.recalled=0 AND j.value=(SELECT device FROM installation)) AS mentioned
@@ -291,22 +291,22 @@ impl History {
 
     pub async fn unread_total(&self) -> Result<i64> {
         Ok(sqlx::query_scalar(
-            "SELECT coalesce(sum((SELECT count(*) FROM messages m WHERE m.thread=c.thread
-             AND m.status IS NULL AND m.id>c.read_through)),0) FROM conversations c",
+            "SELECT coalesce(sum((SELECT count(DISTINCT m.unit) FROM incoming_units m WHERE m.thread=c.thread
+             AND m.id>c.read_through)),0) FROM conversations c",
         )
         .fetch_one(&self.0)
         .await?)
     }
 
-    // Return only the newly read incoming rows. Concurrent markers may overlap,
-    // and messages arriving after the rendered page must keep their badges.
     pub async fn mark_unread(&self, key: &str) -> Result<Option<i64>> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let id: Option<i64> =
-            sqlx::query_scalar("SELECT max(id) FROM messages WHERE thread=? AND status IS NULL")
-                .bind(key)
-                .fetch_one(&mut *tx)
-                .await?;
+        let id: Option<i64> = sqlx::query_scalar(
+            "SELECT min(id) FROM incoming_units WHERE thread=?1 AND unit=(
+                SELECT unit FROM incoming_units WHERE thread=?1 ORDER BY id DESC LIMIT 1)",
+        )
+        .bind(key)
+        .fetch_one(&mut *tx)
+        .await?;
         if let Some(id) = id {
             sqlx::query("UPDATE conversations SET read_through=min(read_through,?) WHERE thread=?")
                 .bind(id - 1)
@@ -317,11 +317,14 @@ impl History {
         tx.commit().await?;
         Ok(id)
     }
+    // Do not decrement the badge until the last segment is visible.
     pub async fn mark_read(&self, key: &str, through: i64) -> Result<i64> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM messages m JOIN conversations c ON c.thread=m.thread
-             WHERE m.thread=?1 AND m.status IS NULL AND m.id>c.read_through AND m.id<=?2",
+            "SELECT count(*) FROM (
+               SELECT m.unit FROM incoming_units m JOIN conversations c ON c.thread=m.thread
+               WHERE m.thread=?1 AND m.id>c.read_through GROUP BY m.unit HAVING max(m.id)<=?2
+             )",
         )
         .bind(key)
         .bind(through)

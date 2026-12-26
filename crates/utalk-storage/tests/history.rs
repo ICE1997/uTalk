@@ -1908,4 +1908,41 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
     );
     assert!(db.transfer("card").await.is_err());
     assert!(!db.get_message(&key, 2).await.unwrap().recalled);
+    let doc = "e".repeat(32);
+    let Some(Notice::Message { message: first, .. }) =
+        j.push(incoming(42, doc.clone())).await.unwrap()
+    else {
+        panic!("first fragment");
+    };
+    let item = serde_json::from_value(serde_json::json!({
+        "uid":"photo","classic_document":doc,"addr":addr,"packet":42,
+        "file":{"id":302,"name":"图.png","size":7,"modified":0,"image":true},
+        "stage":"waiting","done":0,"outgoing":false
+    }))
+    .unwrap();
+    j.push(Event::Transfer { item }).await.unwrap();
+    let last = || Event::Incoming {
+        addr,
+        id: 42,
+        segment: 2,
+        text: "尾部".into(),
+        document: Some(doc.clone()),
+    };
+    let Some(Notice::Message { message: end, .. }) = j.push(last()).await.unwrap() else {
+        panic!("last fragment");
+    };
+    assert!(j.push(last()).await.unwrap().is_none());
+    assert_eq!(db.unread_total().await.unwrap(), 3);
+    assert_eq!(db.threads().await.unwrap()[0].unread, 3);
+    assert_eq!(db.mark_read(&key, first.id).await.unwrap(), 2);
+    assert_eq!(db.unread_total().await.unwrap(), 1);
+    assert_eq!(db.mark_read(&key, end.id).await.unwrap(), 1);
+    assert_eq!(db.unread_total().await.unwrap(), 0);
+    assert_eq!(db.mark_unread(&key).await.unwrap(), Some(first.id));
+    assert_eq!(db.unread_total().await.unwrap(), 1);
+    drop(j);
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    let thread = db.threads().await.unwrap().remove(0);
+    assert_eq!((thread.unread, thread.first_unread), (1, Some(first.id)));
 }
