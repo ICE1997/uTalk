@@ -1,6 +1,8 @@
 //! Wire format and capability negotiation for IP Messenger compatible clients.
 //! All delimiters are parsed as bytes, before interpreting legacy text.
+mod files;
 use encoding_rs::GBK;
+pub use files::FileMeta;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -10,6 +12,7 @@ const UTF8: u32 = 0x0080_0000;
 const CAP_UTF8: u32 = 0x0100_0000;
 const ENCRYPT: u32 = 0x0040_0000;
 const ATTACH: u32 = 0x0020_0000;
+const CLIPBOARD: u32 = 0x0800_0000;
 const SECRET: u32 = 0x200;
 
 #[derive(Debug, Error, PartialEq)]
@@ -24,6 +27,8 @@ pub enum Error {
     TooLong,
     #[error("昵称须为 1 至 24 个可用 GBK 表示的字符，不能包含控制符")]
     Nickname,
+    #[error("文件名不安全、过长或文件大小不受支持")]
+    FileName,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -59,6 +64,17 @@ pub enum Body {
         content: String,
         receipt: bool,
     },
+    Files {
+        content: String,
+        files: Vec<FileMeta>,
+        receipt: bool,
+    },
+    GetFile {
+        packet: u64,
+        file: u32,
+        offset: u64,
+    },
+    Release(u64),
     Ack(u64),
 }
 
@@ -70,6 +86,8 @@ pub struct Packet {
     pub host: String,
     pub charset: Charset,
     pub body: Body,
+    pub files: bool,
+    pub clipboard: bool,
 }
 
 /// New dialects can map their frames to the same domain events.
@@ -79,6 +97,7 @@ pub trait Codec: Send + Sync {
 }
 
 pub struct IpMsg {
+    transfers: bool,
     user: String,
     host: String,
 }
@@ -123,9 +142,15 @@ impl IpMsg {
             }
         }
         Ok(Self {
+            transfers: false,
             user: user.into(),
             host: host.into(),
         })
+    }
+
+    pub fn enable_transfers(mut self) -> Self {
+        self.transfers = true;
+        self
     }
 
     pub fn validate_nick(s: &str) -> Result<(), Error> {
@@ -210,6 +235,20 @@ impl Codec for IpMsg {
                 content: decode_text(first, encoding)?.replace("\r\n", "\n"),
                 receipt: cmd & SEND_CHECK != 0,
             },
+            32 if cmd & (ENCRYPT | ATTACH | SECRET) == ATTACH => Body::Files {
+                content: decode_text(first, encoding)?,
+                files: FileMeta::parse(extra.next().ok_or(Error::Invalid)?, encoding)?,
+                receipt: cmd & SEND_CHECK != 0,
+            },
+            96 if cmd & ENCRYPT == 0 => {
+                let (packet, file, offset) = files::request(first)?;
+                Body::GetFile {
+                    packet,
+                    file,
+                    offset,
+                }
+            }
+            97 => Body::Release(number(first)?),
             33 => Body::Ack(number(first)?),
             _ => return Err(Error::Unsupported),
         };
@@ -228,6 +267,8 @@ impl Codec for IpMsg {
             host,
             charset,
             body,
+            files: cmd & ATTACH != 0,
+            clipboard: cmd & CLIPBOARD != 0,
         })
     }
 
@@ -251,8 +292,47 @@ impl Codec for IpMsg {
                     )
                     .as_bytes(),
                 );
-                (mode | CAP_UTF8, extra)
+                (
+                    mode | CAP_UTF8
+                        | if self.transfers {
+                            ATTACH | CLIPBOARD
+                        } else {
+                            0
+                        },
+                    extra,
+                )
             }
+            Body::Files {
+                content,
+                files,
+                receipt,
+            } => {
+                if content.contains('\0') || files.is_empty() || files.len() > 32 {
+                    return Err(Error::Invalid);
+                }
+                let mut data = match charset {
+                    Charset::Utf8 => content.as_bytes().to_vec(),
+                    Charset::Gbk => legacy(content)?,
+                };
+                data.push(0);
+                for file in files {
+                    data.extend(file.encode(charset)?);
+                }
+                let flags = if charset == Charset::Utf8 { UTF8 } else { 0 };
+                (
+                    32 | ATTACH | flags | if *receipt { SEND_CHECK } else { 0 },
+                    data,
+                )
+            }
+            Body::GetFile {
+                packet,
+                file,
+                offset,
+            } => (
+                96 | if charset == Charset::Utf8 { UTF8 } else { 0 },
+                format!("{packet:x}:{file:x}:{offset:x}:").into_bytes(),
+            ),
+            Body::Release(packet) => (97, packet.to_string().into_bytes()),
             Body::Exit => (2, vec![]),
             Body::Ack(seq) => (33, seq.to_string().into_bytes()),
             Body::Text { content, receipt } => {

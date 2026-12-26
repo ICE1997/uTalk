@@ -1,0 +1,111 @@
+use utalk_protocol::{Body, Charset, Codec, FileMeta, IpMsg, Presence};
+
+fn codec() -> IpMsg {
+    IpMsg::new("a", "b").unwrap().enable_transfers()
+}
+
+#[test]
+fn legacy_attachment_and_getfile_use_different_number_bases() {
+    let packet = b"1:31:a:b:2097440:\0\x31\x37:\xd6\xd0.txt:100000001:ab:1:\x07\0";
+    let codec = codec();
+    let parsed = codec.decode(packet).unwrap();
+    let Body::Files { files, .. } = &parsed.body else {
+        panic!()
+    };
+    assert_eq!(
+        files[0],
+        FileMeta {
+            id: 17,
+            name: "中.txt".into(),
+            size: 4_294_967_297,
+            modified: 171,
+            image: false
+        }
+    );
+    assert_eq!(
+        codec.encode(31, &parsed.body, Charset::Gbk).unwrap(),
+        packet
+    );
+    let request = Body::GetFile {
+        packet: 31,
+        file: 17,
+        offset: 65535,
+    };
+    assert_eq!(
+        codec.encode(3, &request, Charset::Gbk).unwrap(),
+        b"1:3:a:b:96:1f:11:ffff:\0"
+    );
+    assert_eq!(
+        codec
+            .decode(b"1@shiyeline:3:a:b:96:1f:11:ffff:\0")
+            .unwrap()
+            .body,
+        request
+    );
+    assert_eq!(
+        codec.decode(b"1:4:a:b:97:31\0").unwrap().body,
+        Body::Release(31)
+    );
+}
+
+#[test]
+fn clipboard_and_multiple_files() {
+    let codec = codec();
+    let bytes = codec
+        .encode(
+            4,
+            &Body::Online {
+                kind: Presence::Entry,
+                nick: "abc".into(),
+                group: String::new(),
+            },
+            Charset::Gbk,
+        )
+        .unwrap();
+    let packet = codec.decode(&bytes).unwrap();
+    assert!(packet.files && packet.clipboard);
+    let wire =
+        "1:19:a:b:10486048:说明\0\x31:图片.png:10:0:20:8=0:\x07\x32:x:1:0:1:\x07\0".as_bytes();
+    let body = codec.decode(wire).unwrap().body;
+    let Body::Files { files, content, .. } = &body else {
+        panic!()
+    };
+    assert_eq!(content, "说明");
+    assert!(files[0].image && !files[1].image);
+    assert_eq!(codec.encode(19, &body, Charset::Utf8).unwrap(), wire);
+}
+
+#[test]
+fn rejects_unsafe_names_unsupported_types_and_ambiguous_offers() {
+    for name in [
+        "../x",
+        "..\\x",
+        "a:b",
+        "NUL.txt",
+        "COM1",
+        "lpt2.zip",
+        "test.",
+        "bad\nfile",
+        "..",
+        "X | Y",
+    ] {
+        assert!(
+            codec()
+                .decode(format!("1:2:a:b:2097184:\0\x31:{name}:2:0:1:\x07\0").as_bytes())
+                .is_err(),
+            "{name}"
+        );
+    }
+    for entry in [
+        "1:dir:0:1:2:",
+        "1:x:1:1:1:\x071:y:1:1:1:",
+        "1:x:-1:1:1:",
+        "1:x:ffffffffffffffff:1:1:",
+    ] {
+        assert!(
+            codec()
+                .decode(format!("1:2:a:b:2097184:\0{entry}\x07\0").as_bytes())
+                .is_err()
+        );
+    }
+}

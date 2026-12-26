@@ -323,6 +323,7 @@ impl Engine {
                     self.socket.send_to(&bytes, addr).await?;
                 }
             }
+            Body::GetFile { .. } | Body::Release(_) | Body::Files { .. } => {}
             Body::Exit => self.offline(addr),
             Body::Text { content, receipt } => {
                 if let Some((known, last)) = self.peers.get_mut(&addr)
