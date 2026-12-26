@@ -14,6 +14,8 @@ use thiserror::Error;
 use utalk_core::{Peer, Stage, Transfer};
 
 pub mod journal;
+mod preferences;
+pub use preferences::Profile;
 pub const PAGE_SIZE: i64 = 50;
 
 #[derive(Debug, Error)]
@@ -24,6 +26,8 @@ pub enum Error {
     Metadata(#[from] serde_json::Error),
     #[error("收到未知会话的消息")]
     NoPeer,
+    #[error("备注和分组最多各 32 个字符，不能含控制字符")]
+    InvalidProfile,
 }
 type Result<T> = std::result::Result<T, Error>;
 

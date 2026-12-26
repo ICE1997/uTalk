@@ -6,6 +6,10 @@ use utalk_core::{Event, Peer, Stage, Transfer};
 
 pub const ECHO_KEY: &str = "local:echo";
 
+pub(crate) fn peer_key(peer: &Peer) -> Result<String> {
+    Ok(serde_json::to_string(&(peer.addr, &peer.user, &peer.host))?)
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Notice {
@@ -63,7 +67,7 @@ impl Journal {
                     ECHO_KEY.to_owned()
                 } else {
                     // A changed user on a reassigned endpoint must not see the old thread.
-                    serde_json::to_string(&(peer.addr, &peer.user, &peer.host))?
+                    peer_key(&peer)?
                 };
                 self.live.insert(peer.addr, (key.clone(), peer.clone()));
                 Notice::Online { key, peer }

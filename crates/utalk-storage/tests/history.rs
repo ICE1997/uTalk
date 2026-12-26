@@ -21,6 +21,48 @@ fn peer(port: u16) -> Peer {
         clipboard: false,
     }
 }
+
+#[tokio::test]
+async fn profiles_and_network_survive_without_messages_and_respect_peer_identity() {
+    use utalk_storage::Profile;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.sqlite3");
+    let db = History::open(&path).await.unwrap();
+    let mut prefs = db.network().await.unwrap();
+    assert!(!prefs.auto_connect && prefs.broadcast && prefs.manual.is_empty());
+    prefs.auto_connect = true;
+    prefs.manual.push("192.0.2.8".parse().unwrap());
+    prefs.adapter = "wired".into();
+    db.save_network(&prefs).await.unwrap();
+    let person = peer(2425);
+    let key = online(&mut Journal::new(db.clone(), None), person.clone()).await;
+    let mut profile = Profile {
+        peer: person,
+        key,
+        alias: "  小吴 ".into(),
+        category: "设计".into(),
+        favorite: true,
+        pinned: true,
+    };
+    db.save_profile(profile.clone()).await.unwrap();
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert_eq!(db.network().await.unwrap(), prefs);
+    assert!(db.threads().await.unwrap().is_empty());
+    profile.alias = "小吴".into();
+    assert_eq!(db.profiles().await.unwrap(), [profile.clone()]);
+    let mut wrong = profile.clone();
+    wrong.peer.user = "different".into();
+    assert!(db.save_profile(wrong).await.is_err());
+    profile.alias = "超".repeat(33);
+    assert!(db.save_profile(profile.clone()).await.is_err());
+    profile.alias.clear();
+    profile.category.clear();
+    profile.favorite = false;
+    profile.pinned = false;
+    assert!(db.save_profile(profile).await.unwrap().is_none());
+    assert!(db.profiles().await.unwrap().is_empty());
+}
 async fn online(j: &mut Journal, peer: Peer) -> String {
     let Some(Notice::Online { key, .. }) = j.push(Event::Online { peer }).await.unwrap() else {
         panic!()

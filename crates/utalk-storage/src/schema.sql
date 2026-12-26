@@ -22,3 +22,14 @@ CREATE TABLE IF NOT EXISTS attachments (
     uid TEXT UNIQUE NOT NULL,
     data TEXT NOT NULL
 );
+
+-- A saved contact does not require a message or a currently reachable peer.
+CREATE TABLE IF NOT EXISTS contact_profiles (
+    thread TEXT PRIMARY KEY NOT NULL,
+    data TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS network_preferences (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    data TEXT NOT NULL
+);
