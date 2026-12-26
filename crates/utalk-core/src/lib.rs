@@ -499,7 +499,8 @@ impl Engine {
                 kind: Presence::Entry,
                 ..
             }
-        ) && let Some(native) = &self.native
+        ) && !self.policy.require_secure
+            && let Some(native) = &self.native
             && let Err(e) = native.announce(&self.cfg.targets).await
         {
             (self.emit)(Event::Warning {

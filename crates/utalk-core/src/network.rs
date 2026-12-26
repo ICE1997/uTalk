@@ -82,9 +82,12 @@ pub struct Plan {
 
 impl Preferences {
     pub fn validate(&self, interfaces: &[Interface]) -> Result<(), String> {
+        if !utalk_protocol::encodable(&self.department, utalk_protocol::Charset::Gbk) {
+            return Err("部门包含内网通无法显示的字符，请使用 GBK 可表示的文字".into());
+        }
         if !self.department.is_empty()
             && (self.department.chars().any(char::is_control)
-                || self.department.len() > 150
+                || self.department.len() > 255
                 || self.department.split('/').count() > 3
                 || self
                     .department
@@ -257,6 +260,14 @@ mod tests {
             }
             .validate(&[])
             .is_ok()
+        );
+        assert!(
+            Preferences {
+                department: "研发😀".into(),
+                ..Default::default()
+            }
+            .validate(&[])
+            .is_err()
         );
         assert!(
             Preferences {
