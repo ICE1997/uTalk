@@ -1,0 +1,134 @@
+import { useState } from "react";
+import { RefreshCw, Search } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Empty } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
+import { useSession } from "./session";
+
+function stamp(at: number) {
+  const d = new Date(at);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      })
+    : d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+
+export function Contacts({
+  open,
+  onSelect,
+  onSettings,
+}: {
+  open: boolean;
+  onSelect: (key: string) => void;
+  onSettings: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const { nick, mode, busy, peers, tab, selected, refresh } = useSession();
+  const recent = tab === "recent";
+  const hint = recent ? "搜索会话" : "搜索联系人或 IP";
+  const found = Object.values(peers)
+    .filter(
+      (p) =>
+        (recent ? p.last : p.online) &&
+        [p.nick, p.addr, p.host, p.group, recent ? p.last?.text : ""].some(
+          (v) => v?.toLowerCase().includes(query.trim().toLowerCase()),
+        ),
+    )
+    .sort((a, b) =>
+      recent
+        ? (b.last?.id ?? 0) - (a.last?.id ?? 0)
+        : b.unread - a.unread || a.nick.localeCompare(b.nick, "zh"),
+    );
+  return (
+    <aside data-open={open}>
+      <header>
+        <h2>{recent ? "会话" : "联系人"}</h2>
+        {!recent && (
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="刷新联系人"
+            title={mode ? "刷新联系人" : "开始发现"}
+            disabled={busy}
+            onClick={refresh}
+          >
+            <RefreshCw className={busy ? "animate-spin" : ""} />
+          </Button>
+        )}
+      </header>
+      <label className="searchbox">
+        <Search />
+        <Input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={hint}
+          aria-label={hint}
+        />
+      </label>
+      <section aria-label={recent ? "最近会话" : "联系人列表"}>
+        {!found.length ? (
+          <Empty>
+            {query
+              ? recent
+                ? "未找到会话"
+                : "未找到联系人"
+              : recent
+                ? "暂无会话"
+                : "暂无在线联系人"}
+          </Empty>
+        ) : (
+          found.map((p) => (
+            <button
+              key={p.key}
+              className="person"
+              data-selected={selected === p.key}
+              onClick={() => onSelect(p.key)}
+            >
+              <span className="avatar">
+                {Array.from(p.nick)[0]}
+                <i
+                  data-active={p.online}
+                  aria-label={p.online ? "在线" : "离线"}
+                />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="person-heading">
+                  <strong className="truncate">{p.nick}</strong>
+                  {recent && p.last && <time>{stamp(p.last.at)}</time>}
+                </span>
+                <small className="truncate">
+                  {recent && p.last
+                    ? (p.last.status === "timeout"
+                        ? "[未确认] "
+                        : p.last.status
+                          ? "我："
+                          : "") + p.last.text
+                    : p.client + " · " + p.addr.split(":")[0]}
+                </small>
+              </span>
+              {p.unread > 0 && (
+                <b className="unread">{p.unread > 99 ? "99+" : p.unread}</b>
+              )}
+            </button>
+          ))
+        )}
+      </section>
+      <Separator />
+      <button className="person profile" onClick={onSettings} title="连接设置">
+        <span className="avatar">我</span>
+        <span className="min-w-0">
+          <strong className="truncate">{nick}</strong>
+          <small>
+            <i data-active={!!mode} />
+            {mode === "local" ? "本机测试" : mode === "lan" ? "在线" : "未连接"}
+          </small>
+        </span>
+      </button>
+    </aside>
+  );
+}

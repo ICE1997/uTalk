@@ -1,0 +1,281 @@
+//! Wire format and capability negotiation for IP Messenger compatible clients.
+//! All delimiters are parsed as bytes, before interpreting legacy text.
+use encoding_rs::GBK;
+use serde::Serialize;
+use thiserror::Error;
+
+pub const MAX_PACKET: usize = 8192;
+const SEND_CHECK: u32 = 0x100;
+const UTF8: u32 = 0x0080_0000;
+const CAP_UTF8: u32 = 0x0100_0000;
+const ENCRYPT: u32 = 0x0040_0000;
+const ATTACH: u32 = 0x0020_0000;
+const SECRET: u32 = 0x200;
+
+#[derive(Debug, Error, PartialEq)]
+pub enum Error {
+    #[error("无效的 IPMsg 报文")]
+    Invalid,
+    #[error("暂不支持该协议版本或消息类型")]
+    Unsupported,
+    #[error("字符编码错误，旧客户端仅支持 GBK")]
+    Encoding,
+    #[error("消息过长，报文最多 8192 字节")]
+    TooLong,
+    #[error("昵称须为 1 至 24 个可用 GBK 表示的字符，不能包含控制符")]
+    Nickname,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum Client {
+    #[serde(rename = "IPMsg")]
+    IpMsg,
+    #[serde(rename = "内网通")]
+    Nwt,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum Charset {
+    Gbk,
+    Utf8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Entry,
+    Answer,
+    Absence,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Body {
+    Online {
+        kind: Presence,
+        nick: String,
+        group: String,
+    },
+    Exit,
+    Text {
+        content: String,
+        receipt: bool,
+    },
+    Ack(u64),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Packet {
+    pub client: Client,
+    pub id: u64,
+    pub user: String,
+    pub host: String,
+    pub charset: Charset,
+    pub body: Body,
+}
+
+/// New dialects can map their frames to the same domain events.
+pub trait Codec: Send + Sync {
+    fn decode(&self, bytes: &[u8]) -> Result<Packet, Error>;
+    fn encode(&self, id: u64, body: &Body, charset: Charset) -> Result<Vec<u8>, Error>;
+}
+
+pub struct IpMsg {
+    user: String,
+    host: String,
+}
+
+fn number(field: &[u8]) -> Result<u64, Error> {
+    if !field.iter().all(u8::is_ascii_digit) {
+        return Err(Error::Invalid);
+    }
+    std::str::from_utf8(field)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or(Error::Invalid)
+}
+
+fn decode_text(raw: &[u8], charset: Charset) -> Result<String, Error> {
+    match charset {
+        Charset::Utf8 => String::from_utf8(raw.to_vec()).map_err(|_| Error::Encoding),
+        Charset::Gbk => GBK
+            .decode_without_bom_handling_and_without_replacement(raw)
+            .map(|s| s.into_owned())
+            .ok_or(Error::Encoding),
+    }
+}
+
+fn legacy(s: &str) -> Result<Vec<u8>, Error> {
+    let (bytes, _, errors) = GBK.encode(s);
+    if errors {
+        return Err(Error::Encoding);
+    }
+    Ok(bytes.into_owned())
+}
+
+fn field(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control)
+}
+
+impl IpMsg {
+    pub fn new(user: &str, host: &str) -> Result<Self, Error> {
+        for s in [user, host] {
+            if !field(s) || s.contains(':') || !s.is_ascii() {
+                return Err(Error::Invalid);
+            }
+        }
+        Ok(Self {
+            user: user.into(),
+            host: host.into(),
+        })
+    }
+
+    pub fn validate_nick(s: &str) -> Result<(), Error> {
+        if !field(s.trim())
+            || s.chars().any(char::is_control)
+            || s.chars().count() > 24
+            || legacy(s).is_err()
+        {
+            return Err(Error::Nickname);
+        }
+        Ok(())
+    }
+}
+
+impl Codec for IpMsg {
+    fn decode(&self, bytes: &[u8]) -> Result<Packet, Error> {
+        if bytes.len() > MAX_PACKET {
+            return Err(Error::TooLong);
+        }
+        let mut parts = bytes.splitn(6, |b| *b == b':');
+        let mut next = || parts.next().ok_or(Error::Invalid);
+        let client = match next()? {
+            b"1" => Client::IpMsg,
+            b"1@shiyeline" => Client::Nwt,
+            _ => return Err(Error::Unsupported),
+        };
+        let id = number(next()?)?;
+        let user_bytes = next()?;
+        let host_bytes = next()?;
+        let cmd = u32::try_from(number(next()?)?).map_err(|_| Error::Invalid)?;
+        let mode = cmd & 255;
+        let data = next()?;
+        let mut extra = data.split(|b| *b == 0);
+        let first = extra.next().unwrap_or_default();
+        let encoding = if cmd & UTF8 != 0 {
+            Charset::Utf8
+        } else {
+            Charset::Gbk
+        };
+        let mut user = decode_text(user_bytes, encoding)?;
+        let mut host = decode_text(host_bytes, encoding)?;
+        let body = match mode {
+            1 | 3 | 4 => {
+                let kind = match mode {
+                    1 => Presence::Entry,
+                    3 => Presence::Answer,
+                    _ => Presence::Absence,
+                };
+                let mut nick = decode_text(first, encoding)?;
+                let mut group = decode_text(extra.next().unwrap_or_default(), encoding)?;
+                // The NWT private suffix after the group is opaque and never logged.
+                if cmd & CAP_UTF8 != 0
+                    && let Some(ext) = extra.next().and_then(|b| b.strip_prefix(b"\n"))
+                {
+                    for line in std::str::from_utf8(ext)
+                        .map_err(|_| Error::Encoding)?
+                        .lines()
+                    {
+                        if let Some((key, value)) = line.split_once(':')
+                            && field(value)
+                        {
+                            match key {
+                                "UN" => user = value.into(),
+                                "HN" => host = value.into(),
+                                "NN" => nick = value.into(),
+                                "GN" => group = value.into(),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if nick.is_empty() {
+                    nick = user.clone()
+                }
+                if !field(&nick) || (!group.is_empty() && !field(&group)) {
+                    return Err(Error::Invalid);
+                }
+                Body::Online { kind, nick, group }
+            }
+            2 => Body::Exit,
+            32 if cmd & (ENCRYPT | ATTACH | SECRET) == 0 && !first.is_empty() => Body::Text {
+                content: decode_text(first, encoding)?.replace("\r\n", "\n"),
+                receipt: cmd & SEND_CHECK != 0,
+            },
+            33 => Body::Ack(number(first)?),
+            _ => return Err(Error::Unsupported),
+        };
+        if !field(&user) || !field(&host) {
+            return Err(Error::Invalid);
+        }
+        let charset = if cmd & CAP_UTF8 != 0 || encoding == Charset::Utf8 {
+            Charset::Utf8
+        } else {
+            Charset::Gbk
+        };
+        Ok(Packet {
+            client,
+            id,
+            user,
+            host,
+            charset,
+            body,
+        })
+    }
+
+    fn encode(&self, id: u64, body: &Body, charset: Charset) -> Result<Vec<u8>, Error> {
+        let (cmd, mut extra) = match body {
+            Body::Online { kind, nick, group } => {
+                Self::validate_nick(nick)?;
+                if !group.is_empty() && !field(group) {
+                    return Err(Error::Invalid);
+                }
+                let mode = match kind {
+                    Presence::Entry => 1,
+                    Presence::Answer => 3,
+                    Presence::Absence => 4,
+                };
+                let mut extra = legacy(&format!("{nick}\0{group}\0"))?;
+                extra.extend_from_slice(
+                    format!(
+                        "\nUN:{}\nHN:{}\nNN:{nick}\nGN:{group}\n",
+                        self.user, self.host
+                    )
+                    .as_bytes(),
+                );
+                (mode | CAP_UTF8, extra)
+            }
+            Body::Exit => (2, vec![]),
+            Body::Ack(seq) => (33, seq.to_string().into_bytes()),
+            Body::Text { content, receipt } => {
+                if content.trim().is_empty() || content.contains('\0') {
+                    return Err(Error::Invalid);
+                }
+                if content.len() > MAX_PACKET * 3 {
+                    return Err(Error::TooLong);
+                }
+                let content = content.replace("\r\n", "\n");
+                let cmd = 32 | if *receipt { SEND_CHECK } else { 0 };
+                match charset {
+                    Charset::Utf8 => (cmd | UTF8, content.into_bytes()),
+                    Charset::Gbk => (cmd, legacy(&content)?),
+                }
+            }
+        };
+        let mut buf = format!("1:{id}:{}:{}:{cmd}:", self.user, self.host).into_bytes();
+        buf.append(&mut extra);
+        buf.push(0);
+        if buf.len() > MAX_PACKET {
+            return Err(Error::TooLong);
+        }
+        Ok(buf)
+    }
+}

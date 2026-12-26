@@ -1,0 +1,336 @@
+import { create } from "zustand";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export type Mode = "local" | "lan";
+export type Tab = "recent" | "contacts";
+export type Peer = {
+  addr: string;
+  nick: string;
+  user: string;
+  group: string;
+  host: string;
+  client: "内网通" | "IPMsg";
+  charset: "Gbk" | "Utf8";
+};
+export type Message = {
+  id: number;
+  packet: string;
+  text: string;
+  at: number;
+  status: null | "pending" | "delivered" | "timeout";
+};
+type Thread = { key: string; peer: Peer; last: Message; unread: number };
+export type Contact = Peer & {
+  key: string;
+  online: boolean;
+  unread: number;
+  last?: Message;
+};
+type Page = { messages: Message[]; more: boolean };
+type Notice =
+  | { type: "online"; key: string; peer: Peer }
+  | { type: "offline"; key: string }
+  | { type: "warning"; detail: string }
+  | { type: "message"; key: string; message: Message }
+  | { type: "receipt"; key: string; id: number; delivered: boolean };
+
+type Session = {
+  nick: string;
+  mode: Mode | null;
+  busy: boolean;
+  bound: string;
+  error: string;
+  selected: string;
+  tab: Tab;
+  peers: Record<string, Contact>;
+  log: string[];
+  page: Page;
+  loading: boolean;
+  query: string;
+  save: (nick: string) => void;
+  select: (key: string) => void;
+  load: (query: string, older?: boolean) => Promise<void>;
+  read: (key: string, through: number) => Promise<void>;
+  connect: (mode: Mode) => Promise<void>;
+  disconnect: () => Promise<void>;
+  refresh: () => Promise<void>;
+  send: (key: string, text: string) => Promise<boolean>;
+  accept: (event: Notice) => void;
+};
+
+export const charset = (peer: Peer) =>
+  peer.charset === "Utf8" ? "UTF-8" : "GBK";
+const now = () => new Date().toLocaleTimeString("zh-CN", { hour12: false });
+const addLog = (log: string[], info: string) =>
+  [now() + "  " + info, ...log].slice(0, 100);
+const emptyPage: Page = { messages: [], more: false };
+const preview = "请打开 uTalk 桌面程序使用 UDP 通信。浏览器仅支持界面预览。";
+let ready: Promise<void> | undefined;
+let request = 0;
+
+function offline(state: Session) {
+  const peers: Record<string, Contact> = {};
+  for (const contact of Object.values(state.peers)) {
+    if (contact.last) peers[contact.key] = { ...contact, online: false };
+  }
+  return {
+    mode: null,
+    busy: false,
+    bound: "",
+    peers,
+    selected: "",
+    page: emptyPage,
+    loading: false,
+    query: "",
+    error: "",
+  };
+}
+
+const matches = (body: string, query: string) =>
+  body.toLowerCase().includes(query.toLowerCase());
+const merge = (older: Message[], latest: Message[]) => {
+  const items = new Map(older.map((m) => [m.id, m]));
+  for (const row of latest) items.set(row.id, row);
+  return [...items.values()].sort((a, b) => a.id - b.id);
+};
+
+export const useSession = create<Session>((set, get) => ({
+  mode: null,
+  busy: false,
+  bound: "",
+  error: "",
+  selected: "",
+  tab: "contacts",
+  peers: {},
+  log: [],
+  page: emptyPage,
+  loading: false,
+  query: "",
+  nick: localStorage.getItem("utalk.nick") || "uTalk",
+  save(nick) {
+    localStorage.setItem("utalk.nick", nick);
+    set({ nick, error: "" });
+  },
+  select(key) {
+    if (key === get().selected && key) return;
+    request++;
+    set({
+      selected: key,
+      query: "",
+      page: emptyPage,
+      error: "",
+      loading: false,
+    });
+    if (key) void get().load("");
+  },
+  async load(query, older = false) {
+    const key = get().selected;
+    if (!key || (older && (get().loading || !get().page.more))) return;
+    const token = ++request;
+    const before = older ? get().page.messages[0]?.id : null;
+    set({ loading: true, query, ...(!older ? { page: emptyPage } : {}) });
+    try {
+      const data = await invoke<Page>("history", { key, query, before });
+      if (request !== token || get().selected !== key) return;
+      // Live notices can arrive while SQLite is serving a page.
+      set((s) => ({
+        loading: false,
+        page: {
+          messages: merge(data.messages, s.page.messages),
+          more: data.more,
+        },
+      }));
+    } catch (e) {
+      if (request === token) set({ loading: false, error: String(e) });
+    }
+  },
+  async read(key, through) {
+    try {
+      await invoke("mark_read", { key, through });
+      set((s) => {
+        const p = s.peers[key];
+        if (!p?.unread || p.last?.id !== through) return s;
+        return { peers: { ...s.peers, [key]: { ...p, unread: 0 } } };
+      });
+    } catch (e) {
+      set({ error: String(e) });
+    }
+  },
+  async connect(mode) {
+    if (get().busy || get().mode) return;
+    if (!isTauri()) {
+      set({ error: preview });
+      return;
+    }
+    set({ busy: true, error: "" });
+    try {
+      await ready;
+      set({
+        mode,
+        selected: "",
+        page: emptyPage,
+        query: "",
+        loading: false,
+        tab: "contacts",
+      });
+      const bound = await invoke<string>("connect", {
+        local: mode === "local",
+        nick: get().nick,
+      });
+      set((s) => ({
+        bound,
+        busy: false,
+        log: addLog(s.log, "正在监听 " + bound),
+      }));
+    } catch (e) {
+      set((s) => ({
+        ...offline(s),
+        error: String(e),
+        log: addLog(s.log, String(e)),
+      }));
+    }
+  },
+  async disconnect() {
+    if (get().busy) return;
+    set({ busy: true });
+    try {
+      await invoke("disconnect");
+      const threads = await invoke<Thread[]>("threads");
+      set((s) => ({
+        ...offline(s),
+        peers: restore(threads),
+        tab: threads.length ? "recent" : "contacts",
+        log: addLog(s.log, "已断开连接"),
+      }));
+    } catch (e) {
+      set((s) => ({ ...offline(s), error: String(e) }));
+    }
+  },
+  async refresh() {
+    if (!get().mode) return get().connect("lan");
+    if (get().busy) return;
+    set({ busy: true, error: "" });
+    try {
+      await invoke("refresh");
+      set((s) => ({ log: addLog(s.log, "已发送上线通知") }));
+    } catch (e) {
+      set({ error: String(e) });
+    } finally {
+      set({ busy: false });
+    }
+  },
+  async send(key, text) {
+    const p = get().peers[key];
+    if (!p?.online || !get().mode) return false;
+    set({ error: "" });
+    try {
+      await invoke("send_message", {
+        addr: p.addr,
+        user: p.user,
+        host: p.host,
+        text,
+      });
+      return true;
+    } catch (e) {
+      set({ error: String(e) });
+      return false;
+    }
+  },
+  accept(event) {
+    if (!get().mode) return;
+    if (event.type === "warning") {
+      set((s) => ({ error: event.detail, log: addLog(s.log, event.detail) }));
+      return;
+    }
+    const key = event.key;
+    const current = get().peers[key];
+    if (event.type === "online") {
+      const peer = {
+        ...event.peer,
+        key,
+        online: true,
+        unread: current?.unread ?? 0,
+        last: current?.last,
+      };
+      set((s) => ({
+        peers: { ...s.peers, [key]: peer },
+        log: addLog(
+          s.log,
+          peer.addr + "  " + peer.client + " 上线 · " + charset(peer),
+        ),
+      }));
+      if (get().mode === "local" && !get().selected) get().select(key);
+      return;
+    }
+    if (!current) return;
+    set((s) => {
+      const patch = (p: Partial<Contact>, detail: string) => ({
+        peers: { ...s.peers, [key]: { ...current, ...p } },
+        log: addLog(s.log, current.addr + "  " + detail),
+      });
+      if (event.type === "offline") {
+        if (!current.last && s.selected !== key) {
+          const peers = { ...s.peers };
+          delete peers[key];
+          return { peers, log: addLog(s.log, current.addr + "  已下线") };
+        }
+        return patch({ online: false }, "已下线");
+      }
+      const active = s.selected === key;
+      if (event.type === "message") {
+        const m = event.message;
+        const incoming = m.status === null;
+        return {
+          ...patch(
+            { last: m, unread: current.unread + Number(incoming) },
+            (incoming ? "收到" : "发出") + " #" + m.packet,
+          ),
+          ...(active && matches(m.text, s.query)
+            ? { page: { ...s.page, messages: merge(s.page.messages, [m]) } }
+            : {}),
+        };
+      }
+      const update = (m: Message): Message =>
+        m.id === event.id
+          ? { ...m, status: event.delivered ? "delivered" : "timeout" }
+          : m;
+      return {
+        ...patch(
+          { last: current.last && update(current.last) },
+          (event.delivered ? "已确认" : "超时") + " · 记录 " + event.id,
+        ),
+        ...(active
+          ? { page: { ...s.page, messages: s.page.messages.map(update) } }
+          : {}),
+      };
+    });
+  },
+}));
+
+function restore(threads: Thread[]): Record<string, Contact> {
+  return Object.fromEntries(
+    threads.map(({ key, peer, last, unread }) => [
+      key,
+      { ...peer, key, last, unread, online: false },
+    ]),
+  );
+}
+
+async function initialize() {
+  // A manual WebView reload invalidates its previous event subscription.
+  await invoke("disconnect");
+  const threads = await invoke<Thread[]>("threads");
+  useSession.setState({
+    peers: restore(threads),
+    tab: threads.length ? "recent" : "contacts",
+  });
+  const stop = await listen<Notice>("utalk-event", (e) =>
+    useSession.getState().accept(e.payload),
+  );
+  if (import.meta.hot) import.meta.hot.dispose(stop);
+}
+if (isTauri()) {
+  ready = initialize();
+  void ready.catch((e) => useSession.setState({ error: String(e) }));
+}

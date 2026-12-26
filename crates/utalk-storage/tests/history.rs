@@ -1,0 +1,231 @@
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    time::Duration,
+};
+use tokio::{sync::mpsc, time::timeout};
+use utalk_core::{Charset, Client, Config, Event, Peer, start};
+use utalk_storage::{
+    History, PAGE_SIZE,
+    journal::{ECHO_KEY, Journal, Notice},
+};
+
+fn peer(port: u16) -> Peer {
+    Peer {
+        addr: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+        nick: "测试员".into(),
+        user: "user".into(),
+        host: "pc".into(),
+        group: "研发".into(),
+        client: Client::Nwt,
+        charset: Charset::Gbk,
+    }
+}
+async fn online(j: &mut Journal, peer: Peer) -> String {
+    let Some(Notice::Online { key, .. }) = j.push(Event::Online { peer }).await.unwrap() else {
+        panic!()
+    };
+    key
+}
+
+#[tokio::test]
+async fn reopen_preserves_unread_order_and_ack_without_packet_collision() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite3");
+    let db = History::open(&path).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let a = peer(2425);
+    let b = peer(2426);
+    let first = online(&mut j, a.clone()).await;
+    let second = online(&mut j, b.clone()).await;
+    assert!(db.threads().await.unwrap().is_empty());
+    for p in [&a, &b] {
+        j.push(Event::Outgoing {
+            addr: p.addr,
+            id: 71,
+            text: "发出".into(),
+        })
+        .await
+        .unwrap();
+    }
+    j.push(Event::Delivered {
+        addr: a.addr,
+        id: 71,
+    })
+    .await
+    .unwrap();
+    j.push(Event::Incoming {
+        addr: a.addr,
+        id: u64::MAX,
+        text: "你好：本地记录".into(),
+    })
+    .await
+    .unwrap();
+    j.finish().await.unwrap();
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    let rows = db.threads().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].key, first);
+    assert_eq!(rows[0].unread, 1);
+    assert_eq!(rows[0].last.packet, u64::MAX.to_string());
+    assert_eq!(rows[1].key, second);
+    assert_eq!(rows[1].last.status.as_deref(), Some("timeout"));
+    assert_eq!(rows[1].unread, 0);
+    let page = db.page(&first, None, "").await.unwrap();
+    assert_eq!(page.messages[0].status.as_deref(), Some("delivered"));
+    db.mark_read(&first, rows[1].last.id).await.unwrap();
+    assert_eq!(db.threads().await.unwrap()[0].unread, 1);
+    db.mark_read(&first, rows[0].last.id).await.unwrap();
+    db.mark_read(&first, page.messages[0].id).await.unwrap();
+    assert_eq!(db.threads().await.unwrap()[0].unread, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn pages_with_literal_search_and_changing_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("test.sqlite3"))
+        .await
+        .unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let mut a = peer(2425);
+    let key = online(&mut j, a.clone()).await;
+    for i in 0..=PAGE_SIZE {
+        j.push(Event::Incoming {
+            addr: a.addr,
+            id: i as u64,
+            text: format!("中文\\Alpha %_ ' {i}"),
+        })
+        .await
+        .unwrap();
+    }
+    let newest = db.page(&key, None, "中").await.unwrap();
+    assert_eq!(newest.messages.len(), PAGE_SIZE as usize);
+    assert!(newest.more);
+    let older = db
+        .page(&key, Some(newest.messages[0].id), "")
+        .await
+        .unwrap();
+    assert_eq!(older.messages.len(), 1);
+    assert_eq!(older.messages[0].packet, "0");
+    assert!(!older.more);
+    assert_eq!(
+        db.page(&key, None, "alpha %_ ' 21")
+            .await
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+    assert!(
+        db.page(&key, None, "%__")
+            .await
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+    assert!(
+        db.page(&key, None, "' OR 1=1 --")
+            .await
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+    a.user = "second".into();
+    let new = online(&mut j, a.clone()).await;
+    assert_ne!(key, new);
+    assert!(db.page(&new, None, "").await.unwrap().messages.is_empty());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn loopback_keeps_a_single_thread_across_ports_and_recovers_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite3");
+    let db = History::open(&path).await.unwrap();
+    for port in [39101, 39102] {
+        let a = peer(port);
+        let mut j = Journal::new(db.clone(), Some(a.addr));
+        assert!(
+            j.push(Event::Online { peer: peer(1234) })
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(online(&mut j, a.clone()).await, ECHO_KEY);
+        j.push(Event::Outgoing {
+            addr: a.addr,
+            id: 1,
+            text: "测试".into(),
+        })
+        .await
+        .unwrap();
+        if port == 39102 {
+            j.push(Event::Delivered {
+                addr: a.addr,
+                id: 1,
+            })
+            .await
+            .unwrap();
+        }
+    }
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert_eq!(db.threads().await.unwrap().len(), 1);
+    let rows = db.page(ECHO_KEY, None, "").await.unwrap().messages;
+    assert_eq!(rows[0].status.as_deref(), Some("timeout"));
+    assert_eq!(rows[1].status.as_deref(), Some("delivered"));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn actual_udp_round_trip_persists_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("test.sqlite3"))
+        .await
+        .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (other_tx, mut other_rx) = mpsc::unbounded_channel();
+    let b = start(Config::local("乙".into()), move |e| {
+        let _ = other_tx.send(e);
+    })
+    .await
+    .unwrap();
+    let mut config = Config::local("甲".into());
+    config.targets.push(b.addr());
+    let a = start(config, move |e| {
+        let _ = tx.send(e);
+    })
+    .await
+    .unwrap();
+    let mut j = Journal::new(db.clone(), Some(b.addr()));
+    timeout(Duration::from_secs(4), async {
+        a.discover().await.unwrap();
+        let entry = rx.recv().await.unwrap();
+        assert!(matches!(
+            j.push(entry).await.unwrap(),
+            Some(Notice::Online { .. })
+        ));
+        a.send(b.addr(), "你好，SQLite 😀".into()).await.unwrap();
+        while let Some(e) = other_rx.recv().await {
+            if let Event::Incoming { addr, text, .. } = e {
+                b.send(addr, text).await.unwrap();
+                break;
+            }
+        }
+        for _ in 0..3 {
+            j.push(rx.recv().await.unwrap()).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+    j.finish().await.unwrap();
+    let messages = db.page(ECHO_KEY, None, "").await.unwrap().messages;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].status.as_deref(), Some("delivered"));
+    assert_eq!(messages[1].text, "你好，SQLite 😀");
+    assert!(messages[1].status.is_none());
+    db.close().await;
+}
