@@ -22,7 +22,8 @@ import {
 import type { Transfer } from "./session";
 
 export const isImage = (item: Transfer) =>
-  item.file.image || /\.(png|jpe?g|webp)$/i.test(item.file.name);
+  !item.folder &&
+  (item.file.image || /\.(png|jpe?g|webp)$/i.test(item.file.name));
 
 async function copyImage(image: HTMLImageElement) {
   const c = document.createElement("canvas");

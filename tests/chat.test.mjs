@@ -427,6 +427,15 @@ function desktop() {
         case "accept_file":
           return;
         case "choose_files":
+          if (args?.folder)
+            return [
+              {
+                token: "folder-token",
+                name: "设计资料",
+                size: 1540096,
+                items: 18,
+              },
+            ];
           return [{ token: "picked", name: "排期.xlsx", size: 20387 }];
         case "send_batch":
           return args.peers.map((p, i) => {
@@ -606,7 +615,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v010-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v011-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1022,6 +1031,100 @@ test("仅发现的内网通设备不开放发送，互通后合并为一个联�
   await click("群发消息");
   assert.equal(await page.getByRole("dialog").getByText("李川").count(), 0);
 });
+test("单聊按原生文件夹能力显示入口，确认后只发送令牌，接收须手动选择", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const button = page.getByRole("button", { name: "选择文件夹", exact: true });
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByText(/内网通 · 原生图文与文件/).waitFor();
+  assert.equal(await button.count(), 0);
+  await page.evaluate(() =>
+    window.presence("media", {
+      folder_port: 49202,
+      signature: "",
+      status: "available",
+      custom_avatar: false,
+    }),
+  );
+  await button.click();
+  await page.getByText(/文件夹 · 18 项/).waitFor();
+  await page.getByText(/包含隐藏文件|包括隐藏文件/).waitFor();
+  await shot("folder-confirm");
+  await click("取消");
+  assert.equal(
+    await page.evaluate(() => window.calls.some((c) => c.cmd === "send_files")),
+    false,
+  );
+  await button.click();
+  await click("确认发送");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  const sent = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "send_files").args,
+  );
+  assert.deepEqual(sent.tokens, ["folder-token"]);
+  assert.equal(sent.peer.native_info.folder_port, 49202);
+  await page.evaluate(() =>
+    window.receiveNative("[文件夹] 资料.png", {
+      uid: "dir-1",
+      folder: true,
+      file: { name: "资料.png", image: false, size: 1540096 },
+      stage: "waiting",
+      done: 0,
+      outgoing: false,
+      path: null,
+    }),
+  );
+  await page.getByText("选目录").waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "accept_file"),
+    ),
+    false,
+  );
+  await shot("folder-receive");
+  await page.setViewportSize({ width: 760, height: 510 });
+  const card = page.locator(".file-card").last();
+  assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await shot("folder-small");
+  await click("选目录");
+  await page.waitForFunction(() =>
+    window.calls.some(
+      (c) =>
+        c.cmd === "accept_file" &&
+        c.args.saveAs === true &&
+        c.args.uid === "dir-1",
+    ),
+  );
+  await page.evaluate(() => window.presence("media"));
+  await button.waitFor({ state: "detached" });
+  await page.evaluate(() =>
+    window.receiveNative("[文件夹] 完成.png", {
+      uid: "dir-2",
+      folder: true,
+      file: { name: "完成.png", image: false, size: 1540096 },
+      stage: "completed",
+      done: 1540096,
+      outgoing: false,
+      path: "out/完成.png",
+    }),
+  );
+  await page.getByRole("button", { name: "显示文件夹位置" }).waitFor();
+  assert.equal(
+    await page
+      .locator(".file-card")
+      .last()
+      .getByRole("button", { name: "另存为" })
+      .count(),
+    0,
+  );
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "preview_image"),
+    ),
+    false,
+  );
+});
+
 test("原生文件端口就绪后可选择文件、粘贴图片和手动接收", async (t) => {
   const { page, click, shot, edit } = await screen(t);
   await page.evaluate(() => window.presence("media"));

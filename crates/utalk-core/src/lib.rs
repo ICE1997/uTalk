@@ -1198,7 +1198,7 @@ impl Engine {
                     self.accept(stream)
                 }
                 Some(Ok(job))=self.secure_jobs.join_next(),if !self.secure_jobs.is_empty()=>self.secure_job(job).await,
-                Some(Ok(job))=self.pool.jobs.join_next(), if !self.pool.jobs.is_empty()=>self.job(job),
+                Some(Ok(job))=self.pool.jobs.join_next(), if !self.pool.jobs.is_empty()=>self.job(job).await,
                 received=async {self.native.as_ref().unwrap().socket.recv_from(&mut native_buf).await},if self.native.is_some()=>match received{
                     Ok((n,SocketAddr::V4(from)))=>self.observe_nwt(from,&native_buf[..n]).await,
                     Err(e) if e.kind()!=io::ErrorKind::ConnectionReset=>self.discovery_failed(),

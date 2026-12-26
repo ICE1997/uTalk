@@ -16,6 +16,9 @@ pub struct Picked {
     token: String,
     name: String,
     size: u64,
+    items: Option<usize>,
+    #[serde(skip)]
+    folder: Option<utalk_core::Folder>,
     #[serde(skip)]
     path: PathBuf,
     #[serde(skip)]
@@ -48,6 +51,7 @@ pub(super) async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> 
         return Err(format!("每批最多选择 {LIMIT} 个文件"));
     }
     let mut files = vec![];
+    let mut total_items = 0;
     for path in paths {
         let name = path
             .file_name()
@@ -57,13 +61,27 @@ pub(super) async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> 
         let meta = tokio::fs::symlink_metadata(&path)
             .await
             .map_err(|e| format!("{name} · {e}"))?;
-        if !meta.is_file() || meta.len() == 0 {
+        let folder = if meta.is_dir() {
+            let tree = utalk_core::Folder::inspect(path.clone())
+                .await
+                .map_err(|e| format!("{name} · {e}"))?;
+            total_items += tree.items();
+            if total_items > 10000 {
+                return Err("每批文件夹合计最多 10000 项".into());
+            }
+            Some(tree)
+        } else {
+            None
+        };
+        if folder.is_none() && (!meta.is_file() || meta.len() == 0) {
             return Err(format!("「{name}」无法发送，请只选择非空普通文件"));
         }
         files.push(Picked {
             token: Uuid::new_v4().to_string(),
             name,
-            size: meta.len(),
+            size: folder.as_ref().map_or(meta.len(), utalk_core::Folder::size),
+            items: folder.as_ref().map(utalk_core::Folder::items),
+            folder,
             modified: meta.modified().map_err(|e| e.to_string())?,
             path,
         });
@@ -76,6 +94,7 @@ pub async fn choose_files(
     window: Window,
     state: State<'_, Connection>,
     drop_token: Option<String>,
+    folder: Option<bool>,
 ) -> Result<Vec<Picked>, String> {
     let addr = node(&state).await?.addr();
     let paths = if let Some(id) = drop_token {
@@ -88,7 +107,15 @@ pub async fn choose_files(
             .ok_or("请重新拖入文件")?
             .1
     } else {
-        pick(&window, Picker::Files).await?
+        pick(
+            &window,
+            if folder == Some(true) {
+                Picker::Folder
+            } else {
+                Picker::Files
+            },
+        )
+        .await?
     };
     let files = inspect(paths).await?;
     let mut slot = state.lock().await;
@@ -132,6 +159,15 @@ impl Picked {
         peer: &utalk_core::Peer,
         room: Option<&crate::rooms::Target>,
     ) -> Result<(), String> {
+        if let Some(tree) = &self.folder {
+            if room.is_some() {
+                return Err("文件夹仅支持单聊，请单独选择联系人".into());
+            }
+            return handle
+                .offer_folder_for(peer, tree.clone())
+                .await
+                .map_err(|e| e.to_string());
+        }
         let meta = tokio::fs::symlink_metadata(&self.path)
             .await
             .map_err(|e| e.to_string())?;
@@ -218,8 +254,8 @@ pub(crate) async fn verify_batch(
         .unwrap()
         .0
         .clone();
-    let selected = choose_files(win.clone(), app.state(), Some(id.clone())).await?;
-    if choose_files(win.clone(), app.state(), Some(id))
+    let selected = choose_files(win.clone(), app.state(), Some(id.clone()), None).await?;
+    if choose_files(win.clone(), app.state(), Some(id), None)
         .await
         .is_ok()
     {
@@ -366,7 +402,19 @@ mod tests {
         for p in &paths {
             std::fs::write(p, b"test").unwrap();
         }
-        assert!(inspect(vec![d.path().into()]).await.is_err());
+        let mut folders = inspect(vec![d.path().into()]).await.unwrap();
+        assert_eq!(folders[0].items, Some(3));
+        assert_eq!(folders[0].size, 12);
+        let json = serde_json::to_value(&folders[0]).unwrap();
+        assert!(json.get("folder").is_none() && json.get("path").is_none());
+        let id = folders[0].token.clone();
+        assert_eq!(
+            take_selected(&mut folders, std::slice::from_ref(&id))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(take_selected(&mut folders, &[id]).is_err());
         assert!(inspect(vec![paths[0].clone(); LIMIT + 1]).await.is_err());
         let mut files = inspect(paths).await.unwrap();
         let a = files[0].token.clone();

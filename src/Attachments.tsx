@@ -7,7 +7,16 @@ import {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { FileText, Paperclip, Scissors, Send, X, Files } from "lucide-react";
+import {
+  FileText,
+  Folder,
+  FolderUp,
+  Paperclip,
+  Scissors,
+  Send,
+  X,
+  Files,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -25,11 +34,17 @@ import {
   useSession,
   displayName,
   canFiles,
+  canFolders,
   peerInfo,
   type Contact,
 } from "./session";
 
-type Picked = { token: string; name: string; size: number };
+type Picked = {
+  items?: number | null;
+  token: string;
+  name: string;
+  size: number;
+};
 type Draft = Picked[] | { url: string; size: number };
 const limit = 16 * 1024 * 1024;
 
@@ -82,6 +97,7 @@ export function Composer({
   jump: () => void;
 }) {
   const textOnly = !canFiles(contact);
+  const folders = canFolders(contact);
   const nativeRoom = !!contact.seat?.native;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -104,9 +120,16 @@ export function Composer({
     }
   }
   const [hover, setHover] = useState(false);
-  function choose(dropToken?: string) {
+  function choose(dropToken?: string, folder = false) {
     return prepare(async () => {
-      const picked = await invoke<Picked[]>("choose_files", { dropToken });
+      const picked = await invoke<Picked[]>("choose_files", {
+        dropToken,
+        folder,
+      });
+      if (picked.some((f) => f.items) && !folders)
+        throw Error("文件夹仅支持已启用目录传输的单聊联系人");
+      if (picked.some((f) => !f.items) && textOnly)
+        throw Error("当前联系人不支持单文件传输");
       return picked.length ? picked : null;
     });
   }
@@ -127,7 +150,7 @@ export function Composer({
     if (inside && token) void choose(token);
   });
   useEffect(() => {
-    if (textOnly || nativeRoom || !isTauri()) return;
+    if ((textOnly && !folders) || nativeRoom || !isTauri()) return;
     let alive = true;
     const stop = listen<DragInfo>("utalk-drag", ({ payload }) => {
       if (alive) drag(payload);
@@ -136,7 +159,7 @@ export function Composer({
       alive = false;
       void stop.then((fn) => fn()).catch(() => {});
     };
-  }, [textOnly, nativeRoom]);
+  }, [textOnly, nativeRoom, folders]);
   function paste(e: ClipboardEvent) {
     const image = Array.from(e.clipboardData.files).find((f) =>
       f.type.startsWith("image/"),
@@ -205,12 +228,13 @@ export function Composer({
       setBusy(false);
     }
   }
+  const hasFolder = Array.isArray(draft) && draft.some((f) => f.items);
   return (
     <footer onPaste={paste}>
       {hover && (
         <div className="file-drop">
           <Files />
-          <strong>松开以添加文件</strong>
+          <strong>松开以添加文件{folders && "或文件夹"}</strong>
           <span>发送给 {displayName(contact)} · 确认后发送</span>
         </div>
       )}
@@ -228,31 +252,41 @@ export function Composer({
             insert={insert}
             legacy={!contact.native_chat && contact.charset === "Gbk"}
           />
+          {!textOnly && !nativeRoom && (
+            <Button
+              size="icon"
+              variant="ghost"
+              title="选择文件，可多选或拖入聊天窗口"
+              aria-label="选择文件"
+              disabled={busy}
+              onClick={() => choose()}
+            >
+              <Paperclip />
+            </Button>
+          )}
+          {folders && (
+            <Button
+              size="icon"
+              variant="ghost"
+              title="选择文件夹，也可以拖入聊天窗口"
+              aria-label="选择文件夹"
+              disabled={busy}
+              onClick={() => choose(undefined, true)}
+            >
+              <FolderUp />
+            </Button>
+          )}
           {!textOnly && (
-            <>
-              {!nativeRoom && (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  title="选择文件，可多选或拖入聊天窗口"
-                  aria-label="选择文件"
-                  disabled={busy}
-                  onClick={() => choose()}
-                >
-                  <Paperclip />
-                </Button>
-              )}
-              <Button
-                size="icon"
-                variant="ghost"
-                title="截图后按 Ctrl + V 粘贴"
-                aria-label="截图"
-                disabled={busy}
-                onClick={screenshot}
-              >
-                <Scissors />
-              </Button>
-            </>
+            <Button
+              size="icon"
+              variant="ghost"
+              title="截图后按 Ctrl + V 粘贴"
+              aria-label="截图"
+              disabled={busy}
+              onClick={screenshot}
+            >
+              <Scissors />
+            </Button>
           )}
           <small className={snipping ? "clip-hint" : ""} aria-live="polite">
             {textOnly
@@ -276,16 +310,29 @@ export function Composer({
           <DialogContent className="batch-dialog">
             <DialogHeader>
               <DialogTitle>
-                {"url" in draft ? "发送图片" : "发送文件"}
+                {"url" in draft
+                  ? "发送图片"
+                  : hasFolder
+                    ? draft.length === 1
+                      ? "发送文件夹"
+                      : "发送附件"
+                    : "发送文件"}
               </DialogTitle>
               <DialogDescription className="truncate">
                 发送给 {displayName(contact)} ·{" "}
                 {Array.isArray(draft)
-                  ? draft.length +
-                    " 个文件 · " +
+                  ? (hasFolder && draft.length === 1
+                      ? "文件夹 · "
+                      : draft.length + (hasFolder ? " 项 · " : " 个文件 · ")) +
                     formatSize(draft.reduce((total, f) => total + f.size, 0))
                   : formatSize(draft.size)}
               </DialogDescription>
+              {hasFolder && (
+                <p className="hint">
+                  将发送文件夹内的全部内容，包括隐藏文件和子目录。
+                  {!contact.fingerprint && "内网通原生传输为明文。"}
+                </p>
+              )}
               {contact.seat && (
                 <p className="hint">
                   将逐一邀请当前在线的已加入成员接收，离线成员不会补发。
@@ -305,12 +352,16 @@ export function Composer({
               <div className="draft-list">
                 {draft.map((f) => (
                   <div className="file-top" key={f.token}>
-                    <span className="file-icon">
-                      <FileText />
+                    <span
+                      className="file-icon"
+                      data-kind={f.items ? "folder" : undefined}
+                    >
+                      {f.items ? <Folder /> : <FileText />}
                     </span>
                     <div className="min-w-0 flex-1">
                       <strong className="block wrap-anywhere">{f.name}</strong>
                       <small className="text-muted-foreground">
+                        {f.items ? `文件夹 · ${f.items} 项 · ` : ""}
                         {formatSize(f.size)}
                       </small>
                     </div>
@@ -332,9 +383,7 @@ export function Composer({
               </div>
             )}
             {Array.isArray(draft) && draft.length > 1 && (
-              <p className="hint">
-                每个文件单独邀请对方接收，最多同时传输 3 个。
-              </p>
+              <p className="hint">每项单独邀请对方接收，最多同时传输 3 个。</p>
             )}
             {error && (
               <p role="status" className="file-error">

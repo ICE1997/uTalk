@@ -5,6 +5,7 @@ import {
   ArrowDownLeft,
   FileText,
   FolderOpen,
+  Folder,
   ImageIcon,
   Download,
   CircleCheck,
@@ -178,13 +179,15 @@ export function FileCard({
     failed: "传输失败",
   }[stage];
   const image = isImage(item);
-  const Icon = image
-    ? ImageIcon
-    : /\.(zip|7z|rar|tar|gz)$/i.test(file.name)
-      ? FileArchive
-      : /\.(xlsx?|csv)$/i.test(file.name)
-        ? FileSpreadsheet
-        : FileText;
+  const Icon = item.folder
+    ? Folder
+    : image
+      ? ImageIcon
+      : /\.(zip|7z|rar|tar|gz)$/i.test(file.name)
+        ? FileArchive
+        : /\.(xlsx?|csv)$/i.test(file.name)
+          ? FileSpreadsheet
+          : FileText;
   async function run(
     cmd: "accept_file" | "cancel_file" | "reveal" | "save_copy",
     saveAs = false,
@@ -217,11 +220,13 @@ export function FileCard({
           <span
             className="file-icon"
             data-kind={
-              Icon === FileArchive
-                ? "archive"
-                : Icon === FileText
-                  ? "document"
-                  : "other"
+              item.folder
+                ? "folder"
+                : Icon === FileArchive
+                  ? "archive"
+                  : Icon === FileText
+                    ? "document"
+                    : "other"
             }
           >
             <Icon />
@@ -232,6 +237,7 @@ export function FileCard({
             {file.name}
           </strong>
           <div className="file-meta">
+            {item.folder && "文件夹 · "}
             {!groupUpload &&
               stage === "transferring" &&
               formatSize(done) + " / "}
@@ -254,24 +260,27 @@ export function FileCard({
         )}
         {!thread.startsWith("room:") &&
           !active &&
+          !item.folder &&
           outgoing &&
           stage !== "completed" && <Retry item={item} thread={thread} />}
         {stage === "completed" && (
           <>
+            {!item.folder && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="另存为"
+                disabled={busy}
+                title="另存为"
+                onClick={() => run("save_copy")}
+              >
+                <Save />
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="另存为"
-              disabled={busy}
-              title="另存为"
-              onClick={() => run("save_copy")}
-            >
-              <Save />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="显示文件位置"
+              aria-label={item.folder ? "显示文件夹位置" : "显示文件位置"}
               disabled={busy}
               title={item.path || "显示文件位置"}
               onClick={() => run("reveal")}
@@ -314,7 +323,7 @@ export function FileCard({
             disabled={busy}
             onClick={() => run("accept_file", true)}
           >
-            另存为
+            {item.folder ? "选目录" : "另存为"}
           </Button>
           <Button size="sm" disabled={busy} onClick={() => run("accept_file")}>
             <Download />

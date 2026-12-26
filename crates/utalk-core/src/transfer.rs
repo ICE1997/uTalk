@@ -137,7 +137,6 @@ struct Active {
 pub(super) enum Job {
     NativeHeader(io::Result<(TcpStream, nwt_streams::Request)>),
     FolderDownload(String, io::Result<nwt_folders::Download>),
-    FinishFolder,
     NativeDownload(String, io::Result<nwt_streams::Download>),
     Header(io::Result<(TcpStream, Vec<u8>)>),
     Done(String, io::Result<Option<tempfile::TempPath>>),
@@ -483,7 +482,7 @@ impl Engine {
         });
     }
 
-    pub(super) fn job(&mut self, job: Job) {
+    pub(super) async fn job(&mut self, job: Job) {
         match job {
             Job::Header(Ok((stream, raw))) => {
                 if let Ok(packet) = self.codec.decode(&raw) {
@@ -497,20 +496,27 @@ impl Engine {
             Job::NativeHeader(Ok((stream, nwt_streams::Request::Folder(hello)))) => {
                 self.folder_stream(stream, hello)
             }
-            Job::FinishFolder => {}
             Job::FolderDownload(uid, result) => {
                 let Some(a) = self.pool.active.get_mut(&uid) else {
                     return;
                 };
                 let result = result.and_then(|nwt_folders::Download(staging, link)| {
                     a.item.path = Some(folders::publish(staging, &a.item.file.name)?);
-                    self.pool.jobs.spawn(async move {
-                        let _ = nwt_folders::finish(link).await;
-                        Job::FinishFolder
-                    });
-                    Ok(None)
+                    Ok(link)
                 });
-                self.job(Job::Done(uid, result))
+                match result {
+                    Ok(link) => {
+                        // Flush the final receipt before Completed can trigger shutdown.
+                        // Publication is irreversible, even if the sender disconnected.
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(500),
+                            nwt_folders::finish(link),
+                        )
+                        .await;
+                        self.end(&uid, Stage::Completed, None)
+                    }
+                    Err(e) => self.end(&uid, Stage::Failed, Some(e.to_string())),
+                }
             }
             Job::NativeDownload(uid, result) => {
                 let Some(a) = self.pool.active.get_mut(&uid) else {
@@ -524,26 +530,28 @@ impl Engine {
                     }
                     Some(download.path)
                 });
-                self.job(Job::Done(uid, result))
+                self.file_done(uid, result)
             }
-            Job::Done(uid, result) => {
-                let Some(a) = self.pool.active.get_mut(&uid) else {
-                    return;
-                };
-                let result = result.and_then(|tmp| {
-                    if let Some(tmp) = tmp {
-                        a.item.path = Some(streams::publish(
-                            tmp,
-                            a.save_as.as_deref().unwrap_or(&a.item.file.name),
-                        )?)
-                    }
-                    Ok(())
-                });
-                match result {
-                    Ok(()) => self.end(&uid, Stage::Completed, None),
-                    Err(e) => self.end(&uid, Stage::Failed, Some(e.to_string())),
-                }
+            Job::Done(uid, result) => self.file_done(uid, result),
+        }
+    }
+
+    fn file_done(&mut self, uid: String, result: io::Result<Option<tempfile::TempPath>>) {
+        let Some(a) = self.pool.active.get_mut(&uid) else {
+            return;
+        };
+        let result = result.and_then(|tmp| {
+            if let Some(tmp) = tmp {
+                a.item.path = Some(streams::publish(
+                    tmp,
+                    a.save_as.as_deref().unwrap_or(&a.item.file.name),
+                )?)
             }
+            Ok(())
+        });
+        match result {
+            Ok(()) => self.end(&uid, Stage::Completed, None),
+            Err(e) => self.end(&uid, Stage::Failed, Some(e.to_string())),
         }
     }
 

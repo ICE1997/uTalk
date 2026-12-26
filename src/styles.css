@@ -1246,6 +1246,10 @@ mark {
   color: var(--selected);
   margin-top: 0.45rem;
 }
+.file-icon[data-kind="folder"] {
+  background: #fff2d4;
+  color: #a6660a;
+}
 .file-icon[data-kind="archive"] {
   background: #fff1d6;
   color: #986015;

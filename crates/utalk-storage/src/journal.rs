@@ -265,7 +265,13 @@ impl Journal {
                 {
                     let (key, peer) = self.live.get(&item.addr).ok_or(Error::NoPeer)?;
                     let uid = item.uid.clone();
-                    let kind = if item.file.image { "图片" } else { "文件" };
+                    let kind = if item.folder {
+                        "文件夹"
+                    } else if item.file.image {
+                        "图片"
+                    } else {
+                        "文件"
+                    };
                     let label = format!("[{kind}] {}", item.file.name);
                     let message = self
                         .db

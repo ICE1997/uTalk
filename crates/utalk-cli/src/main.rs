@@ -4,7 +4,7 @@ use tokio::{sync::mpsc, time::sleep};
 use utalk_core::{Config, Event, Handle, Peer, Stage};
 
 #[derive(Parser, Debug)]
-#[command(version, about = "uTalk IPMsg 文字和附件互通验证工具（默认明文）",group(ArgGroup::new("mode").args(["probe","send","file","image","receive_dir","reject_file"])))]
+#[command(version, about = "uTalk IPMsg 文字和附件互通验证工具（默认明文）",group(ArgGroup::new("mode").args(["probe","send","file","folder","image","receive_dir","reject_file"])))]
 struct Options {
     /// 使用临时身份，仅接受加密通信，供隔离环境下的双端测试使用
     #[arg(long, requires = "peer")]
@@ -27,6 +27,9 @@ struct Options {
     /// 向指定对端发送一个普通文件，等待对端下载
     #[arg(long, requires = "peer")]
     file: Option<PathBuf>,
+    /// 发送文件夹，仅用于两端均启用 --secure-test 的隔离验证
+    #[arg(long, requires_all=["peer","secure_test"])]
+    folder: Option<PathBuf>,
     /// 向指定对端发送 PNG，未声明图片能力时按文件发送
     #[arg(long, requires = "peer")]
     image: Option<PathBuf>,
@@ -44,6 +47,7 @@ struct Options {
 impl Options {
     fn files(&self) -> bool {
         self.file.is_some()
+            || self.folder.is_some()
             || self.image.is_some()
             || self.receive_dir.is_some()
             || self.reject_file
@@ -114,7 +118,8 @@ async fn transfer(
             return Err("无效的 PNG 文件头".into());
         }
     }
-    let mut source = opts.file.or(opts.image);
+    let folder = opts.folder.is_some();
+    let mut source = opts.file.or(opts.image).or(opts.folder);
     let outgoing = source.is_some();
     println!("LISTEN {}", node.addr());
     node.discover().await.map_err(|e| e.to_string())?;
@@ -123,9 +128,15 @@ async fn transfer(
             Event::Online { peer } if peer.addr == addr => {
                 println!("PEER {:?} {:?}", peer.client, peer.charset);
                 if let Some(path) = source.take() {
-                    node.offer(addr, peer.user, peer.host, path, image)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    if folder {
+                        let tree = utalk_core::Folder::inspect(path)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        node.offer_folder_for(&peer, tree).await
+                    } else {
+                        node.offer(addr, peer.user, peer.host, path, image).await
+                    }
+                    .map_err(|e| e.to_string())?;
                 }
             }
             Event::Transfer { item } if item.addr == addr && item.outgoing == outgoing => {
@@ -326,6 +337,22 @@ mod tests {
                 .files()
         );
         assert!(Options::try_parse_from(["cli", "--secure-test"]).is_err());
+        assert!(
+            Options::try_parse_from(["cli", "--folder", "abc", "--peer", "127.0.0.1:2425"])
+                .is_err()
+        );
+        assert!(
+            Options::try_parse_from([
+                "cli",
+                "--secure-test",
+                "--folder",
+                "abc",
+                "--peer",
+                "127.0.0.1:2425"
+            ])
+            .unwrap()
+            .files()
+        );
         assert!(!Options::try_parse_from(["cli"]).unwrap().files());
     }
 }

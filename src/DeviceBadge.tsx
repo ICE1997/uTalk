@@ -147,6 +147,9 @@ export function DeviceBadge({ person: p }: { person: Contact }) {
                   ":9012" +
                   (p.native_file_port
                     ? " · 文件 TCP " + p.native_file_port
+                    : "") +
+                  (p.native_info?.folder_port
+                    ? " · 文件夹 TCP " + p.native_info.folder_port
                     : "")
                 : p.host + " · " + p.addr}
             </DialogDescription>

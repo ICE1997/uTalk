@@ -138,7 +138,8 @@ export function Popup({
             "forward",
             "转发",
             <Forward />,
-            !!m.transfer && m.transfer.stage !== "completed",
+            !!m.transfer &&
+              (!!m.transfer.folder || m.transfer.stage !== "completed"),
           )}
           {m.transfer?.stage === "completed" &&
             isImage(m.transfer) &&
@@ -202,7 +203,11 @@ export function SelectionBar({
         variant="ghost"
         disabled={
           !items.length ||
-          items.some((m) => m.transfer && m.transfer.stage !== "completed")
+          items.some(
+            (m) =>
+              m.transfer &&
+              (!!m.transfer.folder || m.transfer.stage !== "completed"),
+          )
         }
         onClick={() => act("forward", items)}
       >

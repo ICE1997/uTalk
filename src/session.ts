@@ -56,6 +56,7 @@ export type Peer = {
   native_profile?: boolean;
   native_info?: {
     groups?: boolean;
+    folder_port?: number | null;
     signature: string;
     status: keyof typeof nativeStatuses | null;
     custom_avatar: boolean;
@@ -75,6 +76,7 @@ export type Peer = {
   charset: "Gbk" | "Utf8";
   clipboard: boolean;
   replies?: boolean;
+  folders?: boolean;
 };
 export function peerInfo({
   discovery_only,
@@ -95,6 +97,7 @@ export function peerInfo({
   charset,
   clipboard,
   replies,
+  folders,
   node,
 }: Peer): Peer {
   return {
@@ -116,10 +119,12 @@ export function peerInfo({
     charset,
     clipboard,
     replies,
+    folders,
     node,
   };
 }
 export type Transfer = {
+  folder?: boolean;
   uid: string;
   file: { name: string; size: number; image: boolean };
   stage:
@@ -198,6 +203,12 @@ export function canText(p: Peer) {
 }
 export function canFiles(p: Peer) {
   return !p.discovery_only || !!(p.native_file_port && p.nwt_uid);
+}
+export function canFolders(p: Contact) {
+  if (!p.online || p.seat || p.changed) return false;
+  return p.fingerprint
+    ? !!p.folders
+    : !!(p.nwt_uid && p.native_profile && p.native_info?.folder_port);
 }
 export function nativeStatus(p: Contact) {
   const status = p.native_info?.status;

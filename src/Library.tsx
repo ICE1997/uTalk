@@ -5,6 +5,7 @@ import {
   Star,
   MessageSquare,
   FileText,
+  Folder,
   ImageIcon,
   ChevronRight,
   UserRound,
@@ -148,9 +149,11 @@ function Results({
       {hits.map(({ key, message: m }) => {
         const name = peers[key] ? displayName(peers[key]) : "离线联系人";
         const Icon = m.transfer
-          ? isImage(m.transfer)
-            ? ImageIcon
-            : FileText
+          ? m.transfer.folder
+            ? Folder
+            : isImage(m.transfer)
+              ? ImageIcon
+              : FileText
           : MessageSquare;
         const i = query
           ? m.text.toLowerCase().indexOf(query.toLowerCase())

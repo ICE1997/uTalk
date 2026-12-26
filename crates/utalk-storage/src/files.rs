@@ -24,7 +24,7 @@ pub enum FileStatus {
     Rejected,
 }
 
-const IMAGE_SQL: &str = "(json_extract(data,'$.file.image') OR lower(substr(json_extract(data,'$.file.name'),-4)) IN ('.png','.jpg') OR lower(substr(json_extract(data,'$.file.name'),-5)) IN ('.jpeg','.webp'))";
+const IMAGE_SQL: &str = "(NOT coalesce(json_extract(data,'$.folder'),0) AND (json_extract(data,'$.file.image') OR lower(substr(json_extract(data,'$.file.name'),-4)) IN ('.png','.jpg') OR lower(substr(json_extract(data,'$.file.name'),-5)) IN ('.jpeg','.webp')))";
 
 impl History {
     // Bound the result even for a thread with years of pictures. Do not mix

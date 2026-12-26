@@ -62,6 +62,7 @@ pub(crate) async fn retry_file(
     let item = db.transfer(&uid).await.map_err(error)?;
     let (original, mut peer) = db.transfer_peer(&uid).await.map_err(error)?;
     if key.starts_with("room:")
+        || item.folder
         || !item.outgoing
         || !matches!(
             item.stage,
@@ -225,6 +226,12 @@ pub(crate) async fn accept_file(
         if item.outgoing || item.stage != Stage::Waiting {
             return Err("邀请已失效".into());
         }
+        if item.folder {
+            if let Some(parent) = pick(&window, Picker::Folder).await?.pop() {
+                handle.accept(uid, parent).await.map_err(error)?
+            }
+            return Ok(());
+        }
         let Some(to) = pick(&window, Picker::Save(item.file.name)).await?.pop() else {
             return Ok(());
         };
@@ -259,7 +266,8 @@ fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
 // The renderer can only request paths from completed transfers by local UUID.
 pub(crate) async fn saved(db: &History, uid: &str, image: bool) -> Result<PathBuf, String> {
     let item = db.transfer(uid).await.map_err(error)?;
-    if item.stage != Stage::Completed
+    if item.folder
+        || item.stage != Stage::Completed
         || (image && !previewable(&item.file.name, item.file.image, item.file.size))
     {
         return Err("文件不可用".into());
@@ -342,7 +350,23 @@ pub(crate) async fn adjacent_images(
 }
 #[tauri::command]
 pub(crate) async fn reveal(db: State<'_, History>, uid: String) -> Result<(), String> {
-    let path = saved(&db, &uid, false).await?;
+    let item = db.transfer(&uid).await.map_err(error)?;
+    let path = if item.folder {
+        let path = item
+            .path
+            .filter(|_| item.stage == Stage::Completed)
+            .ok_or("文件夹未完成")?;
+        if !tokio::fs::symlink_metadata(&path)
+            .await
+            .map_err(error)?
+            .is_dir()
+        {
+            return Err("文件夹已移动或删除".into());
+        }
+        path
+    } else {
+        saved(&db, &uid, false).await?
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

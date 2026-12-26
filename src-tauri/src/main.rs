@@ -152,6 +152,12 @@ async fn loopback(
                                     };
                                     let _ = handle.post(post, Some((path, item.file.image))).await;
                                 }
+                            } else if item.folder {
+                                if let (Some(p), Some(path)) = (&peer, item.path)
+                                    && let Ok(tree) = utalk_core::Folder::inspect(path).await
+                                {
+                                    let _ = handle.offer_folder_for(p, tree).await;
+                                }
                             } else if let (Some(p), Some(path)) = (&peer, item.path) {
                                 let _ = handle
                                     .offer(
@@ -522,9 +528,15 @@ mod tests {
             let source = dir.path().join("图片.png");
             let bytes = include_bytes!("../icons/icon.png");
             std::fs::write(&source, bytes).unwrap();
-            node.offer(bot.addr(), peer.user, peer.host, source, true)
-                .await
-                .unwrap();
+            node.offer(
+                bot.addr(),
+                peer.user.clone(),
+                peer.host.clone(),
+                source,
+                true,
+            )
+            .await
+            .unwrap();
             let dest = dir.path().join("download");
             let mut accepted = false;
             loop {
@@ -544,6 +556,35 @@ mod tests {
                     Stage::Completed => {
                         assert!(accepted);
                         assert_eq!(std::fs::read(item.path.unwrap()).unwrap(), bytes);
+                        break;
+                    }
+                    Stage::Queued | Stage::Transferring => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+            let tree = dir.path().join("项目");
+            std::fs::create_dir_all(tree.join("空目录")).unwrap();
+            std::fs::write(tree.join("sample.png"), bytes).unwrap();
+            node.offer_folder_for(&peer, utalk_core::Folder::inspect(tree).await.unwrap())
+                .await
+                .unwrap();
+            let inbox = dir.path().join("inbox");
+            loop {
+                let Event::Transfer { item } = rx.recv().await.unwrap() else {
+                    continue;
+                };
+                if !item.folder || item.outgoing {
+                    continue;
+                }
+                match item.stage {
+                    Stage::Waiting => {
+                        assert!(!inbox.exists());
+                        node.accept(item.uid, inbox.clone()).await.unwrap();
+                    }
+                    Stage::Completed => {
+                        let saved = item.path.unwrap();
+                        assert!(saved.join("空目录").is_dir());
+                        assert_eq!(std::fs::read(saved.join("sample.png")).unwrap(), bytes);
                         break;
                     }
                     Stage::Queued | Stage::Transferring => {}
