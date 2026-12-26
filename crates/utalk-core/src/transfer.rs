@@ -501,6 +501,7 @@ impl Engine {
         item.stage = stage;
         item.detail = detail;
         if let Some(n) = a.native {
+            self.native_finished(&item, &n);
             if stage == Stage::Completed && !item.outgoing {
                 self.signal_file(&item, &n, None)
             }

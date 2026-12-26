@@ -215,6 +215,38 @@ pub(super) async fn download(
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn cancellation_removes_incomplete_native_download() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+        let dest = Addr::new(ip, listener.local_addr().unwrap().port());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let progress = Counter::default();
+        let counter = progress.clone();
+        let total = 64 * 1024 * 1024;
+        let client =
+            tokio::spawn(async move { download(ip, dest, &path, 7, total, None, counter).await });
+        let (mut socket, id) = request(listener.accept().await.unwrap().0).await.unwrap();
+        send(&mut socket, &header(2, 108, &[id, total, 0]))
+            .await
+            .unwrap();
+        receive(&mut socket, 3, 108).await.unwrap();
+        let mut first = header(4, DATA + CHUNK, &[id, total, 0]);
+        first[76..80].copy_from_slice(&(CHUNK as u32).to_be_bytes());
+        send(&mut socket, &first).await.unwrap();
+        timeout(Duration::from_secs(4), async {
+            while progress.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(progress.load(Ordering::Relaxed), CHUNK as u64);
+        client.abort();
+        assert!(matches!(client.await,Err(e) if e.is_cancelled()));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+    #[tokio::test]
     async fn reject_bad_chunks_and_digests_without_publishing() {
         let dir = tempfile::tempdir().unwrap();
         let ip = Ipv4Addr::LOCALHOST;

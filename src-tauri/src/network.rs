@@ -21,6 +21,17 @@ pub struct Link {
     lan: Option<(String, Preferences)>,
     plan: Option<Plan>,
     waiting: String,
+    last_status: Option<Status>,
+    recovery: Recovery,
+}
+
+#[derive(Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Recovery {
+    wakes: u32,
+    adapter_changes: u32,
+    interruptions: u32,
+    restored: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -70,6 +81,8 @@ impl Link {
     }
 
     pub async fn disconnect(&mut self) -> Result<(), String> {
+        self.last_status = None;
+        self.recovery = Recovery::default();
         self.lan = None;
         self.plan = None;
         self.waiting.clear();
@@ -93,6 +106,14 @@ impl Link {
         self.reconcile(app, plan, wake, manual).await;
     }
 
+    fn publish_status(&mut self, app: &AppHandle, rebound: bool) {
+        let status = self.status();
+        if rebound || self.last_status.as_ref() != Some(&status) {
+            let _ = app.emit("utalk-link", &status);
+            self.last_status = Some(status);
+        }
+    }
+
     async fn reconcile(
         &mut self,
         app: &AppHandle,
@@ -101,7 +122,14 @@ impl Link {
         manual: bool,
     ) {
         let Some((nick, _)) = &self.lan else { return };
-        let previous = self.status();
+        if wake {
+            self.recovery.wakes = self.recovery.wakes.saturating_add(1);
+        }
+        if let (Ok(plan), Some(old)) = (&next, &self.plan)
+            && (plan.local != old.local || plan.bind != old.bind)
+        {
+            self.recovery.adapter_changes = self.recovery.adapter_changes.saturating_add(1);
+        }
         if let (Ok(plan), Some(old), Some(session)) = (&next, &self.plan, &self.session)
             && !wake
             && !session.node.needs_rebind()
@@ -115,13 +143,17 @@ impl Link {
             } else if manual {
                 session.node.discover().await
             } else {
+                // A native listener can recover without replacing the main socket.
+                self.publish_status(app, false);
                 return;
             };
             if result.is_ok() {
                 self.plan = next.ok();
+                self.publish_status(app, false);
                 return;
             }
         }
+        let replacing = self.session.is_some();
         // The old journal is drained before accepting any new online event.
         if let Some(old) = self.session.take() {
             let _ = old.close().await;
@@ -135,16 +167,21 @@ impl Link {
         };
         match result {
             Ok((session, plan)) => {
+                if replacing || !self.waiting.is_empty() {
+                    self.recovery.restored = self.recovery.restored.saturating_add(1);
+                }
                 self.session = Some(session);
                 self.plan = Some(plan);
                 self.waiting.clear();
             }
-            Err(e) => self.waiting = e,
+            Err(e) => {
+                if replacing {
+                    self.recovery.interruptions = self.recovery.interruptions.saturating_add(1);
+                }
+                self.waiting = e;
+            }
         }
-        let status = self.status();
-        if status != previous || self.session.is_some() {
-            let _ = app.emit("utalk-link", status);
-        }
+        self.publish_status(app, self.session.is_some());
     }
 
     pub async fn refresh(&mut self, app: &AppHandle) -> Result<Status, String> {
@@ -259,7 +296,7 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
         department: String::new(),
         bind: SocketAddrV4::new(ip, 0),
         targets: vec![target],
-        local: vec![ip],
+        local: vec![("loopback".into(), ip, 8)],
     };
     let mut link = Link {
         lan: Some(("测试".into(), Preferences::default())),
@@ -293,6 +330,19 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
             }
         }
     }
+    let mut changed = plan.clone();
+    changed.local[0].2 = 24;
+    link.reconcile(app, Ok(changed.clone()), false, false).await;
+    changed.local[0].0 = "loopback-b".into();
+    link.reconcile(app, Ok(changed), false, false).await;
+    if link.recovery.wakes != 1
+        || link.recovery.adapter_changes != 2
+        || link.recovery.interruptions != 1
+        || link.recovery.restored != 4
+        || !link.status().tcp
+    {
+        return Err("唤醒、断网或更换网卡未恢复".into());
+    }
     link.disconnect().await?;
     link.reconcile(app, Ok(plan), true, false).await;
     if link.active() {
@@ -324,4 +374,135 @@ pub async fn clear_nwt(
         return Err("断开连接后可清空内网通通讯录".into());
     }
     db.clear_nwt().await.map_err(|e| e.to_string())
+}
+
+// The export is built entirely from typed, local counters. It never contains
+// raw log messages, OS errors, the interface list or user-supplied fields.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    version: &'static str,
+    state: LinkState,
+    recovery: Recovery,
+    native: Option<utalk_core::diagnostics::Snapshot>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum LinkState {
+    Disconnected,
+    Waiting,
+    Local,
+    Lan,
+}
+
+#[tauri::command]
+pub async fn network_diagnostics(state: State<'_, Connection>) -> Result<Report, String> {
+    let (status, recovery, node) = {
+        let slot = state.lock().await;
+        let link = match (slot.lan.is_some(), slot.session.is_some()) {
+            (true, true) => LinkState::Lan,
+            (true, false) => LinkState::Waiting,
+            (false, true) => LinkState::Local,
+            (false, false) => LinkState::Disconnected,
+        };
+        (
+            link,
+            slot.recovery.clone(),
+            slot.session.as_ref().map(|s| s.node.clone()),
+        )
+    };
+    let native = if let Some(h) = node {
+        Some(
+            tokio::time::timeout(Duration::from_secs(2), h.diagnostics())
+                .await
+                .map_err(|_| "诊断请求超时，请稍后重试")?
+                .map_err(|_| "连接已变化，请刷新诊断")?,
+        )
+    } else {
+        None
+    };
+    Ok(Report {
+        version: env!("CARGO_PKG_VERSION"),
+        state: status,
+        recovery,
+        native,
+    })
+}
+
+fn write_report(
+    report: &Report,
+    mut path: std::path::PathBuf,
+) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err("请选择本机文件".into());
+    }
+    if path.extension().is_none() {
+        path.set_extension("json");
+    }
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("json"))
+    {
+        return Err("诊断报告请保存为 .json 文件".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("文件名无效")?;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("目录无效")?)
+        .map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut temp, report).map_err(|e| e.to_string())?;
+    temp.flush()
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    utalk_core::publish_download(temp.into_temp_path(), name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_diagnostics(
+    window: tauri::Window,
+    state: State<'_, Connection>,
+) -> Result<bool, String> {
+    use crate::dialogs::{Picker, pick};
+    let report = network_diagnostics(state).await?;
+    let Some(path) = pick(&window, Picker::Save("uTalk-网络诊断.json".into()))
+        .await?
+        .pop()
+    else {
+        return Ok(false);
+    };
+    tokio::task::spawn_blocking(move || write_report(&report, path))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+    #[test]
+    fn export_uses_only_safe_fields_and_preserves_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("私人设备-192.0.2.17.json");
+        let r = Report {
+            version: env!("CARGO_PKG_VERSION"),
+            state: LinkState::Lan,
+            recovery: Recovery::default(),
+            native: Some(Default::default()),
+        };
+        std::fs::write(&path, "unchanged").unwrap();
+        let copy = write_report(&r, path.clone()).unwrap();
+        assert_ne!(copy, path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
+        let body = std::fs::read_to_string(copy).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            !body.contains("私人设备") && !body.contains("192.0.2.17") && !body.contains("path")
+        );
+        assert_eq!(json["state"], "lan");
+        assert_eq!(json.as_object().unwrap().len(), 4);
+        assert!(json["native"]["events"].as_array().unwrap().is_empty());
+        assert!(write_report(&r, path.with_extension("txt")).is_err());
+    }
 }

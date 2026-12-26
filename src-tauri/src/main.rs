@@ -420,6 +420,8 @@ fn main() {
             disconnect,
             refresh,
             network::network_info,
+            network::network_diagnostics,
+            network::export_diagnostics,
             network::configure_network,
             network::contact_profiles,
             network::nwt_contacts,

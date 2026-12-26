@@ -7,9 +7,10 @@ use std::{net::UdpSocket as Socket, sync::mpsc as pipe, thread};
 use utalk_protocol::nwt::{self as wire, TRANSPORT};
 
 const SLOTS: usize = 64;
-const TTL: Duration = Duration::from_secs(110);
+pub(super) const TTL: Duration = Duration::from_secs(110);
 
 pub(super) struct Settings {
+    pub diagnostics: diagnostics::History,
     pub bind: Ipv4Addr,
     pub device: [u8; 32],
     pub instance: [u8; 16],
@@ -31,6 +32,8 @@ enum Command {
         file: bool,
         bytes: Vec<u8>,
     },
+    Forget(Ipv4Addr),
+    Hold(Ipv4Addr, bool),
     Reset,
 }
 
@@ -69,6 +72,7 @@ impl Worker {
                 };
                 let hello = codec::hello(&uid, &settings.name, &settings.department, settings.port);
                 let mut directory = Directory {
+                    next_sweep: Instant::now(),
                     host,
                     uid,
                     settings,
@@ -87,7 +91,12 @@ impl Worker {
                     if directory.poll().is_err() {
                         break;
                     }
-                    thread::park_timeout(Duration::from_millis(12));
+                    let delay = if directory.sessions.is_empty() {
+                        250
+                    } else {
+                        16
+                    };
+                    thread::park_timeout(Duration::from_millis(delay));
                 }
                 for peer in directory.host.connected_peers_mut() {
                     peer.disconnect_now(0)
@@ -101,10 +110,21 @@ impl Worker {
             active: Arc::new(AtomicBool::new(true)),
         })
     }
+    fn queue(&self, command: Command) -> Result<()> {
+        self.requests.try_send(command).map_err(|_| Error::Full)?;
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark()
+        }
+        Ok(())
+    }
+    pub fn forget(&self, ip: Ipv4Addr) {
+        let _ = self.queue(Command::Forget(ip));
+    }
+    pub fn hold(&self, ip: Ipv4Addr, active: bool) {
+        let _ = self.queue(Command::Hold(ip, active));
+    }
     pub fn observe(&self, ip: Ipv4Addr, uid: &str, subnet: Ipv4Addr) {
-        let _ = self
-            .requests
-            .try_send(Command::Observe(ip, uid.into(), subnet));
+        let _ = self.queue(Command::Observe(ip, uid.into(), subnet));
     }
     fn send(
         &self,
@@ -117,15 +137,13 @@ impl Worker {
         if bytes.len() > codec::LIMIT {
             return Err(Error::Full);
         }
-        self.requests
-            .try_send(Command::Send {
-                ip,
-                uid: uid.into(),
-                id,
-                file,
-                bytes,
-            })
-            .map_err(|_| Error::Full)
+        self.queue(Command::Send {
+            ip,
+            uid: uid.into(),
+            id,
+            file,
+            bytes,
+        })
     }
     pub fn message(&self, ip: Ipv4Addr, uid: &str, id: u64, text: &str) -> Result<()> {
         self.send(
@@ -143,7 +161,7 @@ impl Worker {
         self.send(ip, uid, id, true, bytes)
     }
     pub fn reset(&self) -> bool {
-        self.requests.try_send(Command::Reset).is_ok()
+        self.queue(Command::Reset).is_ok()
     }
     pub fn next(&mut self) -> std::result::Result<NativeEvent, mpsc::error::TryRecvError> {
         self.answers.try_recv()
@@ -164,7 +182,9 @@ struct Contact {
     uid: String,
     subnet: Ipv4Addr,
     seen: Instant,
-    pending: bool,
+    dial_at: Option<Instant>,
+    failures: u32,
+    held: bool,
 }
 struct Connection {
     peer: PeerID,
@@ -172,6 +192,7 @@ struct Connection {
     last: Instant,
 }
 struct Directory {
+    next_sweep: Instant,
     host: Host<Socket>,
     uid: String,
     settings: Settings,
@@ -184,11 +205,17 @@ impl Directory {
     fn close(&mut self, ip: Ipv4Addr, notify: bool) {
         if let Some(conn) = self.sessions.remove(&ip) {
             self.host.peer_mut(conn.peer).disconnect_now(0);
-            if notify
-                && conn.state.sent
-                && let Some(contact) = self.contacts.get(&ip)
-            {
-                self.emit(ip, &contact.uid, Payload::Lost);
+            if notify && let Some(contact) = self.contacts.get_mut(&ip) {
+                // Retry the session, never replay text or attachment commands.
+                let delay = Duration::from_secs((2u64 << contact.failures.min(4)).min(30));
+                contact.dial_at = Some(Instant::now() + delay);
+                contact.failures = contact.failures.saturating_add(1);
+                contact.held = false;
+                if conn.state.sent {
+                    self.settings.diagnostics.record(Signal::SessionLost);
+                    let uid = contact.uid.clone();
+                    self.emit(ip, &uid, Payload::Lost);
+                }
             }
         }
     }
@@ -201,6 +228,15 @@ impl Directory {
     }
     fn process(&mut self, command: Command) {
         match command {
+            Command::Forget(ip) => {
+                self.close(ip, false);
+                self.contacts.remove(&ip);
+            }
+            Command::Hold(ip, held) => {
+                if let Some(c) = self.contacts.get_mut(&ip) {
+                    c.held = held;
+                }
+            }
             Command::Reset => {
                 for conn in self.sessions.drain().map(|(_, v)| v) {
                     self.host.peer_mut(conn.peer).reset()
@@ -217,10 +253,17 @@ impl Directory {
                 {
                     return;
                 }
-                if let Some(old) = self.contacts.get(&ip) {
-                    if old.uid != uid {
-                        self.close(ip, true)
+                if let Some(old) = self.contacts.get_mut(&ip) {
+                    if old.uid == uid {
+                        old.seen = Instant::now();
+                        old.subnet = subnet;
+                        if !self.sessions.contains_key(&ip) && old.dial_at.is_none() {
+                            old.dial_at = Some(Instant::now())
+                        }
+                        return;
                     }
+                    self.settings.diagnostics.record(Signal::IdentityConflict);
+                    self.close(ip, true)
                 } else if self.contacts.len() >= MAX_PEERS {
                     return;
                 }
@@ -230,7 +273,9 @@ impl Directory {
                         uid,
                         subnet,
                         seen: Instant::now(),
-                        pending: !self.sessions.contains_key(&ip),
+                        dial_at: Some(Instant::now()),
+                        failures: 0,
+                        held: false,
                     },
                 );
             }
@@ -267,23 +312,9 @@ impl Directory {
     }
 
     fn poll(&mut self) -> io::Result<()> {
-        let mut waiting = false;
-        for (&ip, contact) in self.contacts.iter_mut().filter(|(_, c)| c.pending) {
-            if self.sessions.len() >= SLOTS {
-                waiting = true;
-                break;
-            }
-            if let Ok(peer) = self.host.connect(Addr::new(ip, TRANSPORT).into(), 1, 0) {
-                self.sessions.insert(
-                    ip,
-                    Connection {
-                        peer: peer.id(),
-                        state: Session::default(),
-                        last: Instant::now(),
-                    },
-                );
-                contact.pending = false;
-            }
+        if Instant::now() >= self.next_sweep {
+            self.sweep();
+            self.next_sweep = Instant::now() + Duration::from_millis(250);
         }
         for _ in 0..128 {
             if self.tx.capacity() < 20 {
@@ -299,31 +330,77 @@ impl Directory {
                 Err(e) => return Err(e),
             }
         }
-        let expired: Vec<_> = self
-            .contacts
-            .iter()
-            .filter_map(|(&ip, c)| {
-                let stale = c.seen.elapsed() > TTL;
-                let rotate = self.sessions.get(&ip).is_some_and(|conn| {
-                    if !conn.state.sent {
-                        conn.last.elapsed() > Duration::from_secs(6)
-                    } else {
-                        waiting && conn.last.elapsed() > Duration::from_secs(30)
-                    }
-                });
-                (stale || rotate).then_some((ip, stale))
-            })
-            .collect();
+        if !self.sessions.is_empty() {
+            self.host.flush();
+        }
+        Ok(())
+    }
+
+    fn sweep(&mut self) {
+        let now = Instant::now();
+        let mut expired = Vec::new();
+        let mut waiting = false;
+        for (&ip, contact) in &mut self.contacts {
+            if now.duration_since(contact.seen) > TTL {
+                expired.push((ip, true));
+                continue;
+            }
+            if let Some(conn) = self.sessions.get(&ip) {
+                if !conn.state.sent && now.duration_since(conn.last) > Duration::from_secs(6) {
+                    self.settings.diagnostics.record(Signal::HandshakeTimeout);
+                    expired.push((ip, false));
+                }
+                continue;
+            }
+            if contact.dial_at.is_none_or(|when| when > now) {
+                continue;
+            }
+            if self.sessions.len() >= SLOTS {
+                waiting = true;
+                continue;
+            }
+            if let Ok(peer) = self.host.connect(Addr::new(ip, TRANSPORT).into(), 1, 0) {
+                self.sessions.insert(
+                    ip,
+                    Connection {
+                        peer: peer.id(),
+                        state: Session::default(),
+                        last: now,
+                    },
+                );
+                contact.dial_at = None;
+                if contact.failures > 0 {
+                    self.settings.diagnostics.record(Signal::Retry)
+                }
+            }
+        }
         for (ip, stale) in expired {
             self.close(ip, true);
             if stale {
                 self.contacts.remove(&ip);
             }
         }
-        self.host.flush();
-        Ok(())
+        // Rotate one idle session at a time. Never rotate a transfer while
+        // waiting for acceptance or streaming over a separate TCP connection.
+        if waiting
+            && self.sessions.len() >= SLOTS
+            && let Some((&ip, _)) = self
+                .sessions
+                .iter()
+                .filter(|(ip, c)| {
+                    c.state.sent
+                        && now.duration_since(c.last) > Duration::from_secs(30)
+                        && !self.contacts[*ip].held
+                })
+                .min_by_key(|(_, c)| c.last)
+        {
+            self.close(ip, true);
+            if let Some(c) = self.contacts.get_mut(&ip) {
+                c.dial_at = None;
+                c.failures = 0;
+            }
+        }
     }
-
     fn event(&mut self, event: EventNoRef) {
         let id = match &event {
             EventNoRef::Connect { peer, .. } | EventNoRef::Receive { peer, .. } => *peer,
@@ -363,7 +440,7 @@ impl Directory {
                     }
                     self.host.peer_mut(conn.peer).reset();
                 }
-                contact.pending = false;
+                contact.dial_at = None;
                 self.sessions.insert(
                     ip,
                     Connection {
@@ -401,9 +478,14 @@ impl Directory {
                     return;
                 };
                 let Ok(events) = conn.state.receive(&uid, packet.data().to_vec()) else {
+                    self.settings.diagnostics.record(Signal::InvalidFrame);
                     self.close(ip, true);
                     return;
                 };
+                if conn.state.sent && contact.failures > 0 {
+                    contact.failures = 0;
+                    self.settings.diagnostics.record(Signal::Reconnected)
+                }
                 if !events.is_empty() {
                     conn.last = Instant::now()
                 }

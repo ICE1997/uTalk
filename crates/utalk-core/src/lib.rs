@@ -1,4 +1,6 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
+pub mod diagnostics;
+use diagnostics::Signal;
 pub mod network;
 mod nwt;
 mod nwt_codec;
@@ -147,6 +149,7 @@ pub enum Event {
 }
 
 enum Action {
+    Inspect(oneshot::Sender<diagnostics::Snapshot>),
     Policy(secure::Policy),
     Space(Box<rooms::Command>),
     Discover,
@@ -167,8 +170,8 @@ struct Request {
 
 #[derive(Clone)]
 pub struct Handle {
-    nwt: bool,
-    profiles: Option<Arc<AtomicBool>>,
+    nwt: Arc<AtomicBool>,
+    profiles: Arc<AtomicBool>,
     expected: Option<Option<String>>,
     addr: Addr,
     files: bool,
@@ -177,12 +180,10 @@ pub struct Handle {
 }
 impl Handle {
     pub fn nwt_profiles(&self) -> bool {
-        self.profiles
-            .as_ref()
-            .is_some_and(|status| status.load(Ordering::Relaxed))
+        !self.tx.is_closed() && self.profiles.load(Ordering::Relaxed)
     }
     pub fn nwt_enabled(&self) -> bool {
-        self.nwt
+        !self.tx.is_closed() && self.nwt.load(Ordering::Relaxed)
     }
     pub fn files_enabled(&self) -> bool {
         self.files
@@ -312,6 +313,9 @@ impl Config {
 }
 
 struct Engine {
+    recovery: nwt::Recovery,
+    diagnostics: diagnostics::History,
+    next_cleanup: Instant,
     native: Option<nwt::Discovery>,
     identity: Option<secure::Identity>,
     policy: secure::Policy,
@@ -484,39 +488,14 @@ async fn launch(
     let (identity, policy) = security
         .map(|(id, policy)| (Some(id), policy))
         .unwrap_or_default();
-    let native = if cfg.nwt && (addr.port() == PORT || addr.ip().is_loopback()) {
-        match nwt::Discovery::bind(
-            *addr.ip(),
-            utalk_protocol::nwt::PORT,
-            seed.as_ref().map(|s| s.me.as_str()),
-        )
-        .await
-        {
-            Ok(mut n) => {
-                if (addr.port() == PORT || cfg!(test))
-                    && !policy.require_secure
-                    && let Err(e) = n.enable_profiles(&cfg, files).await
-                {
-                    emit(Event::Warning {
-                        detail: format!("内网通原生服务不可用，请检查 UDP 9012 端口。{e}"),
-                    });
-                }
-                Some(n)
-            }
-            Err(e) => {
-                emit(Event::Warning {
-                    detail: format!("内网通发现端口 UDP 9011 不可用，继续使用 IPMsg 2425。{e}"),
-                });
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let nwt = native.is_some();
-    let profiles = native.as_ref().map(|n| n.active.clone());
-    let engine = Engine {
-        native,
+    let recovery = nwt::Recovery::new(seed.as_ref().map(|s| s.me.clone()));
+    let nwt = recovery.enabled.clone();
+    let profiles = recovery.active.clone();
+    let mut engine = Engine {
+        native: None,
+        recovery,
+        diagnostics: Default::default(),
+        next_cleanup: Instant::now(),
         identity,
         policy,
         secure_jobs: Default::default(),
@@ -535,6 +514,7 @@ async fn launch(
         seq: sequence & 0x7fff_ffff,
         emit: Box::new(emit),
     };
+    engine.ensure_directory().await;
     tokio::spawn(engine.run(rx));
     Ok(Handle {
         nwt,
@@ -596,6 +576,7 @@ impl Engine {
             && let Some(native) = &self.native
             && let Err(e) = native.announce(&self.cfg.targets).await
         {
+            self.diagnostics.record(Signal::AnnouncementFailed);
             (self.emit)(Event::Warning {
                 detail: format!("内网通发现发送失败。{e}"),
             });
@@ -874,7 +855,7 @@ impl Engine {
                     .get(&addr)
                     .is_some_and(|(known, _)| known.user == p.user && known.host == p.host)
                 {
-                    self.offline(addr);
+                    self.legacy_departure(addr);
                 }
             }
             body @ (Body::Text { .. } | Body::Reply { .. } | Body::Files { .. }) => {
@@ -982,27 +963,42 @@ impl Engine {
     }
     async fn maintain(&mut self) {
         self.poll_directory();
+        if self.recovery.next.is_some_and(|t| Instant::now() >= t) && self.ensure_directory().await
+        {
+            self.announce_native().await;
+        }
         self.progress();
         self.promote().await;
         let now = Instant::now();
-        self.seen
-            .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
-        self.posts
-            .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
-        let stale: Vec<_> = self
-            .peers
-            .iter()
-            .filter_map(|(&addr, (_, last))| {
-                (now.duration_since(*last) > REFRESH * 3 + Duration::from_secs(10)).then_some(addr)
-            })
-            .collect();
-        for addr in stale {
-            self.offline(addr)
+        if now >= self.next_cleanup {
+            self.next_cleanup = now + Duration::from_secs(1);
+            if let Some(n) = self.native.as_mut() {
+                n.recent.expire(now);
+                n.offers.expire(now)
+            }
+            self.seen
+                .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
+            self.posts
+                .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
+            let stale: Vec<_> = self
+                .peers
+                .iter()
+                .filter_map(|(&addr, (_, last))| {
+                    (now.duration_since(*last) > REFRESH * 3 + Duration::from_secs(10))
+                        .then_some(addr)
+                })
+                .collect();
+            for addr in stale {
+                self.legacy_departure(addr)
+            }
         }
         let mut failed = vec![];
         for (&key, p) in &mut self.pending {
             if p.task.is_some() || p.next > now {
                 continue;
+            }
+            if p.native {
+                self.diagnostics.record(Signal::ReceiptTimeout)
             }
             if p.native || p.retries == 0 || self.socket.send_to(&p.bytes, key.0).await.is_err() {
                 failed.push(key);
@@ -1031,15 +1027,20 @@ impl Engine {
                         let _=reply.send(Err(Error::Identity));continue;
                     }
                     let result=match action {
+                        Action::Inspect(tx)=>{let _=tx.send(self.snapshot());Ok(())},
                         Action::Policy(p)=>{
-                            self.directory_policy(p.require_secure).await;
+                            self.reset_directory();
                             self.policy(p);
+                            self.ensure_directory().await;
+                            self.announce_native().await;
                             Ok(())
                         },
-                        Action::Discover=>self.announce(self.online(Presence::Entry)).await,
+                        Action::Discover=>{
+                           if self.recovery.next.is_some(){self.ensure_directory().await;}
+                           self.announce(self.online(Presence::Entry)).await
+                        },
                         Action::Targets(targets)=>{
-                            self.reset_directory();
-                            self.cfg.targets=targets;
+                            self.replace_targets(targets);
                             self.announce(self.online(Presence::Entry)).await
                         },
                         Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
@@ -1061,7 +1062,11 @@ impl Engine {
                 }
                 Some(Ok(job))=self.secure_jobs.join_next(),if !self.secure_jobs.is_empty()=>self.secure_job(job).await,
                 Some(Ok(job))=self.pool.jobs.join_next(), if !self.pool.jobs.is_empty()=>self.job(job),
-                Ok((n,SocketAddr::V4(from)))=async {self.native.as_ref().unwrap().socket.recv_from(&mut native_buf).await},if self.native.is_some()=>self.observe_nwt(from,&native_buf[..n]).await,
+                received=async {self.native.as_ref().unwrap().socket.recv_from(&mut native_buf).await},if self.native.is_some()=>match received{
+                    Ok((n,SocketAddr::V4(from)))=>self.observe_nwt(from,&native_buf[..n]).await,
+                    Err(e) if e.kind()!=io::ErrorKind::ConnectionReset=>self.discovery_failed(),
+                    _=>{}
+                },
                 result=self.socket.recv_from(&mut buf)=>{
                     match result{
                         Ok((n,SocketAddr::V4(addr))) if !self.local.contains(&addr) && addr.port()!=0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast() && !addr.ip().is_broadcast()=>{

@@ -76,8 +76,8 @@ pub struct Plan {
     pub department: String,
     pub bind: Addr,
     pub targets: Vec<Addr>,
-    // Wildcard sockets must rebuild their self-address filter after DHCP changes.
-    pub local: Vec<Ipv4Addr>,
+    // Rebuild subnet filters after adapter swaps or prefix changes, even at the same IP.
+    pub local: Vec<(String, Ipv4Addr, u8)>,
 }
 
 impl Preferences {
@@ -128,7 +128,8 @@ impl Preferences {
             if interfaces.is_empty() {
                 return Err("没有可用的 IPv4 网卡".into());
             }
-            local.extend(interfaces.iter().map(|i| i.ip));
+            local.extend(interfaces.iter().map(|i| (i.id.clone(), i.ip, i.prefix)));
+            local.sort_unstable();
             if self.broadcast {
                 targets.push(Addr::new(Ipv4Addr::BROADCAST, PORT));
                 // Windows may route the limited broadcast through only one adapter.
@@ -147,7 +148,7 @@ impl Preferences {
                 .filter(|i| i.id == self.adapter)
                 .min_by_key(|i| (i.ip.is_link_local(), i.ip))
                 .ok_or("所选网卡不可用，正在等待恢复")?;
-            local.push(iface.ip);
+            local.push((iface.id.clone(), iface.ip, iface.prefix));
             if self.broadcast {
                 if let Some(addr) = iface.broadcast() {
                     targets.push(Addr::new(addr, PORT));

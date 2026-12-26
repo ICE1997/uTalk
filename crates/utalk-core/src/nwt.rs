@@ -1,14 +1,38 @@
 //! Optional parallel discovery channel. The UDP 2425 engine remains the only
 //! owner of chat endpoints. A 9011 announcement cannot replace that identity.
 use super::nwt_codec::Payload;
-use super::nwt_directory::{NativeEvent, Settings, Worker};
+use super::nwt_directory::{NativeEvent, Settings, TTL, Worker};
 use super::nwt_text::RecentText;
 use super::*;
 use tokio::sync::mpsc::error::TryRecvError;
 use utalk_protocol::nwt::{self as wire, Presence as Beacon};
 use uuid::Uuid;
 
+pub(super) struct Recovery {
+    pub enabled: Arc<AtomicBool>,
+    pub active: Arc<AtomicBool>,
+    pub next: Option<Instant>,
+    attempts: u32,
+    node: Option<String>,
+}
+impl Recovery {
+    pub fn new(node: Option<String>) -> Self {
+        Self {
+            enabled: Default::default(),
+            active: Default::default(),
+            next: None,
+            attempts: 0,
+            node,
+        }
+    }
+    fn failed(&mut self) {
+        let seconds = (5u64 << self.attempts.min(4)).min(60);
+        self.next = Some(Instant::now() + Duration::from_secs(seconds));
+        self.attempts = self.attempts.saturating_add(1);
+    }
+}
 struct Observation {
+    transport: bool,
     uid: String,
     when: Instant,
 }
@@ -19,7 +43,7 @@ pub(super) struct Discovery {
     session: [u8; 16],
     worker: Option<Worker>,
     pub listener: Option<TcpListener>,
-    pub active: Arc<AtomicBool>,
+
     networks: Vec<(Ipv4Addr, u8, Ipv4Addr)>,
     // Throttle replies and IPMsg introductions separately from online expiry.
     seen: HashMap<Ipv4Addr, Observation>,
@@ -49,7 +73,7 @@ impl Discovery {
             session,
             worker: None,
             listener: None,
-            active: Arc::new(AtomicBool::new(false)),
+
             networks,
             seen: HashMap::new(),
             recent: RecentText::default(),
@@ -58,14 +82,20 @@ impl Discovery {
     }
     pub fn service(&self, ip: Ipv4Addr, uid: &str) -> Option<&Worker> {
         let seen = self.seen.get(&ip)?;
-        if seen.uid == uid && seen.when.elapsed() <= Duration::from_secs(110) {
+        if seen.transport && seen.uid == uid && seen.when.elapsed() <= TTL {
             self.worker.as_ref()
         } else {
             None
         }
     }
 
-    pub async fn enable_profiles(&mut self, cfg: &Config, files: bool) -> io::Result<()> {
+    async fn enable_profiles(
+        &mut self,
+        cfg: &Config,
+        files: bool,
+        active: Arc<AtomicBool>,
+        diagnostics: diagnostics::History,
+    ) -> io::Result<()> {
         let listener = if files {
             Some(TcpListener::bind(Addr::new(*cfg.bind.ip(), 0)).await?)
         } else {
@@ -78,6 +108,7 @@ impl Discovery {
             .map(|a| a.port())
             .unwrap_or(0);
         let mut worker = Worker::start(Settings {
+            diagnostics,
             bind: *cfg.bind.ip(),
             device: self.device,
             instance: self.session,
@@ -87,12 +118,23 @@ impl Discovery {
         })
         .await?;
         self.listener = listener;
-        worker.active = self.active.clone();
+        worker.active = active.clone();
+        for (&ip, seen) in &self.seen {
+            if seen.transport && seen.when.elapsed() < TTL {
+                worker.observe(ip, &seen.uid, self.network(ip));
+            }
+        }
         self.worker = Some(worker);
-        self.active.store(true, Ordering::Relaxed);
+        active.store(true, Ordering::Relaxed);
         Ok(())
     }
 
+    fn targeted(&self, ip: Ipv4Addr, targets: &[Addr]) -> bool {
+        let subnet = self.network(ip);
+        targets
+            .iter()
+            .any(|t| *t.ip() == ip || (!subnet.is_broadcast() && *t.ip() == subnet))
+    }
     fn network(&self, ip: Ipv4Addr) -> Ipv4Addr {
         self.networks
             .iter()
@@ -150,23 +192,160 @@ impl Peer {
 }
 
 impl Engine {
-    pub(super) async fn directory_policy(&mut self, secure: bool) {
-        self.reset_directory();
-        if let Some(n) = &mut self.native {
-            if secure {
-                n.worker = None;
-                n.listener = None;
-            } else if self.policy.require_secure
-                && (self.cfg.bind.port() == PORT || cfg!(test))
-                && let Err(err) = n
-                    .enable_profiles(&self.cfg, self.pool.listener.is_some())
-                    .await
+    /// A busy native port should never restart the main socket or unrelated transfers.
+    pub(super) async fn ensure_directory(&mut self) -> bool {
+        if !self.cfg.nwt || !(self.cfg.bind.port() == PORT || self.cfg.bind.ip().is_loopback()) {
+            return false;
+        }
+        let retry = self.recovery.next.take().is_some();
+        if self.policy.require_secure {
+            self.native = None;
+            self.recovery.enabled.store(false, Ordering::Relaxed);
+            self.recovery.attempts = 0;
+            return false;
+        }
+        let mut restored = false;
+        if self.native.is_none() {
+            match Discovery::bind(
+                *self.cfg.bind.ip(),
+                wire::PORT,
+                self.recovery.node.as_deref(),
+            )
+            .await
             {
-                (self.emit)(Event::Warning {
-                    detail: format!("无法重新启用内网通原生服务。{err}"),
-                });
+                Ok(n) => {
+                    self.native = Some(n);
+                    self.recovery.enabled.store(true, Ordering::Relaxed);
+                    restored = true;
+                }
+                Err(e) => {
+                    self.diagnostics.record(Signal::DiscoveryUnavailable);
+                    if !retry {
+                        (self.emit)(Event::Warning {
+                            detail: format!("内网通发现端口 UDP 9011 不可用，将自动重试。{e}"),
+                        })
+                    }
+                    self.recovery.failed();
+                    return false;
+                }
             }
         }
+        let n = self.native.as_mut().unwrap();
+        if n.worker.is_none() && (self.cfg.bind.port() == PORT || cfg!(test)) {
+            if let Err(e) = n
+                .enable_profiles(
+                    &self.cfg,
+                    self.pool.listener.is_some(),
+                    self.recovery.active.clone(),
+                    self.diagnostics.clone(),
+                )
+                .await
+            {
+                self.diagnostics.record(Signal::SessionUnavailable);
+                if !retry {
+                    (self.emit)(Event::Warning {
+                        detail: format!(
+                            "内网通原生服务不可用，请检查 UDP 9012 端口，将自动重试。{e}"
+                        ),
+                    })
+                }
+                self.recovery.failed();
+                return restored;
+            }
+            restored = true;
+        }
+        if restored && retry {
+            self.diagnostics.record(Signal::ListenerRestored);
+        }
+        self.recovery.attempts = 0;
+        restored
+    }
+
+    pub(super) async fn announce_native(&mut self) {
+        if !self.policy.require_secure
+            && let Some(n) = &self.native
+            && n.announce(&self.cfg.targets).await.is_err()
+        {
+            self.diagnostics.record(Signal::AnnouncementFailed)
+        }
+    }
+    pub(super) fn discovery_failed(&mut self) {
+        self.native = None;
+        self.recovery.enabled.store(false, Ordering::Relaxed);
+        self.disable_native_chat(None);
+        self.diagnostics.record(Signal::DiscoveryUnavailable);
+        self.recovery.failed();
+    }
+
+    pub(super) fn replace_targets(&mut self, targets: Vec<Addr>) {
+        self.cfg.targets = targets;
+        let Some(n) = &mut self.native else { return };
+        let removed: Vec<_> = n
+            .seen
+            .keys()
+            .copied()
+            .filter(|ip| !n.targeted(*ip, &self.cfg.targets))
+            .collect();
+        for ip in &removed {
+            n.seen.remove(ip);
+            if let Some(w) = &n.worker {
+                w.forget(*ip)
+            }
+        }
+        let Ok(local) = self.socket.local_addr() else {
+            return;
+        };
+        for ip in removed {
+            let addr = Addr::new(ip, local.port());
+            if self.peers.get(&addr).is_some_and(|(p, _)| p.discovery_only) {
+                self.offline(addr)
+            } else {
+                self.disable_native_chat(Some(addr))
+            }
+        }
+    }
+
+    // Never let a stale IPMsg endpoint outlive its own lease. A live native
+    // connection to the same device can continue using its own capabilities.
+    pub(super) fn legacy_departure(&mut self, addr: Addr) {
+        let Some((p, _)) = self.peers.get(&addr) else {
+            return;
+        };
+        let seen = self.native.as_ref().and_then(|n| n.seen.get(addr.ip()));
+        let Some(seen) = seen.filter(|s| {
+            s.transport
+                && s.when.elapsed() < TTL
+                && p.nwt_uid.as_ref() == Some(&s.uid)
+                && !p.discovery_only
+                && p.native_profile
+                && (p.native_chat || p.native_file_port.is_some())
+                && p.fingerprint.is_none()
+                && !p.changed
+        }) else {
+            self.offline(addr);
+            return;
+        };
+        let mut peer = p.clone();
+        let last = seen.when;
+        peer.discovery_only = true;
+        peer.clipboard = false;
+        peer.replies = false;
+        peer.user.clear();
+        peer.host.clear();
+        self.terminate_legacy(|t| t.addr == addr, Stage::Cancelled);
+        self.pending.retain(|&(to, id), pending| {
+            if to != addr || pending.native {
+                return true;
+            }
+            if let Some(task) = &pending.task {
+                task.abort()
+            }
+            (self.emit)(Event::Timeout { addr, id });
+            false
+        });
+        self.peers.insert(addr, (peer.clone(), last));
+        self.diagnostics.record(Signal::NativeOnly);
+        (self.emit)(Event::Online { peer });
     }
 
     pub(super) fn reset_directory(&mut self) {
@@ -200,18 +379,12 @@ impl Engine {
                 peer.native_chat = old.native_chat;
                 peer.native_file_port = old.native_file_port;
                 peer.nick.clone_from(&old.nick);
-                if !old.group.is_empty() {
-                    peer.group.clone_from(&old.group);
-                }
+                peer.group.clone_from(&old.group);
             }
         }
     }
 
     pub(super) fn poll_directory(&mut self) {
-        if let Some(n) = self.native.as_mut() {
-            n.recent.expire(Instant::now());
-            n.offers.expire(Instant::now());
-        }
         for _ in 0..64 {
             let Some(n) = self.native.as_mut() else {
                 return;
@@ -224,6 +397,8 @@ impl Engine {
                     n.worker = None;
                     n.listener = None;
                     self.disable_native_chat(None);
+                    self.diagnostics.record(Signal::SessionUnavailable);
+                    self.recovery.failed();
                     (self.emit)(Event::Warning {
                         detail: "内网通原生服务已退出，仍可使用设备发现和 IPMsg。".into(),
                     });
@@ -253,6 +428,11 @@ impl Engine {
         // Losing the ENet connection only revokes its own capability. An IPMsg
         // chat may still be active at the same address.
         if matches!(payload, Payload::Lost | Payload::Quit) {
+            if matches!(payload, Payload::Quit)
+                && let Some(n) = self.native.as_mut()
+            {
+                n.seen.remove(&ip);
+            }
             if peer.discovery_only && matches!(payload, Payload::Quit) {
                 self.offline(addr);
             } else {
@@ -297,6 +477,9 @@ impl Engine {
                     || peer.native_chat != chat
                     || peer.native_file_port != port
                 {
+                    if peer.native_profile && (peer.nick != name || peer.group != department) {
+                        self.diagnostics.record(Signal::ProfileUpdated)
+                    }
                     peer.nick = name;
                     peer.group = department;
                     peer.native_profile = true;
@@ -336,6 +519,9 @@ impl Engine {
     }
 
     pub(super) async fn observe_nwt(&mut self, from: Addr, data: &[u8]) {
+        if self.policy.require_secure {
+            return;
+        }
         let ip = *from.ip();
         let Ok(local) = self.socket.local_addr() else {
             return;
@@ -351,12 +537,10 @@ impl Engine {
             || ip.is_broadcast()
             || ip.octets()[0] >= 224
             || ip.is_loopback() != self.cfg.bind.ip().is_loopback()
-            || self.cfg.targets.is_empty()
-            || !(self.cfg.targets.iter().any(|t| t.ip() == &ip)
-                || self.native.as_ref().is_some_and(|n| {
-                    let subnet = n.network(ip);
-                    !subnet.is_broadcast() && self.cfg.targets.iter().any(|t| *t.ip() == subnet)
-                }))
+            || !self
+                .native
+                .as_ref()
+                .is_some_and(|n| n.targeted(ip, &self.cfg.targets))
         {
             return;
         }
@@ -369,14 +553,18 @@ impl Engine {
         let now = Instant::now();
         if n.device == beacon.uid.as_bytes()
             || n.seen.get(&ip).is_some_and(|last| {
-                last.uid == beacon.uid && now.duration_since(last.when) < Duration::from_secs(3)
+                last.uid == beacon.uid
+                    && last.transport == (beacon.transport == wire::TRANSPORT)
+                    && now.duration_since(last.when) < Duration::from_secs(3)
             })
         {
             return;
         }
         // A secondary interface announcing the same UID cannot displace a live chat.
         if self.peers.values().any(|(known, _)| {
-            known.addr != addr && !known.discovery_only && known.nwt_uid == peer.nwt_uid
+            known.addr != addr
+                && (!known.discovery_only || known.native_chat || known.native_file_port.is_some())
+                && known.nwt_uid == peer.nwt_uid
         }) {
             return;
         }
@@ -392,6 +580,16 @@ impl Engine {
         } else if self.peers.len() >= MAX_PEERS {
             return;
         }
+        if let Some((known, _)) = self
+            .peers
+            .values()
+            .find(|(p, _)| p.addr != addr && p.discovery_only && p.nwt_uid == peer.nwt_uid)
+        {
+            n.seen.remove(known.addr.ip());
+            if let Some(w) = &n.worker {
+                w.forget(*known.addr.ip())
+            }
+        }
         if n.seen.len() >= MAX_PEERS && !n.seen.contains_key(&ip) {
             n.seen.retain(|_, t| now.duration_since(t.when) < REFRESH);
             if n.seen.len() >= MAX_PEERS {
@@ -401,6 +599,7 @@ impl Engine {
         n.seen.insert(
             ip,
             Observation {
+                transport: beacon.transport == wire::TRANSPORT,
                 uid: beacon.uid.clone(),
                 when: now,
             },
@@ -408,10 +607,13 @@ impl Engine {
         if beacon.presence == Beacon::Entry {
             let _ = n.send(ip, Beacon::Answer).await;
         }
-        if beacon.transport == wire::TRANSPORT
-            && let Some(worker) = &n.worker
-        {
-            worker.observe(ip, &beacon.uid, n.network(ip));
+        if let Some(worker) = &n.worker {
+            if beacon.transport == wire::TRANSPORT {
+                worker.observe(ip, &beacon.uid, n.network(ip));
+            } else {
+                worker.forget(ip);
+                self.disable_native_chat(Some(addr));
+            }
         }
         if let Some((known, last)) = self.peers.get_mut(&addr) {
             // A native heartbeat cannot refresh IPMsg reachability.

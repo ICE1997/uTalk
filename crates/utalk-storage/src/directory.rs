@@ -35,7 +35,11 @@ impl History {
                 .await?;
         rows.iter()
             .map(|s| {
-                let peer = stored(s)?;
+                let mut peer = stored(s)?;
+                // An address book row is not an active session. Older versions
+                // persisted the sender's ephemeral file port as part of the peer.
+                peer.native_chat = false;
+                peer.native_file_port = None;
                 Ok(DirectoryEntry {
                     key: journal::peer_key(&peer)?,
                     peer,
@@ -131,7 +135,10 @@ impl History {
         {
             saved.nwt_thread = true;
         }
-        let json = serde_json::to_string(&saved)?;
+        let mut cached = saved.clone();
+        cached.native_chat = false;
+        cached.native_file_port = None;
+        let json = serde_json::to_string(&cached)?;
         if raw.as_ref() != Some(&json) {
             sqlx::query("INSERT INTO nwt_contacts(addr,peer_json) SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM nwt_contacts WHERE addr=?1) OR (SELECT count(*) FROM nwt_contacts)<4096 ON CONFLICT(addr) DO UPDATE SET peer_json=excluded.peer_json")
                 .bind(addr).bind(json).execute(&mut *tx).await?;

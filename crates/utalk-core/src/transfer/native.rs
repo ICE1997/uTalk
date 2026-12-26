@@ -119,6 +119,13 @@ impl Engine {
             Some((source.file, source.path)),
             None,
         );
+        if let Some(w) = self
+            .native
+            .as_ref()
+            .and_then(|n| n.service(*addr.ip(), &device))
+        {
+            w.hold(*addr.ip(), true);
+        }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
             device,
             port,
@@ -171,6 +178,13 @@ impl Engine {
             return;
         }
         let item = self.invite(addr, task, file, None, None);
+        if let Some(w) = self
+            .native
+            .as_ref()
+            .and_then(|n| n.service(*addr.ip(), &device))
+        {
+            w.hold(*addr.ip(), true);
+        }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
             device,
             port,
@@ -279,6 +293,26 @@ impl Engine {
         for id in keys {
             self.end(&id, Stage::Cancelled, None)
         }
+    }
+    pub(super) fn native_finished(&self, item: &Transfer, n: &Native) {
+        if !self
+            .pool
+            .active
+            .values()
+            .any(|a| a.native.is_some() && a.item.addr == item.addr)
+            && let Some(w) = self
+                .native
+                .as_ref()
+                .and_then(|state| state.service(*item.addr.ip(), &n.device))
+        {
+            w.hold(*item.addr.ip(), false);
+        }
+        self.diagnostics.record(match item.stage {
+            Stage::Completed => Signal::FileCompleted,
+            Stage::Rejected => Signal::FileRejected,
+            Stage::Cancelled => Signal::FileCancelled,
+            _ => Signal::FileFailed,
+        });
     }
     pub(super) fn signal_file(&self, item: &Transfer, n: &Native, op: Option<u8>) {
         // Inline images use message ACKs, never the file task operation namespace.

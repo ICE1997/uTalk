@@ -920,7 +920,9 @@ async fn nwt_directory_survives_without_chat_and_never_grants_online_status() {
     assert!(db.nwt_contacts().await.unwrap()[0].peer.group.is_empty());
     assert_eq!(db.clear_nwt().await.unwrap(), 1);
     db.restore(&snapshot).await.unwrap();
-    assert_eq!(db.nwt_contacts().await.unwrap()[0].key, key);
+    let entry = db.nwt_contacts().await.unwrap().remove(0);
+    assert_eq!(entry.key, key);
+    assert!(!entry.peer.native_chat && entry.peer.native_file_port.is_none());
     let mut legacy: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
     legacy["version"] = 1.into();
     legacy["rows"].as_array_mut().unwrap().pop();
@@ -1168,6 +1170,7 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     card.nick = "林工".into();
     card.native_profile = true;
     card.native_chat = true;
+    card.native_file_port = Some(53121);
     let key = online(&mut journal, card.clone()).await;
     let id = (1u64 << 61) + 127;
     journal
@@ -1196,7 +1199,13 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     db.close().await;
     let db = History::open(&path).await.unwrap();
     let mut journal = Journal::new(db.clone(), None);
-    assert_eq!(db.nwt_contacts().await.unwrap()[0].key, key);
+    let restored = db.nwt_contacts().await.unwrap().remove(0);
+    assert_eq!(restored.key, key);
+    assert!(
+        restored.peer.native_profile
+            && !restored.peer.native_chat
+            && restored.peer.native_file_port.is_none()
+    );
     assert_eq!(online(&mut journal, card.clone()).await, key);
     assert_eq!(db.threads().await.unwrap().len(), 1);
     let rows = db.page(&key, None, "").await.unwrap().messages;

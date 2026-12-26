@@ -6,6 +6,7 @@ async fn directory_loopback_roundtrip() {
     let a = Ipv4Addr::LOCALHOST;
     let b = Ipv4Addr::new(127, 0, 0, 2);
     let init = |ip, id: &str, name: &str| Settings {
+        diagnostics: Default::default(),
         bind: ip,
         device: id.repeat(32).as_bytes().try_into().unwrap(),
         instance: id.repeat(16).as_bytes().try_into().unwrap(),
@@ -13,7 +14,9 @@ async fn directory_loopback_roundtrip() {
         department: "总部/研发/平台".into(),
         port: 0,
     };
-    let mut first = Worker::start(init(a, "a", "甲")).await.unwrap();
+    let settings = init(a, "a", "甲");
+    let history = settings.diagnostics.clone();
+    let mut first = Worker::start(settings).await.unwrap();
     let second = Worker::start(init(b, "b", "乙 & 二")).await.unwrap();
     let subnet = Ipv4Addr::new(127, 255, 255, 255);
     first.observe(b, &"b".repeat(32), subnet);
@@ -31,6 +34,35 @@ async fn directory_loopback_roundtrip() {
     assert_eq!(result.ip, b);
     assert!(
         matches!(result.payload, Payload::Profile {name, department,chat:true,..} if name=="乙 & 二" && department=="总部/研发/平台")
+    );
+    // Lose the ENet session but keep the discovery observation on the first
+    // endpoint. No new 9011 traffic is supplied to the initiating side.
+    drop(second);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), receive_event(&mut first))
+            .await
+            .unwrap(),
+        Payload::Lost
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !history.entries().iter().any(|e| e.signal == Signal::Retry) {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let second = Worker::start(init(b, "b", "乙恢复")).await.unwrap();
+    // An observation on the second endpoint is required for identity binding.
+    second.observe(a, &"a".repeat(32), subnet);
+    let event = tokio::time::timeout(Duration::from_secs(7), receive_event(&mut first))
+        .await
+        .unwrap();
+    assert!(matches!(event,Payload::Profile{name,..} if name=="乙恢复"));
+    assert!(
+        history
+            .entries()
+            .iter()
+            .any(|e| e.signal == Signal::Reconnected)
     );
     assert!(first.reset());
     drop(first);
@@ -63,6 +95,7 @@ async fn profile_then_chat() {
     let b = Ipv4Addr::new(127, 0, 0, 2);
     let subnet = Ipv4Addr::new(127, 255, 255, 255);
     let mut other = Worker::start(Settings {
+        diagnostics: Default::default(),
         bind: b,
         device: [b'b'; 32],
         instance: [b'f'; 16],
@@ -208,6 +241,41 @@ async fn profile_then_chat() {
         matches!(events.recv().await,Some(Event::Online{peer}) if !peer.discovery_only && peer.native_profile && peer.native_chat && peer.nick=="林工" && peer.group=="总部/开发/平台")
     );
     assert!(matches!(events.recv().await,Some(Event::Delivered{id,..}) if id==upgrade_id));
+    // A native department removal must survive a subsequent legacy profile.
+    let update = codec::hello(&"b".repeat(32), "林工", "", 0);
+    other.send(a, &uid, None, false, update[0].clone()).unwrap();
+    assert!(
+        matches!(events.recv().await,Some(Event::Online{peer}) if peer.group.is_empty() && peer.native_chat)
+    );
+    chat.send_to(hello.as_bytes(), handle.addr()).await.unwrap();
+    chat.send_to(b"1@shiyeline:100:u:pc:2:\0", handle.addr())
+        .await
+        .unwrap();
+    assert!(
+        matches!(events.recv().await,Some(Event::Online{peer}) if peer.discovery_only && peer.native_chat && peer.group.is_empty())
+    );
+    other.message(a, &uid, 355, "互通关闭后").unwrap();
+    assert!(matches!(
+        events.recv().await,
+        Some(Event::Incoming { id: 355, .. })
+    ));
+    assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 355 });
+    let report = handle.diagnostics().await.unwrap();
+    assert_eq!((report.devices, report.chat, report.file_peers), (1, 1, 0));
+    assert!(report.events.iter().any(|e| e.signal == Signal::NativeOnly));
+    let json = serde_json::to_string(&report).unwrap();
+    for value in ["林工", "127.0.0.2", "互通关闭后", &uid, "总部"] {
+        assert!(!json.contains(value))
+    }
+    handle.set_targets(vec![]).await.unwrap();
+    assert!(matches!(events.recv().await,Some(Event::Offline{addr:a}) if a==addr));
+    assert!(
+        handle
+            .native_text(addr, "b".repeat(32), "范围外".into(), None)
+            .await
+            .is_err()
+    );
+    assert_eq!(handle.diagnostics().await.unwrap().devices, 0);
     handle
         .set_policy(secure::Policy {
             require_secure: true,
@@ -236,7 +304,7 @@ async fn profile_then_chat() {
 #[tokio::test]
 #[ignore = "requires loopback UDP 9011 and 9012"]
 async fn directory_loopback_files_and_images() {
-    tokio::time::timeout(Duration::from_secs(15), native_files())
+    tokio::time::timeout(Duration::from_secs(40), native_files())
         .await
         .unwrap();
 }
@@ -265,6 +333,7 @@ async fn native_files() {
     let subnet = Ipv4Addr::new(127, 255, 255, 255);
     let listener = TcpListener::bind((b, 0)).await.unwrap();
     let mut other = Worker::start(Settings {
+        diagnostics: Default::default(),
         bind: b,
         device: [b'b'; 32],
         instance: [b'f'; 16],
@@ -301,6 +370,30 @@ async fn native_files() {
         }
     };
     assert!(peer.discovery_only);
+    // Duplicate announcements on another adapter must not displace a live session.
+    let secondary = Ipv4Addr::new(127, 0, 0, 3);
+    let secondary_announcement = UdpSocket::bind((secondary, wire::PORT)).await.unwrap();
+    handle
+        .set_targets(vec![addr, Addr::new(secondary, addr.port())])
+        .await
+        .unwrap();
+    secondary_announcement.send_to(&reply, local).await.unwrap();
+    announce.send_to(&reply, local).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(180), events.recv())
+            .await
+            .is_err()
+    );
+    let status = handle.diagnostics().await.unwrap();
+    assert_eq!(
+        (
+            status.devices,
+            status.profiles,
+            status.chat,
+            status.file_peers
+        ),
+        (1, 1, 1, 1)
+    );
     let Payload::Profile {
         port: Some(port), ..
     } = receive_event(&mut other).await
@@ -314,7 +407,7 @@ async fn native_files() {
         let bytes = if image {
             png.clone()
         } else {
-            vec![0x72; 140003]
+            vec![0x72; 16 * 1024 * 1024 + 37]
         };
         let size = bytes.len() as u64;
         std::fs::write(&path, &bytes).unwrap();
@@ -323,6 +416,15 @@ async fn native_files() {
         assert!(handle.offer_for(&wrong, path.clone(), image).await.is_err());
         handle.offer_for(&peer, path.clone(), image).await.unwrap();
         let sent = transfer_event(&mut events, Stage::Waiting).await;
+        // Adding another destination must not cancel an existing native invitation.
+        handle
+            .set_targets(vec![
+                addr,
+                Addr::new(Ipv4Addr::new(127, 0, 0, 3), addr.port()),
+            ])
+            .await
+            .unwrap();
+        handle.set_targets(vec![addr]).await.unwrap();
         let Payload::Offer(invitation) = receive_event(&mut other).await else {
             panic!()
         };
@@ -461,6 +563,18 @@ async fn native_files() {
         transfer_event(&mut events, Stage::Rejected).await.uid,
         waiting.uid
     );
+    let report = handle.diagnostics().await.unwrap();
+    assert!(report.files && report.file_peers == 1);
+    assert_eq!(
+        report
+            .events
+            .iter()
+            .filter(|e| e.signal == Signal::FileCompleted)
+            .map(|e| e.count)
+            .sum::<u32>(),
+        4
+    );
+    assert!(!serde_json::to_string(&report).unwrap().contains("会议资料"));
     handle.offer_for(&peer, path, false).await.unwrap();
     transfer_event(&mut events, Stage::Waiting).await;
     handle
@@ -484,4 +598,55 @@ async fn native_files() {
         ));
     }
     handle.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires loopback UDP 9011 and 9012"]
+async fn directory_loopback_native_ports_retry_in_place() {
+    let ip = Ipv4Addr::LOCALHOST;
+    let discovery = UdpSocket::bind((ip, wire::PORT)).await.unwrap();
+    let service = UdpSocket::bind((ip, wire::TRANSPORT)).await.unwrap();
+    let mut cfg = Config::local("恢复测试".into());
+    cfg.nwt = true;
+    let h = start_with_files(cfg, |_| {}).await.unwrap();
+    let initial = h.addr();
+    let report = h.diagnostics().await.unwrap();
+    assert!(!report.discovery && !report.sessions && report.retry_seconds.is_some());
+    drop(discovery);
+    h.discover().await.unwrap();
+    let report = h.diagnostics().await.unwrap();
+    assert!(report.discovery && !report.sessions && report.retry_seconds.is_some());
+    drop(service);
+    tokio::time::timeout(Duration::from_secs(14), async {
+        while !h.nwt_profiles() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let report = h.diagnostics().await.unwrap();
+    assert_eq!(h.addr(), initial);
+    assert!(h.files_enabled() && report.files && report.sessions && report.retry_seconds.is_none());
+    for expected in [
+        Signal::DiscoveryUnavailable,
+        Signal::SessionUnavailable,
+        Signal::ListenerRestored,
+    ] {
+        assert!(report.events.iter().any(|e| e.signal == expected))
+    }
+    h.set_policy(secure::Policy {
+        require_secure: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    h.discover().await.unwrap();
+    let report = h.diagnostics().await.unwrap();
+    assert!(
+        report.secure_only
+            && !report.sessions
+            && !report.discovery
+            && report.retry_seconds.is_none()
+    );
+    h.stop().await.unwrap();
 }
