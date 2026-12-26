@@ -315,6 +315,9 @@ async fn start_session(
             return Err(e.to_string());
         }
     };
+    if let Ok(limits) = app.state::<History>().transfer_limits().await {
+        let _ = node.set_transfer_limits(limits).await;
+    }
     if !local && let Ok((status, sign, photo)) = app.state::<History>().own_card().await {
         let _ = node.update_card(status, sign, photo).await;
     }
@@ -499,6 +502,7 @@ fn main() {
             selection::choose_files,
             selection::send_files,
             files::file_page,
+            files::transfer_limits,
             files::retry_file,
             files::retry_group_file,
             files::download_directory,

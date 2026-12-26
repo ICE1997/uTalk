@@ -487,6 +487,56 @@ async fn batch_promotes_in_order_and_cancels_without_advertising() {
 }
 
 #[tokio::test]
+async fn live_limit_change_promotes_queued_downloads_and_reports_elapsed_time() {
+    let (a, mut ra, b, mut rb, p) = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec![0x37u8; 128 * 1024];
+    let limits = utalk_core::TransferLimits {
+        parallel: 2,
+        download_kib: 128,
+        upload_kib: 0,
+    };
+    b.set_transfer_limits(limits).await.unwrap();
+    let mut ids = vec![];
+    for i in 0..3 {
+        let path = dir.path().join(format!("case-{i}"));
+        fs::write(&path, &data).unwrap();
+        a.offer(p.addr, p.user.clone(), p.host.clone(), path, false)
+            .await
+            .unwrap();
+        stage(&mut ra, Stage::Waiting).await;
+        ids.push(stage(&mut rb, Stage::Waiting).await.uid);
+    }
+    for (i, uid) in ids.iter().enumerate() {
+        b.accept(uid.clone(), dir.path().into()).await.unwrap();
+        let want = if i == 2 {
+            Stage::Queued
+        } else {
+            Stage::Transferring
+        };
+        assert_eq!(&stage(&mut rb, want).await.uid, uid);
+    }
+    b.set_transfer_limits(utalk_core::TransferLimits {
+        parallel: 3,
+        ..limits
+    })
+    .await
+    .unwrap();
+    assert_eq!(stage(&mut rb, Stage::Transferring).await.uid, ids[2]);
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    b.set_transfer_limits(utalk_core::TransferLimits::default())
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let t = stage(&mut rb, Stage::Completed).await;
+        assert!(t.elapsed_ms >= 140);
+        assert_eq!(fs::read(t.path.unwrap()).unwrap(), data);
+    }
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn only_three_downloads_start_until_a_worker_is_free() {
     let (a, mut events) = launch(Config::local("QA".into())).await;
     let (tcp, udp) = loop {

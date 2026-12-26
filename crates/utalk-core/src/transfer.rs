@@ -13,7 +13,7 @@ use tokio::{
 use utalk_protocol::FileMeta;
 use uuid::Uuid;
 
-const PARALLEL: usize = 3;
+const INVITATIONS_PER_PEER: usize = 3;
 const MAX_OFFERS: usize = 128;
 const TTL: Duration = Duration::from_secs(600);
 
@@ -58,6 +58,9 @@ pub struct Transfer {
     pub retained: u64,
     #[serde(default)]
     pub bps: u64,
+    /// Time spent in a worker, excluding the queue and explicit pauses.
+    #[serde(default)]
+    pub elapsed_ms: u64,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -167,6 +170,9 @@ impl Handle {
         self.request(Action::Accept(uid, dir, Some(name), policy))
             .await
     }
+    pub async fn set_transfer_limits(&self, limits: TransferLimits) -> Result<()> {
+        self.request(Action::Limits(limits)).await
+    }
     pub async fn pause(&self, uid: String, paused: bool) -> Result<()> {
         self.request(Action::Pause(uid, paused)).await
     }
@@ -195,11 +201,23 @@ struct Active {
     item: Transfer,
     detached: bool,
     since: Instant,
+    running: Option<Instant>,
     sample: u64,
     save_as: Option<String>,
     source: Option<File>,
     count: streams::Counter,
     task: Option<AbortHandle>,
+}
+
+impl Active {
+    fn update_duration(&mut self) {
+        if let Some(start) = &mut self.running {
+            let now = Instant::now();
+            let elapsed = now.duration_since(*start).as_millis() as u64;
+            self.item.elapsed_ms = self.item.elapsed_ms.saturating_add(elapsed);
+            *start += Duration::from_millis(elapsed);
+        }
+    }
 }
 
 pub(super) enum Job {
@@ -214,6 +232,8 @@ pub(super) enum Job {
 type StreamJob = Pin<Box<dyn Future<Output = Job> + Send>>;
 #[derive(Default)]
 pub(super) struct Pool {
+    limits: TransferLimits,
+    bandwidth: bandwidth::Bandwidth,
     pub listener: Option<TcpListener>,
     pub jobs: JoinSet<Job>,
     active: HashMap<String, Active>,
@@ -235,9 +255,9 @@ impl Pool {
                     && a.item.outgoing
                     && (a.item.stage != Stage::Queued || a.source.is_none())
             })
-            .take(PARALLEL)
+            .take(INVITATIONS_PER_PEER)
             .count()
-            < PARALLEL
+            < INVITATIONS_PER_PEER
     }
     pub fn can_add(&self, n: usize) -> bool {
         self.listener.is_some() && self.has_capacity(n)
@@ -331,6 +351,7 @@ impl Engine {
             resumed: 0,
             retained: 0,
             bps: 0,
+            elapsed_ms: 0,
             paused: false,
             interrupted: false,
             items: 0,
@@ -359,8 +380,9 @@ impl Engine {
                 source,
                 since: Instant::now(),
                 sample: 0,
+                running: None,
                 save_as: None,
-                count: Default::default(),
+                count: streams::Counter::limited(self.pool.bandwidth.select(item.outgoing)),
                 task: None,
             },
         );
@@ -404,7 +426,16 @@ impl Engine {
             });
         }
     }
+    pub(super) fn configure_transfers(&mut self, limits: TransferLimits) -> Result<()> {
+        limits.validate()?;
+        self.pool.bandwidth.upload.set(limits.upload_kib);
+        self.pool.bandwidth.download.set(limits.download_kib);
+        self.pool.limits = limits;
+        self.schedule();
+        Ok(())
+    }
     fn schedule(&mut self) {
+        let parallel = usize::from(self.pool.limits.parallel);
         if self.pool.ready.is_empty() {
             return;
         }
@@ -414,7 +445,7 @@ impl Engine {
             .values()
             .filter(|a| a.task.is_some())
             .count();
-        while running < PARALLEL && !self.pool.ready.is_empty() {
+        while running < parallel && !self.pool.ready.is_empty() {
             // Give opened TCP requests priority. Reserve one worker for them
             // when both peers have offers, so two full download queues cannot deadlock.
             let upload = self
@@ -423,7 +454,7 @@ impl Engine {
                 .iter()
                 .position(|(id, _)| self.pool.active[id].item.outgoing);
             if upload.is_none()
-                && running == PARALLEL - 1
+                && running == parallel - 1
                 && self
                     .pool
                     .active
@@ -442,6 +473,7 @@ impl Engine {
             a.item.stage = Stage::Transferring;
             a.sample = a.item.done.saturating_sub(a.count.resumed());
             a.since = Instant::now();
+            a.running = Some(a.since);
             a.task = Some(self.pool.jobs.spawn(job));
             (self.emit)(Event::Transfer {
                 item: a.item.clone(),
@@ -454,6 +486,11 @@ impl Engine {
         if a.item.stage != Stage::Transferring || a.task.is_none() {
             return Err(Error::Inactive);
         }
+        if a.item.paused == paused {
+            return Ok(());
+        }
+        a.update_duration();
+        a.running = (!paused).then(Instant::now);
         a.count.pause(paused);
         a.item.paused = paused;
         a.item.bps = 0;
@@ -709,6 +746,7 @@ impl Engine {
         if let Some(task) = a.task.take() {
             task.abort()
         }
+        a.update_duration();
         let mut item = a.item.clone();
         let (stage, detail) = if stage == Stage::Completed {
             item.interrupted = false;
@@ -896,6 +934,7 @@ impl Engine {
         self.pool.replay.retain(|a| a.since.elapsed() < TTL);
         let mut expired = vec![];
         for a in self.pool.active.values_mut() {
+            a.update_duration();
             let done = a.count.done();
             a.item.resumed = a.count.resumed().min(done);
             let sent = done - a.item.resumed;

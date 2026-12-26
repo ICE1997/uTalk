@@ -123,6 +123,7 @@ pub(super) async fn upload(
         let mut b = header(4, DATA + n, &[fid, size, offset]);
         b[76..80].copy_from_slice(&(n as u32).to_be_bytes());
         timeout(IDLE, file.read_exact(&mut b[DATA..])).await??;
+        count.pace(n).await;
         send(&mut tcp, &b).await?;
         offset += n as u64;
         count.advance(n as u64);
@@ -276,6 +277,7 @@ pub(super) async fn download(
                 signature.extend_from_slice(&part[..n.min(12 - signature.len())]);
                 hash.update(part);
             }
+            count.pace(n).await;
             timeout(IDLE, cache.part(id).write(&mut file, part)).await??;
             offset += n as u64;
             count.advance(n as u64);

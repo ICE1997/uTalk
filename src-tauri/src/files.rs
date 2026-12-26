@@ -16,6 +16,28 @@ fn error(e: impl std::fmt::Display) -> String {
 use crate::dialogs::{Picker, pick};
 
 #[tauri::command]
+pub(crate) async fn transfer_limits(
+    db: State<'_, History>,
+    state: State<'_, Connection>,
+    limits: Option<utalk_core::TransferLimits>,
+) -> Result<utalk_core::TransferLimits, String> {
+    let Some(limits) = limits else {
+        return db.transfer_limits().await.map_err(error);
+    };
+    limits.validate().map_err(error)?;
+    let slot = state.lock().await;
+    db.store_transfer_limits(limits).await.map_err(error)?;
+    if let Some(session) = &slot.session {
+        session
+            .node
+            .set_transfer_limits(limits)
+            .await
+            .map_err(error)?;
+    }
+    Ok(limits)
+}
+
+#[tauri::command]
 pub(crate) async fn file_page(
     db: State<'_, History>,
     filter: utalk_storage::FileFilter,

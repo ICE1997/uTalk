@@ -200,6 +200,7 @@ pub(crate) async fn upload(
                         let n = left.min(BLOCK as u64) as usize;
                         let mut b = data(index, 0, n);
                         timeout(IDLE, file.read_exact(&mut b[54..])).await??;
+                        count.pace(n).await;
                         send(&mut link, &b).await?;
                         left -= n as u64;
                         count.advance(n as u64);
@@ -271,6 +272,7 @@ async fn receive_entry(
                 {
                     return Err(invalid());
                 }
+                count.pace(n as usize).await;
                 timeout(IDLE, part.write(&mut f, &data[54..])).await??;
                 count.advance(n);
                 left -= n;

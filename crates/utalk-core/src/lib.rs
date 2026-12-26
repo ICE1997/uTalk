@@ -1,6 +1,8 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
 pub mod diagnostics;
 use diagnostics::Signal;
+mod bandwidth;
+pub use bandwidth::TransferLimits;
 mod folders;
 pub mod network;
 mod nwt_folders;
@@ -217,6 +219,7 @@ enum Action {
     OfferFolder(Addr, Option<String>, Box<Folder>),
     NativeOffer(Addr, String, Box<transfer::Source>, Option<[u8; 16]>),
     ReceiveImage(String, String, std::path::PathBuf, u64),
+    Limits(TransferLimits),
     Pause(String, bool),
     Accept(
         String,
@@ -1233,6 +1236,7 @@ impl Engine {
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
                         Action::ReceiveImage(uid,scope,dir,limit)=>self.auto_image(uid,scope,dir,limit),
+                        Action::Limits(limits)=>self.configure_transfers(limits),
                         Action::Pause(uid,paused)=>self.pause_file(&uid,paused),
                         Action::Accept(uid,dir,name,policy)=>self.accept_file(uid,dir,name,policy).await,
                         Action::RetryGroup(item)=>self.retry_group(*item),

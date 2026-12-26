@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS contact_profiles (
     data TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS transfer_limits (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    data TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS network_preferences (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     data TEXT NOT NULL

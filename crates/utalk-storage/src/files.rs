@@ -143,6 +143,22 @@ impl History {
         ))
     }
 
+    pub async fn transfer_limits(&self) -> Result<utalk_core::TransferLimits> {
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT data FROM transfer_limits WHERE id=1")
+                .fetch_optional(&self.0)
+                .await?;
+        Ok(value
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?
+            .unwrap_or_default())
+    }
+    pub async fn store_transfer_limits(&self, limits: utalk_core::TransferLimits) -> Result<()> {
+        limits.validate().map_err(|_| crate::Error::InvalidLimits)?;
+        sqlx::query("INSERT INTO transfer_limits(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
+            .bind(serde_json::to_string(&limits)?).execute(&self.0).await?;
+        Ok(())
+    }
     pub async fn download_dir(&self) -> Result<Option<String>> {
         Ok(
             sqlx::query_scalar("SELECT directory FROM downloads WHERE id=1")

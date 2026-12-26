@@ -32,6 +32,8 @@ pub const PAGE_SIZE: i64 = 50;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("传输设置超出范围")]
+    InvalidLimits,
     #[error("备份版本或设备不匹配，请使用本机本次安装生成的备份")]
     Archive,
     #[error("备份数据超过 128 MiB")]

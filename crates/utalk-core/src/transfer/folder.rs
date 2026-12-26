@@ -29,6 +29,7 @@ impl Engine {
             item.items = tree.items() as u64;
             a.count.set_items(tree.items());
             item.outgoing = true;
+            a.count.budget = Some(self.pool.bandwidth.select(true));
             a.tree = Some(tree);
         }
         a.item = item.clone();

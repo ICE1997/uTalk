@@ -25,6 +25,7 @@ use utalk_protocol::MAX_PACKET;
 #[derive(Clone, Default)]
 pub(crate) struct Counter {
     totals: Arc<Totals>,
+    pub budget: Option<Arc<crate::bandwidth::Budget>>,
     pub source: Option<resume::Source>,
     pub image_limit: Option<u64>,
 }
@@ -40,6 +41,18 @@ struct Totals {
 }
 
 impl Counter {
+    pub fn limited(budget: Arc<crate::bandwidth::Budget>) -> Self {
+        Self {
+            budget: Some(budget),
+            ..Default::default()
+        }
+    }
+    pub async fn pace(&self, len: usize) {
+        if let Some(budget) = &self.budget {
+            budget.wait(len).await;
+            self.ready().await;
+        }
+    }
     pub fn with_source(&self, source: resume::Source) -> Self {
         Self {
             source: Some(source),
@@ -156,6 +169,7 @@ async fn copy(
         if len == 0 {
             return Err(io::Error::other("传输提前中断"));
         }
+        count.pace(len).await;
         timeout(IDLE, writer.write_all(&buf[..len])).await??;
         left -= len as u64;
         count.advance(len as u64);
@@ -184,6 +198,7 @@ pub async fn upload(
                 count.ready().await;
                 let n = left.min(CHUNK as u64) as usize;
                 timeout(IDLE, file.read_exact(&mut buf[..n])).await??;
+                count.pace(n).await;
                 timeout(IDLE, ch.send(&buf[..n])).await??;
                 left -= n as u64;
                 count.advance(n as u64);
@@ -227,6 +242,7 @@ pub async fn download(
                 if block.len() != n {
                     return Err(io::Error::other("加密文件块不完整"));
                 }
+                count.pace(n).await;
                 timeout(IDLE, part.write(&mut file, &block)).await??;
                 left -= n as u64;
                 count.advance(n as u64);

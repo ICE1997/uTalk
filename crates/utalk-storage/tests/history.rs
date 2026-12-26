@@ -1721,6 +1721,35 @@ async fn outbox_deadline_manual_claim_and_cancel_selection_are_atomic() {
     assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "expired");
 }
 #[tokio::test]
+async fn transfer_limits_round_trip_and_reject_invalid_updates() {
+    use utalk_core::TransferLimits;
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("settings.sqlite");
+    let db = History::open(&file).await.unwrap();
+    assert_eq!(
+        db.transfer_limits().await.unwrap(),
+        TransferLimits::default()
+    );
+    let settings = TransferLimits {
+        parallel: 5,
+        upload_kib: 128,
+        download_kib: 0,
+    };
+    db.store_transfer_limits(settings).await.unwrap();
+    assert!(
+        db.store_transfer_limits(TransferLimits {
+            parallel: 0,
+            ..settings
+        })
+        .await
+        .is_err()
+    );
+    db.close().await;
+    let db = History::open(&file).await.unwrap();
+    assert_eq!(db.transfer_limits().await.unwrap(), settings);
+}
+
+#[tokio::test]
 async fn classic_documents_ignore_replay_and_only_author_can_recall() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("documents.sqlite");
