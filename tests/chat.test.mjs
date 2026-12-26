@@ -249,16 +249,21 @@ function desktop() {
     messages["room:" + id] = [];
     announce({ type: "room", seat });
   };
-  window.roomFile = (individual = false) => {
+  window.roomFile = (individual = false, failed = false) => {
     const key = "room:" + seat.room.id;
     const message = {
-      ...msg(individual ? 123 : 12, "[文件] 评审附件.bin", true),
+      ...msg(individual ? 123 : failed ? 124 : 12, "[文件] 评审附件.bin", true),
       at: Date.now(),
       details: details("three", me, [
         {
-          uid: individual ? "member-task" : "group-id",
+          uid: individual
+            ? "member-task"
+            : failed
+              ? "failed-recipient"
+              : "group-id",
+          individual,
           member: seat.room.members[1],
-          status: individual ? "failed" : "delivered",
+          status: individual || failed ? "failed" : "delivered",
           summary: {
             done: 1048576,
             resumed: 0,
@@ -2889,6 +2894,31 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   await page.keyboard.press("Escape");
   await menu(123);
   assert.equal(await page.getByRole("menuitem", { name: "撤回" }).count(), 0);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.roomFile(false, true));
+  await page.locator('.line[data-id="124"]').getByText("已发送 0/1").click();
+  await click("单聊补发");
+  await dialog.getByText(/原群卡片的残片无法沿用/).waitFor();
+  await click("返回");
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "retry_group_file").length,
+    ),
+    1,
+  );
+  await click("单聊补发");
+  await click("确认单聊补发");
+  assert.deepEqual(
+    await page.evaluate(
+      () =>
+        window.calls.filter((c) => c.cmd === "retry_group_file").at(-1).args,
+    ),
+    {
+      uid: "group-id",
+      recipient: "failed-recipient",
+      toDirect: true,
+    },
+  );
   await page.keyboard.press("Escape");
   await click("群成员与管理");
   await dialog.getByText(/2 人在线/).waitFor();

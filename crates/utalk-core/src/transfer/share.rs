@@ -20,7 +20,6 @@ impl Pool {
         if self.replay.len() >= 64 {
             self.replay.pop_front();
         }
-        a.item.stage = Stage::Waiting;
         a.item.group_share.as_mut().unwrap().repeated = true;
         a.item.done = 0;
         a.item.bps = 0;
@@ -39,13 +38,22 @@ impl Pool {
 impl Handle {
     /// Retry an invitation previously stored by the local journal.
     pub async fn retry_group(&self, item: Transfer) -> Result<()> {
-        self.request(Action::RetryGroup(Box::new(item))).await
+        self.request(Action::RetryGroup(Box::new(item), false))
+            .await
+    }
+
+    /// Explicitly change just one interrupted group share to a direct offer.
+    pub async fn retry_group_as_direct(&self, item: Transfer) -> Result<()> {
+        self.request(Action::RetryGroup(Box::new(item), true)).await
     }
 }
 impl Engine {
-    fn rearm(&mut self, index: usize) -> Result<Transfer> {
+    fn rearm(&mut self, index: usize, to_direct: bool) -> Result<Transfer> {
         let a = &self.pool.replay[index];
         let link = a.item.group_share.as_ref().ok_or(Error::Inactive)?;
+        if to_direct && (a.item.stage != Stage::Failed || a.item.folder || link.ticket.is_none()) {
+            return Err(Error::Room("仅能单聊补发传输中断的原生群文件"));
+        }
         let addr = self.share_peer(&link.room, &link.member)?;
         let (service, port) = self.native_endpoint(addr, &link.member, a.item.folder)?;
         if addr != a.item.addr
@@ -57,7 +65,7 @@ impl Engine {
         }
         // A repeated direct invitation must get a fresh task and FID so a
         // delayed 1011 for the interrupted task cannot reject the new one.
-        let task = if link.ticket.is_none() {
+        let task = if to_direct || link.ticket.is_none() {
             let id = ticket();
             if id == a.item.packet
                 || self.pool.active.values().any(|other| {
@@ -87,7 +95,12 @@ impl Engine {
         };
         service.hold(*addr.ip(), true);
         let mut a = self.pool.replay.remove(index).unwrap();
+        a.item.stage = Stage::Waiting;
         if let Some(task) = task {
+            // Retire this member's pull ticket only after the 1009 was
+            // enqueued. Their old 5004 must never start a second stream.
+            a.item.group_share.as_mut().unwrap().ticket = None;
+            a.native.as_mut().unwrap().share = None;
             a.item.packet = task;
             a.native.as_mut().unwrap().fid = task;
         }
@@ -101,9 +114,9 @@ impl Engine {
         Ok(item)
     }
 
-    pub(crate) fn retry_group(&mut self, old: Transfer) -> Result<()> {
+    pub(crate) fn retry_group(&mut self, old: Transfer, to_direct: bool) -> Result<()> {
         let link = old.group_share.as_ref().ok_or(Error::Inactive)?;
-        if self.pool.active.contains_key(&old.uid) {
+        if (to_direct && !old.outgoing) || self.pool.active.contains_key(&old.uid) {
             return Err(Error::Inactive);
         }
         if old.outgoing {
@@ -120,7 +133,7 @@ impl Engine {
                         })
                 })
                 .ok_or(Error::Room("原附件已失效，请重新选择发送"))?;
-            let item = self.rearm(index)?;
+            let item = self.rearm(index, to_direct)?;
             let actual = item.group_share.as_ref().unwrap();
             let Some(id) = &actual.ticket else {
                 return Ok(());
@@ -337,7 +350,7 @@ impl Engine {
                         .as_ref()
                         .is_some_and(|s| s.member == device && s.ticket.as_ref() == Some(id))
             })
-            && self.rearm(index).is_err()
+            && self.rearm(index, false).is_err()
         {
             return;
         }

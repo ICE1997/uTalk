@@ -828,6 +828,9 @@ impl Engine {
             && matches!(stage, Stage::Completed | Stage::Failed)
             && a.item.stage == Stage::Transferring
         {
+            // Retain the outcome so a completed or rejected offer cannot be
+            // converted to a direct invitation by a stale receipt.
+            a.item.stage = stage;
             self.pool.remember_share(a);
         }
         (self.emit)(Event::Transfer { item });

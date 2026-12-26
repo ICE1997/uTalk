@@ -45,6 +45,9 @@ impl History {
         let details = msg.details.as_mut().ok_or(Error::Missing)?;
         let delivery = details.deliveries.get_mut(index).ok_or(Error::Missing)?;
         delivery.status = status.into();
+        if let Some(link) = item.and_then(|t| t.group_share.as_deref()) {
+            delivery.individual = link.ticket.is_none();
+        }
         // Only keep counters here. Tickets, source paths and peer addresses stay
         // out of per-recipient delivery metadata.
         delivery.summary =

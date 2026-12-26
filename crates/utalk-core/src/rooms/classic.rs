@@ -867,6 +867,7 @@ impl Engine {
             .filter(|m| m.id != seat.me && m.joined)
         {
             let mut d = Delivery {
+                individual: matches!(files.as_slice(), [Attachment::MemberFile(_)]),
                 summary: None,
                 member: m.clone(),
                 status: "offline".into(),

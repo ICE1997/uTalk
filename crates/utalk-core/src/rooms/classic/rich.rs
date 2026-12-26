@@ -105,6 +105,7 @@ impl Engine {
                         member: member.clone(),
                         status: if addr.is_some() { "failed" } else { "offline" }.into(),
                         uid: None,
+                        individual: false,
                         summary: None,
                         route: None,
                     });
@@ -118,6 +119,7 @@ impl Engine {
                     member: member.clone(),
                     status: "sent".into(),
                     uid: None,
+                    individual: false,
                     summary: None,
                     route: None,
                 };

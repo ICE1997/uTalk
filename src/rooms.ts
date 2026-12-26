@@ -16,6 +16,7 @@ export type Seat = {
   state: "active" | "invited" | "left" | "removed" | "closed";
 };
 export type Delivery = {
+  individual?: boolean;
   summary?: {
     done: number;
     resumed: number;

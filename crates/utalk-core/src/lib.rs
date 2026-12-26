@@ -234,7 +234,7 @@ enum Action {
         transfer::Conflict,
     ),
     Cancel(String),
-    RetryGroup(Box<Transfer>),
+    RetryGroup(Box<Transfer>, bool),
     Stop,
 }
 struct Request {
@@ -1290,7 +1290,7 @@ impl Engine {
                         Action::Limits(limits)=>self.configure_transfers(limits),
                         Action::Pause(uid,paused)=>self.pause_file(&uid,paused),
                         Action::Accept(uid,dir,name,policy)=>self.accept_file(uid,dir,name,policy).await,
-                        Action::RetryGroup(item)=>self.retry_group(*item),
+                        Action::RetryGroup(item, to_direct)=>self.retry_group(*item, to_direct),
                         Action::Cancel(uid)=>self.cancel_file(&uid).await,
                         Action::Stop=>break Some(reply)
                     };

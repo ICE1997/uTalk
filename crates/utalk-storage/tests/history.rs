@@ -783,6 +783,7 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
                 mentions: vec![],
                 deliveries: if sender == &me {
                     vec![Delivery {
+                        individual: false,
                         summary: None,
                         member: remote.clone(),
                         status: "sent".into(),
@@ -976,6 +977,7 @@ async fn room_thread_reopens_with_attribution_receipts_search_mute_and_scoped_re
                 mentions: vec![b.id.clone()],
                 reply: None,
                 deliveries: vec![Delivery {
+                    individual: false,
                     summary: None,
                     member: b.clone(),
                     status: "pending".into(),

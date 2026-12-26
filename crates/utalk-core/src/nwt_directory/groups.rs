@@ -247,6 +247,7 @@ async fn directory_loopback_independent_group_recipients() {
                 completions += 1;
             }
         }
+        assert!(owner.retry_group_as_direct(retry.clone()).await.is_err());
         owner.retry_group(retry.clone()).await.unwrap();
         assert!(owner.retry_group(retry).await.is_err());
         let offered = room_file(&mut second, false, false).await;
@@ -299,6 +300,7 @@ async fn directory_loopback_independent_group_recipients() {
             panic!()
         };
         assert!(sent.classic_document.is_none());
+        assert!(details.deliveries.iter().all(|d| d.individual));
         assert!(sent.group_share.as_ref().unwrap().ticket.is_none());
         let modified = sent.file.modified;
         let mut retry = *sent;
@@ -376,6 +378,73 @@ async fn directory_loopback_independent_group_recipients() {
         }
         while let Ok(e) = first.try_recv() {
             assert!(!matches!(e,Event::Transfer { item } if item.stage == Stage::Waiting));
+        }
+        // Abort an actual shared download deterministically. The size check
+        // fails before any data is sent. Restore the fixture before switching.
+        let src = dir.path().join("补发.bin");
+        std::fs::write(&src, &data).unwrap();
+        let mtime = std::fs::metadata(&src).unwrap().modified().unwrap();
+        owner
+            .post(post(&seat, ""), Some((src.clone(), false)))
+            .await
+            .unwrap();
+        let Update::Message {
+            details,
+            file: Some(mut share),
+            ..
+        } = next_room(&mut tx).await
+        else {
+            panic!()
+        };
+        let _other = room_file(&mut first, false, false).await;
+        let pull = room_file(&mut second, false, false).await;
+        share.uid = details
+            .deliveries
+            .iter()
+            .find(|d| d.member.id == z)
+            .unwrap()
+            .uid
+            .clone()
+            .unwrap();
+        std::fs::write(&src, b"changed").unwrap();
+        two.accept(pull.uid, out.path().into()).await.unwrap();
+        loop {
+            if let Event::Transfer { item } = tx.recv().await.unwrap()
+                && item.uid == share.uid
+                && item.stage == Stage::Failed
+            {
+                break;
+            }
+        }
+        std::fs::write(&src, &data).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&src)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        owner.retry_group_as_direct(*share.clone()).await.unwrap();
+        assert!(owner.retry_group_as_direct(*share.clone()).await.is_err());
+        let private = direct(&mut second).await;
+        two.accept(private.uid, out.path().into()).await.unwrap();
+        for rx in [&mut tx, &mut second] {
+            loop {
+                if let Event::Transfer { item } = rx.recv().await.unwrap()
+                    && item.stage == Stage::Completed
+                    && item.file.name == "补发.bin"
+                {
+                    if item.outgoing {
+                        assert_eq!(item.uid, share.uid);
+                        assert_eq!(item.classic_document, share.classic_document);
+                        let link = item.group_share.unwrap();
+                        assert!(link.ticket.is_none() && link.repeated);
+                        assert_eq!(link.member, z);
+                    } else {
+                        assert_eq!(std::fs::read(item.path.unwrap()).unwrap(), data);
+                    }
+                    break;
+                }
+            }
         }
         for h in [&one, &two, &owner] {
             h.stop().await.unwrap();

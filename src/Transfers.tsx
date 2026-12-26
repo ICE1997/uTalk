@@ -299,7 +299,7 @@ export function FileCard({
             <span>
               {!groupUpload && stage === "completed" && <CircleCheck />}
               {groupUpload
-                ? item.group_share?.ticket === null
+                ? item.group_share?.ticket === null && !item.classic_document
                   ? "逐人发送 · 单聊接收"
                   : "群文件 · 详见消息回执"
                 : label}

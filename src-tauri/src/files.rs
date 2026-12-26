@@ -381,6 +381,7 @@ pub(crate) async fn retry_group_file(
     db: State<'_, History>,
     uid: String,
     recipient: Option<String>,
+    to_direct: Option<bool>,
 ) -> Result<(), String> {
     // Only history IDs cross IPC. Paths, tickets and original room come from SQLite.
     let mut t = db.transfer(&uid).await.map_err(error)?;
@@ -393,7 +394,12 @@ pub(crate) async fn retry_group_file(
     } else if recipient.is_some() {
         return Err("接收任务不支持转发".into());
     }
-    node(&state).await?.retry_group(t).await.map_err(error)
+    let handle = node(&state).await?;
+    if to_direct.unwrap_or_default() {
+        handle.retry_group_as_direct(t).await.map_err(error)
+    } else {
+        handle.retry_group(t).await.map_err(error)
+    }
 }
 
 #[tauri::command]

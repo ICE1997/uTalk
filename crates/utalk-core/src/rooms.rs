@@ -154,6 +154,9 @@ pub struct TransferSummary {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Delivery {
+    /// This recipient gets an individual invitation, not a downloadable card.
+    #[serde(default)]
+    pub individual: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<TransferSummary>,
     pub member: Member,
@@ -612,6 +615,7 @@ impl Engine {
             }
             let data = self.payload(&m.id, Wire::Post(post.clone()))?;
             let mut d = Delivery {
+                individual: false,
                 summary: None,
                 member: m.clone(),
                 status: "offline".into(),
