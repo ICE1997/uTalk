@@ -13,6 +13,8 @@ use std::{
 use thiserror::Error;
 use utalk_core::{Peer, Stage, Transfer};
 
+mod archive;
+pub use archive::MAX_ARCHIVE;
 mod chat;
 use chat::Extra;
 pub use chat::{Change, Hit, ReplyRef, Search};
@@ -26,6 +28,10 @@ pub const PAGE_SIZE: i64 = 50;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("备份版本或设备不匹配，请使用本机本次安装生成的备份")]
+    Archive,
+    #[error("备份数据超过 128 MiB")]
+    ArchiveSize,
     #[error("历史数据库错误：{0}")]
     Database(#[from] sqlx::Error),
     #[error("无法读写联系人信息：{0}")]

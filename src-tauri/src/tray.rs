@@ -151,7 +151,7 @@ fn should_alert(
     true
 }
 
-fn update(app: &AppHandle, count: i64, incoming: bool) -> bool {
+fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) -> bool {
     let Some(main) = app.get_webview_window("main") else {
         return false;
     };
@@ -184,7 +184,10 @@ fn update(app: &AppHandle, count: i64, incoming: bool) -> bool {
         data.uFlags |= NIF_INFO | NIF_REALTIME;
         data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
         data.szInfoTitle = wide("uTalk · 新消息");
-        data.szInfo = wide(&format!("你有 {count} 条未读消息，点击查看。"));
+        let body = preview
+            .filter(|_| app.state::<crate::security::Vault>().preview())
+            .unwrap_or_else(|| format!("你有 {count} 条未读消息，点击查看。"));
+        data.szInfo = wide(&body);
     } else if count == 0 || !enabled {
         data.uFlags |= NIF_INFO; // empty text dismisses any outstanding alert
     }
@@ -209,6 +212,9 @@ fn update(app: &AppHandle, count: i64, incoming: bool) -> bool {
 }
 
 pub async fn refresh(app: &AppHandle, incoming: bool) {
+    notify(app, incoming, None).await;
+}
+pub async fn notify(app: &AppHandle, incoming: bool, preview: Option<String>) {
     // Order snapshots even if a read command races the journal writer. Never
     // wait on the UI thread from the writer during shutdown.
     let tray = app.state::<Tray>();
@@ -218,7 +224,7 @@ pub async fn refresh(app: &AppHandle, incoming: bool) {
     };
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        update(&handle, count, incoming);
+        update(&handle, count, incoming, preview);
     });
 }
 
@@ -301,7 +307,7 @@ unsafe extern "system" fn subclass(
                 show(&app);
             } else {
                 let count = app.state::<Tray>().unread.load(Ordering::Relaxed);
-                update(&app, count, false);
+                update(&app, count, false, None);
             }
         }
         return 0;

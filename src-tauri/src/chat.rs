@@ -78,6 +78,7 @@ pub async fn reply_message(
         local: Some(id),
     };
     handle
+        .expecting(peer.fingerprint)
         .reply(peer.addr, peer.user, peer.host, text, quote)
         .await
         .map_err(err)
@@ -111,6 +112,7 @@ pub async fn forward_file(
         return Err("原文件已变化，请重新选择".into());
     }
     handle
+        .expecting(peer.fingerprint)
         .offer(peer.addr, peer.user, peer.host, path, item.file.image)
         .await
         .map_err(err)

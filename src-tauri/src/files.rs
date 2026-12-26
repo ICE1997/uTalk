@@ -96,6 +96,7 @@ pub(crate) async fn retry_file(
         return Err("原文件已变化，请重新选择并发送".into());
     }
     handle
+        .expecting(peer.fingerprint)
         .offer(addr, peer.user, peer.host, path, item.file.image)
         .await
         .map_err(error)
@@ -152,12 +153,14 @@ fn valid_png(data: &[u8]) -> bool {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_image(
     app: AppHandle,
     state: State<'_, Connection>,
     addr: SocketAddrV4,
     user: String,
     host: String,
+    fingerprint: Option<String>,
     data: String,
     room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
@@ -184,7 +187,10 @@ pub(crate) async fn send_image(
         if let Some(room) = room {
             handle.post(room.post(), Some((path.clone(), true))).await
         } else {
-            handle.offer(addr, user, host, path.clone(), true).await
+            handle
+                .expecting(fingerprint)
+                .offer(addr, user, host, path.clone(), true)
+                .await
         }
         .map_err(error)
     }

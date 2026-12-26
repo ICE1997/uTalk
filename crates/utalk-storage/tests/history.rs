@@ -816,3 +816,54 @@ async fn direct_recall_requires_original_device_and_direction() {
     assert_eq!(db.get_message(&key, 2).await.unwrap().text, "不撤回");
     db.close().await;
 }
+
+#[tokio::test]
+async fn device_history_moves_and_restore_rolls_back_on_partial_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("local.db")).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let mut p = peer(2425);
+    p.fingerprint = Some("ad".repeat(32));
+    let key = online(&mut j, p.clone()).await;
+    j.push(Event::Incoming {
+        addr: p.addr,
+        id: 71,
+        text: "归档和搜索测试".into(),
+    })
+    .await
+    .unwrap();
+    p.addr.set_port(2426);
+    assert_eq!(online(&mut j, p.clone()).await, key);
+    j.push(Event::Outgoing {
+        addr: p.addr,
+        id: 72,
+        text: "未完成".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(db.expire_before(i64::MAX).await.unwrap(), 1);
+    j.push(Event::Delivered {
+        addr: p.addr,
+        id: 72,
+    })
+    .await
+    .unwrap();
+    let data = db.backup().await.unwrap();
+    assert_eq!(db.expire_before(i64::MAX).await.unwrap(), 1);
+    db.restore(&data).await.unwrap();
+    let mut bad: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    bad["rows"][5] = "[[55555]]".into();
+    assert!(
+        db.restore(&serde_json::to_vec(&bad).unwrap())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        db.page(&key, None, "未完成").await.unwrap().messages.len(),
+        1
+    );
+    let other = History::open(&dir.path().join("other.db")).await.unwrap();
+    assert!(other.restore(&data).await.is_err());
+    other.close().await;
+    db.close().await;
+}

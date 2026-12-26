@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archive;
+mod protection;
+mod security;
+use utalk_core::secure::{self, Identity, Policy};
 mod chat;
 mod rooms;
 use utalk_core::rooms::{self as room_core, Book, Edit, State as Membership, Update};
@@ -51,6 +55,7 @@ async fn shutdown(state: &Connection) -> Result<(), String> {
 // Local tests exercise the real wire codec and sockets without a LAN broadcast.
 async fn loopback(
     book: &Book,
+    identity: Identity,
 ) -> Result<(Handle, tokio::sync::oneshot::Sender<SocketAddrV4>), utalk_core::Error> {
     let tmp = tempfile::tempdir()?;
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -66,9 +71,15 @@ async fn loopback(
             robot.seats.insert(id.clone(), s);
         }
     }
-    let bot = room_core::start(Config::local("回声助手".into()), robot, move |event| {
-        let _ = tx.send(event);
-    })
+    let bot = secure::start(
+        Config::local("回声助手".into()),
+        robot,
+        identity,
+        Policy::default(),
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
     .await?;
     let handle = bot.clone();
     tokio::spawn(async move {
@@ -192,7 +203,19 @@ async fn write_events(
             && message.status.is_none()
         {
             let muted = app.state::<History>().is_muted(key).await.unwrap_or(true);
-            tray::refresh(&app, !muted).await;
+            let preview =
+                (!muted && app.state::<security::Vault>().preview() && !message.text.is_empty())
+                    .then(|| {
+                        message
+                            .text
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(72)
+                            .collect()
+                    });
+            tray::notify(&app, !muted, preview).await;
         }
         let _ = app.emit("utalk-event", notice);
     }
@@ -229,17 +252,26 @@ async fn start_session(app: &AppHandle, mut cfg: Config, local: bool) -> Result<
         .map_err(|e| e.to_string())?;
     book.seats
         .retain(|_, s| s.room.member(rooms::BOT).is_some() == local);
+    let vault = app.state::<security::Vault>();
     let (echo, origin) = if local {
-        let (bot, origin) = loopback(&book).await.map_err(|e| e.to_string())?;
+        let (bot, origin) = loopback(&book, vault.bot.clone())
+            .await
+            .map_err(|e| e.to_string())?;
         cfg.targets.push(bot.addr());
         (Some(bot), Some(origin))
     } else {
         (None, None)
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    let node = match room_core::start(cfg, book, move |event| {
-        let _ = tx.send(event);
-    })
+    let node = match secure::start(
+        cfg,
+        book,
+        vault.device.clone(),
+        vault.policy(),
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
     .await
     {
         Ok(node) => node,
@@ -291,10 +323,12 @@ async fn send_message(
     addr: SocketAddrV4,
     user: String,
     host: String,
+    fingerprint: Option<String>,
     text: String,
 ) -> Result<(), String> {
     node(&state)
         .await?
+        .expecting(fingerprint)
         .send_checked(addr, user, host, text)
         .await
         .map_err(|e| e.to_string())
@@ -358,6 +392,9 @@ fn main() {
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let db = tauri::async_runtime::block_on(History::open(&dir.join("history.sqlite3")))?;
+            let vault = security::Vault::open(&dir)?;
+            tauri::async_runtime::block_on(vault.cleanup(&db)).map_err(std::io::Error::other)?;
+            app.manage(vault);
             app.manage(db);
             tauri::async_runtime::spawn(network::monitor(app.handle().clone()));
             #[cfg(windows)]
@@ -369,7 +406,14 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(security::guard(tauri::generate_handler![
+            security::lock_status,
+            security::unlock,
+            security::security_info,
+            security::set_privacy,
+            security::device_action,
+            archive::history_archive,
+            archive::expire_history,
             connect,
             disconnect,
             refresh,
@@ -410,7 +454,7 @@ fn main() {
             files::preview,
             files::adjacent_images,
             files::reveal
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("uTalk 启动失败")
         .run(|app, event| {
@@ -432,13 +476,24 @@ mod tests {
     #[tokio::test]
     async fn echo_round_trip_uses_real_files_and_waits_for_confirmation() {
         timeout(Duration::from_secs(10), async {
-            let (bot, origin) = loopback(&Book::default()).await.unwrap();
+            let (bot, origin) = loopback(&Book::default(), Identity::generate().unwrap())
+                .await
+                .unwrap();
             let mut cfg = Config::local("测试".into());
             cfg.targets.push(bot.addr());
             let (tx, mut rx) = mpsc::unbounded_channel();
-            let node = utalk_core::start_with_files(cfg, move |e| {
-                let _ = tx.send(e);
-            })
+            let node = secure::start(
+                cfg,
+                Book {
+                    me: room_core::new_id(),
+                    ..Default::default()
+                },
+                Identity::generate().unwrap(),
+                Policy::default(),
+                move |e| {
+                    let _ = tx.send(e);
+                },
+            )
             .await
             .unwrap();
             origin.send(node.addr()).unwrap();

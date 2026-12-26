@@ -593,8 +593,9 @@ impl Engine {
         });
     }
     async fn receive(&mut self, addr: Addr, p: Packet, authenticated: bool) -> Result<()> {
-        if !authenticated && !matches!(p.body, Body::Online { .. } | Body::Exit) {
-            if self
+        if !authenticated
+            && !matches!(p.body, Body::Online { .. } | Body::Exit)
+            && (self
                 .peers
                 .get(&addr)
                 .is_some_and(|(peer, _)| peer.changed || peer.fingerprint.is_some())
@@ -603,10 +604,9 @@ impl Engine {
                     .blocked
                     .iter()
                     .chain(&self.policy.trusted)
-                    .any(|b| b.addr == addr || (b.user == p.user && b.host == p.host))
-            {
-                return Ok(());
-            }
+                    .any(|b| b.addr == addr || (b.user == p.user && b.host == p.host)))
+        {
+            return Ok(());
         }
         if !self.peers.contains_key(&addr) && self.peers.len() >= MAX_PEERS {
             return Ok(());

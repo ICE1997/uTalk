@@ -183,6 +183,7 @@ fn shell_icon_and_close_to_tray() {
                 return Err("single instance did not intercept child".into());
             }
             let db = tauri::async_runtime::block_on(History::open(&path))?;
+            app.manage(crate::security::Vault::open(path.parent().unwrap())?);
             app.manage(db);
             app.state::<Tray>().configure(true, false);
             install(app.handle())?;
@@ -201,9 +202,9 @@ fn shell_icon_and_close_to_tray() {
         }
         let main = app.get_webview_window("main").unwrap();
         if !app.state::<Tray>().available()
-            || !update(app, 7, false)
+            || !update(app, 7, false, None)
             || !main.title().unwrap_or_default().starts_with("(7)")
-            || !update(app, 0, false)
+            || !update(app, 0, false, None)
             || !main.title().unwrap_or_default().starts_with("uTalk")
         {
             app.exit(2);

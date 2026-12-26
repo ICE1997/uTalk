@@ -156,6 +156,7 @@ async fn distribute(
 ) -> Vec<Report> {
     let mut reports = vec![];
     for p in peers {
+        let handle = &handle.expecting(p.fingerprint.clone());
         let mut report = Report {
             sent: 0,
             failures: vec![],

@@ -160,6 +160,7 @@ pub async fn send_files(
     addr: SocketAddrV4,
     user: String,
     host: String,
+    fingerprint: Option<String>,
     tokens: Vec<String>,
     room: Option<crate::rooms::Target>,
 ) -> Result<Vec<Problem>, String> {
@@ -167,7 +168,7 @@ pub async fn send_files(
         let mut slot = state.lock().await;
         let session = slot.session.as_mut().ok_or("已断开连接")?;
         (
-            session.node.clone(),
+            session.node.expecting(fingerprint),
             take_selected(&mut session.picked, &tokens)?,
         )
     };
@@ -239,6 +240,7 @@ pub(crate) async fn verify_batch(
         peer.addr,
         peer.user.clone(),
         peer.host.clone(),
+        peer.fingerprint.clone(),
         selected,
         None,
     )

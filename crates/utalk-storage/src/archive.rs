@@ -1,0 +1,110 @@
+//! Archives contain data only. Names and SQL always come from this build.
+//! Restore uses normal inserts so SQLite maintains the search index and triggers.
+use super::*;
+use serde::Deserialize;
+
+const TABLES: &[(&str, &str)] = &[
+    ("conversations", "thread,peer_json,read_through"),
+    ("messages", "id,thread,packet,body,sent_at,status"),
+    ("attachments", "message_id,uid,data"),
+    ("contact_profiles", "thread,data"),
+    ("thread_flags", "thread,muted,hidden"),
+    ("bookmarks", "id"),
+    ("replies", "id,target,mine,excerpt"),
+    ("rooms", "id,data"),
+    ("message_context", "id,device,details,recalled"),
+    ("received_posts", "thread,author,post"),
+];
+
+#[derive(Serialize, Deserialize)]
+struct Archive {
+    version: u32,
+    device: String,
+    sequence: i64,
+    rows: Vec<String>,
+}
+
+pub const MAX_ARCHIVE: usize = 128 * 1024 * 1024;
+impl History {
+    pub async fn backup(&self) -> Result<Vec<u8>> {
+        let mut tx = self.0.begin().await?;
+        let device = sqlx::query_scalar("SELECT device FROM installation")
+            .fetch_one(&mut *tx)
+            .await?;
+        let sequence = sqlx::query_scalar("SELECT value FROM message_sequence")
+            .fetch_one(&mut *tx)
+            .await?;
+        let mut rows = vec![];
+        let mut size = 0;
+        for (table, cols) in TABLES {
+            let sql = format!("SELECT json_group_array(json_array({cols})) FROM {table}");
+            let row: String = sqlx::query_scalar(&sql).fetch_one(&mut *tx).await?;
+            size += row.len();
+            if size > MAX_ARCHIVE {
+                return Err(Error::ArchiveSize);
+            }
+            rows.push(row);
+        }
+        tx.commit().await?;
+        let data = serde_json::to_vec(&Archive {
+            version: 1,
+            device,
+            sequence,
+            rows,
+        })?;
+        if data.len() > MAX_ARCHIVE {
+            return Err(Error::ArchiveSize);
+        }
+        Ok(data)
+    }
+
+    pub async fn restore(&self, data: &[u8]) -> Result<()> {
+        if data.len() > MAX_ARCHIVE {
+            return Err(Error::ArchiveSize);
+        }
+        let archive: Archive = serde_json::from_slice(data).map_err(|_| Error::Archive)?;
+        let mut tx = self.0.begin().await?;
+        let me: String = sqlx::query_scalar("SELECT device FROM installation")
+            .fetch_one(&mut *tx)
+            .await?;
+        if archive.version != 1 || archive.device != me || archive.rows.len() != TABLES.len() {
+            return Err(Error::Archive);
+        }
+        for (name, _) in TABLES.iter().rev() {
+            sqlx::query(&format!("DELETE FROM {name}"))
+                .execute(&mut *tx)
+                .await?;
+        }
+        for ((name, cols), rows) in TABLES.iter().zip(archive.rows) {
+            let count = cols.split(',').count();
+            let ok:bool=sqlx::query_scalar("SELECT json_type(?1)='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE type!='array' OR json_array_length(value)!=?2)")
+                .bind(&rows).bind(count as i64).fetch_one(&mut *tx).await?;
+            if !ok {
+                return Err(Error::Archive);
+            }
+            let values = (0..count)
+                .map(|i| format!("json_extract(value,'$[{i}]')"))
+                .collect::<Vec<_>>()
+                .join(",");
+            sqlx::query(&format!(
+                "INSERT INTO {name}({cols}) SELECT {values} FROM json_each(?)"
+            ))
+            .bind(rows)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("UPDATE message_sequence SET value=max(value,?,coalesce((SELECT max(id) FROM messages),0))")
+            .bind(archive.sequence).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn expire_before(&self, cutoff_ms: i64) -> Result<u64> {
+        let result=sqlx::query("DELETE FROM messages WHERE id IN (
+            SELECT id FROM message_details WHERE sent_at<? AND status IS NOT 'pending'
+            AND (data IS NULL OR json_extract(data,'$.stage') NOT IN ('waiting','transferring','queued'))
+            AND NOT EXISTS(SELECT 1 FROM json_each(details,'$.deliveries') WHERE json_extract(value,'$.status')='pending')
+        )").bind(cutoff_ms).execute(&self.0).await?;
+        Ok(result.rows_affected())
+    }
+}
