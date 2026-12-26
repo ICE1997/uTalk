@@ -4,8 +4,11 @@ use tokio::{sync::mpsc, time::sleep};
 use utalk_core::{Config, Event, Handle, Peer, Stage};
 
 #[derive(Parser, Debug)]
-#[command(version, about = "uTalk IPMsg 文字和附件互通验证工具（明文）",group(ArgGroup::new("mode").args(["probe","send","file","image","receive_dir","reject_file"])))]
+#[command(version, about = "uTalk IPMsg 文字和附件互通验证工具（默认明文）",group(ArgGroup::new("mode").args(["probe","send","file","image","receive_dir","reject_file"])))]
 struct Options {
+    /// 使用临时身份，仅接受加密通信，供隔离环境下的双端测试使用
+    #[arg(long, requires = "peer")]
+    secure_test: bool,
     /// 本机监听地址
     #[arg(long, default_value = "0.0.0.0:2425")]
     bind: SocketAddrV4,
@@ -248,7 +251,31 @@ async fn main() -> ExitCode {
     let emit = move |e| {
         let _ = tx.send(e);
     };
-    let started = if opts.files() {
+    let started = if opts.secure_test {
+        use utalk_core::{
+            rooms,
+            secure::{self, Identity, Policy},
+        };
+        let Ok(id) = Identity::generate() else {
+            eprintln!("临时身份创建失败");
+            return ExitCode::FAILURE;
+        };
+        println!("SECURE TEST {}", id.fingerprint());
+        secure::start(
+            cfg,
+            rooms::Book {
+                me: rooms::new_id(),
+                ..Default::default()
+            },
+            id,
+            Policy {
+                require_secure: true,
+                ..Default::default()
+            },
+            emit,
+        )
+        .await
+    } else if opts.files() {
         utalk_core::start_with_files(cfg, emit).await
     } else {
         utalk_core::start(cfg, emit).await
@@ -293,6 +320,7 @@ mod tests {
                 .unwrap()
                 .files()
         );
+        assert!(Options::try_parse_from(["cli", "--secure-test"]).is_err());
         assert!(!Options::try_parse_from(["cli"]).unwrap().files());
     }
 }

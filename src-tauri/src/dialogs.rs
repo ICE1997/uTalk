@@ -6,6 +6,8 @@ pub enum Picker {
     Files,
     Folder,
     Save(String),
+    Backup,
+    Restore,
 }
 pub async fn pick(window: &tauri::Window, kind: Picker) -> Result<Vec<PathBuf>, String> {
     #[cfg(windows)]
@@ -61,9 +63,13 @@ fn native(owner: isize, kind: Picker) -> windows::core::Result<Vec<PathBuf>> {
         let _guard = Apartment;
         let common =
             FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
-        if let Picker::Save(name) = kind {
+        if matches!(kind, Picker::Save(_) | Picker::Backup) {
+            let (name, title) = match kind {
+                Picker::Save(name) => (name, "另存为（同名时自动编号）"),
+                _ => ("uTalk.utbackup".into(), "创建备份（请使用新文件名）"),
+            };
             let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-            d.SetTitle(&HSTRING::from("另存为（同名时自动编号）"))?;
+            d.SetTitle(&HSTRING::from(title))?;
             d.SetOptions((d.GetOptions()? | common) & !FOS_OVERWRITEPROMPT)?;
             d.SetFileName(&HSTRING::from(name))?;
             if !show(&d, owner)? {
@@ -74,6 +80,10 @@ fn native(owner: isize, kind: Picker) -> windows::core::Result<Vec<PathBuf>> {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let (title, flags) = match kind {
             Picker::Folder => ("选择默认接收目录", FOS_PICKFOLDERS),
+            Picker::Restore => (
+                "选择本机的 uTalk 备份",
+                FOS_FILEMUSTEXIST | FOS_NODEREFERENCELINKS,
+            ),
             _ => (
                 "选择要发送的文件",
                 FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_NODEREFERENCELINKS,

@@ -132,6 +132,7 @@ async fn xx_text_receipts_and_multiframe_images_require_the_advertised_device() 
     let rx = stage(&mut rb, Stage::Completed).await;
     assert_eq!(fs::read(rx.path.unwrap()).unwrap(), bytes);
     a.set_policy(Policy {
+        require_secure: false,
         trusted: vec![],
         blocked: vec![pb],
     })
@@ -175,6 +176,7 @@ async fn verified_key_can_move_but_replacement_and_plaintext_are_quarantined() {
     udp.send_to(&announce, a.addr()).await.unwrap();
     let known = peer(&mut ra).await;
     a.set_policy(Policy {
+        require_secure: false,
         trusted: vec![known.clone()],
         blocked: vec![],
     })
@@ -258,4 +260,85 @@ async fn failed_handshake_does_not_send_udp_content_or_accept_udp_ack() {
         .unwrap();
     assert!(matches!(e, Event::Timeout { .. }), "{e:?}");
     a.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn secure_desktop_interoperates_with_legacy_in_both_directions_unless_strict() {
+    let (tx, mut legacy_events) = mpsc::unbounded_channel();
+    let legacy = utalk_core::start_with_files(Config::local("旧客户端".into()), move |e| {
+        let _ = tx.send(e);
+    })
+    .await
+    .unwrap();
+    let mut cfg = Config::local("新版".into());
+    cfg.targets.push(legacy.addr());
+    let (modern, mut events) = launch(
+        cfg,
+        book(),
+        Identity::generate().unwrap(),
+        Policy::default(),
+    )
+    .await;
+    modern.discover().await.unwrap();
+    let peer_old = peer(&mut events).await;
+    assert!(peer_old.fingerprint.is_none());
+    assert!(peer(&mut legacy_events).await.fingerprint.is_none());
+    modern.send(legacy.addr(), "发给旧版".into()).await.unwrap();
+    next(&mut legacy_events, |e| {
+        matches!(e, Event::Incoming { .. }).then_some(())
+    })
+    .await;
+    next(&mut events, |e| {
+        matches!(e, Event::Delivered { .. }).then_some(())
+    })
+    .await;
+    legacy.send(modern.addr(), "旧版回复".into()).await.unwrap();
+    next(&mut events, |e| {
+        matches!(e, Event::Incoming { .. }).then_some(())
+    })
+    .await;
+    next(&mut legacy_events, |e| {
+        matches!(e, Event::Delivered { .. }).then_some(())
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("测试.txt");
+    fs::write(&f, "普通文件").unwrap();
+    modern
+        .offer(legacy.addr(), peer_old.user, peer_old.host, f, false)
+        .await
+        .unwrap();
+    let item = stage(&mut legacy_events, Stage::Waiting).await;
+    legacy.accept(item.uid, dir.path().into()).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(
+            stage(&mut legacy_events, Stage::Completed)
+                .await
+                .path
+                .unwrap()
+        )
+        .unwrap(),
+        "普通文件"
+    );
+    stage(&mut events, Stage::Completed).await;
+    modern
+        .set_policy(Policy {
+            require_secure: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    modern.discover().await.unwrap();
+    next(&mut events, |e| {
+        matches!(e, Event::Offline { .. }).then_some(())
+    })
+    .await;
+    assert!(
+        timeout(Duration::from_millis(150), events.recv())
+            .await
+            .is_err()
+    );
+    assert!(modern.send(legacy.addr(), "禁止".into()).await.is_err());
+    modern.stop().await.unwrap();
+    legacy.stop().await.unwrap();
 }

@@ -595,10 +595,11 @@ impl Engine {
     async fn receive(&mut self, addr: Addr, p: Packet, authenticated: bool) -> Result<()> {
         if !authenticated
             && !matches!(p.body, Body::Online { .. } | Body::Exit)
-            && (self
-                .peers
-                .get(&addr)
-                .is_some_and(|(peer, _)| peer.changed || peer.fingerprint.is_some())
+            && (self.policy.require_secure
+                || self
+                    .peers
+                    .get(&addr)
+                    .is_some_and(|(peer, _)| peer.changed || peer.fingerprint.is_some())
                 || self
                     .policy
                     .blocked

@@ -57,6 +57,8 @@ impl Identity {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Policy {
+    #[serde(default)]
+    pub require_secure: bool,
     pub trusted: Vec<Peer>,
     pub blocked: Vec<Peer>,
 }
@@ -67,16 +69,15 @@ fn matches_device(old: &Peer, p: &Peer) -> bool {
 }
 impl Policy {
     pub fn blocked(&self, p: &Peer) -> bool {
-        self.blocked.iter().any(|b| {
-            matches_device(b, p) || (b.fingerprint.is_some() && b.fingerprint == p.fingerprint)
-        })
+        (self.require_secure && p.fingerprint.is_none())
+            || self.blocked.iter().any(|b| {
+                matches_device(b, p) || (b.fingerprint.is_some() && b.fingerprint == p.fingerprint)
+            })
     }
     pub fn changed(&self, p: &Peer) -> bool {
-        !self
-            .trusted
+        self.trusted
             .iter()
-            .any(|t| t.fingerprint.is_some() && t.fingerprint == p.fingerprint)
-            && self.trusted.iter().any(|t| matches_device(t, p))
+            .any(|t| matches_device(t, p) && t.fingerprint != p.fingerprint)
     }
 }
 pub async fn start(
@@ -86,6 +87,9 @@ pub async fn start(
     policy: Policy,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
+    if !utalk_protocol::valid_id(&book.me) {
+        return Err(Error::Identity);
+    }
     launch(cfg, None, Some(book), Some((identity, policy)), emit).await
 }
 

@@ -55,9 +55,9 @@ pub async fn history_archive(
         return Err("请先断开连接".into());
     }
     let kind = if restore {
-        Picker::Files
+        Picker::Restore
     } else {
-        Picker::Save("uTalk.utbackup".into())
+        Picker::Backup
     };
     let paths = dialogs::pick(&window, kind).await?;
     let [path] = paths.as_slice() else {
@@ -87,10 +87,13 @@ pub async fn history_archive(
         return Err("已锁定，恢复已取消".into());
     }
     db.restore(&data).await.map_err(err)?;
+    #[cfg(windows)]
+    crate::tray::refresh(tauri::Manager::app_handle(&window), false).await;
     Ok(Some(guard.to_string_lossy().into_owned()))
 }
 #[tauri::command]
 pub async fn expire_history(
+    app: tauri::AppHandle,
     state: State<'_, Connection>,
     db: State<'_, History>,
     vault: State<'_, Vault>,
@@ -99,7 +102,10 @@ pub async fn expire_history(
     if slot.active() {
         return Err("请先断开连接再清理历史记录".into());
     }
-    vault.cleanup(&db).await
+    let n = vault.cleanup(&db).await?;
+    #[cfg(windows)]
+    crate::tray::refresh(&app, false).await;
+    Ok(n)
 }
 #[cfg(all(test, windows))]
 mod tests {
