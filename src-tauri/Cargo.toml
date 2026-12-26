@@ -15,7 +15,7 @@ serde.workspace = true
 utalk-storage.workspace = true
 base64 = "0.22"
 tempfile = "3"
-uuid = {version = "1", features = ["v4"]}
+uuid = {version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell"]}
+windows-sys = {version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell"] }
