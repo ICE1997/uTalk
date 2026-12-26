@@ -1,8 +1,16 @@
+import { GroupRoster } from "./GroupRoster";
+import { avatarTone } from "./appearance";
 import { RecoveryHint } from "./TransferActivity";
 import { MoveHint } from "./Relocation";
 import { windowHistory } from "./HistoryWindow";
 import { DeviceBadge } from "./DeviceBadge";
-import { UsersRound, Pin } from "lucide-react";
+import {
+  PanelRight,
+  ChevronUp,
+  ChevronDown,
+  UsersRound,
+  Pin,
+} from "lucide-react";
 import { DeliveryInfo, RoomPanel } from "./RoomActions";
 import {
   joined,
@@ -16,6 +24,7 @@ import { favoriteImage } from "./stickers";
 import { useDrafts } from "./drafts";
 import {
   Popup,
+  mayRecall,
   ImagePolicy,
   ConfirmAction,
   SelectionBar,
@@ -39,6 +48,7 @@ import {
 import {
   Monitor,
   Copy,
+  Undo2,
   Forward,
   ArrowLeft,
   Reply,
@@ -133,6 +143,7 @@ function sameRun(prev: Message, m: Message) {
 }
 const MessageRow = memo(function MessageRow({
   grouped,
+  hit,
   gallery,
   selected,
   onMenu,
@@ -144,6 +155,7 @@ const MessageRow = memo(function MessageRow({
   query,
   retry,
 }: {
+  hit: boolean;
   grouped: boolean;
   gallery: boolean;
   selected: boolean | null;
@@ -161,7 +173,9 @@ const MessageRow = memo(function MessageRow({
       ? s.transfers.find((r) => r.item.uid === m.transfer?.uid)?.item
       : null,
   );
-  const me = useSession((s) => s.peers[thread]?.seat?.me);
+  const seat = useSession((s) => s.peers[thread]?.seat);
+  const me = seat?.me;
+  const sender = m.status ? "我" : m.details?.author.nick || name;
   const [expanded, setExpanded] = useState(false);
   const [unfolded, unfold] = useState(false);
   const body = expanded && m.original_text ? m.original_text : m.text;
@@ -184,6 +198,7 @@ const MessageRow = memo(function MessageRow({
   return (
     <div
       className="line"
+      data-match={hit}
       data-grouped={grouped}
       data-mine={m.status !== null}
       data-id={m.id}
@@ -201,6 +216,15 @@ const MessageRow = memo(function MessageRow({
         }
       }}
     >
+      {!grouped && !m.recalled && !gallery && (
+        <span
+          aria-hidden="true"
+          className="message-face"
+          data-tone={m.status ? "self" : avatarTone(sender)}
+        >
+          {Array.from(sender)[0]}
+        </span>
+      )}
       {selected !== null && (
         <button
           role="checkbox"
@@ -215,7 +239,6 @@ const MessageRow = memo(function MessageRow({
         !m.status &&
         (!grouped || (me && m.details.mentions.includes(me))) && (
           <div className="group-author">
-            <span>{m.details.author.nick[0]}</span>
             {m.details.author.nick}
             {me && m.details.mentions.includes(me) && <b>@我</b>}
           </div>
@@ -326,6 +349,15 @@ const MessageRow = memo(function MessageRow({
                 <Forward />
               </button>
             )}
+            {mayRecall(m, !!seat?.native) && (
+              <button
+                aria-label="快捷撤回"
+                title="撤回"
+                onClick={() => act("recall", [m])}
+              >
+                <Undo2 />
+              </button>
+            )}
             <button
               aria-label="消息操作"
               title="更多"
@@ -378,6 +410,8 @@ export function Conversation({
   const reply = draft?.reply;
   const [revision, revise] = useState(0);
   const [panel, setPanel] = useState(false);
+  const [roster, setRoster] = useState(false);
+  const rosterButton = useRef<HTMLButtonElement>(null);
   const [saved, setSaved] = useState("");
   useEffect(() => {
     if (!saved) return;
@@ -437,6 +471,7 @@ export function Conversation({
   const [sending, setSending] = useState(false);
   const [retry, setRetry] = useState<Message | null>(null);
   const [searching, setSearching] = useState(false);
+  const [hit, setHit] = useState<number | null>(null);
   const [filter, setFilter] = useState("");
   const [openingUnread] = useState(() => p.first_unread);
   const firstUnread = openingUnread ?? p.first_unread;
@@ -682,13 +717,18 @@ export function Conversation({
           act={act}
           m={m}
           query={query}
+          hit={!!query && hit === m.id}
           retry={canRetry ? setRetry : undefined}
         />
       ));
       rows.push(
         <Fragment key={first.id}>
-          {(!prev || date !== dateLabel(prev.at)) && (
-            <time className="date-line">{date}</time>
+          {(!prev ||
+            date !== dateLabel(prev.at) ||
+            first.at - prev.at >= 300000) && (
+            <time className="date-line">
+              {date} {clock.format(first.at)}
+            </time>
           )}
           {unread && <div className="unread-divider">以下为未读消息</div>}
           {gallery ? (
@@ -713,6 +753,7 @@ export function Conversation({
   }, [
     page.messages,
     query,
+    hit,
     firstUnread,
     checks,
     anchor,
@@ -757,7 +798,24 @@ export function Conversation({
     if (el) el.scrollTop = el.scrollHeight;
     setBottom(true);
   }
+  function stepHit(direction: number) {
+    const results = page.messages;
+    if (!query || loading || !results.length || filter.trim() !== query) return;
+    const current = results.findIndex((m) => m.id === hit);
+    const start =
+      current < 0
+        ? direction > 0
+          ? 0
+          : results.length - 1
+        : (current + results.length + direction) % results.length;
+    const id = results[start].id;
+    setHit(id);
+    viewport.current
+      ?.querySelector<HTMLElement>('[data-id="' + id + '"]')
+      ?.scrollIntoView({ block: "center" });
+  }
   function closeSearch() {
+    setHit(null);
     setFilter("");
     setSearching(false);
     if (query) void load("");
@@ -858,439 +916,499 @@ export function Conversation({
     loading,
   ]);
   return (
-    <article className="conversation">
-      <header>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="返回主页"
-          title="返回主页"
-          onClick={onBack}
-        >
-          <ArrowLeft />
-        </Button>
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate" title={p.nick}>
-            {displayName(p)}{" "}
-            {silent && (
-              <BellOff
-                aria-label="消息免打扰"
-                className="inline size-4 text-muted-foreground"
-              />
-            )}
-          </h2>
-          <div className="peer-security">
-            <p className="truncate">
-              <i
-                data-active={p.online && !p.changed && canText(p)}
-                data-pending={p.online && !canText(p)}
-              />
-              {p.seat ? (
-                joined(p.seat).length +
-                " 位成员 · " +
-                (p.online
-                  ? groupType(p.seat)
-                  : groupType(p.seat) + " · " + groupStatus(p.seat)) +
-                " · 群聊未端到端加密"
-              ) : (
-                <>
-                  {p.online
-                    ? p.native_chat
-                      ? "内网通 · " + discoveryLabel(p)
-                      : p.discovery_only
-                        ? "内网通 · " + discoveryLabel(p)
-                        : p.client
-                    : "离线"}{" "}
-                  · {p.key === "local:echo" ? "本机测试" : displayEndpoint(p)}
-                  {canText(p) && " · " + charset(p)}
-                </>
-              )}
-            </p>
-            {!p.seat && canText(p) && <DeviceBadge key={p.key} person={p} />}
-          </div>
-        </div>
-        {p.seat ? (
+    <div className="timeline-shell">
+      <article className="conversation">
+        <header>
           <Button
             variant="ghost"
             size="icon"
-            aria-label="群成员与管理"
-            title="群成员与管理"
-            onClick={() => setPanel(true)}
+            aria-label="返回主页"
+            title="返回主页"
+            onClick={onBack}
           >
-            <UsersRound />
+            <ArrowLeft />
           </Button>
-        ) : (
-          <ContactEditor person={p} />
-        )}
-        <Button
-          variant="ghost"
-          size="icon"
-          title="聊天文件"
-          aria-label="聊天文件"
-          onClick={() => onFiles()}
-        >
-          <FolderClosed />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={searching ? "关闭搜索" : "搜索聊天记录"}
-          title={searching ? "关闭搜索" : "搜索聊天记录"}
-          onClick={() => (searching ? closeSearch() : setSearching(true))}
-        >
-          {searching ? <X /> : <Search />}
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="会话设置"
-          title="会话设置"
-          onClick={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            setMenu({ x: rect.left, y: rect.bottom });
-          }}
-        >
-          <Ellipsis />
-        </Button>
-      </header>
-      {p.online && !p.seat && (
-        <RecoveryHint person={p} open={() => onFiles(true)} />
-      )}
-      {p.nwt_uid && (
-        <MoveHint person={p} refresh={() => revise((n) => n + 1)} />
-      )}
-      {saved && (
-        <small className="saved-sticker" role="status">
-          {saved}
-        </small>
-      )}
-      {panel && p.seat && (
-        <RoomPanel seat={p.seat} close={() => setPanel(false)} />
-      )}
-      {p.seat?.room.announcement && (
-        <button className="room-pin" onClick={() => setPanel(true)}>
-          <Pin />
-          群公告<span className="truncate">{p.seat.room.announcement}</span>
-        </button>
-      )}
-      {outbox && canQueue && (
-        <Suspense fallback={null}>
-          <Outbox person={p} close={() => setOutbox(false)} />
-        </Suspense>
-      )}
-      {policy && imageScope && (
-        <ImagePolicy
-          thread={p.key}
-          scope={imageScope}
-          close={() => setPolicy(false)}
-        />
-      )}
-      {menu && (
-        <Popup
-          nativeRoom={!!p.seat?.native}
-          images={!!imageScope}
-          outbox={canQueue}
-          at={menu}
-          act={act}
-          close={closeMenu}
-          muted={silent}
-        />
-      )}
-      {prompt && (
-        <ConfirmAction
-          prompt={prompt}
-          person={p}
-          close={() => {
-            setPrompt(null);
-            setChecks(null);
-          }}
-        />
-      )}
-      {searching && (
-        <div className="history-search">
-          <Input
-            autoFocus
-            type="search"
-            aria-label="查找当前会话"
-            placeholder="查找当前会话中的消息"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") closeSearch();
-            }}
-          />
-          <small aria-live="polite">
-            {loading
-              ? "查找中…"
-              : query
-                ? page.messages.length + (page.more ? "+" : "") + " 条"
-                : "全部记录"}
-          </small>
-        </div>
-      )}
-      {firstUnread && !anchor && !query && last && firstUnread < last && (
-        <button
-          className="jump-unread"
-          onClick={() => {
-            const el = viewport.current?.querySelector<HTMLElement>(
-              '[data-id="' + firstUnread + '"]',
-            );
-            if (el) el.scrollIntoView({ block: "center" });
-            else void useSession.getState().locate(p.key, firstUnread);
-          }}
-        >
-          {p.mentioned ? "有人 @ 我 · " : ""}跳到首条未读
-        </button>
-      )}
-      <div
-        className="messages"
-        role="log"
-        ref={viewport}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          setBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 36);
-          if (
-            el.scrollTop < 56 &&
-            el.scrollHeight > el.clientHeight &&
-            !anchor &&
-            !loading &&
-            page.more &&
-            oldHeight.current === null
-          ) {
-            oldHeight.current = el.scrollHeight;
-            void load(query, true);
-          }
-        }}
-      >
-        {page.more && (
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate" title={p.nick}>
+              {displayName(p)}{" "}
+              {silent && (
+                <BellOff
+                  aria-label="消息免打扰"
+                  className="inline size-4 text-muted-foreground"
+                />
+              )}
+            </h2>
+            <div className="peer-security">
+              <p className="truncate">
+                <i
+                  data-active={p.online && !p.changed && canText(p)}
+                  data-pending={p.online && !canText(p)}
+                />
+                {p.seat ? (
+                  joined(p.seat).length +
+                  " 位成员 · " +
+                  (p.online
+                    ? groupType(p.seat)
+                    : groupType(p.seat) + " · " + groupStatus(p.seat)) +
+                  " · 群聊未端到端加密"
+                ) : (
+                  <>
+                    {p.online
+                      ? p.native_chat
+                        ? "内网通 · " + discoveryLabel(p)
+                        : p.discovery_only
+                          ? "内网通 · " + discoveryLabel(p)
+                          : p.client
+                      : "离线"}{" "}
+                    · {p.key === "local:echo" ? "本机测试" : displayEndpoint(p)}
+                    {canText(p) && " · " + charset(p)}
+                  </>
+                )}
+              </p>
+              {!p.seat && canText(p) && <DeviceBadge key={p.key} person={p} />}
+            </div>
+          </div>
+          {p.seat?.state === "active" && (
+            <Button
+              size="icon"
+              variant="ghost"
+              ref={rosterButton}
+              aria-label="切换群成员侧栏"
+              title="切换群成员侧栏"
+              aria-pressed={roster}
+              onClick={() => setRoster(!roster)}
+            >
+              <PanelRight />
+            </Button>
+          )}
+          {p.seat ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="群成员与管理"
+              title="群成员与管理"
+              onClick={() => setPanel(true)}
+            >
+              <UsersRound />
+            </Button>
+          ) : (
+            <ContactEditor person={p} />
+          )}
           <Button
             variant="ghost"
-            size="sm"
-            className="self-center"
-            disabled={loading}
-            onClick={() => {
-              oldHeight.current = viewport.current?.scrollHeight ?? null;
-              void load(query, true);
+            size="icon"
+            title="聊天文件"
+            aria-label="聊天文件"
+            onClick={() => onFiles()}
+          >
+            <FolderClosed />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={searching ? "关闭搜索" : "搜索聊天记录"}
+            title={searching ? "关闭搜索" : "搜索聊天记录"}
+            onClick={() => (searching ? closeSearch() : setSearching(true))}
+          >
+            {searching ? <X /> : <Search />}
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label="会话设置"
+            title="会话设置"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setMenu({ x: rect.left, y: rect.bottom });
             }}
           >
-            {loading ? "加载中…" : "加载更早消息"}
+            <Ellipsis />
+          </Button>
+        </header>
+        {p.online && !p.seat && (
+          <RecoveryHint person={p} open={() => onFiles(true)} />
+        )}
+        {p.nwt_uid && (
+          <MoveHint person={p} refresh={() => revise((n) => n + 1)} />
+        )}
+        {saved && (
+          <small className="saved-sticker" role="status">
+            {saved}
+          </small>
+        )}
+        {panel && p.seat && (
+          <RoomPanel seat={p.seat} close={() => setPanel(false)} />
+        )}
+        {p.seat?.room.announcement && (
+          <button className="room-pin" onClick={() => setPanel(true)}>
+            <Pin />
+            群公告<span className="truncate">{p.seat.room.announcement}</span>
+          </button>
+        )}
+        {outbox && canQueue && (
+          <Suspense fallback={null}>
+            <Outbox person={p} close={() => setOutbox(false)} />
+          </Suspense>
+        )}
+        {policy && imageScope && (
+          <ImagePolicy
+            thread={p.key}
+            scope={imageScope}
+            close={() => setPolicy(false)}
+          />
+        )}
+        {menu && (
+          <Popup
+            nativeRoom={!!p.seat?.native}
+            images={!!imageScope}
+            outbox={canQueue}
+            at={menu}
+            act={act}
+            close={closeMenu}
+            muted={silent}
+          />
+        )}
+        {prompt && (
+          <ConfirmAction
+            prompt={prompt}
+            person={p}
+            close={() => {
+              setPrompt(null);
+              setChecks(null);
+            }}
+          />
+        )}
+        {searching && (
+          <div className="history-search">
+            <Input
+              autoFocus
+              type="search"
+              aria-label="查找当前会话"
+              placeholder="查找当前会话中的消息"
+              value={filter}
+              onChange={(e) => {
+                setHit(null);
+                setFilter(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Escape") closeSearch();
+                if (e.key === "Enter") stepHit(e.shiftKey ? -1 : 1);
+              }}
+            />
+            <small aria-live="polite">
+              {loading
+                ? "查找中…"
+                : query
+                  ? (hit !== null && page.messages.some((m) => m.id === hit)
+                      ? page.messages.findIndex((m) => m.id === hit) + 1 + "/"
+                      : "") +
+                    page.messages.length +
+                    (page.more ? "+" : "") +
+                    " 条"
+                  : "全部记录"}
+            </small>
+            {query && !loading && page.messages.length > 0 && (
+              <>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="上个搜索结果"
+                  title="Shift + Enter"
+                  onClick={() => stepHit(-1)}
+                >
+                  <ChevronUp />
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="下个搜索结果"
+                  title="Enter"
+                  onClick={() => stepHit(1)}
+                >
+                  <ChevronDown />
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+        {firstUnread && !anchor && !query && last && firstUnread < last && (
+          <button
+            className="jump-unread"
+            onClick={() => {
+              const el = viewport.current?.querySelector<HTMLElement>(
+                '[data-id="' + firstUnread + '"]',
+              );
+              if (el) el.scrollIntoView({ block: "center" });
+              else void useSession.getState().locate(p.key, firstUnread);
+            }}
+          >
+            {p.mentioned ? "有人 @ 我 · " : ""}跳到首条未读
+          </button>
+        )}
+        <div
+          className="messages"
+          role="log"
+          ref={viewport}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            setBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 36);
+            if (
+              el.scrollTop < 56 &&
+              el.scrollHeight > el.clientHeight &&
+              !anchor &&
+              !loading &&
+              page.more &&
+              oldHeight.current === null
+            ) {
+              oldHeight.current = el.scrollHeight;
+              void load(query, true);
+            }
+          }}
+        >
+          {page.more && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="self-center"
+              disabled={loading}
+              onClick={() => {
+                oldHeight.current = viewport.current?.scrollHeight ?? null;
+                void load(query, true);
+              }}
+            >
+              {loading ? "加载中…" : "加载更早消息"}
+            </Button>
+          )}
+          {!page.messages.length && (
+            <Empty>
+              {loading ? (
+                "正在读取记录…"
+              ) : query ? (
+                "没有匹配的聊天记录"
+              ) : !p.seat &&
+                (!canText(p) || (!p.online && p.client === "内网通")) ? (
+                <div className="device-summary">
+                  <span>
+                    <Monitor className="size-7" />
+                  </span>
+                  <strong>
+                    {p.online
+                      ? p.native_profile
+                        ? "已收到内网通名片"
+                        : "已发现内网通设备"
+                      : "联系人已离线"}
+                  </strong>
+                  <p>
+                    {department(p) || "内网通"} · {p.addr.split(":")[0]}
+                  </p>
+                  {!p.online && !!p.lastSeen && (
+                    <small>
+                      最近在线 ·{" "}
+                      {new Date(p.lastSeen).toLocaleString("zh-CN", {
+                        hour12: false,
+                      })}
+                    </small>
+                  )}
+                  {p.online && (
+                    <small>
+                      {p.native_profile
+                        ? "对方离线后，仍可在联系人中查看这张名片。"
+                        : "尚未收到原生名片。若一直只显示 IP，请检查 UDP 9012。"}
+                    </small>
+                  )}
+                </div>
+              ) : (
+                "发送第一条消息"
+              )}
+            </Empty>
+          )}
+          {timeline}
+        </div>
+        <Dialog
+          open={!!retry}
+          onOpenChange={(v) => {
+            if (!v && !sending) setRetry(null);
+          }}
+        >
+          {retry && (
+            <DialogContent className="grid-cols-[minmax(0,1fr)]">
+              <DialogHeader>
+                <DialogTitle>重新发送消息</DialogTitle>
+                <DialogDescription className="wrap-anywhere">
+                  {p.online
+                    ? displayName(p) +
+                      " 可能已经收到原消息。确认后会再发送一次。"
+                    : "联系人已离线，暂时无法重发。"}
+                </DialogDescription>
+              </DialogHeader>
+              <blockquote className="max-h-[30dvh] overflow-auto rounded-lg bg-muted p-3 whitespace-pre-wrap wrap-anywhere">
+                {retry.quote && "> " + retry.quote.excerpt + "\n"}
+                {retry.text}
+              </blockquote>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  disabled={sending}
+                  onClick={() => setRetry(null)}
+                >
+                  取消
+                </Button>
+                <Button disabled={!canRetry} onClick={resend}>
+                  确认重发
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          )}
+        </Dialog>
+        {(!atBottom || !!anchor) && !searching && (
+          <Button className="jump" variant="outline" size="sm" onClick={jump}>
+            <ArrowDown data-icon="inline-start" />
+            {p.unread ? p.unread + " 条未读" : "回到最新"}
           </Button>
         )}
-        {!page.messages.length && (
-          <Empty>
-            {loading ? (
-              "正在读取记录…"
-            ) : query ? (
-              "没有匹配的聊天记录"
-            ) : !p.seat &&
-              (!canText(p) || (!p.online && p.client === "内网通")) ? (
-              <div className="device-summary">
-                <span>
-                  <Monitor className="size-7" />
-                </span>
-                <strong>
-                  {p.online
-                    ? p.native_profile
-                      ? "已收到内网通名片"
-                      : "已发现内网通设备"
-                    : "联系人已离线"}
-                </strong>
-                <p>
-                  {department(p) || "内网通"} · {p.addr.split(":")[0]}
-                </p>
-                {!p.online && !!p.lastSeen && (
-                  <small>
-                    最近在线 ·{" "}
-                    {new Date(p.lastSeen).toLocaleString("zh-CN", {
-                      hour12: false,
-                    })}
-                  </small>
-                )}
-                {p.online && (
-                  <small>
-                    {p.native_profile
-                      ? "对方离线后，仍可在联系人中查看这张名片。"
-                      : "尚未收到原生名片。若一直只显示 IP，请检查 UDP 9012。"}
-                  </small>
-                )}
-              </div>
-            ) : (
-              "发送第一条消息"
-            )}
-          </Empty>
-        )}
-        {timeline}
-      </div>
-      <Dialog
-        open={!!retry}
-        onOpenChange={(v) => {
-          if (!v && !sending) setRetry(null);
-        }}
-      >
-        {retry && (
-          <DialogContent className="grid-cols-[minmax(0,1fr)]">
-            <DialogHeader>
-              <DialogTitle>重新发送消息</DialogTitle>
-              <DialogDescription className="wrap-anywhere">
-                {p.online
-                  ? displayName(p) + " 可能已经收到原消息。确认后会再发送一次。"
-                  : "联系人已离线，暂时无法重发。"}
-              </DialogDescription>
-            </DialogHeader>
-            <blockquote className="max-h-[30dvh] overflow-auto rounded-lg bg-muted p-3 whitespace-pre-wrap wrap-anywhere">
-              {retry.quote && "> " + retry.quote.excerpt + "\n"}
-              {retry.text}
-            </blockquote>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                disabled={sending}
-                onClick={() => setRetry(null)}
-              >
-                取消
-              </Button>
-              <Button disabled={!canRetry} onClick={resend}>
-                确认重发
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        )}
-      </Dialog>
-      {(!atBottom || !!anchor) && !searching && (
-        <Button className="jump" variant="outline" size="sm" onClick={jump}>
-          <ArrowDown data-icon="inline-start" />
-          {p.unread ? p.unread + " 条未读" : "回到最新"}
-        </Button>
-      )}
-      {checks ? (
-        <SelectionBar
-          act={act}
-          items={page.messages.filter((m) => checks.includes(m.id))}
-          close={() => setChecks(null)}
-        />
-      ) : (
-        !searching &&
-        (p.changed ? (
-          <div className="offline-panel" role="alert">
-            设备身份有变，已暂停收发。请先核对指纹。
-          </div>
-        ) : p.online && !canText(p) ? (
-          <div className="offline-panel nwt-pending" role="status">
-            暂未建立原生文字连接。请检查 UDP 9012 后刷新联系人。
-          </div>
-        ) : p.online ? (
-          <Suspense fallback={<footer>正在加载编辑器…</footer>}>
-            <Composer
-              key={p.key + (!canFiles(p) ? ":text" : ":full") + ":" + revision}
-              contact={p}
-              jump={jump}
-              submit={submit}
-              sending={sending}
-              canSend={canSend}
-            >
-              {reply && (
-                <section className="reply-draft">
-                  {reply.image && <ReplyImage uid={reply.image} />}
-                  <p className="truncate">
-                    <b>
-                      回复 {reply.mine ? "我" : reply.name || displayName(p)}
-                    </b>
-                    　{reply.excerpt}
-                  </p>
-                  <button
-                    aria-label="取消引用"
-                    onClick={() => update(p, text, undefined, draft?.parts)}
-                  >
-                    <X className="size-4" />
-                  </button>
-                </section>
-              )}
-              {reply && !p.replies && (
-                <p className="hint">对方将收到带引用摘要的普通文字。</p>
-              )}
-              {tooLong && (
-                <p role="status" className="file-error">
-                  原生文字最多 4096 个字符（含引用），请分条发送。
-                </p>
-              )}
-              {incompatible && (
-                <p role="status" className="file-error">
-                  对方使用 GBK，当前文字或引用含无法发送的字符，请修改后再发。
-                </p>
-              )}
-              {draftError && (
-                <p role="status" className="file-error">
-                  {draftError}
-                </p>
-              )}
-            </Composer>
-          </Suspense>
+        {checks ? (
+          <SelectionBar
+            act={act}
+            items={page.messages.filter((m) => checks.includes(m.id))}
+            close={() => setChecks(null)}
+          />
         ) : (
-          <div className="offline-panel">
-            <small>
-              {p.seat
-                ? p.seat.state === "active"
-                  ? waitingForOwner(p.seat) && mode === "lan"
-                    ? "等待群主上线并同步成员名单"
-                    : "当前连接不可用于此群聊"
-                  : states[p.seat.state]
-                : draft
-                  ? "联系人已离线，草稿已保留"
-                  : mode
-                    ? "联系人已离线"
-                    : "正在查看本地聊天记录"}
-            </small>
-            {canQueue && !relocated && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setOutbox(true)}
-              >
-                <Clock />
-                上线后发送
-              </Button>
-            )}
-            {relocated && (
-              <Button
-                variant="outline"
-                size="sm"
-                title="设备标识相同，发送前请核对对方身份"
-                onClick={() => select(relocated.key)}
-              >
-                查看新地址 {relocated.addr.split(":")[0]}
-              </Button>
-            )}
-            {p.seat && waitingForOwner(p.seat) && mode === "lan" && (
-              <Button size="sm" onClick={() => setPanel(true)}>
-                查看群成员
-              </Button>
-            )}
-            {p.seat && p.seat.state === "invited" && (
-              <Button size="sm" onClick={() => setPanel(true)}>
-                查看邀请
-              </Button>
-            )}
-            {!mode && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() =>
-                  connect(
-                    (p.seat ? localRoom(p.seat) : p.key === "local:echo")
-                      ? "local"
-                      : "lan",
-                  )
+          !searching &&
+          (p.changed ? (
+            <div className="offline-panel" role="alert">
+              设备身份有变，已暂停收发。请先核对指纹。
+            </div>
+          ) : p.online && !canText(p) ? (
+            <div className="offline-panel nwt-pending" role="status">
+              暂未建立原生文字连接。请检查 UDP 9012 后刷新联系人。
+            </div>
+          ) : p.online ? (
+            <Suspense fallback={<footer>正在加载编辑器…</footer>}>
+              <Composer
+                key={
+                  p.key + (!canFiles(p) ? ":text" : ":full") + ":" + revision
                 }
+                contact={p}
+                jump={jump}
+                submit={submit}
+                sending={sending}
+                canSend={canSend}
               >
-                {(p.seat ? localRoom(p.seat) : p.key === "local:echo")
-                  ? "本机测试"
-                  : "开始发现"}
-              </Button>
-            )}
-          </div>
-        ))
+                {reply && (
+                  <section className="reply-draft">
+                    {reply.image && <ReplyImage uid={reply.image} />}
+                    <p className="truncate">
+                      <b>
+                        回复 {reply.mine ? "我" : reply.name || displayName(p)}
+                      </b>
+                      　{reply.excerpt}
+                    </p>
+                    <button
+                      aria-label="取消引用"
+                      onClick={() => update(p, text, undefined, draft?.parts)}
+                    >
+                      <X className="size-4" />
+                    </button>
+                  </section>
+                )}
+                {reply && !p.replies && (
+                  <p className="hint">对方将收到带引用摘要的普通文字。</p>
+                )}
+                {tooLong && (
+                  <p role="status" className="file-error">
+                    原生文字最多 4096 个字符（含引用），请分条发送。
+                  </p>
+                )}
+                {incompatible && (
+                  <p role="status" className="file-error">
+                    对方使用 GBK，当前文字或引用含无法发送的字符，请修改后再发。
+                  </p>
+                )}
+                {draftError && (
+                  <p role="status" className="file-error">
+                    {draftError}
+                  </p>
+                )}
+              </Composer>
+            </Suspense>
+          ) : (
+            <div className="offline-panel">
+              <small>
+                {p.seat
+                  ? p.seat.state === "active"
+                    ? waitingForOwner(p.seat) && mode === "lan"
+                      ? "等待群主上线并同步成员名单"
+                      : "当前连接不可用于此群聊"
+                    : states[p.seat.state]
+                  : draft
+                    ? "联系人已离线，草稿已保留"
+                    : mode
+                      ? "联系人已离线"
+                      : "正在查看本地聊天记录"}
+              </small>
+              {canQueue && !relocated && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setOutbox(true)}
+                >
+                  <Clock />
+                  上线后发送
+                </Button>
+              )}
+              {relocated && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  title="设备标识相同，发送前请核对对方身份"
+                  onClick={() => select(relocated.key)}
+                >
+                  查看新地址 {relocated.addr.split(":")[0]}
+                </Button>
+              )}
+              {p.seat && waitingForOwner(p.seat) && mode === "lan" && (
+                <Button size="sm" onClick={() => setPanel(true)}>
+                  查看群成员
+                </Button>
+              )}
+              {p.seat && p.seat.state === "invited" && (
+                <Button size="sm" onClick={() => setPanel(true)}>
+                  查看邀请
+                </Button>
+              )}
+              {!mode && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    connect(
+                      (p.seat ? localRoom(p.seat) : p.key === "local:echo")
+                        ? "local"
+                        : "lan",
+                    )
+                  }
+                >
+                  {(p.seat ? localRoom(p.seat) : p.key === "local:echo")
+                    ? "本机测试"
+                    : "开始发现"}
+                </Button>
+              )}
+            </div>
+          ))
+        )}
+      </article>
+      {roster && p.seat?.state === "active" && (
+        <GroupRoster
+          seat={p.seat}
+          close={() => {
+            setRoster(false);
+            rosterButton.current?.focus();
+          }}
+          manage={() => setPanel(true)}
+        />
       )}
-    </article>
+    </div>
   );
 }

@@ -2,11 +2,10 @@ import { Security } from "./Security";
 import { Library } from "./Library";
 import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import {
-  Activity,
   Star,
   Search,
   ArrowDownUp,
-  MessageCircleMore,
+  ChartNoAxesColumnIncreasing,
   MessagesSquare,
   Radio,
   Settings,
@@ -34,6 +33,22 @@ import { useSession, inProgress } from "./session";
 import bubbles from "./bubbles.svg";
 
 const Transfers = lazy(() => import("./TransferCenter"));
+
+function SelfButton({ open }: { open: () => void }) {
+  const online = useSession((s) => !!s.mode && !s.waiting);
+  const name = useSession((s) => s.customNick ?? s.deviceNick);
+  return (
+    <button
+      type="button"
+      className="self-avatar"
+      onClick={open}
+      title={name + " · 个人设置"}
+      aria-label="个人设置"
+    >
+      我<i data-active={online} />
+    </button>
+  );
+}
 
 function Welcome() {
   const { mode, busy, connect, disconnect, refresh, waiting, network } =
@@ -150,7 +165,7 @@ export function App() {
   return (
     <div className="layout">
       <nav aria-label="主菜单">
-        <MessageCircleMore className="brand-icon" aria-hidden />
+        <SelfButton open={() => setModal("settings")} />
         <Separator />
 
         <Button
@@ -228,7 +243,7 @@ export function App() {
           aria-pressed={networkOpen}
           onClick={() => setModal("logs")}
         >
-          <Activity />
+          <ChartNoAxesColumnIncreasing />
         </Button>
         <Button
           size="icon"

@@ -1,3 +1,5 @@
+import { ListDivider, usePinnedRows } from "./PaneControls";
+import { avatarTone, useAppearance } from "./appearance";
 import { GroupButtons } from "./RoomActions";
 import { groupStatus, joined } from "./rooms";
 import { Monitor, UsersRound, CheckCheck } from "lucide-react";
@@ -115,6 +117,8 @@ export function Contacts({
     ],
   );
   const active = candidates.reduce((n, p) => n + Number(p.online), 0);
+  const pins = useAppearance((s) => s.pins);
+  const ranks = useMemo(() => new Map(pins.map((key, i) => [key, i])), [pins]);
   const found = useMemo(
     () =>
       candidates
@@ -124,6 +128,9 @@ export function Contacts({
         .sort((a, b) =>
           recent
             ? Number(!!b.details?.pinned) - Number(!!a.details?.pinned) ||
+              (a.details?.pinned
+                ? (ranks.get(a.key) ?? -1) - (ranks.get(b.key) ?? -1)
+                : 0) ||
               Math.max(b.last?.at ?? 0, drafts[b.key]?.at ?? 0) -
                 Math.max(a.last?.at ?? 0, drafts[a.key]?.at ?? 0) ||
               (b.last?.id ?? 0) - (a.last?.id ?? 0)
@@ -132,17 +139,26 @@ export function Contacts({
               b.unread - a.unread ||
               displayName(a).localeCompare(displayName(b), "zh"),
         ),
-    [candidates, presence, recent, drafts],
+    [candidates, presence, recent, drafts, ranks],
+  );
+  const pinProps = usePinnedRows(
+    recent && !term && !unreadOnly
+      ? found.filter((p) => p.details?.pinned).map((p) => p.key)
+      : [],
   );
   function row(p: Contact) {
     return (
       <button
         key={p.key}
         className="person"
+        {...pinProps(p.key)}
         data-selected={selected === p.key}
         onClick={() => onSelect(p.key)}
       >
-        <span className="avatar">
+        <span
+          className="avatar"
+          data-tone={p.seat ? "group" : avatarTone(displayName(p))}
+        >
           {p.seat ? (
             <UsersRound className="size-5" />
           ) : p.discovery_only && p.nick === p.addr.split(":")[0] ? (
@@ -250,7 +266,8 @@ export function Contacts({
     );
   }
   return (
-    <aside data-open={open}>
+    <aside data-open={open} data-list={tab}>
+      <ListDivider />
       <header>
         <h2>
           {rooms
@@ -410,8 +427,7 @@ export function Contacts({
       </section>
       <Separator />
       <button className="person profile" onClick={onSettings} title="连接设置">
-        <span className="avatar">我</span>
-        <span className="min-w-0">
+        <span className="identity min-w-0">
           <strong className="truncate" title={customNick ?? deviceNick}>
             {customNick ?? deviceNick}
           </strong>

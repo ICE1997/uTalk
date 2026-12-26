@@ -5,6 +5,7 @@ import { App } from "./App";
 import "./styles.css";
 import "./security.css";
 import "./directory.css";
+import "./desktop.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

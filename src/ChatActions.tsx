@@ -65,6 +65,28 @@ export type Prompt = {
 };
 export type Act = (action: Action, items: Message[]) => void;
 
+export function mayRecall(m: Message, nativeRoom = false) {
+  return (
+    !m.recalled &&
+    !!m.status &&
+    (!nativeRoom ||
+      m.details?.deliveries.some((d) => d.status === "sent" || !!d.uid)) &&
+    (!m.transfer ||
+      (!m.details &&
+        m.transfer.file.image &&
+        !m.transfer.folder &&
+        !!m.transfer.classic_document &&
+        m.device?.startsWith("nwt:") &&
+        m.device.split(":")[2] === m.transfer.classic_document) ||
+      (nativeRoom &&
+        !!m.transfer.classic_document &&
+        m.transfer.classic_document ===
+          (m.details?.document ?? m.details?.id))) &&
+    !!(m.device || m.details) &&
+    Date.now() - m.at < 120000
+  );
+}
+
 export function Popup({
   nativeRoom,
   images,
@@ -156,25 +178,7 @@ export function Popup({
           {m.transfer?.stage === "completed" &&
             isImage(m.transfer) &&
             entry("sticker", "收藏为表情", <SmilePlus />)}
-          {(!nativeRoom ||
-            m.details?.deliveries.some(
-              (d) => d.status === "sent" || !!d.uid,
-            )) &&
-            !!m.status &&
-            (!m.transfer ||
-              (!m.details &&
-                m.transfer.file.image &&
-                !m.transfer.folder &&
-                !!m.transfer.classic_document &&
-                m.device?.startsWith("nwt:") &&
-                m.device.split(":")[2] === m.transfer.classic_document) ||
-              (nativeRoom &&
-                !!m.transfer.classic_document &&
-                m.transfer.classic_document ===
-                  (m.details?.document ?? m.details?.id))) &&
-            (m.device || m.details) &&
-            Date.now() - m.at < 120000 &&
-            entry("recall", "撤回", <Undo2 />)}
+          {mayRecall(m, nativeRoom) && entry("recall", "撤回", <Undo2 />)}
           {m.transfer?.outgoing &&
             !m.details &&
             !m.transfer.file.image &&

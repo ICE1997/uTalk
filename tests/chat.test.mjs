@@ -875,7 +875,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v020-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v021-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1385,6 +1385,16 @@ test("创建群聊、隔离旧端、提及、引用、回执、撤回和更名",
   assert.deepEqual(post.mentions, ["a".repeat(32)]);
   assert.equal(post.reply, 10);
   await shot("room");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await click("切换群成员侧栏");
+  const roster = page.getByLabel("群成员列表", { exact: true });
+  await roster.getByText("林清").first().waitFor();
+  await page.getByLabel("筛选侧栏群成员").fill("不存在的人");
+  await roster.getByText("没有匹配的群成员").waitFor();
+  await page.getByLabel("筛选侧栏群成员").clear();
+  await shot("roster");
+  await click("收起群成员");
+  await page.setViewportSize({ width: 1080, height: 720 });
   await page.getByText("已送达 1/1").click();
   await dialog.getByText("成员送达情况").waitFor();
   await page.keyboard.press("Escape");
@@ -2998,4 +3008,57 @@ test("内网通推广默认折叠，原文可展开，复制、引用和最近�
   await click("查看原文");
   assert(await row.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
   await shot("original-small");
+});
+
+test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const divider = page.getByRole("separator", { name: "调整列表宽度" });
+  const box = await divider.boundingBox();
+  await page.mouse.move(box.x + 4, 280);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 54, 280, { steps: 3 });
+  await page.mouse.up();
+  assert.equal(await page.locator("aside").evaluate((e) => e.offsetWidth), 336);
+  await divider.press("ArrowLeft");
+  assert.equal(await page.locator("aside").evaluate((e) => e.offsetWidth), 324);
+  await divider.press("Enter");
+  await click("搜索聊天记录");
+  const query = page.getByLabel("查找当前会话");
+  await query.fill("排期");
+  await click("下个搜索结果");
+  await page.locator('.line[data-match="true"]').waitFor();
+  const first = await page
+    .locator('.line[data-match="true"]')
+    .getAttribute("data-id");
+  await query.press("Enter");
+  assert.notEqual(
+    await page.locator('.line[data-match="true"]').getAttribute("data-id"),
+    first,
+  );
+  await click("关闭搜索");
+  for (const name of ["陈松", "林清"]) {
+    await page.getByLabel("联系人列表").getByText(name).click();
+    await click("联系人资料");
+    await click("置顶会话");
+    await click("保存资料");
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+  }
+  await click("会话");
+  const rows = page.getByLabel("最近会话").locator(".person");
+  await rows.nth(1).waitFor();
+  const initial = await rows.locator("strong").allTextContents();
+  const a = await rows.first().boundingBox(),
+    b = await rows.nth(1).boundingBox();
+  await page.mouse.move(a.x + 35, a.y + 25);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 35, b.y + 25, { steps: 8 });
+  await page.mouse.up();
+  assert.deepEqual(await rows.locator("strong").allTextContents(), [
+    initial[1],
+    initial[0],
+  ]);
+  assert.equal(await page.locator('[data-drop="true"]').count(), 0);
+  await shot("recent");
+  await rows.first().press("Alt+ArrowDown");
+  assert.deepEqual(await rows.locator("strong").allTextContents(), initial);
 });

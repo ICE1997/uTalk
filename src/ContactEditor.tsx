@@ -129,7 +129,7 @@ export function ContactEditor({ person }: { person: Contact }) {
           if (!pending) setOpen(value);
         }}
       >
-        <DialogContent className="contact-editor">
+        <DialogContent className="contact-editor side-sheet">
           <DialogHeader>
             <DialogTitle>联系人资料</DialogTitle>
             <DialogDescription>备注和分组仅在本机显示。</DialogDescription>

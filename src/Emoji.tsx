@@ -29,6 +29,7 @@ export function Emoji({
   sticker?: (url: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [category, chooseGroup] = useState("全部");
   const { items, save } = useStickers();
   const [used, setUsed] = useState(recent);
   const ref = useRef<HTMLSpanElement>(null);
@@ -71,7 +72,19 @@ export function Emoji({
       </Button>
       {open && (
         <section className="emoji-picker" aria-label="Emoji 表情">
-          {sticker && items.length > 0 && (
+          <div className="emoji-categories">
+            {["全部", ...groups.map(([name]) => name)].map((name) => (
+              <button
+                type="button"
+                key={name}
+                aria-pressed={name === category}
+                onClick={() => chooseGroup(name)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+          {category === "全部" && sticker && items.length > 0 && (
             <div>
               <strong>自定义表情</strong>
               <div className="sticker-tiles">
@@ -101,23 +114,25 @@ export function Emoji({
           {[
             ...(used.length ? [["最近使用", used.join(" ")]] : []),
             ...(legacy ? [groups[3], ...groups.slice(0, 3)] : groups),
-          ].map(([title, list]) => (
-            <div key={title}>
-              <strong>{title}</strong>
-              <div>
-                {list.split(" ").map((icon) => (
-                  <button
-                    key={icon}
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => choose(icon)}
-                  >
-                    {icon}
-                  </button>
-                ))}
+          ]
+            .filter(([name]) => category === "全部" || name === category)
+            .map(([title, list]) => (
+              <div key={title}>
+                <strong>{title}</strong>
+                <div>
+                  {list.split(" ").map((icon) => (
+                    <button
+                      key={icon}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => choose(icon)}
+                    >
+                      {icon}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
         </section>
       )}
     </span>

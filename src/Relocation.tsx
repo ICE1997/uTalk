@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { displayName, useSession, type Contact, type Details } from "./session";
+import { useAppearance } from "./appearance";
 import { useDrafts, relocateDraft } from "./drafts";
 
 function nativeKey(p: Contact) {
@@ -106,6 +107,11 @@ function MergeNotice({
         },
       });
       relocateDraft(source.key, dest);
+      const { pins, reorder } = useAppearance.getState();
+      if (pins.includes(source.key))
+        reorder([
+          ...new Set(pins.map((k) => (k === source.key ? dest.key : k))),
+        ]);
       useSession.setState((s) => {
         const peers = { ...s.peers };
         const next = peers[dest.key] ?? { ...dest, online: false };

@@ -426,6 +426,62 @@ export default function Composer({
           {error}
         </p>
       )}
+      <div className="file-tools">
+        {contact.seat && <MemberPicker seat={contact.seat} insert={insert} />}
+        <Emoji
+          sticker={
+            textOnly
+              ? undefined
+              : (url) =>
+                  void prepare(async () => [
+                    {
+                      kind: "image",
+                      name: "自定义表情.png",
+                      url,
+                      size: atob(url.split(",")[1]).length,
+                    },
+                  ])
+          }
+          insert={insert}
+          legacy={!contact.native_chat && contact.charset === "Gbk"}
+        />
+        {!textOnly && (
+          <Button
+            size="icon"
+            variant="ghost"
+            title="选择文件，可多选或拖入聊天窗口"
+            aria-label="选择文件"
+            disabled={busy}
+            onClick={() => choose()}
+          >
+            <Paperclip />
+          </Button>
+        )}
+        {folders && (
+          <Button
+            size="icon"
+            variant="ghost"
+            title="选择文件夹，也可以拖入聊天窗口"
+            aria-label="选择文件夹"
+            disabled={busy}
+            onClick={() => choose(undefined, true)}
+          >
+            <FolderUp />
+          </Button>
+        )}
+        {!textOnly && (
+          <Button
+            size="icon"
+            variant="ghost"
+            title="截图后按 Ctrl + V 粘贴"
+            aria-label="截图"
+            disabled={busy}
+            onClick={screenshot}
+          >
+            <Scissors />
+          </Button>
+        )}
+      </div>
       <RichText
         key={revision}
         ref={editor}
@@ -438,71 +494,14 @@ export default function Composer({
         submit={() => void request()}
       />
       <div className="compose-toolbar">
-        <div className="file-tools">
-          {contact.seat && <MemberPicker seat={contact.seat} insert={insert} />}
-          <Emoji
-            sticker={
-              textOnly
-                ? undefined
-                : (url) =>
-                    void prepare(async () => [
-                      {
-                        kind: "image",
-                        name: "自定义表情.png",
-                        url,
-                        size: atob(url.split(",")[1]).length,
-                      },
-                    ])
-            }
-            insert={insert}
-            legacy={!contact.native_chat && contact.charset === "Gbk"}
-          />
-          {!textOnly && (
-            <Button
-              size="icon"
-              variant="ghost"
-              title="选择文件，可多选或拖入聊天窗口"
-              aria-label="选择文件"
-              disabled={busy}
-              onClick={() => choose()}
-            >
-              <Paperclip />
-            </Button>
-          )}
-          {folders && (
-            <Button
-              size="icon"
-              variant="ghost"
-              title="选择文件夹，也可以拖入聊天窗口"
-              aria-label="选择文件夹"
-              disabled={busy}
-              onClick={() => choose(undefined, true)}
-            >
-              <FolderUp />
-            </Button>
-          )}
-          {!textOnly && (
-            <Button
-              size="icon"
-              variant="ghost"
-              title="截图后按 Ctrl + V 粘贴"
-              aria-label="截图"
-              disabled={busy}
-              onClick={screenshot}
-            >
-              <Scissors />
-            </Button>
-          )}
-
-          <small className={snipping ? "clip-hint" : ""} aria-live="polite">
-            {snipping
-              ? "截图后按 Ctrl + V 粘贴"
-              : (textOnly ? "原生文字 · " : "") +
-                (ctrl
-                  ? "Ctrl + Enter 发送 · Enter 换行"
-                  : "Enter 发送 · Shift + Enter 换行")}
-          </small>
-        </div>
+        <small className={snipping ? "clip-hint" : ""} aria-live="polite">
+          {snipping
+            ? "截图后按 Ctrl + V 粘贴"
+            : (textOnly ? "原生文字 · " : "") +
+              (ctrl
+                ? "Ctrl + Enter 发送 · Enter 换行"
+                : "Enter 发送 · Shift + Enter 换行")}
+        </small>
         <section className="compose-send">
           <Button disabled={!canSend || busy} onClick={request}>
             <Send />
