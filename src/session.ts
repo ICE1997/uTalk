@@ -1,3 +1,4 @@
+import { useDrafts } from "./drafts";
 import { create } from "zustand";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -34,7 +35,21 @@ export type Peer = {
   client: "内网通" | "IPMsg";
   charset: "Gbk" | "Utf8";
   clipboard: boolean;
+  replies?: boolean;
 };
+export function peerInfo({
+  addr,
+  nick,
+  user,
+  group,
+  host,
+  client,
+  charset,
+  clipboard,
+  replies,
+}: Peer): Peer {
+  return { addr, nick, user, group, host, client, charset, clipboard, replies };
+}
 export type Transfer = {
   uid: string;
   file: { name: string; size: number; image: boolean };
@@ -64,6 +79,8 @@ export const inProgress = (item: Transfer) =>
   item.stage === "waiting" ||
   item.stage === "transferring";
 export type Message = {
+  starred?: boolean;
+  quote?: { target: number | null; mine: boolean; excerpt: string } | null;
   transfer?: Transfer | null;
   id: number;
   packet: string;
@@ -71,10 +88,17 @@ export type Message = {
   at: number;
   status: null | "pending" | "delivered" | "timeout";
 };
-type Thread = { key: string; peer: Peer; last: Message; unread: number };
+type Thread = {
+  hidden?: boolean;
+  key: string;
+  peer: Peer;
+  last: Message;
+  unread: number;
+};
 export type Contact = Peer & {
   key: string;
   online: boolean;
+  hidden?: boolean;
   unread: number;
   last?: Message;
   details?: Details;
@@ -97,7 +121,16 @@ type Notice =
   | { type: "transfer"; key: string; item: Transfer }
   | { type: "receipt"; key: string; id: number; delivered: boolean };
 
+export type Change =
+  | { action: "delete"; ids: number[] }
+  | { action: "star"; ids: number[]; value: boolean }
+  | { action: "hide" | "clear"; through: number }
+  | { action: "mute"; value: boolean };
 type Session = {
+  anchor: number;
+  muted: string[];
+  locate: (key: string, id: number) => Promise<void>;
+  manage: (key: string, change: Change) => Promise<void>;
   nick: string;
   mode: Mode | null;
   busy: boolean;
@@ -127,7 +160,7 @@ type Session = {
   connect: (mode: Mode) => Promise<void>;
   disconnect: () => Promise<void>;
   refresh: () => Promise<void>;
-  send: (key: string, text: string) => Promise<boolean>;
+  send: (key: string, text: string, reply?: number) => Promise<boolean>;
   accept: (event: Notice) => void;
 };
 
@@ -144,10 +177,15 @@ let request = 0;
 function offline(state: Session) {
   const peers: Record<string, Contact> = {};
   for (const contact of Object.values(state.peers)) {
-    if (contact.last || contact.details)
+    if (
+      contact.last ||
+      contact.details ||
+      useDrafts.getState().entries[contact.key]
+    )
       peers[contact.key] = { ...contact, online: false };
   }
   return {
+    anchor: 0,
     mode: null,
     busy: false,
     bound: "",
@@ -171,6 +209,106 @@ const merge = (older: Message[], latest: Message[]) => {
 };
 
 export const useSession = create<Session>((set, get) => ({
+  muted: [],
+  anchor: 0,
+  async locate(key, id) {
+    const token = ++request;
+    set({ loading: true, error: "" });
+    try {
+      const page = await invoke<Page>("around_message", { key, id });
+      if (token === request)
+        set((s) => ({
+          selected: key,
+          query: "",
+          page,
+          anchor: id,
+          loading: false,
+          unreadJump: s.unreadJump + 1,
+        }));
+    } catch (e) {
+      if (token === request) set({ loading: false, error: String(e) });
+    }
+  },
+  async manage(key, change) {
+    await invoke("manage_messages", { key, change });
+    if (change.action === "mute") {
+      set((s) => ({
+        muted: [
+          ...s.muted.filter((k) => k !== key),
+          ...(change.value ? [key] : []),
+        ],
+      }));
+      return;
+    }
+    if (change.action === "star") {
+      set((s) =>
+        s.selected === key
+          ? {
+              page: {
+                ...s.page,
+                messages: s.page.messages.map((m) =>
+                  change.ids.includes(m.id)
+                    ? { ...m, starred: change.value }
+                    : m,
+                ),
+              },
+            }
+          : s,
+      );
+      return;
+    }
+    const p = get().peers[key];
+    if (!p) return;
+    const draft = useDrafts.getState().entries[key];
+    if (
+      change.action === "clear" ||
+      (change.action === "delete" &&
+        draft?.reply &&
+        change.ids.includes(draft.reply.id))
+    ) {
+      useDrafts
+        .getState()
+        .update(p, change.action === "clear" ? "" : draft?.text || "");
+    }
+    if (change.action === "hide" && draft && !p.last) {
+      useDrafts
+        .getState()
+        .update({ ...p, hidden: true }, draft.text, draft.reply);
+    }
+    const through =
+      change.action === "delete" ? Math.max(...change.ids) : change.through;
+    const rows = await invoke<Thread[]>("threads");
+    const row = rows.find((t) => t.key === key);
+    set((s) => {
+      const current = s.peers[key];
+      if (!current) return s;
+      const newer =
+        (current.last?.id ?? 0) > Math.max(through, row?.last.id ?? 0);
+      const peers = newer
+        ? s.peers
+        : {
+            ...s.peers,
+            [key]: {
+              ...current,
+              last: row?.last,
+              unread: row?.unread ?? 0,
+              hidden: row?.hidden ?? change.action === "hide",
+            },
+          };
+      const transfers = s.transfers.filter(
+        (t) =>
+          t.key !== key ||
+          (change.action === "delete"
+            ? !change.ids.includes(t.id)
+            : change.action !== "clear" || t.id > through),
+      );
+      return { peers, transfers };
+    });
+    if (get().selected === key) {
+      if (change.action === "hide") get().select("");
+      else await get().load(get().query);
+    }
+  },
   unreadJump: 0,
   mode: null,
   busy: false,
@@ -188,9 +326,7 @@ export const useSession = create<Session>((set, get) => ({
   async edit(key, details) {
     const current = get().peers[key];
     if (!current) throw Error("联系人已下线");
-    const { addr, nick, user, host, group, client, charset, clipboard } =
-      current;
-    const peer = { addr, nick, user, host, group, client, charset, clipboard };
+    const peer = peerInfo(current);
     const saved = await invoke<Profile | null>("save_profile", {
       profile: { key, peer, ...details },
     });
@@ -231,10 +367,11 @@ export const useSession = create<Session>((set, get) => ({
     set({ nick, error: "" });
   },
   select(key) {
-    if (key === get().selected && key) return;
+    if (key === get().selected && key && !get().anchor && !get().query) return;
     request++;
     set({
       selected: key,
+      anchor: 0,
       query: "",
       page: emptyPage,
       error: "",
@@ -247,7 +384,11 @@ export const useSession = create<Session>((set, get) => ({
     if (!key || (older && (get().loading || !get().page.more))) return;
     const token = ++request;
     const before = older ? get().page.messages[0]?.id : null;
-    set({ loading: true, query, ...(!older ? { page: emptyPage } : {}) });
+    set({
+      loading: true,
+      query,
+      ...(!older ? { page: emptyPage, anchor: 0 } : {}),
+    });
     try {
       const data = await invoke<Page>("history", { key, query, before });
       if (request !== token || get().selected !== key) return;
@@ -292,6 +433,7 @@ export const useSession = create<Session>((set, get) => ({
       await ready;
       set({
         mode,
+        anchor: 0,
         selected: "",
         page: emptyPage,
         query: "",
@@ -348,17 +490,25 @@ export const useSession = create<Session>((set, get) => ({
       set({ busy: false });
     }
   },
-  async send(key, text) {
+  async send(key, text, reply) {
     const p = get().peers[key];
     if (!p?.online || !get().mode) return false;
     set({ error: "" });
     try {
-      await invoke("send_message", {
-        addr: p.addr,
-        user: p.user,
-        host: p.host,
-        text,
-      });
+      if (reply)
+        await invoke("reply_message", {
+          key,
+          peer: peerInfo(p),
+          id: reply,
+          text,
+        });
+      else
+        await invoke("send_message", {
+          addr: p.addr,
+          user: p.user,
+          host: p.host,
+          text,
+        });
       return true;
     } catch (e) {
       set({ error: String(e) });
@@ -380,6 +530,7 @@ export const useSession = create<Session>((set, get) => ({
         online: true,
         unread: current?.unread ?? 0,
         last: current?.last,
+        hidden: current?.hidden,
         details: current?.details,
       };
       set((s) => ({
@@ -399,7 +550,12 @@ export const useSession = create<Session>((set, get) => ({
         log: addLog(s.log, current.addr + "  " + detail),
       });
       if (event.type === "offline") {
-        if (!current.last && !current.details && s.selected !== key) {
+        if (
+          !current.last &&
+          !current.details &&
+          !useDrafts.getState().entries[key] &&
+          s.selected !== key
+        ) {
           const peers = { ...s.peers };
           delete peers[key];
           return { peers, log: addLog(s.log, current.addr + "  已下线") };
@@ -412,7 +568,11 @@ export const useSession = create<Session>((set, get) => ({
         const incoming = m.status === null;
         return {
           ...patch(
-            { last: m, unread: current.unread + Number(incoming) },
+            {
+              last: m,
+              hidden: false,
+              unread: current.unread + Number(incoming),
+            },
             (incoming ? "收到" : "发出") + " #" + m.packet,
           ),
           ...(m.transfer
@@ -423,7 +583,7 @@ export const useSession = create<Session>((set, get) => ({
                 ].filter((r, i) => i < 100 || inProgress(r.item)),
               }
             : {}),
-          ...(active && matches(m.text, s.query)
+          ...(active && !s.anchor && matches(m.text, s.query)
             ? { page: { ...s.page, messages: merge(s.page.messages, [m]) } }
             : {}),
         };
@@ -467,7 +627,9 @@ export const useSession = create<Session>((set, get) => ({
 }));
 
 function preferredTab(peers: Record<string, Contact>) {
-  return Object.values(peers).some((p) => p.last)
+  return Object.values(peers).some(
+    (p) => !p.hidden && (p.last || useDrafts.getState().entries[p.key]),
+  )
     ? ("recent" as const)
     : ("contacts" as const);
 }
@@ -477,12 +639,16 @@ async function loadPeers() {
     invoke<Profile[]>("contact_profiles"),
   ]);
   const peers: Record<string, Contact> = {};
+  for (const [key, d] of Object.entries(useDrafts.getState().entries)) {
+    peers[key] = { ...d.peer, key, hidden: d.hidden, unread: 0, online: false };
+  }
   for (const { key, peer, ...details } of profiles)
     peers[key] = { ...peer, key, details, unread: 0, online: false };
-  for (const { key, peer, last, unread } of threads)
+  for (const { key, peer, last, unread, hidden } of threads)
     peers[key] = {
       ...peer,
       key,
+      hidden,
       last,
       unread,
       online: false,
@@ -494,15 +660,17 @@ async function loadPeers() {
 async function initialize() {
   // A manual WebView reload invalidates its previous event subscription.
   await invoke("disconnect");
-  const [peers, transfers, network] = await Promise.all([
+  const [peers, transfers, network, muted] = await Promise.all([
     loadPeers(),
     invoke<TransferRecord[]>("recent_transfers"),
     invoke<NetworkInfo>("network_info", { initialize: true }).catch((e) => {
       useSession.setState({ error: String(e) });
       return undefined;
     }),
+    invoke<string[]>("muted_threads").catch(() => []),
   ]);
   useSession.setState({
+    muted,
     transfers,
     peers,
     network,
@@ -542,7 +710,8 @@ async function initialize() {
       )
         return;
       state.select(target.key);
-      if (state.selected === target.key && state.query) void state.load("");
+      if (state.selected === target.key && (state.query || state.anchor))
+        void state.load("");
       useSession.setState({ unreadJump: state.unreadJump + 1 });
     }),
   ]);

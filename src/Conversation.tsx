@@ -1,6 +1,28 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useDrafts } from "./drafts";
+import {
+  Popup,
+  ConfirmAction,
+  SelectionBar,
+  type MenuAt,
+  type Act,
+  type Prompt,
+} from "./ChatActions";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  memo,
+  useCallback,
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowLeft,
+  Reply,
+  Ellipsis,
+  Star,
+  BellOff,
   FolderClosed,
   CheckCheck,
   Clock,
@@ -47,12 +69,22 @@ function dateLabel(at: number) {
     : d.toLocaleDateString("zh-CN");
 }
 
-function MessageRow({
+const MessageRow = memo(function MessageRow({
+  selected,
+  onMenu,
+  act,
+  onToggle,
+  name,
   thread,
   m,
   query,
   retry,
 }: {
+  selected: boolean | null;
+  onMenu: (menu: MenuAt) => void;
+  act: Act;
+  onToggle: (id: number) => void;
+  name: string;
   thread: string;
   m: Message;
   query: string;
@@ -71,11 +103,52 @@ function MessageRow({
         ? Clock
         : CheckCheck;
   return (
-    <div className="line" data-mine={m.status !== null}>
+    <div
+      className="line"
+      data-mine={m.status !== null}
+      data-id={m.id}
+      data-checked={!!selected}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        if (selected === null)
+          onMenu({ x: e.clientX, y: e.clientY, message: m });
+      }}
+      onClickCapture={(e) => {
+        if (selected !== null) {
+          e.preventDefault();
+          e.stopPropagation();
+          onToggle(m.id);
+        }
+      }}
+    >
+      {selected !== null && (
+        <button
+          role="checkbox"
+          aria-label={"选择消息 " + m.id}
+          aria-checked={selected}
+          className="choice-dot"
+        >
+          {selected ? "✓" : ""}
+        </button>
+      )}
       {m.transfer ? (
         <FileCard thread={thread} item={latest ?? m.transfer} />
       ) : (
         <div className="bubble">
+          {m.quote && (
+            <button
+              className="quoted"
+              disabled={!m.quote.target}
+              title={m.quote.target ? "定位原消息" : "本机没有对应的原消息"}
+              onClick={() =>
+                m.quote?.target &&
+                useSession.getState().locate(thread, m.quote.target)
+              }
+            >
+              <b>{m.quote.mine ? "我" : name}</b>
+              <span>{m.quote.excerpt}</span>
+            </button>
+          )}
           {index < 0 ? (
             m.text
           ) : (
@@ -91,7 +164,29 @@ function MessageRow({
         data-status={m.transfer ? null : m.status}
         title={new Date(m.at).toLocaleString()}
       >
+        {m.starred && <Star className="gold" aria-label="已收藏" />}
         {clock.format(m.at)}
+        {selected === null && (
+          <span className="line-tools">
+            <button
+              aria-label="引用消息"
+              title="引用"
+              onClick={() => act("reply", [m])}
+            >
+              <Reply />
+            </button>
+            <button
+              aria-label="消息操作"
+              title="更多"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                onMenu({ x: rect.left, y: rect.bottom, message: m });
+              }}
+            >
+              <Ellipsis />
+            </button>
+          </span>
+        )}
         {m.status && !m.transfer && (
           <>
             <Status />
@@ -111,7 +206,7 @@ function MessageRow({
       </small>
     </div>
   );
-}
+});
 
 export function Conversation({
   contact: p,
@@ -124,7 +219,62 @@ export function Conversation({
   onFiles: () => void;
   covered: boolean;
 }) {
-  const [text, setText] = useState("");
+  const draft = useDrafts((s) => s.entries[p.key]);
+  const draftError = useDrafts((s) => s.error);
+  const update = useDrafts((s) => s.update);
+  const text = draft?.text || "";
+  const reply = draft?.reply;
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const [prompt, setPrompt] = useState<Prompt | null>(null);
+  const [checks, setChecks] = useState<number[] | null>(null);
+  const toggle = useCallback(
+    (id: number) =>
+      setChecks((old) =>
+        !old
+          ? null
+          : old.includes(id)
+            ? old.filter((i) => i !== id)
+            : old.length >= 20
+              ? old
+              : [...old, id],
+      ),
+    [],
+  );
+  const [unsupported, setUnsupported] = useState("");
+  const legacy = p.charset === "Gbk";
+  const checkText = legacy ? (reply?.excerpt || "") + text : "";
+  useEffect(() => {
+    if (!checkText) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void invoke<boolean>("can_encode", { text: checkText, charset: "Gbk" })
+        .then((ok) => {
+          if (active) setUnsupported(ok ? "" : checkText);
+        })
+        .catch(() => {});
+    }, 130);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [checkText]);
+  const incompatible = !!checkText && unsupported === checkText;
+  function insert(emoji: string) {
+    const el = editor.current;
+    if (!el) return;
+    const start = el.selectionStart;
+    update(
+      p,
+      text.slice(0, start) + emoji + text.slice(el.selectionEnd),
+      reply,
+    );
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + emoji.length, start + emoji.length);
+    });
+  }
   const [sending, setSending] = useState(false);
   const [retry, setRetry] = useState<Message | null>(null);
   const [searching, setSearching] = useState(false);
@@ -132,18 +282,95 @@ export function Conversation({
   const [atBottom, setBottom] = useState(true);
   const viewport = useRef<HTMLDivElement>(null);
   const oldHeight = useRef<number | null>(null);
-  const { send, page, loading, load, query, read, mode, busy, connect } =
-    useSession();
+  const {
+    send,
+    page,
+    loading,
+    load,
+    query,
+    read,
+    mode,
+    busy,
+    connect,
+    anchor,
+    manage,
+    muted,
+  } = useSession();
   const last = page.messages.at(-1)?.id;
   const lastStage = page.messages.at(-1)?.transfer?.stage;
-  const canSend = !!text.trim() && p.online && !sending && !busy;
+  const silent = muted.includes(p.key);
+  const act = useCallback<Act>(
+    (action, items) => {
+      setMenu(null);
+      const key = p.key;
+      const person = useSession.getState().peers[key];
+      const current = useDrafts.getState().entries[key];
+      const fail = (error: unknown) =>
+        useSession.setState({ error: String(error) });
+      if (action === "select") {
+        setChecks([items[0].id]);
+        return;
+      }
+      if (action === "copy") {
+        void navigator.clipboard
+          .writeText(
+            items.map((m) => m.transfer?.file.name || m.text).join("\n"),
+          )
+          .catch(fail);
+        setChecks(null);
+        return;
+      }
+      if (action === "reply") {
+        const m = items[0];
+        update(person, current?.text || "", {
+          id: m.id,
+          mine: m.status !== null,
+          excerpt: Array.from(m.text.replace(/[\r\n]/g, " "))
+            .slice(0, 120)
+            .join(""),
+        });
+        setSearching(false);
+        setFilter("");
+        setChecks(null);
+        if (useSession.getState().query || useSession.getState().anchor)
+          void load("");
+        requestAnimationFrame(() => editor.current?.focus());
+        return;
+      }
+      if (action === "star") {
+        void manage(key, {
+          action,
+          ids: items.map((m) => m.id),
+          value: !items.every((m) => m.starred),
+        }).catch(fail);
+        setChecks(null);
+        return;
+      }
+      if (action === "mute") {
+        void manage(key, { action, value: !silent }).catch(fail);
+        return;
+      }
+      setPrompt({ action, items, through: person.last?.id || 0 });
+    },
+    [p.key, manage, silent, load, update],
+  );
+  const canSend =
+    !!text.trim() && !incompatible && p.online && !sending && !busy;
   const canRetry = !!mode && p.online && !sending && !busy;
   async function resend() {
     if (!canRetry || !retry || retry.transfer || retry.status !== "timeout")
       return;
     setSending(true);
     // Keep the original receipt and the editor draft. The new packet has its own ID.
-    if (await send(p.key, retry.text)) {
+    if (
+      await send(
+        p.key,
+        retry.quote && !retry.quote.target
+          ? "> " + retry.quote.excerpt + "\n" + retry.text
+          : retry.text,
+        retry.quote?.target || undefined,
+      )
+    ) {
       if (searching) closeSearch();
       jump();
     }
@@ -153,13 +380,14 @@ export function Conversation({
   async function submit() {
     if (!canSend) return;
     setSending(true);
-    if (await send(p.key, text)) {
-      setText("");
+    if (await send(p.key, text, reply?.id)) {
+      if (useDrafts.getState().entries[p.key] === draft) update(p, "");
       jump();
     }
     setSending(false);
   }
   function jump() {
+    if (anchor) void load("");
     const el = viewport.current;
     if (el) el.scrollTop = el.scrollHeight;
     setBottom(true);
@@ -179,7 +407,21 @@ export function Conversation({
     return () => clearTimeout(timer);
   }, [filter, load, query, searching]);
   useLayoutEffect(() => {
-    if (loading) return;
+    if (!anchor || loading || oldHeight.current !== null) return;
+    const el = viewport.current?.querySelector<HTMLElement>(
+      '[data-id="' + anchor + '"]',
+    );
+    if (!el) return;
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("located");
+    const timer = setTimeout(() => el.classList.remove("located"), 2600);
+    return () => {
+      clearTimeout(timer);
+      el.classList.remove("located");
+    };
+  }, [anchor, loading]);
+  useLayoutEffect(() => {
+    if (loading || (anchor && !oldHeight.current)) return;
     const el = viewport.current;
     if (!el) return;
     if (oldHeight.current !== null) {
@@ -188,10 +430,11 @@ export function Conversation({
     } else if (atBottom) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [last, lastStage, loading, atBottom]);
+  }, [last, lastStage, loading, atBottom, anchor]);
   useEffect(() => {
     if (
       !last ||
+      anchor ||
       !p.unread ||
       covered ||
       loading ||
@@ -225,6 +468,7 @@ export function Conversation({
     last,
     p.key,
     p.unread,
+    anchor,
     p.last?.id,
     covered,
     searching,
@@ -245,7 +489,13 @@ export function Conversation({
         </Button>
         <div className="min-w-0 flex-1">
           <h2 className="truncate" title={p.nick}>
-            {displayName(p)}
+            {displayName(p)}{" "}
+            {silent && (
+              <BellOff
+                aria-label="消息免打扰"
+                className="inline size-4 text-muted-foreground"
+              />
+            )}
           </h2>
           <p className="truncate">
             <i data-active={p.online} />
@@ -272,7 +522,30 @@ export function Conversation({
         >
           {searching ? <X /> : <Search />}
         </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="会话设置"
+          title="会话设置"
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            setMenu({ x: rect.left, y: rect.bottom });
+          }}
+        >
+          <Ellipsis />
+        </Button>
       </header>
+      {menu && <Popup at={menu} act={act} close={closeMenu} muted={silent} />}
+      {prompt && (
+        <ConfirmAction
+          prompt={prompt}
+          person={p}
+          close={() => {
+            setPrompt(null);
+            setChecks(null);
+          }}
+        />
+      )}
       {searching && (
         <div className="history-search">
           <Input
@@ -334,6 +607,11 @@ export function Conversation({
             )}
             <MessageRow
               thread={p.key}
+              name={displayName(p)}
+              selected={checks ? checks.includes(m.id) : null}
+              onToggle={toggle}
+              onMenu={setMenu}
+              act={act}
               m={m}
               query={query}
               retry={canRetry ? setRetry : undefined}
@@ -358,6 +636,7 @@ export function Conversation({
               </DialogDescription>
             </DialogHeader>
             <blockquote className="max-h-[30dvh] overflow-auto rounded-lg bg-muted p-3 whitespace-pre-wrap wrap-anywhere">
+              {retry.quote && "> " + retry.quote.excerpt + "\n"}
               {retry.text}
             </blockquote>
             <DialogFooter>
@@ -375,16 +654,24 @@ export function Conversation({
           </DialogContent>
         )}
       </Dialog>
-      {!atBottom && !searching && (
+      {(!atBottom || !!anchor) && !searching && (
         <Button className="jump" variant="outline" size="sm" onClick={jump}>
           <ArrowDown data-icon="inline-start" />
           {p.unread ? p.unread + " 条未读" : "回到最新"}
         </Button>
       )}
-      {!searching &&
+      {checks ? (
+        <SelectionBar
+          act={act}
+          items={page.messages.filter((m) => checks.includes(m.id))}
+          close={() => setChecks(null)}
+        />
+      ) : (
+        !searching &&
         (p.online ? (
           <Composer
             contact={p}
+            insert={insert}
             jump={jump}
             sendButton={
               <Button disabled={!canSend} onClick={submit}>
@@ -393,12 +680,37 @@ export function Conversation({
               </Button>
             }
           >
+            {reply && (
+              <section className="reply-draft">
+                <p className="truncate">
+                  <b>回复 {reply.mine ? "我" : displayName(p)}</b>　
+                  {reply.excerpt}
+                </p>
+                <button aria-label="取消引用" onClick={() => update(p, text)}>
+                  <X className="size-4" />
+                </button>
+              </section>
+            )}
+            {reply && !p.replies && (
+              <p className="hint">对方将收到带引用摘要的普通文字。</p>
+            )}
+            {incompatible && (
+              <p role="status" className="file-error">
+                对方使用 GBK，当前文字或引用含无法发送的字符，请修改后再发。
+              </p>
+            )}
+            {draftError && (
+              <p role="status" className="file-error">
+                {draftError}
+              </p>
+            )}
             <Textarea
+              ref={editor}
               placeholder="输入消息…"
               aria-label="输入消息"
               value={text}
               readOnly={sending}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => update(p, e.target.value, reply)}
               onKeyDown={(e) => {
                 if (
                   e.key === "Enter" &&
@@ -414,7 +726,13 @@ export function Conversation({
           </Composer>
         ) : (
           <div className="offline-panel">
-            <small>{mode ? "联系人已离线" : "正在查看本地聊天记录"}</small>
+            <small>
+              {draft
+                ? "联系人已离线，草稿已保留"
+                : mode
+                  ? "联系人已离线"
+                  : "正在查看本地聊天记录"}
+            </small>
             {!mode && (
               <Button
                 variant="outline"
@@ -428,7 +746,8 @@ export function Conversation({
               </Button>
             )}
           </div>
-        ))}
+        ))
+      )}
     </article>
   );
 }

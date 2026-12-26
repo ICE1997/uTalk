@@ -17,6 +17,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Emoji } from "./Emoji";
 import { formatSize } from "./Transfers";
 import { useSession, displayName, type Contact } from "./session";
 
@@ -61,11 +62,13 @@ async function png(file: File): Promise<Draft> {
 
 export function Composer({
   contact,
+  insert,
   children,
   sendButton,
   jump,
 }: {
   contact: Contact;
+  insert: (value: string) => void;
   children: ReactNode;
   sendButton: ReactNode;
   jump: () => void;
@@ -195,6 +198,7 @@ export function Composer({
       {children}
       <div>
         <div className="file-tools">
+          <Emoji insert={insert} legacy={contact.charset === "Gbk"} />
           <Button
             size="icon"
             variant="ghost"

@@ -1,0 +1,273 @@
+import { useEffect, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import {
+  Search,
+  Star,
+  MessageSquare,
+  FileText,
+  ImageIcon,
+  ChevronRight,
+  UserRound,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { displayName, useSession, type Message } from "./session";
+import { isImage } from "./ImagePreview";
+
+type Hit = { key: string; message: Message };
+const kinds = {
+  all: "全部",
+  contacts: "联系人",
+  text: "消息",
+  files: "文件与图片",
+};
+type Kind = keyof typeof kinds;
+const date = new Intl.DateTimeFormat("zh-CN", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+function Results({
+  query,
+  kind,
+  starred,
+  open,
+}: {
+  query: string;
+  kind: Kind;
+  starred: boolean;
+  open: (key: string, id?: number) => void;
+}) {
+  const peers = useSession((s) => s.peers);
+  const manage = useSession((s) => s.manage);
+  const [hits, setHits] = useState<Hit[]>([]);
+  const [more, setMore] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const contacts =
+    starred || kind === "text" || kind === "files"
+      ? []
+      : Object.values(peers).filter((p) =>
+          [
+            p.nick,
+            p.host,
+            p.addr,
+            p.details?.alias,
+            p.details?.category,
+            p.group,
+          ].some((s) => s?.toLowerCase().includes(query.toLowerCase())),
+        );
+  async function search(before?: number) {
+    setBusy(true);
+    setError("");
+    try {
+      const rows = await invoke<Hit[]>("search_messages", {
+        filter: {
+          query,
+          before,
+          starred,
+          files: kind === "all" ? null : kind === "files",
+        },
+      });
+      setHits((old) => (before ? [...old, ...rows] : rows));
+      setMore(rows.length === 50);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    if (kind === "contacts" || (!query && !starred) || !isTauri()) return;
+    const timer = setTimeout(() => void search(), query ? 150 : 0);
+    return () => clearTimeout(timer);
+  }, [query, kind, starred]);
+  async function toggle(key: string, m: Message) {
+    try {
+      await manage(key, { action: "star", ids: [m.id], value: !m.starred });
+      setHits((old) =>
+        starred
+          ? old.filter((h) => h.message.id !== m.id)
+          : old.map((h) =>
+              h.message.id === m.id
+                ? { ...h, message: { ...m, starred: !m.starred } }
+                : h,
+            ),
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+  if (!query && !starred)
+    return (
+      <div className="library-empty">
+        <Search />
+        输入昵称、IP、消息内容或文件名
+      </div>
+    );
+  return (
+    <div className="library-results">
+      {contacts.length > 0 && (
+        <>
+          <h3>联系人 · {contacts.length}</h3>
+          {contacts.slice(0, kind === "all" ? 4 : undefined).map((p) => (
+            <button
+              key={p.key}
+              className="result-row w-full"
+              onClick={() => open(p.key)}
+            >
+              <span className="result-icon">
+                <UserRound />
+              </span>
+              <span className="flex-1 truncate">
+                {displayName(p)} <small>{p.addr}</small>
+              </span>
+              <ChevronRight />
+            </button>
+          ))}
+        </>
+      )}
+      {hits.length > 0 && (
+        <h3>
+          {starred ? "已收藏" : kind === "files" ? "文件与图片" : "聊天记录"}
+        </h3>
+      )}
+      {hits.map(({ key, message: m }) => {
+        const name = peers[key] ? displayName(peers[key]) : "离线联系人";
+        const Icon = m.transfer
+          ? isImage(m.transfer)
+            ? ImageIcon
+            : FileText
+          : MessageSquare;
+        const i = query
+          ? m.text.toLowerCase().indexOf(query.toLowerCase())
+          : -1;
+        return (
+          <div className="result-row" key={m.id}>
+            <button
+              className="flex flex-1 items-center gap-3 min-w-0 text-left"
+              onClick={() => open(key, m.id)}
+            >
+              <span className="result-icon">
+                <Icon />
+              </span>
+              <span className="min-w-0 flex-1">
+                <small className="flex gap-2">
+                  <span className="truncate">
+                    {name} · {m.status ? "我发送" : "我接收"}
+                  </span>
+                  <time className="ml-auto shrink-0">{date.format(m.at)}</time>
+                </small>
+                <span className="block truncate">
+                  {i < 0 ? (
+                    m.text
+                  ) : (
+                    <>
+                      {i > 18 ? "…" : ""}
+                      {m.text.slice(Math.max(i - 18, 0), i)}
+                      <mark>{m.text.slice(i, i + query.length)}</mark>
+                      {m.text.slice(i + query.length)}
+                    </>
+                  )}
+                </span>
+              </span>
+            </button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={m.starred ? "取消收藏" : "收藏消息"}
+              onClick={() => toggle(key, m)}
+            >
+              <Star className={m.starred ? "gold" : ""} />
+            </Button>
+          </div>
+        );
+      })}
+      {error && (
+        <p role="alert" className="file-error">
+          {error}
+        </p>
+      )}
+      {!error && !contacts.length && !hits.length && !busy && (
+        <div className="library-empty">
+          <Star />
+          {starred && !query
+            ? "右键点击消息，选择「收藏」"
+            : "未找到匹配的内容"}
+        </div>
+      )}
+      {(busy || more) && (
+        <Button
+          variant="ghost"
+          className="w-full"
+          disabled={busy}
+          onClick={() => search(hits.at(-1)?.message.id)}
+        >
+          {busy ? "查找中…" : "加载更多结果"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export function Library({
+  starred,
+  open,
+}: {
+  starred: boolean;
+  open: (key: string, id?: number) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<Kind>("all");
+  const Icon = starred ? Star : Search;
+  return (
+    <>
+      <DialogHeader className="pr-6">
+        <DialogTitle className="flex items-center gap-2">
+          <Icon className="size-5 text-primary" />
+          {starred ? "收藏夹" : "全局搜索"}
+        </DialogTitle>
+        <DialogDescription>
+          选择一条记录，查看原会话和前后消息。
+        </DialogDescription>
+      </DialogHeader>
+      <Input
+        autoFocus
+        type="search"
+        aria-label={starred ? "搜索收藏" : "全局搜索"}
+        placeholder={
+          starred ? "搜索收藏的消息和文件" : "搜索联系人、消息、文件…"
+        }
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      <div className="task-toggle">
+        {(Object.keys(kinds) as Kind[])
+          .filter((k) => !starred || k !== "contacts")
+          .map((k) => (
+            <button
+              aria-pressed={k === kind}
+              key={k}
+              onClick={() => setKind(k)}
+            >
+              {kinds[k]}
+            </button>
+          ))}
+      </div>
+      <Results
+        key={JSON.stringify([kind, query.trim()])}
+        kind={kind}
+        query={query.trim()}
+        starred={starred}
+        open={open}
+      />
+    </>
+  );
+}

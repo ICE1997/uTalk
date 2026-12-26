@@ -1,6 +1,9 @@
-import { useState } from "react";
+import { Library } from "./Library";
+import { useState, useEffect } from "react";
 import {
   Activity,
+  Star,
+  Search,
   ArrowDownUp,
   MessageCircleMore,
   MessagesSquare,
@@ -87,11 +90,23 @@ function Welcome() {
 
 export function App() {
   const [modal, setModal] = useState<
-    "settings" | NetworkTab | "transfers" | null
+    "settings" | NetworkTab | "transfers" | "search" | "stars" | null
   >(null);
   const [fileKey, setFileKey] = useState("");
   const [drawer, setDrawer] = useState(false);
   const { peers, selected, select, error, tab, unreadJump } = useSession();
+  useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!document.querySelector('[role="dialog"]:not([data-closed])'))
+          setModal("search");
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
+  const library = modal === "search" || modal === "stars";
   const networkOpen =
     modal === "logs" || modal === "network" || modal === "addresses";
   const contact = peers[selected];
@@ -138,6 +153,26 @@ export function App() {
           onClick={() => show("contacts")}
         >
           <Users />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="全局搜索"
+          title="全局搜索 (Ctrl + K)"
+          aria-pressed={modal === "search"}
+          onClick={() => setModal("search")}
+        >
+          <Search />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="收藏夹"
+          title="收藏夹"
+          aria-pressed={modal === "stars"}
+          onClick={() => setModal("stars")}
+        >
+          <Star />
         </Button>
         <Button
           size="icon"
@@ -228,16 +263,28 @@ export function App() {
       >
         <DialogContent
           className={
-            modal === "transfers"
-              ? "transfer-dialog"
-              : modal === "settings"
-                ? "settings-dialog"
-                : networkOpen
-                  ? "network-dialog"
-                  : ""
+            library
+              ? "library-dialog"
+              : modal === "transfers"
+                ? "transfer-dialog"
+                : modal === "settings"
+                  ? "settings-dialog"
+                  : networkOpen
+                    ? "network-dialog"
+                    : ""
           }
         >
-          {modal === "transfers" ? (
+          {library ? (
+            <Library
+              starred={modal === "stars"}
+              open={(key, id) => {
+                setModal(null);
+                setDrawer(false);
+                if (id) void useSession.getState().locate(key, id);
+                else choose(key);
+              }}
+            />
+          ) : modal === "transfers" ? (
             <Transfers thread={fileKey} />
           ) : modal === "settings" ? (
             <Preferences

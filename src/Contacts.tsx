@@ -1,6 +1,8 @@
+import { useDrafts } from "./drafts";
 import { useState } from "react";
 import {
   ListFilter,
+  BellOff,
   RefreshCw,
   Search,
   UserRoundPlus,
@@ -41,6 +43,8 @@ export function Contacts({
   const [category, setCategory] = useState("");
   const { nick, mode, busy, peers, tab, selected, refresh, waiting } =
     useSession();
+  const drafts = useDrafts((s) => s.entries);
+  const muted = useSession((s) => s.muted);
   const recent = tab === "recent";
   const groups = categories(peers);
   const selectedGroup = groups.includes(category) ? category : "";
@@ -48,7 +52,9 @@ export function Contacts({
   const found = Object.values(peers)
     .filter(
       (p) =>
-        (recent ? p.last : p.online || p.details) &&
+        (recent
+          ? !p.hidden && (p.last || drafts[p.key])
+          : p.online || p.details) &&
         (!favorite || p.details?.favorite) &&
         (!selectedGroup || p.details?.category === selectedGroup) &&
         (!unreadOnly || p.unread > 0) &&
@@ -65,6 +71,8 @@ export function Contacts({
     .sort((a, b) =>
       recent
         ? Number(!!b.details?.pinned) - Number(!!a.details?.pinned) ||
+          Math.max(b.last?.at ?? 0, drafts[b.key]?.at ?? 0) -
+            Math.max(a.last?.at ?? 0, drafts[a.key]?.at ?? 0) ||
           (b.last?.id ?? 0) - (a.last?.id ?? 0)
         : Number(!!b.details?.favorite) - Number(!!a.details?.favorite) ||
           Number(b.online) - Number(a.online) ||
@@ -182,24 +190,41 @@ export function Contacts({
               <span className="min-w-0 flex-1">
                 <span className="person-heading">
                   <strong className="truncate">{displayName(p)}</strong>
+                  {muted.includes(p.key) && (
+                    <BellOff
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                      aria-label="消息免打扰"
+                    />
+                  )}
                   {recent && p.details?.pinned && (
                     <Pin className="pin-icon" aria-label="已置顶" />
                   )}
                   {!recent && p.details?.favorite && (
                     <Star className="star-icon" aria-label="已收藏" />
                   )}
-                  {recent && p.last && <time>{stamp(p.last.at)}</time>}
+                  {recent && (
+                    <time>
+                      {stamp(Math.max(drafts[p.key]?.at ?? 0, p.last?.at ?? 0))}
+                    </time>
+                  )}
                 </span>
                 <small className="truncate">
-                  {recent && p.last
-                    ? (!p.last.transfer && p.last.status === "timeout"
-                        ? "[未确认] "
-                        : p.last.status
-                          ? "我："
-                          : "") + p.last.text
-                    : (p.details?.category || p.client) +
-                      " · " +
-                      (p.online ? p.addr.split(":")[0] : "离线")}
+                  {recent && drafts[p.key] ? (
+                    <>
+                      <b className="text-primary">[草稿] </b>
+                      {drafts[p.key].text || "引用回复"}
+                    </>
+                  ) : recent && p.last ? (
+                    (!p.last.transfer && p.last.status === "timeout"
+                      ? "[未确认] "
+                      : p.last.status
+                        ? "我："
+                        : "") + p.last.text
+                  ) : (
+                    (p.details?.category || p.client) +
+                    " · " +
+                    (p.online ? p.addr.split(":")[0] : "离线")
+                  )}
                 </small>
               </span>
               {p.unread > 0 && (
