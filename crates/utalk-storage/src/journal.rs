@@ -10,6 +10,14 @@ use utalk_core::{
 pub const ECHO_KEY: &str = "local:echo";
 
 pub fn peer_key(peer: &Peer) -> Result<String> {
+    if peer.discovery_only
+        && peer.user.is_empty()
+        && peer.host.is_empty()
+        && let Some(uid) = &peer.nwt_uid
+    {
+        // UID differentiates discovery placeholders at the same address only.
+        return Ok(format!("nwt:{}:{uid}", peer.addr));
+    }
     if let Some(f) = &peer.fingerprint {
         return Ok(format!("device:{f}"));
     }

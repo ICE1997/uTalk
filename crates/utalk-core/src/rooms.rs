@@ -91,6 +91,8 @@ impl Seat {
             fingerprint: None,
             changed: false,
             discovery_only: false,
+            nwt_uid: None,
+            native_profile: false,
         }
     }
 }

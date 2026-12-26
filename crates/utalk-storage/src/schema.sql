@@ -98,3 +98,4 @@ CREATE TABLE IF NOT EXISTS nwt_contacts (
     addr TEXT PRIMARY KEY NOT NULL,
     peer_json TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS nwt_device_id ON nwt_contacts(json_extract(peer_json,'$.nwt_uid'));

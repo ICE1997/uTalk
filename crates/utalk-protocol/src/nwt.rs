@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 
 pub const PORT: u16 = 9011;
 pub const SIZE: usize = 304;
-const TRANSPORT: u16 = 9012;
+pub const TRANSPORT: u16 = 9012;
 const MARKER: &[u8] = b"uTalk/1";
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Presence {
@@ -32,47 +32,79 @@ pub fn encode(
     bytes[26..28].copy_from_slice(&TRANSPORT.to_be_bytes());
     bytes[28..30].copy_from_slice(&TRANSPORT.to_be_bytes());
     bytes[30..62].copy_from_slice(device);
-    bytes[94..110].copy_from_slice(session);
+    bytes[95..111].copy_from_slice(session);
     bytes[160..164].copy_from_slice(&500u32.to_be_bytes());
+    bytes[164..168].copy_from_slice(&0xc00700u32.to_be_bytes());
     // A uTalk endpoint is discovered by IPMsg. Don't create a second entry.
     bytes[SIZE - MARKER.len()..].copy_from_slice(MARKER);
     bytes
 }
 
-pub fn parse(bytes: &[u8]) -> Option<Presence> {
+pub fn device_id(bytes: &[u8]) -> Option<String> {
+    (bytes.len() == 32 && bytes != [b'0'; 32] && bytes.iter().all(u8::is_ascii_hexdigit))
+        .then(|| String::from_utf8_lossy(bytes).to_ascii_lowercase())
+}
+
+pub struct Announcement {
+    pub presence: Presence,
+    pub uid: String,
+    pub transport: u16,
+}
+
+pub fn parse(bytes: &[u8]) -> Option<Announcement> {
     if bytes.len() != SIZE
         || bytes[..4] != (SIZE as u32).to_be_bytes()
         || bytes[24..26] != PORT.to_be_bytes()
-        || !bytes[30..62].iter().all(u8::is_ascii_hexdigit)
+        || bytes[8..12] != 1u32.to_be_bytes()
+        || bytes[12..16] != 0x5fc1d8ecu32.to_be_bytes()
+        || bytes[62] != 0
         || bytes.ends_with(MARKER)
     {
         return None;
     }
-    match bytes[4..8] {
-        [0, 0, 0, 1] => Some(Presence::Entry),
-        [0, 0, 0, 2] => Some(Presence::Answer),
-        _ => None,
-    }
+    let presence = match bytes[4..8] {
+        [0, 0, 0, 1] => Presence::Entry,
+        [0, 0, 0, 2] => Presence::Answer,
+        _ => return None,
+    };
+    Some(Announcement {
+        presence,
+        uid: device_id(&bytes[30..62])?,
+        transport: u16::from_be_bytes([bytes[26], bytes[27]]),
+    })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn presence_has_bounded_fields_and_ignores_our_companion_advertisement() {
-        let mut data = encode(Presence::Entry, Ipv4Addr::BROADCAST, &[b'a'; 32], &[5; 16]);
+        let mut data = encode(
+            Presence::Entry,
+            Ipv4Addr::BROADCAST,
+            &[b'a'; 32],
+            &[b'f'; 16],
+        );
+        assert_eq!(&data[94..95], &[0]);
+        assert_eq!(&data[95..111], &[b'f'; 16]);
+        assert_eq!(&data[164..168], &[0, 0xc0, 7, 0]);
         assert_eq!(&data[..12], &[0, 0, 1, 48, 0, 0, 0, 1, 0, 0, 0, 1]);
-        assert_eq!(parse(&data), None);
+        assert!(parse(&data).is_none());
         data[280..].fill(0);
-        assert_eq!(parse(&data), Some(Presence::Entry));
+        assert_eq!(parse(&data).map(|p| p.presence), Some(Presence::Entry));
         data[7] = 2;
-        assert_eq!(parse(&data), Some(Presence::Answer));
+        assert_eq!(parse(&data).map(|p| p.presence), Some(Presence::Answer));
         for n in 0..SIZE {
-            assert_eq!(parse(&data[..n]), None)
+            assert!(parse(&data[..n]).is_none());
         }
         data[7] = 9;
-        assert_eq!(parse(&data), None);
+        assert!(parse(&data).is_none());
         data[7] = 1;
-        data[35] = 0;
-        assert_eq!(parse(&data), None);
+        for pos in [11, 13, 35, 62] {
+            let mut bad = data;
+            bad[pos] = 0xfe;
+            assert!(parse(&bad).is_none());
+        }
+        data[30..62].fill(b'0');
+        assert!(parse(&data).is_none());
     }
 }

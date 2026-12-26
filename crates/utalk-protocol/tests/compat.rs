@@ -132,3 +132,21 @@ fn device_login_survives_legacy_and_utf8_headers_with_a_custom_nickname() {
     }
     assert!(IpMsg::new("😁", "pc").is_err());
 }
+
+#[test]
+fn vendor_uid_is_only_read_from_a_valid_presence() {
+    let uid = "AB".repeat(16);
+    for (version, mode, raw, accept) in [
+        ("1@ShiYeLine", 1, uid.clone(), true),
+        ("1@shiyeline", 3, uid.clone(), true),
+        ("1@shiyeline", 4, uid.clone(), false),
+        ("1", 1, uid.clone(), false),
+        ("1@shiyeline", 3, "0".repeat(32), false),
+        ("1@shiyeline", 3, "z".repeat(32), false),
+        ("1@shiyeline", 3, "a".repeat(33), false),
+    ] {
+        let raw = format!("{version}:15:user:host:{mode}:nick\0dept\0{raw}\0ignored");
+        let packet = codec().decode(raw.as_bytes()).unwrap();
+        assert_eq!(packet.nwt_uid, accept.then(|| uid.to_lowercase()));
+    }
+}

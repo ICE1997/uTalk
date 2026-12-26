@@ -46,15 +46,19 @@ async fn round_trip() {
     let (n, from) = native.recv_from(&mut buf).await.unwrap();
     assert_eq!(n, 304);
     assert_eq!(buf[7], 1);
-    let mut reply = [0; 304];
-    reply[..8].copy_from_slice(&[0, 0, 1, 48, 0, 0, 0, 2]);
-    reply[24..26].copy_from_slice(&9011u16.to_be_bytes());
-    reply[30..62].fill(b'a');
+    let mut reply = nwt::encode(
+        nwt::Presence::Answer,
+        Ipv4Addr::BROADCAST,
+        &[b'a'; 32],
+        &[b'b'; 16],
+    );
+    reply[280..].fill(0);
     native.send_to(&reply, from).await.unwrap();
     let Some(Event::Online { peer }) = rx.recv().await else {
         panic!()
     };
     assert!(peer.discovery_only);
+    assert_eq!(peer.nwt_uid, Some("a".repeat(32)));
     assert_eq!(peer.addr, dest);
     assert!(node.send(dest, "不可发送".into()).await.is_err());
     let (n, addr) = chat.recv_from(&mut buf).await.unwrap();
@@ -75,12 +79,23 @@ async fn round_trip() {
         .unwrap();
     let mut packet = b"1@shiyeline".to_vec();
     packet.extend_from_slice(&msg[1..]);
+    // Replace the IPMsg UTF-8 capability trailer with the vendor device field.
+    let end = packet
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == 0)
+        .nth(1)
+        .unwrap()
+        .0;
+    packet.truncate(end + 1);
+    packet.extend_from_slice(&[b'A'; 32]);
     chat.send_to(&packet, addr).await.unwrap();
     assert!(matches!(rx.recv().await, Some(Event::Offline { .. })));
     let Some(Event::Online { peer }) = rx.recv().await else {
         panic!()
     };
     assert!(!peer.discovery_only);
+    assert_eq!(peer.nwt_uid, Some("a".repeat(32)));
     assert_eq!(peer.client, Client::Nwt);
     assert_eq!(peer.group, "总部/研发/平台");
     node.send(dest, "可发送".into()).await.unwrap();

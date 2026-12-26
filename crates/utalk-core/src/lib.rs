@@ -1,6 +1,7 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
 pub mod network;
 mod nwt;
+mod nwt_directory;
 pub mod rooms;
 pub mod secure;
 mod streams;
@@ -66,6 +67,11 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Peer {
     #[serde(default)]
     pub discovery_only: bool,
+    /// Unverified, for the local address book only. Never a trust or routing key.
+    #[serde(default)]
+    pub nwt_uid: Option<String>,
+    #[serde(default)]
+    pub native_profile: bool,
     pub addr: Addr,
     pub nick: String,
     pub host: String,
@@ -148,6 +154,7 @@ struct Request {
 #[derive(Clone)]
 pub struct Handle {
     nwt: bool,
+    profiles: Option<Arc<AtomicBool>>,
     expected: Option<Option<String>>,
     addr: Addr,
     files: bool,
@@ -155,6 +162,11 @@ pub struct Handle {
     tx: mpsc::Sender<Request>,
 }
 impl Handle {
+    pub fn nwt_profiles(&self) -> bool {
+        self.profiles
+            .as_ref()
+            .is_some_and(|status| status.load(Ordering::Relaxed))
+    }
     pub fn nwt_enabled(&self) -> bool {
         self.nwt
     }
@@ -429,8 +441,26 @@ async fn launch(
         .map(|(id, policy)| (Some(id), policy))
         .unwrap_or_default();
     let native = if cfg.nwt && (addr.port() == PORT || addr.ip().is_loopback()) {
-        match nwt::Discovery::bind(*addr.ip(), utalk_protocol::nwt::PORT).await {
-            Ok(n) => Some(n),
+        match nwt::Discovery::bind(
+            *addr.ip(),
+            utalk_protocol::nwt::PORT,
+            seed.as_ref().map(|s| s.me.as_str()),
+        )
+        .await
+        {
+            Ok(mut n) => {
+                if (addr.port() == PORT || cfg!(test))
+                    && !policy.require_secure
+                    && let Err(e) = n.enable_profiles(&cfg).await
+                {
+                    emit(Event::Warning {
+                        detail: format!(
+                            "内网通名片服务不可用，请检查 native-directory 目录及 UDP 9012 端口。{e}"
+                        ),
+                    });
+                }
+                Some(n)
+            }
             Err(e) => {
                 emit(Event::Warning {
                     detail: format!("内网通发现端口 UDP 9011 不可用，继续使用 IPMsg 2425。{e}"),
@@ -442,6 +472,7 @@ async fn launch(
         None
     };
     let nwt = native.is_some();
+    let profiles = native.as_ref().map(|n| n.active.clone());
     let engine = Engine {
         native,
         identity,
@@ -465,6 +496,7 @@ async fn launch(
     tokio::spawn(engine.run(rx));
     Ok(Handle {
         nwt,
+        profiles,
         expected: None,
         addr,
         files,
@@ -614,6 +646,16 @@ impl Engine {
         Ok(())
     }
     fn update(&mut self, peer: Peer) {
+        if let Some(uid) = &peer.nwt_uid
+            && let Some(addr) = self.peers.values().find_map(|(p, _)| {
+                (p.addr != peer.addr
+                    && p.nwt_uid.as_ref() == Some(uid)
+                    && (p.discovery_only || !peer.discovery_only))
+                    .then_some(p.addr)
+            })
+        {
+            self.offline(addr);
+        }
         if peer.fingerprint.is_some()
             && let Some(addr) = self.peers.values().find_map(|(p, _)| {
                 (p.addr != peer.addr && p.fingerprint == peer.fingerprint).then_some(p.addr)
@@ -623,6 +665,7 @@ impl Engine {
         }
         if self.peers.get(&peer.addr).is_some_and(|(old, _)| {
             old.user != peer.user
+                || (old.nwt_uid.is_some() && peer.nwt_uid.is_some() && old.nwt_uid != peer.nwt_uid)
                 || old.host != peer.host
                 || old.node != peer.node
                 || old.fingerprint != peer.fingerprint
@@ -713,7 +756,10 @@ impl Engine {
                     },
                     changed: false,
                     discovery_only: false,
+                    nwt_uid: p.nwt_uid,
+                    native_profile: false,
                 };
+                self.merge_nwt(&mut peer);
                 if self.policy.blocked(&peer) {
                     self.offline(addr);
                     return Ok(());
@@ -818,6 +864,8 @@ impl Engine {
                         fingerprint: None,
                         changed: false,
                         discovery_only: false,
+                        nwt_uid: None,
+                        native_profile: false,
                     });
                 }
                 if !self.seen.contains_key(&(addr, id)) {
@@ -870,6 +918,7 @@ impl Engine {
         Ok(())
     }
     async fn maintain(&mut self) {
+        self.poll_directory();
         self.progress();
         self.promote().await;
         let now = Instant::now();
@@ -919,9 +968,14 @@ impl Engine {
                         let _=reply.send(Err(Error::Identity));continue;
                     }
                     let result=match action {
-                        Action::Policy(p)=>{self.policy(p);Ok(())},
+                        Action::Policy(p)=>{
+                            self.directory_policy(p.require_secure).await;
+                            self.policy(p);
+                            Ok(())
+                        },
                         Action::Discover=>self.announce(self.online(Presence::Entry)).await,
                         Action::Targets(targets)=>{
+                            self.reset_directory();
                             self.cfg.targets=targets;
                             self.announce(self.online(Presence::Entry)).await
                         },

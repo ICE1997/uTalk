@@ -25,6 +25,7 @@ pub struct Link {
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Status {
+    profiles: bool,
     nwt: bool,
     bound: String,
     tcp: bool,
@@ -63,6 +64,7 @@ impl Link {
             bound: s.node.addr().to_string(),
             tcp: s.node.files_enabled(),
             nwt: s.node.nwt_enabled(),
+            profiles: s.node.nwt_profiles(),
             waiting: String::new(),
         }
     }

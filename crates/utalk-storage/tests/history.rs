@@ -24,6 +24,8 @@ fn peer(port: u16) -> Peer {
         fingerprint: None,
         changed: false,
         discovery_only: false,
+        nwt_uid: None,
+        native_profile: false,
     }
 }
 
@@ -1095,5 +1097,58 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     let restored = db.get_message(&key, id).await.unwrap();
     assert_eq!(restored.text, "1");
     assert_eq!(restored.original_text.as_deref(), Some(raw));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn native_directory_roams_and_keeps_displaced_offline_devices_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.db");
+    let db = History::open(&path).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let addr = "192.0.2.9:2425".parse().unwrap();
+    let mut first = Peer::nwt_device(addr);
+    first.nwt_uid = Some("a".repeat(32));
+    let key = online(&mut j, first.clone()).await;
+    first.nick = "张工".into();
+    first.native_profile = true;
+    first.group = "总部/工程/一组".into();
+    assert_eq!(online(&mut j, first.clone()).await, key);
+    j.push(Event::Offline { addr }).await.unwrap();
+    let mut second = Peer::nwt_device(addr);
+    second.nwt_uid = Some("b".repeat(32));
+    let other = online(&mut j, second.clone()).await;
+    assert_ne!(other, key);
+    let all = db.nwt_contacts().await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all.iter().find(|p| p.key == other).unwrap().peer, second);
+    let snapshot = db.backup().await.unwrap();
+    db.clear_nwt().await.unwrap();
+    db.restore(&snapshot).await.unwrap();
+    let moved = "192.0.2.19:2425".parse().unwrap();
+    let mut chat = peer(2425);
+    chat.addr = moved;
+    chat.nwt_uid = first.nwt_uid;
+    chat.group = "内网通联系人".into();
+    let new_key = online(&mut j, chat.clone()).await;
+    assert_ne!(key, new_key);
+    let all = db.nwt_contacts().await.unwrap();
+    assert_eq!(all.len(), 2);
+    let relocated = &all.iter().find(|p| p.key == new_key).unwrap().peer;
+    assert_eq!(relocated.nick, "张工");
+    assert_eq!(relocated.group, first.group);
+    assert!(!relocated.discovery_only);
+    chat.native_profile = true;
+    chat.nick = "张明".into();
+    chat.group.clear();
+    online(&mut j, chat).await;
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    let all = db.nwt_contacts().await.unwrap();
+    assert_eq!(all.len(), 2);
+    let changed = &all.iter().find(|p| p.key == new_key).unwrap().peer;
+    assert_eq!(changed.nick, "张明");
+    assert_eq!(changed.group, "");
+    assert!(db.threads().await.unwrap().is_empty());
     db.close().await;
 }

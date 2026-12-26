@@ -116,6 +116,7 @@ pub enum Body {
 
 #[derive(Debug, PartialEq)]
 pub struct Packet {
+    pub nwt_uid: Option<String>,
     pub client: Client,
     pub id: u64,
     pub user: String,
@@ -259,6 +260,7 @@ impl Codec for IpMsg {
         let mut secure = false;
         let mut fingerprint = None;
         let mut spaces = false;
+        let mut nwt_uid = None;
         let body = match mode {
             1 | 3 | 4 => {
                 let kind = match mode {
@@ -268,9 +270,13 @@ impl Codec for IpMsg {
                 };
                 let mut nick = decode_text(first, encoding)?;
                 let mut group = decode_text(extra.next().unwrap_or_default(), encoding)?;
-                // The NWT private suffix after the group is opaque and never logged.
+                // Only the device ID has a defined meaning here. Ignore any further vendor fields.
+                let tail = extra.next();
+                if client == Client::Nwt && matches!(mode, 1 | 3) {
+                    nwt_uid = tail.and_then(nwt::device_id);
+                }
                 if cmd & CAP_UTF8 != 0
-                    && let Some(ext) = extra.next().and_then(|b| b.strip_prefix(b"\n"))
+                    && let Some(ext) = tail.and_then(|b| b.strip_prefix(b"\n"))
                 {
                     for line in std::str::from_utf8(ext)
                         .map_err(|_| Error::Encoding)?
@@ -386,6 +392,7 @@ impl Codec for IpMsg {
             Charset::Gbk
         };
         Ok(Packet {
+            nwt_uid,
             client,
             id,
             user,

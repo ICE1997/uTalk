@@ -59,23 +59,61 @@ impl History {
                 .bind(&addr)
                 .fetch_optional(&mut *tx)
                 .await?;
-        let mut saved = peer.clone();
-        if let Some(previous) = raw.as_deref() {
-            let old = stored(previous)?;
-            if peer.discovery_only {
-                // Keep the previous contact offline in storage. Its old name
-                // is only a hint until the actual IPMsg introduction arrives.
-                tx.commit().await?;
-                return Ok(Peer {
-                    discovery_only: true,
-                    ..old
-                });
-            }
-            if (old.user.is_empty() || (old.user == peer.user && old.host == peer.host))
-                && !known_group(&saved.group)
-                && known_group(&old.group)
+        let mut previous = raw.as_deref().map(stored).transpose()?;
+        if let Some(uid) = &peer.nwt_uid {
+            // The address column is a cache slot, never an authenticated identity.
+            // Move a displaced device aside so it remains visible while offline.
+            if let Some(old_uid) = previous.as_ref().and_then(|p| p.nwt_uid.as_ref())
+                && old_uid != uid
             {
-                saved.group = old.group;
+                sqlx::query("UPDATE nwt_contacts SET addr=? WHERE addr=?")
+                    .bind(format!("offline:{old_uid}"))
+                    .bind(&addr)
+                    .execute(&mut *tx)
+                    .await?;
+                previous = None;
+            }
+            let moved: Option<String> = sqlx::query_scalar(
+                "DELETE FROM nwt_contacts WHERE addr<>? AND json_extract(peer_json,'$.nwt_uid')=? RETURNING peer_json",
+            ).bind(&addr).bind(uid).fetch_optional(&mut *tx).await?;
+            if let Some(moved) = moved {
+                previous = Some(stored(&moved)?);
+            }
+        }
+        let mut saved = peer.clone();
+        if let Some(old) = previous {
+            let same_device = peer.nwt_uid.is_some() && peer.nwt_uid == old.nwt_uid;
+            let same_login =
+                old.addr == peer.addr && old.user == peer.user && old.host == peer.host;
+            let legacy_hint = old.nwt_uid.is_none() && (old.user.is_empty() || same_login);
+            if peer.discovery_only
+                && old.addr == peer.addr
+                && (same_device || peer.nwt_uid.is_none())
+            {
+                // Keep the previously known conversation key, never its capabilities.
+                saved.user.clone_from(&old.user);
+                saved.host.clone_from(&old.host);
+            }
+            if same_device
+                || legacy_hint
+                || same_login
+                || (peer.discovery_only && peer.nwt_uid.is_none())
+            {
+                if saved.nwt_uid.is_none() && same_login {
+                    saved.nwt_uid.clone_from(&old.nwt_uid);
+                }
+                if !peer.native_profile
+                    && (peer.discovery_only || (same_device && old.native_profile))
+                {
+                    saved.nick = old.nick;
+                }
+                // An explicit native department change (including removal) wins over cache.
+                if !peer.native_profile
+                    && known_group(&old.group)
+                    && (!known_group(&saved.group) || (same_device && old.native_profile))
+                {
+                    saved.group = old.group;
+                }
             }
         }
         let json = serde_json::to_string(&saved)?;
@@ -125,10 +163,12 @@ impl History {
             } else {
                 Peer::nwt_device(addr)
             };
-            if peer.discovery_only {
+            if peer.discovery_only && !peer.native_profile {
                 peer.nick = name.into()
             }
-            if !department.is_empty() && (peer.discovery_only || !known_group(&peer.group)) {
+            if !department.is_empty()
+                && ((peer.discovery_only && !peer.native_profile) || !known_group(&peer.group))
+            {
                 peer.group = department
                     .split('/')
                     .map(str::trim)

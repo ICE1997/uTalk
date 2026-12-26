@@ -295,6 +295,8 @@ mod tests {
             fingerprint: None,
             changed: false,
             discovery_only: false,
+            nwt_uid: None,
+            native_profile: false,
             clipboard: true,
         };
         journal.push(Event::Online { peer }).await.unwrap();
