@@ -137,9 +137,17 @@ impl History {
             .connect_with(opts)
             .await?;
         let mut tx = db.begin().await?;
+        let existing_directory: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='nwt_contacts')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&mut *tx)
             .await?;
+        if !existing_directory {
+            directory::from_old_chats(&mut tx).await?;
+        }
         let fts: bool = sqlx::query_scalar("SELECT sqlite_compileoption_used('ENABLE_FTS5')")
             .fetch_one(&mut *tx)
             .await?;

@@ -925,3 +925,43 @@ async fn nwt_directory_survives_without_chat_and_never_grants_online_status() {
     assert!(db.nwt_contacts().await.unwrap().is_empty());
     db.close().await;
 }
+
+#[tokio::test]
+async fn older_chat_seeds_last_nwt_user_once_and_clear_keeps_history() {
+    use sqlx::Connection;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("older.db");
+    let db = History::open(&path).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let mut p = peer(2425);
+    p.addr = "192.0.2.35:2425".parse().unwrap();
+    for (id, user) in [(1, "first"), (2, "last")] {
+        p.user = user.into();
+        online(&mut j, p.clone()).await;
+        j.push(Event::Outgoing {
+            addr: p.addr,
+            id,
+            text: "保留".into(),
+        })
+        .await
+        .unwrap();
+    }
+    db.close().await;
+    let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+    let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
+    sqlx::query("DROP TABLE nwt_contacts")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let db = History::open(&path).await.unwrap();
+    let entries = db.nwt_contacts().await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].peer.user, "last");
+    db.clear_nwt().await.unwrap();
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert!(db.nwt_contacts().await.unwrap().is_empty());
+    assert_eq!(db.threads().await.unwrap().len(), 2);
+    db.close().await;
+}

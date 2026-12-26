@@ -68,7 +68,7 @@ impl History {
         let me: String = sqlx::query_scalar("SELECT device FROM installation")
             .fetch_one(&mut *tx)
             .await?;
-        // v1 predates the address book. A v1 restore clears the new table.
+        // v1 predates the address book. Recover only real contacts from its history.
         let supported = match archive.version {
             1 => archive.rows.len() + 1 == TABLES.len(),
             2 => archive.rows.len() == TABLES.len(),
@@ -99,6 +99,9 @@ impl History {
             .bind(rows)
             .execute(&mut *tx)
             .await?;
+        }
+        if archive.version == 1 {
+            directory::from_old_chats(&mut tx).await?;
         }
         sqlx::query("UPDATE message_sequence SET value=max(value,?,coalesce((SELECT max(id) FROM messages),0))")
             .bind(archive.sequence).execute(&mut *tx).await?;

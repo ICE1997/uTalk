@@ -159,3 +159,28 @@ impl History {
             .rows_affected())
     }
 }
+
+/// Seed once on upgrade or v1 restore. Clearing the directory stays effective
+/// across restarts, even when older conversations are retained.
+pub(super) async fn from_old_chats(db: &mut sqlx::SqliteConnection) -> Result<()> {
+    let peers: Vec<String> = sqlx::query_scalar(
+        "SELECT c.peer_json FROM conversations c
+         JOIN messages m ON m.thread=c.thread
+         WHERE json_extract(c.peer_json,'$.client')='内网通'
+         GROUP BY c.thread ORDER BY MAX(m.id) DESC LIMIT 4096",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for raw in peers {
+        let Ok(peer) = stored(&raw) else { continue };
+        if peer.changed || peer.addr.ip().is_loopback() {
+            continue;
+        }
+        sqlx::query("INSERT OR IGNORE INTO nwt_contacts(addr,peer_json) VALUES (?,?)")
+            .bind(peer.addr.to_string())
+            .bind(raw)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
