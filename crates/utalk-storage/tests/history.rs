@@ -2139,3 +2139,154 @@ async fn recover_large_history_after_abrupt_exit() {
     assert_eq!(tasks[1].item.retained, 512);
     db.close().await;
 }
+#[tokio::test]
+async fn queued_files_are_private_atomic_bound_and_survive_a_restart() {
+    use utalk_storage::outbox::Schedule;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("private-name.txt");
+    std::fs::write(&file, b"abc").unwrap();
+    let snapshot = utalk_core::CheckedOffer::inspect(&file)
+        .await
+        .unwrap()
+        .snapshot()
+        .clone();
+    let path = d.path().join("history.db");
+    let mut p = peer(2425);
+    p.nwt_uid = Some("a".repeat(32));
+    p.nwt_thread = true;
+    p.native_chat = true;
+    let key = utalk_storage::journal::peer_key(&p).unwrap();
+    let db = History::open(&path).await.unwrap();
+    db.schedule_files(
+        &key,
+        &p,
+        std::slice::from_ref(&snapshot),
+        Schedule::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        db.schedule_files(&key, &p, &vec![snapshot.clone(); 32], Schedule::default())
+            .await
+            .is_err()
+    );
+    let rows = db.outbox_rows(None).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let id = rows[0].id;
+    assert!(!serde_json::to_string(&rows).unwrap().contains("path"));
+    let backup = db.backup().await.unwrap();
+    assert!(!String::from_utf8_lossy(&backup).contains("private-name"));
+    assert!(db.restore(&backup).await.is_err());
+    assert!(
+        db.claim_scheduled(&key, &p, Some(id))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(db.claim_text(&key, &p).await.unwrap().is_none());
+    assert!(
+        db.schedule_text(
+            &key,
+            &p,
+            "bad",
+            Schedule {
+                id: Some(id),
+                ..Default::default()
+            }
+        )
+        .await
+        .is_err()
+    );
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    let mut wrong = p.clone();
+    wrong.addr.set_port(2025);
+    assert!(db.pending_files(&key, &wrong, None).await.is_err());
+    wrong = p.clone();
+    wrong.changed = true;
+    assert!(db.pending_files(&key, &wrong, None).await.is_err());
+    assert_eq!(
+        db.pending_files(&key, &p, None).await.unwrap(),
+        vec![(id, snapshot)]
+    );
+    let (a, b) = tokio::join!(
+        db.claim_attachment(&key, &p, id, "a", false),
+        db.claim_attachment(&key, &p, id, "b", true)
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    assert!(db.cancel_text(&key, id).await.is_err());
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert_eq!(db.outbox_rows(None).await.unwrap()[0].state, "unknown");
+    assert!(
+        db.pending_files(&key, &p, Some(id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn only_confirmed_interruptions_rearm_automatic_attachments() {
+    use utalk_core::{Stage, Transfer};
+    use utalk_storage::outbox::Schedule;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("f");
+    std::fs::write(&file, b"abc").unwrap();
+    let snapshot = utalk_core::CheckedOffer::inspect(&file)
+        .await
+        .unwrap()
+        .snapshot()
+        .clone();
+    let db = History::open(&d.path().join("db")).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let mut p = peer(2425);
+    p.fingerprint = Some("b".repeat(64));
+    let key = online(&mut j, p.clone()).await;
+    for (manual, interrupted) in [(false, true), (true, true), (false, false)] {
+        db.schedule_files(
+            &key,
+            &p,
+            std::slice::from_ref(&snapshot),
+            Schedule {
+                manual,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let id = db.queued_texts(&key).await.unwrap()[0].id;
+        if manual {
+            assert!(db.pending_files(&key, &p, None).await.unwrap().is_empty());
+        }
+        for n in 1..=3 {
+            let uid = format!("task-{id}-{n}");
+            assert!(
+                db.claim_attachment(&key, &p, id, &uid, manual)
+                    .await
+                    .unwrap()
+            );
+            let mut item:Transfer=serde_json::from_value(serde_json::json!({
+             "uid":uid,"addr":p.addr,"packet":id*10+n,"file":{"id":1,"name":"f","size":3,"modified":0,"image":false},
+             "stage":"waiting","done":0,"outgoing":true
+          })).unwrap();
+            j.push(Event::Transfer { item: item.clone() })
+                .await
+                .unwrap();
+            item.stage = Stage::Cancelled;
+            item.interrupted = interrupted;
+            j.push(Event::Transfer { item }).await.unwrap();
+            let after = db.queued_texts(&key).await.unwrap();
+            if !interrupted || manual {
+                assert!(after.is_empty());
+                break;
+            }
+            assert_eq!(after[0].state, if n < 3 { "waiting" } else { "failed" });
+            assert_eq!(after[0].file.as_ref().unwrap().attempts, n);
+        }
+        assert!(db.pending_files(&key, &p, None).await.unwrap().is_empty());
+        if !manual && interrupted {
+            db.cancel_text(&key, id).await.unwrap();
+        }
+    }
+}

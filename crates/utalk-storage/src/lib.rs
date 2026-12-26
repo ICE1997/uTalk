@@ -56,7 +56,7 @@ pub enum Error {
     InvalidCard,
     #[error("待发送消息过长、队列已满或设备标识无效")]
     InvalidPending,
-    #[error("还有待发送文字，请先在会话设置的「待发送消息」里取消或等待提交完成")]
+    #[error("还有待发送消息或附件，请在待发送中心处理或等待传输完成")]
     PendingTexts,
     #[error("消息不存在或已删除")]
     Missing,
@@ -576,6 +576,7 @@ impl History {
             .execute(&mut *tx)
             .await?;
         if item.outgoing {
+            outbox::complete_attachment(&mut tx, item).await?;
             sqlx::query("UPDATE messages SET status=? WHERE id=(SELECT message_id FROM attachments WHERE uid=?)")
                 .bind(if item.stage==Stage::Completed{"delivered"}else{"timeout"}).bind(&item.uid)
                 .execute(&mut *tx).await?;

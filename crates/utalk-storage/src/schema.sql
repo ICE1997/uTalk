@@ -129,3 +129,12 @@ CREATE TABLE IF NOT EXISTS outbox (
  state TEXT NOT NULL DEFAULT 'waiting'
 );
 CREATE INDEX IF NOT EXISTS queued_for ON outbox(thread,identity,state,id);
+
+-- Local-only capabilities. Neither snapshots nor queued text belong in archives.
+CREATE TABLE IF NOT EXISTS outbox_files (
+    id INTEGER PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,
+    snapshot TEXT NOT NULL,
+    transfer_uid TEXT UNIQUE,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    recover INTEGER NOT NULL
+);
