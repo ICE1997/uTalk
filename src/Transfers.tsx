@@ -145,6 +145,7 @@ export function FileCard({
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
   const { stage, file, done, outgoing } = item;
+  const groupUpload = outgoing && thread.startsWith("room:");
   const ask = stage === "waiting" && !outgoing;
   const active = inProgress(item);
   const percent = Math.min(99, Math.floor((100 * done) / file.size));
@@ -213,15 +214,17 @@ export function FileCard({
             {file.name}
           </strong>
           <div className="file-meta">
-            {stage === "transferring" && formatSize(done) + " / "}
+            {!groupUpload &&
+              stage === "transferring" &&
+              formatSize(done) + " / "}
             {formatSize(file.size)}
             <span>
-              {stage === "completed" && <CircleCheck />}
-              {label}
+              {!groupUpload && stage === "completed" && <CircleCheck />}
+              {groupUpload ? "群文件 · 详见消息回执" : label}
             </span>
           </div>
         </div>
-        {active && !ask && (
+        {active && !ask && !groupUpload && (
           <Button
             variant="ghost"
             disabled={busy}
@@ -231,9 +234,10 @@ export function FileCard({
             取消
           </Button>
         )}
-        {!active && outgoing && stage !== "completed" && (
-          <Retry item={item} thread={thread} />
-        )}
+        {!thread.startsWith("room:") &&
+          !active &&
+          outgoing &&
+          stage !== "completed" && <Retry item={item} thread={thread} />}
         {stage === "completed" && (
           <>
             <Button
@@ -259,7 +263,7 @@ export function FileCard({
           </>
         )}
       </div>
-      {stage === "transferring" && (
+      {!groupUpload && stage === "transferring" && (
         <>
           <progress max={file.size} value={done} aria-label={label} />
           <div className="file-speed">
@@ -459,7 +463,7 @@ export function Transfers({ thread }: { thread: string }) {
         </DialogTitle>
         <DialogDescription className="truncate">
           {thread && peer
-            ? displayName(peer) + " · " + peer.addr
+            ? displayName(peer) + " · " + (peer.seat ? "群聊" : peer.addr)
             : "最多同时传输 3 个文件，请只接收可信附件。"}
         </DialogDescription>
       </DialogHeader>

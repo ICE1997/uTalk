@@ -5,7 +5,7 @@ export type Draft = {
   peer: Peer;
   hidden?: boolean;
   text: string;
-  reply?: { id: number; mine: boolean; excerpt: string };
+  reply?: { name?: string; id: number; mine: boolean; excerpt: string };
   at: number;
 };
 const prefix = "utalk.draft.";

@@ -10,7 +10,7 @@ import {
   Radio,
   Settings,
   Terminal,
-  Users,
+  BookUser,
   Unplug,
   X,
 } from "lucide-react";
@@ -26,6 +26,7 @@ import {
 import { Preferences } from "./Preferences";
 import { NetworkPanel, type NetworkTab } from "./NetworkPanel";
 import { Separator } from "@/components/ui/separator";
+import { UsersRound as GroupIcon } from "lucide-react";
 import { Contacts } from "./Contacts";
 import { Conversation } from "./Conversation";
 import { Transfers } from "./Transfers";
@@ -114,7 +115,7 @@ export function App() {
     (s) => s.transfers.filter((r) => inProgress(r.item)).length,
   );
   const unread = Object.values(peers).reduce((n, p) => n + p.unread, 0);
-  function show(next: "recent" | "contacts") {
+  function show(next: "recent" | "contacts" | "rooms") {
     useSession.setState({ tab: next });
     if (window.matchMedia("(max-width: 700px)").matches)
       setDrawer(!drawer || tab !== next);
@@ -152,7 +153,20 @@ export function App() {
           aria-pressed={tab === "contacts" && !modal}
           onClick={() => show("contacts")}
         >
-          <Users />
+          <BookUser />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="群聊"
+          title="群聊与群发"
+          aria-pressed={tab === "rooms" && !modal}
+          onClick={() => show("rooms")}
+        >
+          <GroupIcon />
+          {Object.values(peers).some((p) => p.seat?.state === "invited") && (
+            <span className="nav-count">!</span>
+          )}
         </Button>
         <Button
           variant="ghost"

@@ -1,7 +1,10 @@
 import { useState, useRef, useEffect, type ReactNode } from "react";
+import { isImage } from "./ImagePreview";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Copy,
+  Undo2,
+  SmilePlus,
   Reply,
   Forward,
   Star,
@@ -32,6 +35,8 @@ import {
 } from "./session";
 
 export type Action =
+  | "recall"
+  | "sticker"
   | "reply"
   | "copy"
   | "forward"
@@ -44,7 +49,7 @@ export type Action =
   | "mute";
 export type MenuAt = { x: number; y: number; message?: Message };
 export type Prompt = {
-  action: "delete" | "forward" | "hide" | "clear" | "export";
+  action: "recall" | "delete" | "forward" | "hide" | "clear" | "export";
   items: Message[];
   through: number;
 };
@@ -119,7 +124,9 @@ export function Popup({
         }
       }}
     >
-      {m ? (
+      {m?.recalled ? (
+        entry("delete", "删除", <Trash2 />)
+      ) : m ? (
         <>
           {entry("copy", m.transfer ? "复制文件名" : "复制", <Copy />)}
           {entry("reply", "引用", <Reply />)}
@@ -129,6 +136,14 @@ export function Popup({
             <Forward />,
             !!m.transfer && m.transfer.stage !== "completed",
           )}
+          {m.transfer?.stage === "completed" &&
+            isImage(m.transfer) &&
+            entry("sticker", "收藏为表情", <SmilePlus />)}
+          {!!m.status &&
+            !m.transfer &&
+            (m.device || m.details) &&
+            Date.now() - m.at < 120000 &&
+            entry("recall", "撤回", <Undo2 />)}
           {entry("star", m.starred ? "取消收藏" : "收藏", <Star />)}
           {entry("select", "多选", <CheckSquare />)}
           <hr />
@@ -209,6 +224,7 @@ export function SelectionBar({
 }
 
 const titles = {
+  recall: "撤回消息",
   delete: "删除消息",
   clear: "清空聊天记录",
   hide: "移除会话",
@@ -249,6 +265,7 @@ export function ConfirmAction({
   const dangerous = action === "clear" || action === "delete";
   const options = Object.values(peers).filter(
     (p) =>
+      !p.seat &&
       p.online &&
       p.key !== person.key &&
       [displayName(p), p.nick, p.addr].some((value) =>
@@ -259,6 +276,11 @@ export function ConfirmAction({
     setBusy(true);
     setError("");
     try {
+      if (action === "recall") {
+        await invoke("recall_message", { key: person.key, id: items[0].id });
+        close();
+        return;
+      }
       if (action === "export") {
         const from = start ? localDate(start) : 0,
           until = end ? localDate(end, true) : 8640000000000000;
@@ -343,25 +365,27 @@ export function ConfirmAction({
         <DialogHeader>
           <DialogTitle>{titles[action]}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
-            {action === "clear"
-              ? "清空与 " +
-                name +
-                " 的本地消息、收藏、文件记录和草稿。此操作无法撤销，磁盘文件和对方记录将保留。"
-              : action === "delete"
-                ? "删除所选 " +
-                  items.length +
-                  " 条本地消息及其收藏，保留磁盘文件和对方记录。此操作无法撤销。"
-                : action === "hide"
-                  ? "从会话列表移除 " +
-                    name +
-                    " 并将当前消息标记为已读。历史记录和草稿保留，新消息会让会话重新出现。"
-                  : action === "export"
-                    ? "导出与 " +
+            {action === "recall"
+              ? "将请求在线的 uTalk 客户端撤回这条文字。对方可能已保存副本，离线设备和引用摘要不受影响。"
+              : action === "clear"
+                ? "清空与 " +
+                  name +
+                  " 的本地消息、收藏、文件记录和草稿。此操作无法撤销，磁盘文件和对方记录将保留。"
+                : action === "delete"
+                  ? "删除所选 " +
+                    items.length +
+                    " 条本地消息及其收藏，保留磁盘文件和对方记录。此操作无法撤销。"
+                  : action === "hide"
+                    ? "从会话列表移除 " +
                       name +
-                      " 的本地消息。日期留空表示不限，附件仅记录名称，请妥善保管明文文件。"
-                    : "选择在线联系人，逐条发送 " +
-                      items.length +
-                      " 条消息。文字只转发正文，附件需要对方接收。"}
+                      " 并将当前消息标记为已读。历史记录和草稿保留，新消息会让会话重新出现。"
+                    : action === "export"
+                      ? "导出与 " +
+                        name +
+                        " 的本地消息。日期留空表示不限，附件仅记录名称，请妥善保管明文文件。"
+                      : "选择在线联系人，逐条发送 " +
+                        items.length +
+                        " 条消息。文字只转发正文，附件需要对方接收。"}
           </DialogDescription>
         </DialogHeader>
         {result ? (
@@ -481,15 +505,17 @@ export function ConfirmAction({
             >
               {busy
                 ? "处理中…"
-                : action === "forward"
-                  ? "确认转发"
-                  : action === "export"
-                    ? "选择保存位置"
-                    : action === "hide"
-                      ? "确认移除"
-                      : action === "clear"
-                        ? "确认清空"
-                        : "确认删除"}
+                : action === "recall"
+                  ? "确认撤回"
+                  : action === "forward"
+                    ? "确认转发"
+                    : action === "export"
+                      ? "选择保存位置"
+                      : action === "hide"
+                        ? "确认移除"
+                        : action === "clear"
+                          ? "确认清空"
+                          : "确认删除"}
             </Button>
           )}
         </DialogFooter>

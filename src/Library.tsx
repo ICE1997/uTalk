@@ -127,7 +127,7 @@ function Results({
                 <UserRound />
               </span>
               <span className="flex-1 truncate">
-                {displayName(p)} <small>{p.addr}</small>
+                {displayName(p)} <small>{p.seat ? "群聊" : p.addr}</small>
               </span>
               <ChevronRight />
             </button>
@@ -161,7 +161,8 @@ function Results({
               <span className="min-w-0 flex-1">
                 <small className="flex gap-2">
                   <span className="truncate">
-                    {name} · {m.status ? "我发送" : "我接收"}
+                    {name} ·{" "}
+                    {m.status ? "我发送" : m.details?.author.nick || "我接收"}
                   </span>
                   <time className="ml-auto shrink-0">{date.format(m.at)}</time>
                 </small>

@@ -17,6 +17,8 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { MemberPicker } from "./RoomActions";
+import { target } from "./rooms";
 import { Emoji } from "./Emoji";
 import { formatSize } from "./Transfers";
 import { useSession, displayName, type Contact } from "./session";
@@ -156,11 +158,18 @@ export function Composer({
           user,
           host,
           data: draft.url.split(",")[1],
+          room: target(contact.seat),
         });
       else {
         const failures = await invoke<{ token: string; reason: string }[]>(
           "send_files",
-          { addr, user, host, tokens: draft.map((f) => f.token) },
+          {
+            addr,
+            user,
+            host,
+            room: target(contact.seat),
+            tokens: draft.map((f) => f.token),
+          },
         );
         if (failures.length) {
           const reasons = failures.map(
@@ -198,7 +207,14 @@ export function Composer({
       {children}
       <div>
         <div className="file-tools">
-          <Emoji insert={insert} legacy={contact.charset === "Gbk"} />
+          {contact.seat && <MemberPicker seat={contact.seat} insert={insert} />}
+          <Emoji
+            sticker={(url) =>
+              setDraft({ url, size: atob(url.split(",")[1]).length })
+            }
+            insert={insert}
+            legacy={contact.charset === "Gbk"}
+          />
           <Button
             size="icon"
             variant="ghost"
@@ -247,6 +263,11 @@ export function Composer({
                     formatSize(draft.reduce((total, f) => total + f.size, 0))
                   : formatSize(draft.size)}
               </DialogDescription>
+              {contact.seat && (
+                <p className="hint">
+                  将逐一邀请当前在线的已加入成员接收，离线成员不会补发。
+                </p>
+              )}
               {"url" in draft && !contact.clipboard && (
                 <p className="text-sm text-muted-foreground">
                   这张图片将作为 PNG 文件发送，对方接收后即可查看。

@@ -1,3 +1,6 @@
+import { GroupButtons } from "./RoomActions";
+import { states, joined } from "./rooms";
+import { UsersRound } from "lucide-react";
 import { useDrafts } from "./drafts";
 import { useState } from "react";
 import {
@@ -45,16 +48,19 @@ export function Contacts({
     useSession();
   const drafts = useDrafts((s) => s.entries);
   const muted = useSession((s) => s.muted);
+  const rooms = tab === "rooms";
   const recent = tab === "recent";
   const groups = categories(peers);
   const selectedGroup = groups.includes(category) ? category : "";
-  const hint = recent ? "搜索会话" : "搜索联系人或 IP";
+  const hint = rooms ? "搜索群聊" : recent ? "搜索会话" : "搜索联系人或 IP";
   const found = Object.values(peers)
     .filter(
       (p) =>
-        (recent
-          ? !p.hidden && (p.last || drafts[p.key])
-          : p.online || p.details) &&
+        (rooms
+          ? !!p.seat
+          : recent
+            ? !p.hidden && (p.last || drafts[p.key])
+            : !p.seat && (p.online || p.details)) &&
         (!favorite || p.details?.favorite) &&
         (!selectedGroup || p.details?.category === selectedGroup) &&
         (!unreadOnly || p.unread > 0) &&
@@ -82,8 +88,18 @@ export function Contacts({
   return (
     <aside data-open={open}>
       <header>
-        <h2>{recent ? (unreadOnly ? "未读会话" : "会话") : "联系人"}</h2>
-        {recent ? (
+        <h2>
+          {rooms
+            ? "群聊"
+            : recent
+              ? unreadOnly
+                ? "未读会话"
+                : "会话"
+              : "联系人"}
+        </h2>
+        {rooms ? (
+          <GroupButtons open={onSelect} />
+        ) : recent ? (
           <Button
             variant={unreadOnly ? "default" : "outline"}
             size="icon"
@@ -129,6 +145,7 @@ export function Contacts({
         />
       </label>
       {!recent &&
+        !rooms &&
         (groups.length > 0 ||
           favorite ||
           Object.values(peers).some((p) => p.details?.favorite)) && (
@@ -157,20 +174,26 @@ export function Contacts({
             </Button>
           </div>
         )}
-      <section aria-label={recent ? "最近会话" : "联系人列表"}>
+      <section
+        aria-label={rooms ? "群聊列表" : recent ? "最近会话" : "联系人列表"}
+      >
         {!found.length ? (
           <Empty>
-            {query
-              ? recent
-                ? "未找到会话"
-                : "未找到联系人"
-              : recent
-                ? unreadOnly
-                  ? "没有未读消息"
-                  : "暂无会话"
-                : favorite || selectedGroup
-                  ? "没有符合条件的联系人"
-                  : "暂无在线联系人"}
+            {rooms
+              ? query
+                ? "未找到群聊"
+                : "在右上角创建群聊或群发消息"
+              : query
+                ? recent
+                  ? "未找到会话"
+                  : "未找到联系人"
+                : recent
+                  ? unreadOnly
+                    ? "没有未读消息"
+                    : "暂无会话"
+                  : favorite || selectedGroup
+                    ? "没有符合条件的联系人"
+                    : "暂无在线联系人"}
           </Empty>
         ) : (
           found.map((p) => (
@@ -181,7 +204,11 @@ export function Contacts({
               onClick={() => onSelect(p.key)}
             >
               <span className="avatar">
-                {Array.from(displayName(p))[0]}
+                {p.seat ? (
+                  <UsersRound className="size-5" />
+                ) : (
+                  Array.from(displayName(p))[0]
+                )}
                 <i
                   data-active={p.online}
                   aria-label={p.online ? "在线" : "离线"}
@@ -209,7 +236,12 @@ export function Contacts({
                   )}
                 </span>
                 <small className="truncate">
-                  {recent && drafts[p.key] ? (
+                  {rooms && p.seat ? (
+                    <>
+                      {joined(p.seat).length} 人 · {states[p.seat.state]}
+                      {p.seat.room.owner === p.seat.me ? " · 我创建" : ""}
+                    </>
+                  ) : recent && drafts[p.key] ? (
                     <>
                       <b className="text-primary">[草稿] </b>
                       {drafts[p.key].text || "引用回复"}
@@ -219,7 +251,9 @@ export function Contacts({
                       ? "[未确认] "
                       : p.last.status
                         ? "我："
-                        : "") + p.last.text
+                        : p.last.details
+                          ? p.last.details.author.nick + "："
+                          : "") + p.last.text
                   ) : (
                     (p.details?.category || p.client) +
                     " · " +

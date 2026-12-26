@@ -1,10 +1,19 @@
+import {
+  asRoom,
+  refreshRooms,
+  target,
+  mention,
+  joined,
+  type Seat,
+  type PostDetails,
+} from "./rooms";
 import { useDrafts } from "./drafts";
 import { create } from "zustand";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export type Mode = "local" | "lan";
-export type Tab = "recent" | "contacts";
+export type Tab = "recent" | "contacts" | "rooms";
 export type NetworkPrefs = {
   adapter: string;
   manual: string[];
@@ -27,6 +36,7 @@ export type Details = {
 };
 type Profile = Details & { key: string; peer: Peer };
 export type Peer = {
+  node?: string | null;
   addr: string;
   nick: string;
   user: string;
@@ -47,8 +57,20 @@ export function peerInfo({
   charset,
   clipboard,
   replies,
+  node,
 }: Peer): Peer {
-  return { addr, nick, user, group, host, client, charset, clipboard, replies };
+  return {
+    addr,
+    nick,
+    user,
+    group,
+    host,
+    client,
+    charset,
+    clipboard,
+    replies,
+    node,
+  };
 }
 export type Transfer = {
   uid: string;
@@ -79,6 +101,9 @@ export const inProgress = (item: Transfer) =>
   item.stage === "waiting" ||
   item.stage === "transferring";
 export type Message = {
+  device?: string | null;
+  details?: PostDetails;
+  recalled?: boolean;
   starred?: boolean;
   quote?: { target: number | null; mine: boolean; excerpt: string } | null;
   transfer?: Transfer | null;
@@ -96,6 +121,7 @@ type Thread = {
   unread: number;
 };
 export type Contact = Peer & {
+  seat?: Seat;
   key: string;
   online: boolean;
   hidden?: boolean;
@@ -114,12 +140,24 @@ export const categories = (peers: Record<string, Contact>) =>
   ).sort((a, b) => a.localeCompare(b, "zh"));
 type Page = { messages: Message[]; more: boolean };
 type Notice =
+  | { type: "room"; seat: Seat }
+  | { type: "revised"; key: string; message: Message }
   | { type: "online"; key: string; peer: Peer }
   | { type: "offline"; key: string }
   | { type: "warning"; detail: string }
   | { type: "message"; key: string; message: Message }
   | { type: "transfer"; key: string; item: Transfer }
   | { type: "receipt"; key: string; id: number; delivered: boolean };
+
+// A batch can contain several messages in the same thread. Track their
+// individual receipts even after another file becomes the latest message.
+const observers = new Set<(event: Notice) => void>();
+export function watchNotices(cb: (event: Notice) => void) {
+  observers.add(cb);
+  return () => {
+    observers.delete(cb);
+  };
+}
 
 export type Change =
   | { action: "delete"; ids: number[] }
@@ -178,6 +216,7 @@ function offline(state: Session) {
   const peers: Record<string, Contact> = {};
   for (const contact of Object.values(state.peers)) {
     if (
+      contact.seat ||
       contact.last ||
       contact.details ||
       useDrafts.getState().entries[contact.key]
@@ -433,6 +472,7 @@ export const useSession = create<Session>((set, get) => ({
       await ready;
       set({
         mode,
+        peers: refreshRooms(get().peers, mode),
         anchor: 0,
         selected: "",
         page: emptyPage,
@@ -495,7 +535,23 @@ export const useSession = create<Session>((set, get) => ({
     if (!p?.online || !get().mode) return false;
     set({ error: "" });
     try {
-      if (reply)
+      if (p.seat) {
+        const seat = p.seat;
+        const mentions = joined(seat)
+          .filter(
+            (m) =>
+              m.id !== seat.me &&
+              (text.endsWith(mention(seat, m)) ||
+                text.includes(mention(seat, m) + " ")),
+          )
+          .map((m) => m.id);
+        await invoke("post_room", {
+          room: target(seat),
+          text,
+          reply,
+          mentions,
+        });
+      } else if (reply)
         await invoke("reply_message", {
           key,
           peer: peerInfo(p),
@@ -517,8 +573,16 @@ export const useSession = create<Session>((set, get) => ({
   },
   accept(event) {
     if (!get().mode) return;
+    for (const observer of observers) observer(event);
     if (event.type === "warning") {
       set((s) => ({ error: event.detail, log: addLog(s.log, event.detail) }));
+      return;
+    }
+    if (event.type === "room") {
+      const key = "room:" + event.seat.room.id;
+      set((s) => ({
+        peers: { ...s.peers, [key]: asRoom(event.seat, s.mode, s.peers[key]) },
+      }));
       return;
     }
     const key = event.key;
@@ -544,6 +608,12 @@ export const useSession = create<Session>((set, get) => ({
       return;
     }
     if (!current) return;
+    if (event.type === "revised" && event.message.recalled) {
+      const drafts = useDrafts.getState();
+      const draft = drafts.entries[key];
+      if (draft?.reply?.id === event.message.id)
+        drafts.update(current, draft.text);
+    }
     set((s) => {
       const patch = (p: Partial<Contact>, detail: string) => ({
         peers: { ...s.peers, [key]: { ...current, ...p } },
@@ -563,6 +633,31 @@ export const useSession = create<Session>((set, get) => ({
         return patch({ online: false }, "已下线");
       }
       const active = s.selected === key;
+      if (event.type === "revised") {
+        const m = event.message;
+        const refresh = (old: Message) =>
+          old.id === m.id
+            ? m
+            : m.recalled && old.quote?.target === m.id
+              ? { ...old, quote: { ...old.quote, target: null } }
+              : old;
+        return {
+          peers: {
+            ...s.peers,
+            [key]: { ...current, last: current.last && refresh(current.last) },
+          },
+          ...(active
+            ? { page: { ...s.page, messages: s.page.messages.map(refresh) } }
+            : {}),
+          ...(m.transfer
+            ? {
+                transfers: s.transfers.map((t) =>
+                  t.id === m.id ? { ...t, item: m.transfer! } : t,
+                ),
+              }
+            : {}),
+        };
+      }
       if (event.type === "message") {
         const m = event.message;
         const incoming = m.status === null;
@@ -634,9 +729,10 @@ function preferredTab(peers: Record<string, Contact>) {
     : ("contacts" as const);
 }
 async function loadPeers() {
-  const [threads, profiles] = await Promise.all([
+  const [threads, profiles, rooms] = await Promise.all([
     invoke<Thread[]>("threads"),
     invoke<Profile[]>("contact_profiles"),
+    invoke<Seat[]>("room_list").catch(() => [] as Seat[]),
   ]);
   const peers: Record<string, Contact> = {};
   for (const [key, d] of Object.entries(useDrafts.getState().entries)) {
@@ -654,6 +750,10 @@ async function loadPeers() {
       online: false,
       details: peers[key]?.details,
     };
+  for (const seat of rooms ?? []) {
+    const key = "room:" + seat.room.id;
+    peers[key] = asRoom(seat, null, peers[key]);
+  }
   return peers;
 }
 
@@ -684,6 +784,7 @@ async function initialize() {
       if (useSession.getState().mode !== "lan") return;
       useSession.setState((s) => ({
         ...payload,
+        peers: refreshRooms(s.peers, "lan"),
         ...(payload.waiting && {
           peers: Object.fromEntries(
             Object.entries(s.peers).map(([key, p]) => [

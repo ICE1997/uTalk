@@ -1,3 +1,7 @@
+import { UsersRound, Pin } from "lucide-react";
+import { DeliveryInfo, RoomPanel } from "./RoomActions";
+import { joined, states, localRoom } from "./rooms";
+import { favoriteImage } from "./stickers";
 import { useDrafts } from "./drafts";
 import {
   Popup,
@@ -95,6 +99,7 @@ const MessageRow = memo(function MessageRow({
       ? s.transfers.find((r) => r.item.uid === m.transfer?.uid)?.item
       : null,
   );
+  const me = useSession((s) => s.peers[thread]?.seat?.me);
   const index = query ? m.text.toLowerCase().indexOf(query.toLowerCase()) : -1;
   const Status =
     m.status === "timeout"
@@ -131,7 +136,16 @@ const MessageRow = memo(function MessageRow({
           {selected ? "✓" : ""}
         </button>
       )}
-      {m.transfer ? (
+      {m.details && !m.status && (
+        <div className="group-author">
+          <span>{m.details.author.nick[0]}</span>
+          {m.details.author.nick}
+          {me && m.details.mentions.includes(me) && <b>@我</b>}
+        </div>
+      )}
+      {m.recalled ? (
+        <span className="recalled">消息已撤回</span>
+      ) : m.transfer ? (
         <FileCard thread={thread} item={latest ?? m.transfer} />
       ) : (
         <div className="bubble">
@@ -145,7 +159,7 @@ const MessageRow = memo(function MessageRow({
                 useSession.getState().locate(thread, m.quote.target)
               }
             >
-              <b>{m.quote.mine ? "我" : name}</b>
+              <b>{m.quote.mine ? "我" : m.details?.reply?.name || name}</b>
               <span>{m.quote.excerpt}</span>
             </button>
           )}
@@ -166,7 +180,7 @@ const MessageRow = memo(function MessageRow({
       >
         {m.starred && <Star className="gold" aria-label="已收藏" />}
         {clock.format(m.at)}
-        {selected === null && (
+        {selected === null && !m.recalled && (
           <span className="line-tools">
             <button
               aria-label="引用消息"
@@ -187,7 +201,8 @@ const MessageRow = memo(function MessageRow({
             </button>
           </span>
         )}
-        {m.status && !m.transfer && (
+        {!m.recalled && m.status && m.details && <DeliveryInfo m={m} />}
+        {!m.recalled && !m.details && m.status && !m.transfer && (
           <>
             <Status />
             {status[m.status]}
@@ -225,6 +240,13 @@ export function Conversation({
   const text = draft?.text || "";
   const reply = draft?.reply;
   const editor = useRef<HTMLTextAreaElement>(null);
+  const [panel, setPanel] = useState(false);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (!saved) return;
+    const id = setTimeout(() => setSaved(false), 2200);
+    return () => clearTimeout(id);
+  }, [saved]);
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
@@ -307,6 +329,12 @@ export function Conversation({
       const current = useDrafts.getState().entries[key];
       const fail = (error: unknown) =>
         useSession.setState({ error: String(error) });
+      if (action === "sticker") {
+        void favoriteImage(items[0].transfer!.uid)
+          .then(() => setSaved(true))
+          .catch(fail);
+        return;
+      }
       if (action === "select") {
         setChecks([items[0].id]);
         return;
@@ -325,6 +353,7 @@ export function Conversation({
         update(person, current?.text || "", {
           id: m.id,
           mine: m.status !== null,
+          name: m.details?.author.nick,
           excerpt: Array.from(m.text.replace(/[\r\n]/g, " "))
             .slice(0, 120)
             .join(""),
@@ -499,11 +528,33 @@ export function Conversation({
           </h2>
           <p className="truncate">
             <i data-active={p.online} />
-            {p.online ? p.client : "离线"} ·{" "}
-            {p.key === "local:echo" ? "本机测试" : p.addr} · {charset(p)} · 明文
+            {p.seat ? (
+              joined(p.seat).length +
+              " 位成员 · " +
+              (p.online ? "群聊" : states[p.seat.state]) +
+              " · 明文"
+            ) : (
+              <>
+                {p.online ? p.client : "离线"} ·{" "}
+                {p.key === "local:echo" ? "本机测试" : p.addr} · {charset(p)} ·
+                明文
+              </>
+            )}
           </p>
         </div>
-        <ContactEditor person={p} />
+        {p.seat ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="群成员与管理"
+            title="群成员与管理"
+            onClick={() => setPanel(true)}
+          >
+            <UsersRound />
+          </Button>
+        ) : (
+          <ContactEditor person={p} />
+        )}
         <Button
           variant="ghost"
           size="icon"
@@ -535,6 +586,20 @@ export function Conversation({
           <Ellipsis />
         </Button>
       </header>
+      {saved && (
+        <small className="saved-sticker" role="status">
+          已添加到自定义表情
+        </small>
+      )}
+      {panel && p.seat && (
+        <RoomPanel seat={p.seat} close={() => setPanel(false)} />
+      )}
+      {p.seat?.room.announcement && (
+        <button className="room-pin" onClick={() => setPanel(true)}>
+          <Pin />
+          群公告<span className="truncate">{p.seat.room.announcement}</span>
+        </button>
+      )}
       {menu && <Popup at={menu} act={act} close={closeMenu} muted={silent} />}
       {prompt && (
         <ConfirmAction
@@ -683,8 +748,8 @@ export function Conversation({
             {reply && (
               <section className="reply-draft">
                 <p className="truncate">
-                  <b>回复 {reply.mine ? "我" : displayName(p)}</b>　
-                  {reply.excerpt}
+                  <b>回复 {reply.mine ? "我" : reply.name || displayName(p)}</b>
+                  　{reply.excerpt}
                 </p>
                 <button aria-label="取消引用" onClick={() => update(p, text)}>
                   <X className="size-4" />
@@ -727,22 +792,37 @@ export function Conversation({
         ) : (
           <div className="offline-panel">
             <small>
-              {draft
-                ? "联系人已离线，草稿已保留"
-                : mode
-                  ? "联系人已离线"
-                  : "正在查看本地聊天记录"}
+              {p.seat
+                ? p.seat.state === "active"
+                  ? "当前连接不可用于此群聊"
+                  : states[p.seat.state]
+                : draft
+                  ? "联系人已离线，草稿已保留"
+                  : mode
+                    ? "联系人已离线"
+                    : "正在查看本地聊天记录"}
             </small>
+            {p.seat && p.seat.state === "invited" && (
+              <Button size="sm" onClick={() => setPanel(true)}>
+                查看邀请
+              </Button>
+            )}
             {!mode && (
               <Button
                 variant="outline"
                 size="sm"
                 disabled={busy}
                 onClick={() =>
-                  connect(p.key === "local:echo" ? "local" : "lan")
+                  connect(
+                    (p.seat ? localRoom(p.seat) : p.key === "local:echo")
+                      ? "local"
+                      : "lan",
+                  )
                 }
               >
-                {p.key === "local:echo" ? "本机测试" : "开始发现"}
+                {(p.seat ? localRoom(p.seat) : p.key === "local:echo")
+                  ? "本机测试"
+                  : "开始发现"}
               </Button>
             )}
           </div>

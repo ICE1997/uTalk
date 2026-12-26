@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from "react";
-import { Smile } from "lucide-react";
+import { useStickers } from "./stickers";
+import { Smile, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const groups = [
@@ -20,12 +21,15 @@ function recent(): string[] {
 }
 export function Emoji({
   insert,
+  sticker,
   legacy,
 }: {
   insert: (emoji: string) => void;
   legacy: boolean;
+  sticker: (url: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { items, save } = useStickers();
   const [used, setUsed] = useState(recent);
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -67,6 +71,32 @@ export function Emoji({
       </Button>
       {open && (
         <section className="emoji-picker" aria-label="Emoji 表情">
+          {items.length > 0 && (
+            <div>
+              <strong>自定义表情</strong>
+              <div className="sticker-tiles">
+                {items.map((url, i) => (
+                  <span key={url}>
+                    <button
+                      aria-label={"发送自定义表情 " + (i + 1)}
+                      onClick={() => {
+                        setOpen(false);
+                        sticker(url);
+                      }}
+                    >
+                      <img src={url} alt="" />
+                    </button>
+                    <button
+                      aria-label={"移除自定义表情 " + (i + 1)}
+                      onClick={() => save(items.filter((s) => s !== url))}
+                    >
+                      <X />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           {legacy && <p className="hint">对方使用 GBK，建议选择兼容符号。</p>}
           {[
             ...(used.length ? [["最近使用", used.join(" ")]] : []),
