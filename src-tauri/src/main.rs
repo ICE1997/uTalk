@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod files;
 use std::net::SocketAddrV4;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
 };
-use utalk_core::{Config, Event, Handle, start};
+use utalk_core::{Config, Event, Handle, Stage, start_with_files};
 use utalk_storage::{
     History, Page, Thread,
     journal::{Journal, Notice},
@@ -14,6 +15,7 @@ use utalk_storage::{
 
 struct Session {
     node: Handle,
+    picked: Option<files::Picked>,
     echo: Option<Handle>,
     writer: JoinHandle<Result<(), String>>,
 }
@@ -41,21 +43,60 @@ async fn shutdown(state: &Connection) -> Result<(), String> {
 }
 
 // Local tests exercise the real wire codec and sockets without a LAN broadcast.
-async fn loopback() -> Result<Handle, utalk_core::Error> {
-    let (tx, mut rx) = mpsc::channel(32);
-    let bot = start(Config::local("回声助手".into()), move |event| {
-        if let Event::Incoming { addr, text, .. } = event {
-            let _ = tx.try_send((addr, text));
-        }
+async fn loopback()
+-> Result<(Handle, tokio::sync::oneshot::Sender<SocketAddrV4>), utalk_core::Error> {
+    let tmp = tempfile::tempdir()?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (origin, ready) = tokio::sync::oneshot::channel();
+    let bot = start_with_files(Config::local("回声助手".into()), move |event| {
+        let _ = tx.send(event);
     })
     .await?;
     let handle = bot.clone();
     tokio::spawn(async move {
-        while let Some((addr, text)) = rx.recv().await {
-            let _ = handle.send(addr, text).await;
+        let Ok(allowed) = ready.await else { return };
+        let mut peer = None;
+        while let Some(event) = rx.recv().await {
+            match event {
+                Event::Online { peer: p } if p.addr == allowed => peer = Some(p),
+                Event::Incoming { addr, text, .. } if addr == allowed => {
+                    let _ = handle.send(addr, text).await;
+                }
+                Event::Transfer { item } if item.addr == allowed && !item.outgoing => {
+                    match item.stage {
+                        Stage::Waiting => {
+                            let dir = tmp.path().join(&item.uid);
+                            let _ = handle.accept(item.uid, dir).await;
+                        }
+                        Stage::Completed => {
+                            if let (Some(p), Some(path)) = (&peer, item.path) {
+                                let _ = handle
+                                    .offer(
+                                        allowed,
+                                        p.user.clone(),
+                                        p.host.clone(),
+                                        path,
+                                        item.file.image,
+                                    )
+                                    .await;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Event::Transfer { item }
+                    if item.outgoing
+                        && !matches!(item.stage, Stage::Waiting | Stage::Transferring) =>
+                {
+                    if let Some(path) = item.path {
+                        let _ = tokio::fs::remove_file(path).await;
+                    }
+                }
+                _ => {}
+            }
         }
     });
-    Ok(bot)
+    Ok((bot, origin))
 }
 
 async fn write_events(
@@ -88,16 +129,16 @@ async fn connect(
     if slot.is_some() {
         return Err("请先断开当前连接".into());
     }
-    let (cfg, echo) = if local {
-        let bot = loopback().await.map_err(|e| e.to_string())?;
+    let (cfg, echo, origin) = if local {
+        let (bot, origin) = loopback().await.map_err(|e| e.to_string())?;
         let mut cfg = Config::local(nick);
         cfg.targets.push(bot.addr());
-        (cfg, Some(bot))
+        (cfg, Some(bot), Some(origin))
     } else {
-        (Config::lan(nick), None)
+        (Config::lan(nick), None, None)
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    let node = match start(cfg, move |event| {
+    let node = match start_with_files(cfg, move |event| {
         let _ = tx.send(event);
     })
     .await
@@ -111,9 +152,17 @@ async fn connect(
         }
     };
     let addr = node.addr();
+    if let Some(origin) = origin {
+        let _ = origin.send(addr);
+    }
     let journal = Journal::new(db.inner().clone(), echo.as_ref().map(Handle::addr));
     let writer = tokio::spawn(write_events(app, journal, rx));
-    let session = Session { node, echo, writer };
+    let session = Session {
+        node,
+        echo,
+        writer,
+        picked: None,
+    };
     if let Err(e) = session.node.discover().await {
         let _ = session.close().await;
         return Err(e.to_string());
@@ -194,7 +243,16 @@ fn main() {
             send_message,
             threads,
             history,
-            mark_read
+            mark_read,
+            files::choose_file,
+            files::send_file,
+            files::send_image,
+            files::screen_clip,
+            files::accept_file,
+            files::cancel_file,
+            files::recent_transfers,
+            files::preview,
+            files::reveal
         ])
         .build(tauri::generate_context!())
         .expect("uTalk 启动失败")
@@ -206,4 +264,65 @@ fn main() {
                 });
             }
         });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn echo_round_trip_uses_real_files_and_waits_for_confirmation() {
+        timeout(Duration::from_secs(10), async {
+            let (bot, origin) = loopback().await.unwrap();
+            let mut cfg = Config::local("测试".into());
+            cfg.targets.push(bot.addr());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let node = start_with_files(cfg, move |e| {
+                let _ = tx.send(e);
+            })
+            .await
+            .unwrap();
+            origin.send(node.addr()).unwrap();
+            node.discover().await.unwrap();
+            let Event::Online { peer } = rx.recv().await.unwrap() else {
+                panic!()
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("图片.png");
+            let bytes = include_bytes!("../icons/icon.png");
+            std::fs::write(&source, bytes).unwrap();
+            node.offer(bot.addr(), peer.user, peer.host, source, true)
+                .await
+                .unwrap();
+            let dest = dir.path().join("download");
+            let mut accepted = false;
+            loop {
+                let Event::Transfer { item } = rx.recv().await.unwrap() else {
+                    continue;
+                };
+                if item.outgoing {
+                    continue;
+                }
+                assert!(item.file.image);
+                match item.stage {
+                    Stage::Waiting => {
+                        assert!(!dest.exists());
+                        node.accept(item.uid, dest.clone()).await.unwrap();
+                        accepted = true;
+                    }
+                    Stage::Completed => {
+                        assert!(accepted);
+                        assert_eq!(std::fs::read(item.path.unwrap()).unwrap(), bytes);
+                        break;
+                    }
+                    Stage::Transferring => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+            node.stop().await.unwrap();
+            bot.stop().await.unwrap();
+        })
+        .await
+        .unwrap()
+    }
 }

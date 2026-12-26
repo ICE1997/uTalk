@@ -3806,12 +3806,16 @@ dependencies = [
 name = "utalk"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "tauri",
  "tauri-build",
+ "tempfile",
  "tokio",
  "utalk-core",
  "utalk-storage",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
