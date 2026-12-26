@@ -43,7 +43,7 @@ pub fn drag(window: &Window, event: &WindowEvent) {
     let _ = window.emit("utalk-drag", (position.map(|p| [p.x, p.y]), token));
 }
 
-async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> {
+pub(super) async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> {
     if paths.len() > LIMIT {
         return Err(format!("每批最多选择 {LIMIT} 个文件"));
     }

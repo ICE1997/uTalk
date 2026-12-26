@@ -95,7 +95,7 @@ pub async fn recall_message(
             d.id,
             d.deliveries
                 .into_iter()
-                .filter(|d| d.status != "offline" && d.status != "failed")
+                .filter(|d| d.status != "offline")
                 .map(|d| d.member.id)
                 .collect(),
         )
@@ -145,6 +145,15 @@ pub async fn send_batch(
         };
         (session.node.clone(), files)
     };
+    Ok(distribute(&handle, &files, peers, text).await)
+}
+
+async fn distribute(
+    handle: &utalk_core::Handle,
+    files: &[crate::selection::Picked],
+    peers: Vec<Peer>,
+    text: String,
+) -> Vec<Report> {
     let mut reports = vec![];
     for p in peers {
         let mut report = Report {
@@ -160,9 +169,9 @@ pub async fn send_batch(
                 Err(e) => report.failures.push(err(e)),
             }
         }
-        for file in &files {
+        for file in files {
             match file
-                .send(&handle, p.addr, p.user.clone(), p.host.clone(), None)
+                .send(handle, p.addr, p.user.clone(), p.host.clone(), None)
                 .await
             {
                 Ok(()) => report.sent += 1,
@@ -171,5 +180,88 @@ pub async fn send_batch(
         }
         reports.push(report);
     }
-    Ok(reports)
+    reports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        net::UdpSocket,
+        sync::mpsc,
+        time::{Duration, timeout},
+    };
+    use utalk_core::{Config, Event, start_with_files};
+    #[tokio::test]
+    async fn mixed_batch_keeps_each_recipient_private_and_continues_after_encoding_errors() {
+        timeout(Duration::from_secs(6), async {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let node = start_with_files(Config::local("群发端".into()), move |e| {
+                let _ = tx.send(e);
+            })
+            .await
+            .unwrap();
+            let old = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            old.send_to(b"1@shiyeline:15:old:pc:3:legacy\0g\0", node.addr())
+                .await
+                .unwrap();
+            let (tx, mut inbox) = mpsc::unbounded_channel();
+            let mut cfg = Config::local("新端".into());
+            cfg.targets.push(node.addr());
+            let other = rooms::start(
+                cfg,
+                rooms::Book {
+                    me: rooms::new_id(),
+                    ..Default::default()
+                },
+                move |e| {
+                    let _ = tx.send(e);
+                },
+            )
+            .await
+            .unwrap();
+            other.discover().await.unwrap();
+            let mut peers = vec![];
+            while peers.len() < 2 {
+                if let Event::Online { peer } = rx.recv().await.unwrap() {
+                    peers.push(peer);
+                }
+            }
+            peers.sort_by_key(|p| p.node.is_some());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("report.txt");
+            std::fs::write(&path, b"test").unwrap();
+            let files = crate::selection::inspect(vec![path]).await.unwrap();
+            let reports = distribute(&node, &files, peers.clone(), "notice".into()).await;
+            assert!(reports.iter().all(|r| r.sent == 2 && r.failures.is_empty()));
+            let mut buf = [0; 8192];
+            let n = old.recv(&mut buf).await.unwrap();
+            assert!(buf[..n].ends_with(b":notice\0"));
+            assert_eq!(buf[..n].iter().filter(|b| **b == 0).count(), 1);
+            let n = old.recv(&mut buf).await.unwrap();
+            let offer = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                offer.contains(":report.txt:")
+                    && !offer.contains("UT8:")
+                    && !offer.contains(&other.addr().to_string())
+            );
+            let reports = distribute(&node, &[], peers, "🙂".into()).await;
+            assert_eq!(reports[0].failures.len(), 1);
+            assert_eq!(reports[1].sent, 1);
+            let mut received = vec![];
+            let mut offered = false;
+            while received.len() < 2 || !offered {
+                match inbox.recv().await.unwrap() {
+                    Event::Incoming { text, .. } => received.push(text),
+                    Event::Transfer { item } => offered = item.file.name == "report.txt",
+                    _ => {}
+                }
+            }
+            assert_eq!(received, ["notice", "🙂"]);
+            node.stop().await.unwrap();
+            other.stop().await.unwrap();
+        })
+        .await
+        .unwrap()
+    }
 }

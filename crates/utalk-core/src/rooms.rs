@@ -253,6 +253,26 @@ impl Engine {
         (self.emit)(Event::Space(Box::new(event)))
     }
     fn remember(&mut self, seat: Seat) {
+        // Revoke queued file invitations, active jobs and UDP retries for
+        // this room only. Other conversations may use the very same address.
+        let revoked = |(room, node): &(String, String)| {
+            room == &seat.room.id && (seat.state != State::Active || !seat.room.joined(node))
+        };
+        let cancel: HashSet<_> = self
+            .room_files
+            .iter()
+            .filter(|(_, scope)| revoked(scope))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.terminate(|t| cancel.contains(&t.uid), Stage::Cancelled);
+        self.pending.retain(|&(addr, id), p| {
+            if p.room.as_ref().is_some_and(revoked) {
+                (self.emit)(Event::Timeout { addr, id });
+                false
+            } else {
+                true
+            }
+        });
         self.rooms.seats.insert(seat.room.id.clone(), seat.clone());
         self.room_event(Update::Roster(seat))
     }
@@ -508,6 +528,12 @@ impl Engine {
                 };
                 match result {
                     Ok(id) => {
+                        let scope = (seat.room.id.clone(), m.id.clone());
+                        if let Some(uid) = &d.uid {
+                            self.room_files.insert(uid.clone(), scope);
+                        } else if let Some(p) = self.pending.get_mut(&(addr, id)) {
+                            p.room = Some(scope);
+                        }
                         d.route = Some((addr, id));
                         d.status = "pending".into();
                         packet.get_or_insert(id);
@@ -624,15 +650,23 @@ impl Engine {
                 check(
                     seat.state == State::Active && seat.room.joined(from) && post.valid(&seat.room),
                 )?;
+                let tag = (seat.room.id.clone(), from.to_owned(), post.id.clone());
+                if self.posts.contains_key(&tag) {
+                    return Ok(());
+                }
                 let author = seat.room.member(from).unwrap().clone();
                 let mut text = post.text;
                 let file = if let Some(f) = file {
                     check(self.pool.can_add(1) && f.size > 0)?;
                     text = format!("[{}] {}", if f.image { "图片" } else { "文件" }, f.name);
-                    Some(Box::new(self.invite(addr, packet, f, None, None)))
+                    let item = self.invite(addr, packet, f, None, None);
+                    self.room_files
+                        .insert(item.uid.clone(), (seat.room.id.clone(), from.to_owned()));
+                    Some(Box::new(item))
                 } else {
                     None
                 };
+                self.posts.insert(tag, Instant::now());
                 let details = Details {
                     id: post.id,
                     author,

@@ -195,6 +195,7 @@ impl Handle {
 }
 
 struct Pending {
+    room: Option<(String, String)>,
     bytes: Vec<u8>,
     next: Instant,
     retries: u8,
@@ -228,6 +229,8 @@ impl Config {
 
 struct Engine {
     rooms: rooms::Book,
+    room_files: HashMap<String, (String, String)>,
+    posts: HashMap<(String, String, String), Instant>,
     socket: UdpSocket,
     faulty: Arc<AtomicBool>,
     pool: transfer::Pool,
@@ -366,6 +369,8 @@ async fn launch(
     let faulty = Arc::new(AtomicBool::new(false));
     let engine = Engine {
         rooms: seed.unwrap_or_default(),
+        posts: HashMap::new(),
+        room_files: HashMap::new(),
         faulty: faulty.clone(),
         pool,
         socket,
@@ -503,6 +508,7 @@ impl Engine {
                 bytes,
                 next: Instant::now() + RETRY,
                 retries: 2,
+                room: None,
             },
         );
         Ok(())
@@ -716,6 +722,8 @@ impl Engine {
         self.promote().await;
         let now = Instant::now();
         self.seen
+            .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
+        self.posts
             .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
         let stale: Vec<_> = self
             .peers

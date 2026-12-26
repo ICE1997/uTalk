@@ -461,6 +461,7 @@ impl Engine {
         let Some(a) = self.pool.active.remove(uid) else {
             return;
         };
+        self.room_files.remove(uid);
         self.pool.offers.retain(|(key, _)| key != uid);
         self.pool.ready.retain(|(key, _)| key != uid);
         if let Some(task) = a.task {

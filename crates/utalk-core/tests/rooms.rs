@@ -155,9 +155,19 @@ async fn three_nodes_membership_receipts_files_and_stale_rosters() {
         std::fs::read(dest.join("中文 文件.bin")).unwrap(),
         b"room payload"
     );
+    // Fill the invitation window; queued and already advertised group uploads
+    // must all stop when a member is removed.
+    for _ in 0..4 {
+        a.h.post(post(&id, 3), Some((dest.join("中文 文件.bin"), true)))
+            .await
+            .unwrap();
+    }
     a.h.edit_room(edit(&id, 3, vec![b.id.clone()]))
         .await
         .unwrap();
+    for _ in 0..4 {
+        a.wait(|e|matches!(e,Event::Transfer{item} if item.addr==c.h.addr() && item.stage==Stage::Cancelled)).await;
+    }
     c.version(4, State::Removed).await;
     b.version(4, State::Active).await;
     assert!(c.h.post(post(&id, 4), None).await.is_err());
