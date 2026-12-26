@@ -125,6 +125,7 @@ pub struct Packet {
     pub clipboard: bool,
     pub replies: bool,
     pub node: Option<String>,
+    pub fingerprint: Option<String>,
 }
 
 /// New dialects can map their frames to the same domain events.
@@ -133,9 +134,11 @@ pub trait Codec: Send + Sync {
     fn encode(&self, id: u64, body: &Body, charset: Charset) -> Result<Vec<u8>, Error>;
 }
 
+#[derive(Clone)]
 pub struct IpMsg {
     transfers: bool,
     node: Option<String>,
+    fingerprint: Option<String>,
     user: String,
     host: String,
 }
@@ -188,11 +191,16 @@ impl IpMsg {
         Ok(Self {
             transfers: false,
             node: None,
+            fingerprint: None,
             user: user.into(),
             host: host.into(),
         })
     }
 
+    pub fn with_key(mut self, key: [u8; 32]) -> Self {
+        self.fingerprint = Some(key.iter().map(|b| format!("{b:02x}")).collect());
+        self
+    }
     pub fn with_node(mut self, node: Option<String>) -> Result<Self, Error> {
         if node.as_deref().is_some_and(|v| !valid_id(v)) {
             return Err(Error::Invalid);
@@ -247,6 +255,8 @@ impl Codec for IpMsg {
         let mut host = decode_text(host_bytes, encoding)?;
         let mut replies = false;
         let mut node = None;
+        let mut secure = false;
+        let mut fingerprint = None;
         let mut spaces = false;
         let body = match mode {
             1 | 3 | 4 => {
@@ -275,7 +285,13 @@ impl Codec for IpMsg {
                                 "GN" => group = value.into(),
                                 "UT" if client == Client::IpMsg => {
                                     replies = value.split(',').any(|v| v == "reply/1");
+                                    secure = value.split(',').any(|v| v == "secure/1");
                                     spaces = value.split(',').any(|v| v == "room/1");
+                                }
+                                "UK" if value.len() == 64
+                                    && value.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                                {
+                                    fingerprint = Some(value.to_ascii_lowercase())
                                 }
                                 "UI" if valid_id(value) => node = Some(value.to_owned()),
                                 _ => {}
@@ -378,6 +394,11 @@ impl Codec for IpMsg {
             files: cmd & ATTACH != 0,
             clipboard: cmd & CLIPBOARD != 0,
             replies,
+            fingerprint: if secure {
+                Some(fingerprint.ok_or(Error::Invalid)?)
+            } else {
+                None
+            },
             node: if spaces { node } else { None },
         })
     }
@@ -399,10 +420,15 @@ impl Codec for IpMsg {
                     .as_ref()
                     .map(|id| format!(",room/1\nUI:{id}"))
                     .unwrap_or_default();
+                let security = self
+                    .fingerprint
+                    .as_ref()
+                    .map(|k| format!(",secure/1{ut}\nUK:{k}"))
+                    .unwrap_or(ut);
                 let mut extra = legacy(&format!("{nick}\0{group}\0"))?;
                 extra.extend_from_slice(
                     format!(
-                        "\nUN:{}\nHN:{}\nNN:{nick}\nGN:{group}\nUT:reply/1{ut}\n",
+                        "\nUN:{}\nHN:{}\nNN:{nick}\nGN:{group}\nUT:reply/1{security}\n",
                         self.user, self.host
                     )
                     .as_bytes(),

@@ -1,6 +1,7 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
 pub mod network;
 pub mod rooms;
+pub mod secure;
 mod streams;
 pub use streams::publish as publish_download;
 mod transfer;
@@ -35,6 +36,8 @@ const MAX_PEERS: usize = 2048;
 pub enum Error {
     #[error("UDP 端口已被占用。请关闭占用端口的程序，或使用本机测试。")]
     Busy,
+    #[error("设备身份已变化，请重新核对指纹")]
+    Identity,
     #[error("{0}")]
     Room(&'static str),
     #[error("请选择非空的普通文件")]
@@ -73,6 +76,10 @@ pub struct Peer {
     pub replies: bool,
     #[serde(default)]
     pub node: Option<String>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +126,7 @@ pub enum Event {
 }
 
 enum Action {
+    Policy(secure::Policy),
     Space(Box<rooms::Command>),
     Discover,
     Targets(Vec<Addr>),
@@ -129,12 +137,14 @@ enum Action {
     Stop,
 }
 struct Request {
+    expected: Option<Option<String>>,
     action: Action,
     reply: oneshot::Sender<Result<()>>,
 }
 
 #[derive(Clone)]
 pub struct Handle {
+    expected: Option<Option<String>>,
     addr: Addr,
     files: bool,
     faulty: Arc<AtomicBool>,
@@ -157,7 +167,11 @@ impl Handle {
     async fn request(&self, action: Action) -> Result<()> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(Request { action, reply })
+            .send(Request {
+                action,
+                reply,
+                expected: self.expected.clone(),
+            })
             .await
             .map_err(|_| Error::Closed)?;
         rx.await.map_err(|_| Error::Closed)?
@@ -195,6 +209,7 @@ impl Handle {
 }
 
 struct Pending {
+    task: Option<tokio::task::AbortHandle>,
     room: Option<(String, String)>,
     bytes: Vec<u8>,
     next: Instant,
@@ -228,6 +243,9 @@ impl Config {
 }
 
 struct Engine {
+    identity: Option<secure::Identity>,
+    policy: secure::Policy,
+    secure_jobs: tokio::task::JoinSet<secure::Job>,
     rooms: rooms::Book,
     room_files: HashMap<String, (String, String)>,
     posts: HashMap<(String, String, String), Instant>,
@@ -253,7 +271,7 @@ pub async fn start_with_files(
     cfg: Config,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
-    launch(cfg, None, None, emit).await
+    launch(cfg, None, None, None, emit).await
 }
 fn identity() -> Result<IpMsg> {
     let name = std::env::var("COMPUTERNAME")
@@ -310,6 +328,7 @@ async fn launch(
     cfg: Config,
     codec: Option<Box<dyn Codec>>,
     seed: Option<rooms::Book>,
+    security: Option<(secure::Identity, secure::Policy)>,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
     Config::validate_nick(&cfg.nick)?;
@@ -348,6 +367,11 @@ async fn launch(
         codec
     } else {
         let codec = identity()?.with_node(seed.as_ref().map(|s| s.me.clone()))?;
+        let codec = if let Some((id, _)) = &security {
+            codec.with_key(id.public())
+        } else {
+            codec
+        };
         let listener = match reserved {
             Some(l) => Ok(l),
             None => tokio::net::TcpListener::bind(addr).await,
@@ -357,6 +381,7 @@ async fn launch(
                 pool.listener = Some(listener);
                 Box::new(codec.enable_transfers())
             }
+            Err(e) if security.is_some() => return Err(e.into()),
             Err(e) => {
                 emit(Event::Warning {
                     detail: format!("TCP 文件端口不可用，仅支持文字。{e}"),
@@ -367,7 +392,13 @@ async fn launch(
     };
     let files = pool.listener.is_some();
     let faulty = Arc::new(AtomicBool::new(false));
+    let (identity, policy) = security
+        .map(|(id, policy)| (Some(id), policy))
+        .unwrap_or_default();
     let engine = Engine {
+        identity,
+        policy,
+        secure_jobs: Default::default(),
         rooms: seed.unwrap_or_default(),
         posts: HashMap::new(),
         room_files: HashMap::new(),
@@ -385,6 +416,7 @@ async fn launch(
     };
     tokio::spawn(engine.run(rx));
     Ok(Handle {
+        expected: None,
         addr,
         files,
         tx,
@@ -409,7 +441,7 @@ pub async fn start_with(
     codec: Box<dyn Codec>,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
-    launch(cfg, Some(codec), None, emit).await
+    launch(cfg, Some(codec), None, None, emit).await
 }
 
 impl Engine {
@@ -501,10 +533,11 @@ impl Engine {
         Ok(id)
     }
     async fn dispatch(&mut self, to: Addr, id: u64, bytes: Vec<u8>) -> Result<()> {
-        self.socket.send_to(&bytes, to).await?;
+        let task = self.transmit(to, Some(id), &bytes).await?;
         self.pending.insert(
             (to, id),
             Pending {
+                task,
                 bytes,
                 next: Instant::now() + RETRY,
                 retries: 2,
@@ -514,8 +547,19 @@ impl Engine {
         Ok(())
     }
     fn update(&mut self, peer: Peer) {
+        if peer.fingerprint.is_some()
+            && let Some(addr) = self.peers.values().find_map(|(p, _)| {
+                (p.addr != peer.addr && p.fingerprint == peer.fingerprint).then_some(p.addr)
+            })
+        {
+            self.offline(addr);
+        }
         if self.peers.get(&peer.addr).is_some_and(|(old, _)| {
-            old.user != peer.user || old.host != peer.host || old.node != peer.node
+            old.user != peer.user
+                || old.host != peer.host
+                || old.node != peer.node
+                || old.fingerprint != peer.fingerprint
+                || old.changed != peer.changed
         }) {
             self.offline(peer.addr);
             self.seen.retain(|(a, _), _| *a != peer.addr);
@@ -523,6 +567,11 @@ impl Engine {
         let changed = self.peers.get(&peer.addr).is_none_or(|(p, _)| p != &peer);
         self.peers.insert(peer.addr, (peer.clone(), Instant::now()));
         if changed {
+            if peer.changed {
+                (self.emit)(Event::Warning {
+                    detail: format!("{} 的身份已变化，已暂停收发，请核对设备指纹。", peer.nick),
+                });
+            }
             (self.emit)(Event::Online { peer })
         }
     }
@@ -531,8 +580,11 @@ impl Engine {
         if self.peers.remove(&addr).is_some() {
             (self.emit)(Event::Offline { addr })
         }
-        self.pending.retain(|&(to, id), _| {
+        self.pending.retain(|&(to, id), pending| {
             if to == addr {
+                if let Some(t) = &pending.task {
+                    t.abort()
+                }
                 (self.emit)(Event::Timeout { addr, id });
                 false
             } else {
@@ -540,7 +592,22 @@ impl Engine {
             }
         });
     }
-    async fn receive(&mut self, addr: Addr, p: Packet) -> Result<()> {
+    async fn receive(&mut self, addr: Addr, p: Packet, authenticated: bool) -> Result<()> {
+        if !authenticated && !matches!(p.body, Body::Online { .. } | Body::Exit) {
+            if self
+                .peers
+                .get(&addr)
+                .is_some_and(|(peer, _)| peer.changed || peer.fingerprint.is_some())
+                || self
+                    .policy
+                    .blocked
+                    .iter()
+                    .chain(&self.policy.trusted)
+                    .any(|b| b.addr == addr || (b.user == p.user && b.host == p.host))
+            {
+                return Ok(());
+            }
+        }
         if !self.peers.contains_key(&addr) && self.peers.len() >= MAX_PEERS {
             return Ok(());
         }
@@ -560,7 +627,7 @@ impl Engine {
                             .peers
                             .get(&addr)
                             .is_none_or(|(old, _)| old.node != p.node));
-                self.update(Peer {
+                let mut peer = Peer {
                     addr,
                     nick,
                     user: p.user,
@@ -571,7 +638,20 @@ impl Engine {
                     clipboard: p.clipboard,
                     replies: p.replies,
                     node: p.node,
-                });
+                    fingerprint: if self.identity.is_some() {
+                        p.fingerprint
+                    } else {
+                        None
+                    },
+                    changed: false,
+                };
+                if self.policy.blocked(&peer) {
+                    self.offline(addr);
+                    return Ok(());
+                }
+                peer.changed = self.policy.changed(&peer);
+                let sync = sync && !peer.changed;
+                self.update(peer);
                 if kind == Presence::Entry {
                     let (_, bytes) = self.packet(&self.online(Presence::Answer), Charset::Gbk)?;
                     self.socket.send_to(&bytes, addr).await?;
@@ -666,17 +746,19 @@ impl Engine {
                         clipboard: false,
                         replies: false,
                         node: None,
+                        fingerprint: None,
+                        changed: false,
                     });
                 }
                 if !self.seen.contains_key(&(addr, id)) {
                     if self.seen.len() >= 16_384 {
-                        return Ok(());
+                        return Err(Error::Full);
                     }
                     if !files.is_empty()
                         && (!self.pool.can_add(files.len()) || files.iter().any(|f| f.size == 0))
                     {
                         let (_, bytes) = self.packet(&Body::Release(id), Charset::Gbk)?;
-                        self.socket.send_to(&bytes, addr).await?;
+                        self.transmit(addr, None, &bytes).await?;
                         return Ok(());
                     }
                     self.seen.insert((addr, id), Instant::now());
@@ -701,7 +783,7 @@ impl Engine {
                     }
                 }
                 // A lost receipt causes retransmission. ACK every copy, display only once.
-                if receipt {
+                if receipt && !authenticated {
                     let (_, bytes) = self.packet(&Body::Ack(id), Charset::Gbk)?;
                     self.socket.send_to(&bytes, addr).await?;
                 }
@@ -737,7 +819,7 @@ impl Engine {
         }
         let mut failed = vec![];
         for (&key, p) in &mut self.pending {
-            if p.next > now {
+            if p.task.is_some() || p.next > now {
                 continue;
             }
             if p.retries == 0 || self.socket.send_to(&p.bytes, key.0).await.is_err() {
@@ -760,8 +842,13 @@ impl Engine {
         let stop = loop {
             tokio::select! {
                 req=rx.recv()=>{
-                    let Some(Request{action,reply})=req else{break None};
+                    let Some(Request{action,reply,expected})=req else{break None};
+                    if let (Some(key),Action::Send(to,..)|Action::Offer(to,..))=(expected,&action)
+                        && self.peers.get(to).is_none_or(|(p,_)|p.fingerprint!=key){
+                        let _=reply.send(Err(Error::Identity));continue;
+                    }
                     let result=match action {
+                        Action::Policy(p)=>{self.policy(p);Ok(())},
                         Action::Discover=>self.announce(self.online(Presence::Entry)).await,
                         Action::Targets(targets)=>{
                             self.cfg.targets=targets;
@@ -776,14 +863,15 @@ impl Engine {
                     };
                     let _=reply.send(result);
                 }
-                Ok((stream,_))=async { self.pool.listener.as_ref().unwrap().accept().await }, if self.pool.listen()=>{
-                    self.pool.read_header(stream)
+                Ok((stream,_))=async { self.pool.listener.as_ref().unwrap().accept().await }, if self.pool.listen() && self.secure_jobs.len()<128=>{
+                    self.accept(stream)
                 }
+                Some(Ok(job))=self.secure_jobs.join_next(),if !self.secure_jobs.is_empty()=>self.secure_job(job).await,
                 Some(Ok(job))=self.pool.jobs.join_next(), if !self.pool.jobs.is_empty()=>self.job(job),
                 result=self.socket.recv_from(&mut buf)=>{
                     match result{
                         Ok((n,SocketAddr::V4(addr))) if !self.local.contains(&addr) && addr.port()!=0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast() && !addr.ip().is_broadcast()=>{
-                            if let Ok(p)=self.codec.decode(&buf[..n]) && let Err(e)=self.receive(addr,p).await {
+                            if let Ok(p)=self.codec.decode(&buf[..n]) && let Err(e)=self.receive(addr,p,false).await {
                                 (self.emit)(Event::Warning{detail:e.to_string()})
                             }
                         }
@@ -812,6 +900,7 @@ impl Engine {
             self.offline(addr);
         }
         self.terminate(|_| true, Stage::Cancelled);
+        self.secure_jobs.shutdown().await;
         self.pool.jobs.shutdown().await;
         let result = self.announce(Body::Exit).await;
         drop(self);

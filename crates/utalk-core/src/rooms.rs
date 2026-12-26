@@ -88,6 +88,8 @@ impl Seat {
             clipboard: true,
             replies: true,
             node: None,
+            fingerprint: None,
+            changed: false,
         }
     }
 }
@@ -221,7 +223,7 @@ pub async fn start(
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
     check(valid_id(&book.me))?;
-    launch(cfg, None, Some(book), emit).await
+    launch(cfg, None, Some(book), None, emit).await
 }
 impl Handle {
     async fn space(&self, cmd: Command) -> Result<()> {
@@ -282,7 +284,12 @@ impl Engine {
             .values()
             .filter(|(p, _)| p.node.as_deref() == Some(node));
         let p = found.next().ok_or(Error::Offline)?.0.clone();
-        check(found.next().is_none() && p.charset == Charset::Utf8 && node != self.rooms.me)?;
+        check(
+            found.next().is_none()
+                && !p.changed
+                && p.charset == Charset::Utf8
+                && node != self.rooms.me,
+        )?;
         Ok(p)
     }
     fn payload(&self, to: &str, body: Wire) -> Result<String> {
@@ -720,6 +727,9 @@ impl Engine {
             self.apply_space(addr, id, &env.from, env.body, file)
                 .await?;
             self.seen.insert((addr, id), Instant::now());
+        }
+        if self.peers[&addr].0.fingerprint.is_some() {
+            return Ok(());
         }
         let (_, bytes) = self.packet(&Body::Ack(id), Charset::Gbk)?;
         self.socket.send_to(&bytes, addr).await?;

@@ -10,6 +10,9 @@ use utalk_core::{
 pub const ECHO_KEY: &str = "local:echo";
 
 pub fn peer_key(peer: &Peer) -> Result<String> {
+    if let Some(f) = &peer.fingerprint {
+        return Ok(format!("device:{f}"));
+    }
     Ok(serde_json::to_string(&(peer.addr, &peer.user, &peer.host))?)
 }
 

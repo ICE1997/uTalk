@@ -290,6 +290,8 @@ mod tests {
             charset: Charset::Utf8,
             replies: true,
             node: None,
+            fingerprint: None,
+            changed: false,
             clipboard: true,
         };
         journal.push(Event::Online { peer }).await.unwrap();

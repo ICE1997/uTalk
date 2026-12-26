@@ -1,5 +1,9 @@
 //! Bounded TCP work. Only the actor may publish a finished download.
-use crate::Addr;
+use crate::{
+    Addr,
+    secure::{self, Channel, Identity, Link},
+};
+const CHUNK: usize = 32 * 1024;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -75,14 +79,30 @@ async fn copy(
 
 pub async fn upload(
     mut file: File,
-    mut stream: TcpStream,
+    stream: Link,
     offset: u64,
     size: u64,
     count: Counter,
 ) -> io::Result<()> {
     file.seek(io::SeekFrom::Start(offset)).await?;
-    copy(file, &mut stream, size - offset, count).await?;
-    stream.shutdown().await
+    let mut left = size - offset;
+    match stream {
+        Link::Legacy(mut tcp) => {
+            copy(file, &mut tcp, left, count).await?;
+            tcp.shutdown().await
+        }
+        Link::Secure(mut ch) => {
+            let mut buf = vec![0; CHUNK];
+            while left > 0 {
+                let n = left.min(CHUNK as u64) as usize;
+                timeout(IDLE, file.read_exact(&mut buf[..n])).await??;
+                timeout(IDLE, ch.send(&buf[..n])).await??;
+                left -= n as u64;
+                count.fetch_add(n as u64, Ordering::Relaxed);
+            }
+            ch.stream.shutdown().await
+        }
+    }
 }
 
 pub async fn download(
@@ -92,15 +112,30 @@ pub async fn download(
     dir: &Path,
     size: u64,
     count: Counter,
+    route: Option<(Identity, String)>,
 ) -> io::Result<TempPath> {
     tokio::fs::create_dir_all(dir).await?;
     let (f, path) = NamedTempFile::new_in(dir)?.into_parts();
     let mut file = File::from_std(f);
-    let socket = tokio::net::TcpSocket::new_v4()?;
-    socket.bind(Addr::new(bind, 0).into())?;
-    let mut stream = timeout(Duration::from_secs(10), socket.connect(addr.into())).await??;
-    timeout(IDLE, stream.write_all(&request)).await??;
-    copy(stream, &mut file, size, count).await?;
+    let mut stream = secure::connect(bind, addr).await?;
+    if let Some((id, key)) = route {
+        let mut ch = timeout(IDLE, Channel::request(stream, &id, &key, &request)).await??;
+        let mut left = size;
+        while left > 0 {
+            let n = left.min(CHUNK as u64) as usize;
+            let block = timeout(IDLE, ch.read(n)).await??;
+            if block.len() != n {
+                return Err(io::Error::other("加密文件块不完整"));
+            }
+            timeout(IDLE, file.write_all(&block)).await??;
+            left -= n as u64;
+            count.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        file.flush().await?;
+    } else {
+        timeout(IDLE, stream.write_all(&request)).await??;
+        copy(stream, &mut file, size, count).await?;
+    }
     file.sync_all().await?;
     drop(file);
     Ok(path)

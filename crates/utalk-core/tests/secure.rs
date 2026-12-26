@@ -1,0 +1,261 @@
+use std::{fs, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream, UdpSocket},
+    sync::mpsc,
+    time::timeout,
+};
+use utalk_core::{
+    Charset, Config, Event, Handle, Peer, Stage, Transfer,
+    rooms::{Book, new_id},
+    secure::{self, Identity, Policy},
+};
+use utalk_protocol::{Body, Codec, IpMsg, Presence};
+type Events = mpsc::UnboundedReceiver<Event>;
+fn book() -> Book {
+    Book {
+        me: new_id(),
+        ..Default::default()
+    }
+}
+async fn launch(cfg: Config, book: Book, id: Identity, policy: Policy) -> (Handle, Events) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let h = secure::start(cfg, book, id, policy, move |e| {
+        let _ = tx.send(e);
+    })
+    .await
+    .unwrap();
+    (h, rx)
+}
+async fn next<T>(rx: &mut Events, mut pick: impl FnMut(Event) -> Option<T>) -> T {
+    timeout(Duration::from_secs(8), async {
+        loop {
+            let e = rx.recv().await.unwrap();
+            if let Some(v) = pick(e) {
+                return v;
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+async fn peer(rx: &mut Events) -> Peer {
+    next(rx, |e| match e {
+        Event::Online { peer } => Some(peer),
+        _ => None,
+    })
+    .await
+}
+async fn stage(rx: &mut Events, want: Stage) -> Transfer {
+    next(rx, |e| match e {
+        Event::Transfer { item } if item.stage == want => Some(item),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn xx_text_receipts_and_multiframe_images_require_the_advertised_device() {
+    let id = Identity::generate().unwrap();
+    let (b, mut rb) = launch(
+        Config::local("乙".into()),
+        book(),
+        id.clone(),
+        Policy::default(),
+    )
+    .await;
+    let mut cfg = Config::local("甲".into());
+    cfg.targets.push(b.addr());
+    let (a, mut ra) = launch(
+        cfg,
+        book(),
+        Identity::generate().unwrap(),
+        Policy::default(),
+    )
+    .await;
+    a.discover().await.unwrap();
+    let pa = peer(&mut rb).await;
+    let pb = peer(&mut ra).await;
+    assert_eq!(pb.fingerprint, Some(id.fingerprint()));
+    assert!(pa.node.is_some());
+    assert!(
+        a.expecting(None)
+            .send(b.addr(), "stale".into())
+            .await
+            .is_err()
+    );
+    a.send(b.addr(), "私信".into()).await.unwrap();
+    assert_eq!(
+        next(&mut rb, |e| if let Event::Incoming { text, .. } = e {
+            Some(text)
+        } else {
+            None
+        })
+        .await,
+        "私信"
+    );
+    next(&mut ra, |e| {
+        matches!(e, Event::Delivered { .. }).then_some(())
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("照片.png");
+    let bytes: Vec<_> = (0..132599).map(|i| i as u8).collect();
+    fs::write(&path, &bytes).unwrap();
+    a.offer(b.addr(), pb.user.clone(), pb.host.clone(), path, true)
+        .await
+        .unwrap();
+    let t = stage(&mut rb, Stage::Waiting).await;
+    assert!(t.file.image);
+    let mut legacy = TcpStream::connect(a.addr()).await.unwrap();
+    let req = IpMsg::new(&pb.user, &pb.host)
+        .unwrap()
+        .encode(
+            5,
+            &Body::GetFile {
+                packet: t.packet,
+                file: t.file.id,
+                offset: 0,
+            },
+            Charset::Utf8,
+        )
+        .unwrap();
+    legacy.write_all(&req).await.unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(2), legacy.read(&mut [0; 1]))
+            .await
+            .unwrap()
+            .unwrap_or(0),
+        0
+    );
+    b.accept(t.uid, dir.path().into()).await.unwrap();
+    let rx = stage(&mut rb, Stage::Completed).await;
+    assert_eq!(fs::read(rx.path.unwrap()).unwrap(), bytes);
+    a.set_policy(Policy {
+        trusted: vec![],
+        blocked: vec![pb],
+    })
+    .await
+    .unwrap();
+    assert!(a.send(b.addr(), "blocked".into()).await.is_err());
+    a.set_policy(Policy::default()).await.unwrap();
+    a.discover().await.unwrap();
+    assert_eq!(peer(&mut ra).await.fingerprint, Some(id.fingerprint()));
+    b.stop().await.unwrap();
+    a.stop().await.unwrap();
+}
+fn presence(codec: &IpMsg) -> Vec<u8> {
+    codec
+        .encode(
+            42,
+            &Body::Online {
+                kind: Presence::Answer,
+                nick: "hello".into(),
+                group: "g".into(),
+            },
+            Charset::Gbk,
+        )
+        .unwrap()
+}
+#[tokio::test]
+async fn verified_key_can_move_but_replacement_and_plaintext_are_quarantined() {
+    let (a, mut ra) = launch(
+        Config::local("A".into()),
+        book(),
+        Identity::generate().unwrap(),
+        Policy::default(),
+    )
+    .await;
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let codec = IpMsg::new("user", "other")
+        .unwrap()
+        .with_node(Some(new_id()))
+        .unwrap();
+    let announce = presence(&codec.clone().with_key([23; 32]));
+    udp.send_to(&announce, a.addr()).await.unwrap();
+    let known = peer(&mut ra).await;
+    a.set_policy(Policy {
+        trusted: vec![known.clone()],
+        blocked: vec![],
+    })
+    .await
+    .unwrap();
+    let moved = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    moved.send_to(&announce, a.addr()).await.unwrap();
+    let now = peer(&mut ra).await;
+    assert!(!now.changed);
+    assert_ne!(known.addr, now.addr);
+    for bytes in [presence(&codec.clone().with_key([3; 32])), presence(&codec)] {
+        moved.send_to(&bytes, a.addr()).await.unwrap();
+        let changed = peer(&mut ra).await;
+        assert!(changed.changed);
+        assert!(a.send(changed.addr, "blocked".into()).await.is_err());
+    }
+    let plain = codec
+        .encode(
+            43,
+            &Body::Text {
+                content: "skipped".into(),
+                receipt: true,
+            },
+            Charset::Utf8,
+        )
+        .unwrap();
+    moved.send_to(&plain, a.addr()).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(180), ra.recv())
+            .await
+            .is_err()
+    );
+    a.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_handshake_does_not_send_udp_content_or_accept_udp_ack() {
+    let (a, mut ra) = launch(
+        Config::local("A".into()),
+        book(),
+        Identity::generate().unwrap(),
+        Policy::default(),
+    )
+    .await;
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let tcp = TcpListener::bind(udp.local_addr().unwrap()).await.unwrap();
+    let codec = IpMsg::new("user", "other").unwrap().with_key([7; 32]);
+    udp.send_to(&presence(&codec), a.addr()).await.unwrap();
+    let p = peer(&mut ra).await;
+    a.send(p.addr, "private".into()).await.unwrap();
+    let id = next(&mut ra, |e| {
+        if let Event::Outgoing { id, .. } = e {
+            Some(id)
+        } else {
+            None
+        }
+    })
+    .await;
+    let (mut stream, _) = timeout(Duration::from_secs(3), tcp.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut magic = [0; 4];
+    stream.read_exact(&mut magic).await.unwrap();
+    assert_eq!(&magic, b"UT9\0");
+    udp.send_to(
+        &codec.encode(44, &Body::Ack(id), Charset::Gbk).unwrap(),
+        a.addr(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        timeout(Duration::from_millis(900), udp.recv(&mut [0; 64]))
+            .await
+            .is_err()
+    );
+    drop(stream);
+    let e = timeout(Duration::from_secs(3), ra.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(e, Event::Timeout { .. }), "{e:?}");
+    a.stop().await.unwrap();
+}

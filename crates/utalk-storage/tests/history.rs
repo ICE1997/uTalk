@@ -21,6 +21,8 @@ fn peer(port: u16) -> Peer {
         clipboard: false,
         replies: false,
         node: None,
+        fingerprint: None,
+        changed: false,
     }
 }
 

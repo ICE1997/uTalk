@@ -177,6 +177,7 @@ impl Engine {
         source: Source,
         space: Option<String>,
     ) -> Result<Transfer> {
+        self.route(addr)?;
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
         if peer.user != user || peer.host != host {
             return Err(Error::Offline);
@@ -356,6 +357,7 @@ impl Engine {
             return Err(Error::Inactive);
         }
         let addr = a.item.addr;
+        let route = self.route(addr)?;
         let charset = self.peers.get(&addr).ok_or(Error::Offline)?.0.charset;
         let (_, req) = self.packet(
             &Body::GetFile {
@@ -373,7 +375,7 @@ impl Engine {
         self.enqueue(uid.clone(), async move {
             Job::Done(
                 uid,
-                streams::download(bind, addr, req, &dir, size, count)
+                streams::download(bind, addr, req, &dir, size, count, route)
                     .await
                     .map(Some),
             )
@@ -381,7 +383,7 @@ impl Engine {
         Ok(())
     }
 
-    fn serve(&mut self, stream: TcpStream, req: Packet) {
+    pub(super) fn serve(&mut self, stream: secure::Link, req: Packet) {
         let Body::GetFile {
             packet,
             file,
@@ -390,7 +392,7 @@ impl Engine {
         else {
             return;
         };
-        let Ok(SocketAddr::V4(remote)) = stream.peer_addr() else {
+        let Ok((SocketAddr::V4(remote), key)) = stream.peer() else {
             return;
         };
         let Some(a) = self.pool.active.values_mut().find(|a| {
@@ -401,10 +403,12 @@ impl Engine {
                 && t.packet == packet
                 && t.file.id == file
                 && offset < t.file.size
-                && self
-                    .peers
-                    .get(&t.addr)
-                    .is_some_and(|(p, _)| p.user == req.user && p.host == req.host)
+                && self.peers.get(&t.addr).is_some_and(|(p, _)| {
+                    !p.changed
+                        && p.fingerprint.as_deref() == key
+                        && p.user == req.user
+                        && p.host == req.host
+                })
         }) else {
             return;
         };
@@ -432,7 +436,7 @@ impl Engine {
         match job {
             Job::Header(Ok((stream, raw))) => {
                 if let Ok(packet) = self.codec.decode(&raw) {
-                    self.serve(stream, packet)
+                    self.serve(secure::Link::Legacy(stream), packet)
                 }
             }
             Job::Header(Err(_)) => {}
@@ -531,7 +535,7 @@ impl Engine {
                 .is_some_and(|(peer, _)| peer.client == Client::Nwt)
         {
             let (_, bytes) = self.packet(&Body::RejectFile { packet, file }, Charset::Gbk)?;
-            self.socket.send_to(&bytes, addr).await?;
+            self.transmit(addr, None, &bytes).await?;
             return Ok(());
         }
         // RELEASEFILES affects the whole packet. Other entries may still be wanted.
@@ -543,7 +547,7 @@ impl Engine {
                 .any(|a| !a.item.outgoing && a.item.addr == addr && a.item.packet == packet)
         {
             let (_, bytes) = self.packet(&Body::Release(packet), Charset::Gbk)?;
-            self.socket.send_to(&bytes, addr).await?;
+            self.transmit(addr, None, &bytes).await?;
         }
         Ok(())
     }
