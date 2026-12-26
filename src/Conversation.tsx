@@ -1,4 +1,3 @@
-import { Outbox } from "./Outbox";
 import { DeviceBadge } from "./DeviceBadge";
 import { UsersRound, Pin } from "lucide-react";
 import { DeliveryInfo, RoomPanel } from "./RoomActions";
@@ -24,6 +23,8 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import {
   memo,
+  lazy,
+  Suspense,
   useCallback,
   Fragment,
   useEffect,
@@ -75,6 +76,8 @@ import { ContactEditor } from "./ContactEditor";
 
 import { Composer } from "./Attachments";
 import { FileCard } from "./Transfers";
+
+const Outbox = lazy(() => import("./Outbox"));
 
 const status = {
   sent: "已发送",
@@ -737,7 +740,9 @@ export function Conversation({
         </button>
       )}
       {outbox && canQueue && (
-        <Outbox person={p} close={() => setOutbox(false)} />
+        <Suspense fallback={null}>
+          <Outbox person={p} close={() => setOutbox(false)} />
+        </Suspense>
       )}
       {policy && imageScope && (
         <ImagePolicy

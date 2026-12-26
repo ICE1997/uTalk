@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ImageIcon,
@@ -54,10 +54,24 @@ function Picture({
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [turn, setTurn] = useState(0);
-  const [zoom, setZoom] = useState(1);
+  // null follows the viewport. Explicit magnification stays at its pixel
+  // scale on resize and rotation, including 1:1 for wide screenshots.
+  const [zoom, setZoom] = useState<number | null>(null);
   const [sides, setSides] = useState<(Transfer | null)[]>([]);
   const [box, setBox] = useState([0, 0]);
   const [size, setSize] = useState([0, 0]);
+  const [w, h] = turn % 2 === 1 ? [size[1], size[0]] : size;
+  const fit =
+    w && h && box[0] && box[1] ? Math.min(1, box[0] / w, box[1] / h) : 1;
+  const scale = zoom ?? fit;
+  const adjust = useCallback(
+    (factor: number) => {
+      setZoom((value) =>
+        Math.max(fit / 4, Math.min(12, (value ?? fit) * factor)),
+      );
+    },
+    [fit],
+  );
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   useEffect(() => {
@@ -66,13 +80,11 @@ function Picture({
     const wheel = (e: WheelEvent) => {
       if (!e.deltaY) return;
       e.preventDefault();
-      setZoom((v) =>
-        Math.min(12, Math.max(0.25, e.deltaY < 0 ? v * 1.25 : v / 1.25)),
-      );
+      adjust(e.deltaY < 0 ? 1.25 : 0.8);
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, []);
+  }, [adjust]);
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
     let live = true;
@@ -102,9 +114,6 @@ function Picture({
     };
   }, [item.uid, initial]);
   const [previous, next] = sides;
-  const swap = turn % 2 === 1;
-  const [w, h] = swap ? [size[1], size[0]] : size;
-  const scale = w && h ? Math.min(1, box[0] / w, box[1] / h) * zoom : 1;
   async function action(save: boolean) {
     setNote("");
     try {
@@ -125,6 +134,11 @@ function Picture({
     <div
       className="picture-body"
       onKeyDown={(e) => {
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        if (e.key === "1") setZoom(1);
+        if (e.key === "0") setZoom(null);
+        if (e.key === "+" || e.key === "=") adjust(1.25);
+        if (e.key === "-") adjust(0.8);
         if (e.key === "ArrowLeft" && previous) navigate(previous);
         if (e.key === "ArrowRight" && next) navigate(next);
       }}
@@ -142,7 +156,12 @@ function Picture({
         <div
           className="picture-view"
           ref={viewport}
-          style={{ cursor: zoom > 1 ? "grab" : "default", touchAction: "none" }}
+          tabIndex={0}
+          aria-label="图片视窗"
+          style={{
+            cursor: scale > fit ? "grab" : "default",
+            touchAction: "none",
+          }}
           onPointerDown={(e) => {
             if (e.button !== 0) return;
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -162,7 +181,7 @@ function Picture({
           onLostPointerCapture={() => {
             drag.current = null;
           }}
-          onDoubleClick={() => setZoom((v) => (v === 1 ? 2 : 1))}
+          onDoubleClick={() => setZoom((v) => (v === null ? fit * 2 : null))}
         >
           {error ? (
             <p className="file-error m-auto">{error}</p>
@@ -221,8 +240,8 @@ function Picture({
           variant="ghost"
           size="icon-sm"
           aria-label="缩小"
-          disabled={zoom <= 0.25}
-          onClick={() => setZoom((v) => Math.max(0.25, v / 1.25))}
+          disabled={scale <= fit / 4}
+          onClick={() => adjust(0.8)}
         >
           <ZoomOut />
         </Button>
@@ -231,8 +250,8 @@ function Picture({
           variant="ghost"
           size="icon-sm"
           aria-label="放大"
-          disabled={zoom >= 12}
-          onClick={() => setZoom((v) => Math.min(12, v * 1.25))}
+          disabled={scale >= 12}
+          onClick={() => adjust(1.25)}
         >
           <ZoomIn />
         </Button>
@@ -240,10 +259,20 @@ function Picture({
           variant="ghost"
           size="icon-sm"
           aria-label="适应窗口"
-          title="适应窗口"
-          onClick={() => setZoom(1)}
+          title="适应窗口 (0)"
+          onClick={() => setZoom(null)}
         >
           <Scan />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="原始大小"
+          title="原始大小 (1)"
+          disabled={!w || !!error}
+          onClick={() => setZoom(1)}
+        >
+          1:1
         </Button>
         <Button
           variant="ghost"

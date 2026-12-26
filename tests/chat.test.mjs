@@ -1203,7 +1203,9 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
       path: null,
     }),
   );
-  await page.getByText(/已保留 512 KB，重发后选原目录，校验通过后续传/).waitFor();
+  await page
+    .getByText(/已保留 512 KB，重发后选原目录，校验通过后续传/)
+    .waitFor();
   assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await shot("folder-resume");
   await page.evaluate(() =>
@@ -1218,7 +1220,9 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
       path: null,
     }),
   );
-  await page.getByText(/已保留 256 KB，重发后选原目录，校验通过后续传/).waitFor();
+  await page
+    .getByText(/已保留 256 KB，重发后选原目录，校验通过后续传/)
+    .waitFor();
   await page.evaluate(() =>
     window.receiveNative("[文件夹] 完成.png", {
       uid: "dir-2",
@@ -1301,6 +1305,23 @@ test("原生图片预览支持滚轮、拖拽和双击复位", async (t) => {
     const view = document.querySelector(".picture-view");
     return view.scrollWidth === view.clientWidth;
   });
+  await click("原始大小");
+  const percent = page.locator(".picture-tools span");
+  await page.getByText("100%", { exact: true }).waitFor();
+  assert.equal(
+    await view.locator("img").evaluate((el) => el.clientWidth),
+    1440,
+  );
+  await click("旋转");
+  assert.equal(await percent.textContent(), "100%");
+  await page.keyboard.press("0");
+  await page.waitForFunction(
+    () => document.querySelector(".picture-tools span").textContent !== "100%",
+  );
+  await page.keyboard.press("1");
+  await page.getByText("100%", { exact: true }).waitFor();
+  await page.keyboard.press("-");
+  await page.getByText("80%", { exact: true }).waitFor();
 });
 
 test("离线单聊单独确认待发送文字，可以取消", async (t) => {

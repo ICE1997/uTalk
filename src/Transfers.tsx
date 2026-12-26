@@ -350,15 +350,18 @@ export function FileCard({
             {formatSize(resumed)}
           </div>
         )}
-      {!outgoing && (stage === "failed" || item.interrupted) && retained > 0 && (
-        <div className="file-resume">
-          <History aria-hidden="true" size={13} />
-          <span>
-            已保留 {formatSize(retained)}，
-            {item.group_share ? "重试接收时" : "重发后"}选原目录，校验通过后续传。
-          </span>
-        </div>
-      )}
+      {!outgoing &&
+        (stage === "failed" || item.interrupted) &&
+        retained > 0 && (
+          <div className="file-resume">
+            <History aria-hidden="true" size={13} />
+            <span>
+              已保留 {formatSize(retained)}，
+              {item.group_share ? "重试接收时" : "重发后"}
+              选原目录，校验通过后续传。
+            </span>
+          </div>
+        )}
       {outgoing && !groupUpload && item.folder && stage === "failed" && (
         <p className="hint mt-1">
           重新选择原文件夹发送，对方可在原目录尝试续传。

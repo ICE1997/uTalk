@@ -27,7 +27,7 @@ type Item = {
   state: keyof typeof statuses;
   expires?: number | null;
 };
-export function Outbox({
+export default function Outbox({
   person,
   close,
 }: {
