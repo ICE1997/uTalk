@@ -1,6 +1,117 @@
 use super::*;
-use utalk_core::Peer;
-use utalk_storage::outbox::Queued;
+use crate::dialogs::{Picker, pick};
+use utalk_core::{CheckedOffer, FileSnapshot, Peer};
+use utalk_storage::outbox::{Queued, Schedule};
+use uuid::Uuid;
+
+#[derive(Default)]
+pub(crate) struct Choices(Mutex<Vec<(String, FileSnapshot)>>);
+
+#[derive(serde::Serialize)]
+pub(crate) struct Preview {
+    token: String,
+    name: String,
+    size: u64,
+    items: Option<usize>,
+}
+
+// This picker works even if the local network is disconnected. Its private pool
+// cannot supply paths to online send/preview commands or survive a restart.
+#[tauri::command]
+pub(crate) async fn pick_pending(
+    window: tauri::Window,
+    pool: State<'_, Choices>,
+    folder: bool,
+) -> Result<Vec<Preview>, String> {
+    let paths = pick(
+        &window,
+        if folder {
+            Picker::Folder
+        } else {
+            Picker::Files
+        },
+    )
+    .await?;
+    let files = prepare_choices(paths).await?;
+    let mut choices = pool.0.lock().await;
+    let mut previews = vec![];
+    for entry in files {
+        let token = Uuid::new_v4().to_string();
+        previews.push(Preview {
+            token: token.clone(),
+            name: entry
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            size: entry.size,
+            items: entry.items,
+        });
+        choices.push((token, entry));
+    }
+    let excess = choices.len().saturating_sub(128);
+    choices.drain(..excess);
+    Ok(previews)
+}
+
+async fn prepare_choices(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileSnapshot>, String> {
+    if paths.len() > 32 {
+        return Err("每批最多选择 32 项".into());
+    }
+    let mut files = Vec::new();
+    for path in paths {
+        let checked = CheckedOffer::inspect(&path)
+            .await
+            .map_err(|e| format!("无法校验选择的项目。{e}"))?;
+        files.push(checked.snapshot().clone());
+    }
+    Ok(files)
+}
+#[tauri::command]
+pub(crate) async fn enqueue_files(
+    pool: State<'_, Choices>,
+    db: State<'_, History>,
+    key: String,
+    peer: Peer,
+    tokens: Vec<String>,
+    schedule: Schedule,
+) -> Result<(), String> {
+    if tokens.is_empty() || tokens.len() > 32 {
+        return Err("每批请选择 1 到 32 项".into());
+    }
+    let mut choices = pool.0.lock().await;
+    let files = selected(&choices, &tokens)?;
+    db.schedule_files(&key, &peer, &files, schedule)
+        .await
+        .map_err(|e| e.to_string())?;
+    choices.retain(|(t, _)| !tokens.contains(t));
+    Ok(())
+}
+
+fn selected(
+    choices: &[(String, FileSnapshot)],
+    tokens: &[String],
+) -> Result<Vec<FileSnapshot>, String> {
+    let mut files = vec![];
+    let mut entries = 0;
+    for (i, token) in tokens.iter().enumerate() {
+        let (_, f) = choices
+            .iter()
+            .find(|(t, _)| t == token && !tokens[..i].contains(t))
+            .ok_or("选择已失效，请重新添加文件")?;
+        entries += f.items.unwrap_or_default();
+        if entries > 10000 {
+            return Err("每批文件夹合计最多 10000 项".into());
+        }
+        files.push(f.clone())
+    }
+    Ok(files)
+}
+#[tauri::command]
+pub(crate) async fn all_queued(db: State<'_, History>) -> Result<Vec<Queued>, String> {
+    db.outbox_rows(None).await.map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub(crate) async fn queued_texts(
@@ -53,6 +164,16 @@ pub(crate) async fn submit_queued(
     id: i64,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
+    if let Some((_, snapshot)) = db
+        .pending_files(&key, &peer, Some(id))
+        .await
+        .map_err(|e| e.to_string())?
+        .pop()
+    {
+        let result = dispatch(&db, &handle, &key, &peer, id, &snapshot, true).await;
+        let _ = app.emit("utalk-outbox", &key);
+        return result;
+    }
     let (_, body) = db
         .claim_scheduled(&key, &peer, Some(id))
         .await
@@ -85,5 +206,276 @@ pub(super) async fn flush(app: &AppHandle, handle: &Handle, key: &str, peer: &Pe
         if !ok {
             break;
         }
+    }
+}
+
+fn available(p: &Peer, folder: bool) -> bool {
+    if p.changed {
+        return false;
+    }
+    if p.fingerprint.is_some() {
+        return !folder || p.folders;
+    }
+    p.nwt_uid.is_some()
+        && if folder {
+            p.native_info.folder_port.is_some()
+        } else {
+            p.native_file_port.is_some()
+        }
+}
+
+async fn dispatch(
+    db: &History,
+    handle: &Handle,
+    key: &str,
+    peer: &Peer,
+    id: i64,
+    snapshot: &FileSnapshot,
+    manual: bool,
+) -> Result<(), String> {
+    if handle.needs_rebind() {
+        return Err("连接正在恢复".into());
+    }
+    let checked = match CheckedOffer::inspect(&snapshot.path).await {
+        Ok(file) if file.snapshot() == snapshot => file,
+        _ => {
+            db.source_changed(id).await.map_err(|e| e.to_string())?;
+            return Err("原文件已变更或无法读取，请重新选择".into());
+        }
+    };
+    let uid = checked.uid();
+    if handle.needs_rebind()
+        || !db
+            .claim_attachment(key, peer, id, &uid, manual)
+            .await
+            .map_err(|e| e.to_string())?
+    {
+        return Err("连接已变化、任务已过期或已被处理".into());
+    }
+    if let Err(e) = checked.submit(handle, peer).await {
+        db.attachment_rejected(&uid, matches!(e, utalk_core::Error::Closed))
+            .await
+            .map_err(|e| e.to_string())?;
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+// Coalesce presence refreshes. A fresh profile or a periodic broadcast is
+// not a new connection. Only dispatch for capabilities that just became usable.
+#[derive(Default)]
+pub(super) struct Ready {
+    routes: std::collections::HashMap<String, (SocketAddrV4, bool, bool)>,
+    disk: std::sync::Arc<Mutex<()>>,
+}
+impl Ready {
+    pub(super) fn offline(&mut self, key: &str) {
+        self.routes.remove(key);
+    }
+    pub(super) async fn online(
+        &mut self,
+        db: &History,
+        handle: &Handle,
+        key: &str,
+        p: &Peer,
+        notify: impl Fn(&str) + Send + 'static,
+    ) {
+        if key == "local:echo" {
+            return;
+        }
+        let (file, folder) = (available(p, false), available(p, true));
+        if !file && !folder {
+            self.offline(key);
+            return;
+        }
+        let prior = self
+            .routes
+            .insert(key.into(), (p.addr, file, folder))
+            .filter(|r| r.0 == p.addr);
+        let file = file && !prior.is_some_and(|r| r.1);
+        let folder = folder && !prior.is_some_and(|r| r.2);
+        if !file && !folder {
+            return;
+        }
+        let Ok(mut files) = db.pending_files(key, p, None).await else {
+            return;
+        };
+        files.retain(|(_, f)| if f.items.is_some() { folder } else { file });
+        if files.is_empty() {
+            return;
+        }
+        let (disk, db, handle, key, p) = (
+            self.disk.clone(),
+            db.clone(),
+            handle.clone(),
+            key.to_owned(),
+            p.clone(),
+        );
+        // Never block recording receipts, transfer completion or the next
+        // session on disk I/O. The engine checks the live recipient again.
+        tauri::async_runtime::spawn(async move {
+            let _guard = disk.lock().await;
+            for (id, snapshot) in files {
+                if handle.needs_rebind() {
+                    break;
+                }
+                if !db
+                    .pending_files(&key, &p, None)
+                    .await
+                    .is_ok_and(|v| v.iter().any(|(i, _)| *i == id))
+                {
+                    continue;
+                }
+                let _ = dispatch(&db, &handle, &key, &p, id, &snapshot, false).await;
+                notify(&key);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, time::Duration};
+    use utalk_storage::journal::peer_key;
+    type Events = mpsc::UnboundedReceiver<Event>;
+    async fn launch(cfg: Config, id: Identity) -> (Handle, Events) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let book = Book {
+            me: room_core::new_id(),
+            ..Default::default()
+        };
+        let h = secure::start(cfg, book, id, Policy::default(), move |e| {
+            let _ = tx.send(e);
+        })
+        .await
+        .unwrap();
+        (h, rx)
+    }
+    async fn connect(b: &Handle) -> (Handle, Events, Peer) {
+        let mut cfg = Config::local("发件人".into());
+        cfg.targets.push(b.addr());
+        let (a, mut rx) = launch(cfg, Identity::generate().unwrap()).await;
+        a.discover().await.unwrap();
+        loop {
+            if let Event::Online { peer } = rx.recv().await.unwrap() {
+                return (a, rx, peer);
+            }
+        }
+    }
+    #[tokio::test]
+    async fn deferred_attachments_resume_after_rebind_without_replaying_a_manual_or_changed_source()
+    {
+        tokio::time::timeout(Duration::from_secs(20), round_trip())
+            .await
+            .unwrap();
+    }
+    async fn round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("history.db");
+        let file = tmp.path().join("task.bin");
+        let dir = tmp.path().join("tree");
+        let bad = tmp.path().join("changed.txt");
+        let saved = tmp.path().join("received");
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(&saved).unwrap();
+        fs::write(&file, vec![3; 32768]).unwrap();
+        fs::write(dir.join("nested"), b"folder").unwrap();
+        fs::write(&bad, b"old").unwrap();
+        let selection = prepare_choices(vec![file.clone(), dir, bad.clone()])
+            .await
+            .unwrap();
+        let choices = vec![("token".to_string(), selection[0].clone())];
+        assert!(selected(&choices, &["token".into(), "token".into()]).is_err());
+        assert!(selected(&choices, &["/not-a-token".into()]).is_err());
+        let (b, mut incoming) = launch(
+            Config::local("收件人".into()),
+            Identity::generate().unwrap(),
+        )
+        .await;
+        let (first, _, p) = connect(&b).await;
+        let key = peer_key(&p).unwrap();
+        first.stop().await.unwrap();
+        let db = History::open(&path).await.unwrap();
+        db.schedule_files(&key, &p, &selection, Schedule::default())
+            .await
+            .unwrap();
+        db.schedule_files(
+            &key,
+            &p,
+            &selection[..1],
+            Schedule {
+                manual: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        db.close().await;
+        fs::write(&bad, b"new").unwrap();
+        let db = History::open(&path).await.unwrap();
+        for round in 0..2 {
+            let (a, mut events, peer) = connect(&b).await;
+            let mut journal = Journal::new(db.clone(), None);
+            journal
+                .push(Event::Online { peer: peer.clone() })
+                .await
+                .unwrap();
+            let mut ready = Ready::default();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            ready
+                .online(&db, &a, &key, &peer, move |_| {
+                    let _ = tx.send(());
+                })
+                .await;
+            ready
+                .online(&db, &a, &key, &peer, |_| panic!("duplicate presence"))
+                .await;
+            for _ in 0..if round == 0 { 3 } else { 2 } {
+                rx.recv().await.unwrap();
+            }
+            let mut waiting = 0;
+            let mut finished = 0;
+            while finished < 2 {
+                tokio::select! {
+                    e=events.recv()=>{
+                        let e=e.unwrap();
+                        if let Event::Transfer{item}=&e{
+                            if item.stage==Stage::Waiting {
+                                waiting+=1;
+                                if waiting==2 && round==0 {a.stop().await.unwrap();}
+                            }
+                            if matches!(item.stage,Stage::Completed|Stage::Cancelled){
+                                assert_eq!(item.interrupted,round==0);
+                                finished+=1;
+                            }
+                        }
+                        journal.push(e).await.unwrap();
+                    }
+                    e=incoming.recv(),if round==1=>{
+                        if let Event::Transfer{item}=e.unwrap() && item.stage==Stage::Waiting && item.addr==a.addr() {
+                            b.accept(item.uid,saved.clone()).await.unwrap();
+                        }
+                    }
+                }
+            }
+            if round == 1 {
+                a.stop().await.unwrap();
+            }
+            journal.finish().await.unwrap();
+            let remaining = db.outbox_rows(None).await.unwrap();
+            assert_eq!(remaining.len(), if round == 0 { 4 } else { 2 });
+            assert_eq!(remaining.last().unwrap().state, "manual");
+            assert_eq!(remaining[remaining.len() - 2].state, "changed");
+        }
+        while !saved.join("tree/nested").exists() || !saved.join("task.bin").exists() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(fs::read(saved.join("tree/nested")).unwrap(), b"folder");
+        assert_eq!(
+            fs::read(saved.join("task.bin")).unwrap(),
+            fs::read(file).unwrap()
+        );
+        b.stop().await.unwrap();
     }
 }

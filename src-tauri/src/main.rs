@@ -203,6 +203,7 @@ async fn write_events(
 ) -> Result<(), String> {
     #[cfg(windows)]
     let mut previous_document = None;
+    let mut ready = outbox::Ready::default();
     while let Some(event) = rx.recv().await {
         let notice = match journal.push(event).await {
             Ok(Some(notice)) => notice,
@@ -255,6 +256,29 @@ async fn write_events(
         let _ = app.emit("utalk-event", &notice);
         if let Notice::Online { key, peer } = &notice {
             outbox::flush(&app, &handle, key, peer).await;
+            let notify = app.clone();
+            ready
+                .online(
+                    app.state::<History>().inner(),
+                    &handle,
+                    key,
+                    peer,
+                    move |key| {
+                        let _ = notify.emit("utalk-outbox", key);
+                    },
+                )
+                .await;
+        } else if let Notice::Offline { key, .. } = &notice {
+            ready.offline(key);
+        }
+        if let Notice::Transfer { key, item } = &notice
+            && item.outgoing
+            && !matches!(
+                item.stage,
+                Stage::Queued | Stage::Waiting | Stage::Transferring
+            )
+        {
+            let _ = app.emit("utalk-outbox", key);
         }
         if let Notice::Message { key, message } = &notice
             && let Some(t) = &message.transfer
@@ -460,6 +484,7 @@ fn main() {
     builder
         .manage(Connection::default())
         .manage(selection::DropSlot::default())
+        .manage(outbox::Choices::default())
         .on_window_event(|window, event| {
             selection::drag(window, event);
             #[cfg(windows)]
@@ -528,6 +553,9 @@ fn main() {
             threads,
             history,
             outbox::queued_texts,
+            outbox::all_queued,
+            outbox::pick_pending,
+            outbox::enqueue_files,
             outbox::enqueue_text,
             outbox::cancel_queued,
             outbox::cancel_pending_texts,

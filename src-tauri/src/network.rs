@@ -182,7 +182,6 @@ impl Link {
             self.recovery.adapter_changes = self.recovery.adapter_changes.saturating_add(1);
         }
         if let (Ok(plan), Some(old), Some(session)) = (&next, &self.plan, &self.session)
-            && !wake
             && !session.node.needs_rebind()
             && old.local == plan.local
             && old.nwt == plan.nwt
@@ -191,7 +190,8 @@ impl Link {
         {
             let result = if old.targets != plan.targets {
                 session.node.set_targets(plan.targets.clone()).await
-            } else if manual {
+            } else if manual || wake {
+                // Healthy sockets on the same network can retain live transfers.
                 session.node.discover().await
             } else {
                 // A native listener can recover without replacing the main socket.
@@ -401,6 +401,7 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
         lan: Some(("测试".into(), Preferences::default())),
         ..Default::default()
     };
+    let mut original = None;
     for wake in [false, true, false] {
         link.reconcile(app, Ok(plan.clone()), wake, false).await;
         let session = link
@@ -410,6 +411,10 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
         if !session.node.files_enabled() {
             return Err("文件服务没有恢复".into());
         }
+        if wake && !session.node.same_session(original.as_ref().unwrap()) {
+            return Err("唤醒时重复创建了正常的监听".into());
+        }
+        original = Some(session.node.clone());
         let expected = session.node.addr();
         tokio::time::timeout(Duration::from_secs(3), async {
             let mut buf = [0; 1024];
@@ -437,7 +442,7 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
     if link.recovery.wakes != 1
         || link.recovery.adapter_changes != 2
         || link.recovery.interruptions != 1
-        || link.recovery.restored != 4
+        || link.recovery.restored != 3
         || !link.status().tcp
     {
         return Err("唤醒、断网或更换网卡未恢复".into());
