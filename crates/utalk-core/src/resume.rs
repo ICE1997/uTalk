@@ -50,6 +50,7 @@ pub(crate) enum Source {
 }
 
 pub(crate) struct Cache {
+    _guard: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
     dir: PathBuf,
     // Only names and hashes are read from disk. Paths to open are reconstructed
     // in the user-selected parent, never taken from a sidecar or remote path.
@@ -60,6 +61,11 @@ pub(crate) struct Cache {
 
 impl Cache {
     pub async fn new(dir: &Path, count: Counter) -> Self {
+        let guard = if count.source.is_some() {
+            Some(crate::checkpoints::DOWNLOADS.read().await)
+        } else {
+            None
+        };
         let mut candidates = HashMap::new();
         if count.source.is_some()
             && let Ok(mut files) = fs::read_dir(dir).await
@@ -75,6 +81,7 @@ impl Cache {
             }
         }
         Self {
+            _guard: guard,
             dir: dir.into(),
             candidates,
             parts: Vec::new(),
@@ -191,7 +198,7 @@ impl Cache {
     }
 }
 
-fn regular(meta: &std::fs::Metadata) -> bool {
+pub(super) fn regular(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

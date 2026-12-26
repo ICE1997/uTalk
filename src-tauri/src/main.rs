@@ -503,6 +503,8 @@ fn main() {
             selection::send_files,
             files::file_page,
             files::transfer_limits,
+            files::checkpoints,
+            files::clean_checkpoints,
             files::retry_file,
             files::retry_group_file,
             files::download_directory,
