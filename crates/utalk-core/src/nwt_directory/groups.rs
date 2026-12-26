@@ -309,28 +309,66 @@ async fn directory_loopback_live_card_and_photo() {
 #[tokio::test]
 #[ignore = "requires two loopback addresses with UDP 9011/9012"]
 async fn directory_loopback_direct_retrieve_both_directions() {
-    tokio::time::timeout(Duration::from_secs(15),async{
-        let a=Addr::new(Ipv4Addr::LOCALHOST,PORT);
-        let b=Addr::new(Ipv4Addr::new(127,0,0,2),PORT);
-        let (x,y)=(new_id(),new_id());
-        let (owner,mut left)=node(a,b,x.clone()).await;
-        let (user,mut right)=node(b,a,y.clone()).await;
-        owner.discover().await.unwrap();user.discover().await.unwrap();
-        live(&mut left).await;live(&mut right).await;
-        async fn check_direct(h:&Handle,tx:&mut Rx<Event>,rx:&mut Rx<Event>,addr:Addr,uid:&str){
-            h.native_text(addr,uid.into(),"仅供测试".into(),None).await.unwrap();
-            let doc=loop{if let Event::Outgoing{document:Some(d),..}=tx.recv().await.unwrap(){break d;}};
-            loop{if let Event::Incoming{document,..}=rx.recv().await.unwrap(){assert_eq!(document.as_ref(),Some(&doc));break;}}
-            assert!(h.recall_native(addr,new_id(),doc.clone()).await.is_err());
-            h.recall_native(addr,uid.into(),doc.clone()).await.unwrap();
-            for (events,mine) in [(tx,true),(rx,false)]{
-                 assert!(matches!(next_room(events).await,Update::Recall{target,room:None,outgoing,..} if target==doc && outgoing==mine));
+    async fn check_direct(
+        h: &Handle,
+        tx: &mut Rx<Event>,
+        rx: &mut Rx<Event>,
+        addr: Addr,
+        uid: &str,
+    ) {
+        h.native_text(addr, uid.into(), "仅供测试".into(), None)
+            .await
+            .unwrap();
+        let doc = loop {
+            if let Event::Outgoing {
+                document: Some(d), ..
+            } = tx.recv().await.unwrap()
+            {
+                break d;
+            }
+        };
+        loop {
+            if let Event::Incoming { document, .. } = rx.recv().await.unwrap() {
+                assert_eq!(document.as_ref(), Some(&doc));
+                break;
             }
         }
-        check_direct(&owner,&mut left,&mut right,b,&y).await;
-        check_direct(&user,&mut right,&mut left,a,&x).await;
-        user.stop().await.unwrap();owner.stop().await.unwrap();
-    }).await.unwrap()
+        assert!(h.recall_native(addr, new_id(), doc.clone()).await.is_err());
+        h.recall_native(addr, uid.into(), doc.clone())
+            .await
+            .unwrap();
+        for (events, mine) in [(tx, true), (rx, false)] {
+            let Update::Recall {
+                target,
+                room,
+                outgoing,
+                ..
+            } = next_room(events).await
+            else {
+                panic!("missing direct recall")
+            };
+            assert!(room.is_none());
+            assert_eq!(target, doc);
+            assert_eq!(outgoing, mine);
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
+        let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);
+        let (x, y) = (new_id(), new_id());
+        let (owner, mut left) = node(a, b, x.clone()).await;
+        let (user, mut right) = node(b, a, y.clone()).await;
+        owner.discover().await.unwrap();
+        user.discover().await.unwrap();
+        live(&mut left).await;
+        live(&mut right).await;
+        check_direct(&owner, &mut left, &mut right, b, &y).await;
+        check_direct(&user, &mut right, &mut left, a, &x).await;
+        user.stop().await.unwrap();
+        owner.stop().await.unwrap();
+    })
+    .await
+    .unwrap()
 }
 
 async fn roundtrip() {
@@ -387,12 +425,13 @@ async fn roundtrip() {
             panic!()
         };
         assert_eq!(details.deliveries[0].status, "sent");
+        let target = details.id.clone();
         let Update::Message { details, text, .. } = next_room(&mut right).await else {
             panic!()
         };
         assert_eq!(details.author.id, x);
         assert_eq!(text, "你好 & <原生群>");
-        let target = details.id.clone();
+        assert_eq!(details.id, target);
         owner
             .recall(Some(id.clone()), target.clone(), vec![y.clone()])
             .await
