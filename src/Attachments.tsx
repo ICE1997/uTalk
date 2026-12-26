@@ -92,7 +92,7 @@ async function png(file: File): Promise<Media> {
 
 const hotkey = "utalk.sendKey";
 const pending = new Set<string>();
-function wire(parts: Block[], contact: Contact) {
+function wire(parts: Block[], contact: Contact, individually: boolean) {
   return parts.map((part) => {
     if (part.kind === "text")
       return {
@@ -102,6 +102,8 @@ function wire(parts: Block[], contact: Contact) {
       };
     if (part.kind === "image")
       return { kind: part.kind, data: part.url.split(",")[1] };
+    if (individually && !part.picture && !part.items)
+      return { kind: "memberFile", token: part.token };
     return { kind: part.kind, token: part.token, picture: !!part.picture };
   });
 }
@@ -148,6 +150,12 @@ export default function Composer({
   const [error, report] = useState("");
   const [snipping, setSnipping] = useState(false);
   const [confirm, review] = useState<Block[] | null>(null);
+  const [individually, setIndividually] = useState(false);
+  const memberOption =
+    nativeRoom &&
+    confirm?.some(
+      (part) => part.kind === "file" && !part.picture && !part.items,
+    );
   const recipient = useRef<Contact | null>(null);
   const [hover, setHover] = useState(false);
   function change(list: Block[]) {
@@ -283,6 +291,7 @@ export default function Composer({
       report("当前连接不支持草稿中的附件，请移除或等待重新连接");
       return;
     }
+    setIndividually(false);
     recipient.current = contact;
     review(parts.filter((p) => p.kind !== "text" || p.text.trim()));
   }
@@ -316,7 +325,7 @@ export default function Composer({
             peer: peerInfo(contact),
             key,
             room: target(contact.seat),
-            parts: wire(confirm, contact),
+            parts: wire(confirm, contact, !!memberOption && individually),
             reply: draft?.reply?.id,
           },
         },
@@ -579,6 +588,24 @@ export default function Composer({
                 <p className="hint">
                   仅向当前在线且支持接收的群成员发送，离线成员不会补发。
                 </p>
+              )}
+              {memberOption && (
+                <div className="rounded-md border px-3 py-2 text-left">
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={individually}
+                      onChange={(e) => setIndividually(e.target.checked)}
+                    />
+                    逐人发送普通文件，支持经典版续传
+                  </label>
+                  <p className="hint mt-1">
+                    {individually
+                      ? "成员在单聊接收，群内可按成员重试，不能撤回。文字、图片和文件夹仍发到群里。"
+                      : "默认发送群文件卡片。经典版中断后点「接收」可能从头下载。"}
+                  </p>
+                </div>
               )}
               {media.some((p) => p.kind === "image") &&
                 !nativeRoom &&

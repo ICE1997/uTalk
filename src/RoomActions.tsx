@@ -862,7 +862,14 @@ export function DeliveryInfo({ m }: { m: Message }) {
             </DialogTitle>
             <DialogDescription>
               {action} {sent} / {list.length} ·{" "}
-              {native ? "原生群文字无送达回执，" : ""}离线成员不会自动补发
+              {native ? "原生群文字无送达回执，" : ""}离线成员不会自动补发。
+              {m.transfer?.group_share?.ticket === null
+                ? " 文件发到成员单聊。中断后仅重试对应成员，请对方选择「续传」。"
+                : m.transfer?.group_share &&
+                    !m.transfer.folder &&
+                    list.some((d) => d.status === "failed")
+                  ? " 经典版点「接收」可能从头下载。下次可在发送前选择逐人发送。"
+                  : ""}
             </DialogDescription>
           </DialogHeader>
           <div className="room-list">

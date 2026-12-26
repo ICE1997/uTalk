@@ -298,7 +298,11 @@ export function FileCard({
             {file.size ? formatSize(file.size) : "接收后显示大小"}
             <span>
               {!groupUpload && stage === "completed" && <CircleCheck />}
-              {groupUpload ? "群文件 · 详见消息回执" : label}
+              {groupUpload
+                ? item.group_share?.ticket === null
+                  ? "逐人发送 · 单聊接收"
+                  : "群文件 · 详见消息回执"
+                : label}
             </span>
           </div>
         </div>

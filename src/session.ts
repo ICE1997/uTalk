@@ -125,6 +125,7 @@ export function peerInfo({
 export type Transfer = {
   addr?: string;
   group_share?: {
+    ticket?: string | null;
     repeated?: boolean;
     room: string;
     member: string;

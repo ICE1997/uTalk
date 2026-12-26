@@ -25,6 +25,9 @@ pub(crate) enum Part {
     Image {
         data: String,
     },
+    MemberFile {
+        token: String,
+    },
     File {
         token: String,
         #[serde(default)]
@@ -61,7 +64,7 @@ fn validate(parts: &[Part], reply: Option<i64>) -> Result<Vec<String>, String> {
                 }
                 has_text = true;
             }
-            Part::File { token, .. } => tokens.push(token.clone()),
+            Part::File { token, .. } | Part::MemberFile { token } => tokens.push(token.clone()),
             Part::Image { data } => {
                 images += 1;
                 total += data.len();
@@ -88,7 +91,7 @@ fn rich_run(parts: &[Part]) -> usize {
     let mut len = 0;
     for p in parts.iter().take(33) {
         match p {
-            Part::File { picture: false, .. } => break,
+            Part::File { picture: false, .. } | Part::MemberFile { .. } => break,
             Part::Text { .. } => (),
             _ if images == 16 => break,
             _ => images += 1,
@@ -140,11 +143,14 @@ impl Composition {
                         }
                         Err(e) => Err(e),
                     },
-                    Part::File { picture, .. } => {
+                    Part::File { .. } | Part::MemberFile { .. } => {
                         let file = selected.front().expect("validated selection");
-                        let r = file
-                            .send(handle, &self.peer, self.room.as_ref(), *picture)
-                            .await;
+                        let r = if let Part::File { picture, .. } = part {
+                            file.send(handle, &self.peer, self.room.as_ref(), *picture)
+                                .await
+                        } else {
+                            file.send_to_members(handle, self.room.as_ref()).await
+                        };
                         if r.is_ok() {
                             selected.pop_front();
                         }
@@ -186,6 +192,7 @@ impl Composition {
                         text: text.clone(),
                         mentions: mentions.clone(),
                     },
+                    Part::MemberFile { .. } => return Err("逐人发送的文件不能合并到图文".into()),
                     Part::File { .. } => {
                         let p = selected
                             .get(used)
@@ -261,6 +268,17 @@ pub(crate) async fn send_composition(
     draft: Composition,
 ) -> Result<Report, String> {
     let tokens = validate(&draft.parts, draft.reply)?;
+    if draft
+        .parts
+        .iter()
+        .any(|p| matches!(p, Part::MemberFile { .. }))
+        && !draft
+            .room
+            .as_ref()
+            .is_some_and(|r| r.id.starts_with("nwt:"))
+    {
+        return Err("逐人发送仅支持内网通原生群".into());
+    }
     let (handle, mut selected) = {
         let mut slot = state.lock().await;
         let session = slot.session.as_mut().ok_or("已断开连接")?;
@@ -324,6 +342,21 @@ mod tests {
         assert_eq!(
             rich_run(&serde_json::from_value::<Vec<Part>>(mixed).unwrap()),
             3
+        );
+        let split: Vec<Part> = serde_json::from_value(serde_json::json!([
+            {"kind":"file","token":"a","picture":true},
+            {"kind":"memberFile","token":"b"},
+            {"kind":"text","text":"下文"}
+        ]))
+        .unwrap();
+        assert_eq!(rich_run(&split), 1);
+        assert_eq!(rich_run(&split[1..]), 0);
+        assert_eq!(validate(&split, None).unwrap(), ["a", "b"]);
+        assert!(
+            serde_json::from_value::<Part>(
+                serde_json::json!({"kind":"memberFile","token":"b","picture":true})
+            )
+            .is_err()
         );
         assert!(validate(&parts[1..2], Some(2)).is_err());
         assert!(validate(&[Part::Image { data: "bad".into() }], None).is_err());

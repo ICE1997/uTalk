@@ -206,6 +206,24 @@ impl Picked {
         }
         Ok(())
     }
+    pub(super) async fn send_to_members(
+        &self,
+        handle: &utalk_core::Handle,
+        room: Option<&crate::rooms::Target>,
+    ) -> Result<(), String> {
+        let room = room.ok_or("请选择内网通原生群")?;
+        if self.folder.is_some() {
+            return Err("逐人发送仅支持普通文件".into());
+        }
+        self.check().await?;
+        handle
+            .post_bundle(
+                room.clone().post(),
+                vec![utalk_core::rooms::Attachment::MemberFile(self.path.clone())],
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
     pub(super) async fn send(
         &self,
         handle: &utalk_core::Handle,
