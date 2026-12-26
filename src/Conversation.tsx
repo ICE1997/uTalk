@@ -13,7 +13,14 @@ import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
-import { useSession, charset, type Contact, type Message } from "./session";
+import {
+  useSession,
+  charset,
+  displayName,
+  type Contact,
+  type Message,
+} from "./session";
+import { ContactEditor } from "./ContactEditor";
 
 import { Composer } from "./Attachments";
 import { FileCard } from "./Transfers";
@@ -192,13 +199,16 @@ export function Conversation({
           <ArrowLeft />
         </Button>
         <div className="min-w-0 flex-1">
-          <h2 className="truncate">{p.nick}</h2>
+          <h2 className="truncate" title={p.nick}>
+            {displayName(p)}
+          </h2>
           <p className="truncate">
             <i data-active={p.online} />
             {p.online ? p.client : "离线"} ·{" "}
             {p.key === "local:echo" ? "本机测试" : p.addr} · {charset(p)} · 明文
           </p>
         </div>
+        <ContactEditor person={p} />
         <Button
           size="icon"
           variant="ghost"

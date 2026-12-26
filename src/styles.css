@@ -494,6 +494,64 @@ nav button[data-slot] {
   color: var(--hint);
   flex-shrink: 0;
 }
+.person-heading strong {
+  margin-right: auto;
+}
+.pin-icon,
+.star-icon {
+  flex-shrink: 0;
+  width: 0.86rem;
+  height: 0.86rem;
+  color: var(--selected);
+  fill: currentColor;
+}
+.star-icon {
+  color: #ba7814;
+}
+.category-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.46rem;
+  margin: 0.6rem 0.86rem 0;
+}
+.category-filter select {
+  font-size: 0.83rem;
+  padding: 0.3rem 0.45rem;
+  height: 2rem;
+}
+.contact-editor[data-slot] {
+  max-width: min(24rem, calc(100% - 2rem));
+  grid-template-columns: minmax(0, 1fr);
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  padding: 1.3rem;
+}
+.contact-editor form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.contact-editor form label {
+  font-weight: 600;
+}
+.contact-identity {
+  display: flex;
+  gap: 0.8rem;
+  align-items: center;
+  padding: 0.75rem;
+  border-radius: 0.65rem;
+  background: var(--pane);
+}
+.contact-editor button[aria-pressed="true"],
+.category-filter button[aria-pressed="true"] {
+  border-color: #8dcbb6;
+  background: #e5f6ee;
+  color: var(--rail);
+}
+.contact-editor button[aria-pressed="true"] svg,
+.category-filter button[aria-pressed="true"] svg {
+  fill: currentColor;
+}
 .person .avatar {
   position: relative;
 }

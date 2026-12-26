@@ -1,10 +1,17 @@
 import { useState } from "react";
-import { ListFilter, RefreshCw, Search, UserRoundPlus } from "lucide-react";
+import {
+  ListFilter,
+  RefreshCw,
+  Search,
+  UserRoundPlus,
+  Pin,
+  Star,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { useSession } from "./session";
+import { categories, displayName, useSession } from "./session";
 
 function stamp(at: number) {
   const d = new Date(at);
@@ -30,23 +37,39 @@ export function Contacts({
 }) {
   const [query, setQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [favorite, setFavorite] = useState(false);
+  const [category, setCategory] = useState("");
   const { nick, mode, busy, peers, tab, selected, refresh, waiting } =
     useSession();
   const recent = tab === "recent";
+  const groups = categories(peers);
+  const selectedGroup = groups.includes(category) ? category : "";
   const hint = recent ? "搜索会话" : "搜索联系人或 IP";
   const found = Object.values(peers)
     .filter(
       (p) =>
-        (recent ? p.last : p.online) &&
+        (recent ? p.last : p.online || p.details) &&
+        (!favorite || p.details?.favorite) &&
+        (!selectedGroup || p.details?.category === selectedGroup) &&
         (!unreadOnly || p.unread > 0) &&
-        [p.nick, p.addr, p.host, p.group, recent ? p.last?.text : ""].some(
-          (v) => v?.toLowerCase().includes(query.trim().toLowerCase()),
-        ),
+        [
+          p.nick,
+          p.addr,
+          p.host,
+          p.group,
+          p.details?.alias,
+          p.details?.category,
+          recent ? p.last?.text : "",
+        ].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
     )
     .sort((a, b) =>
       recent
-        ? (b.last?.id ?? 0) - (a.last?.id ?? 0)
-        : b.unread - a.unread || a.nick.localeCompare(b.nick, "zh"),
+        ? Number(!!b.details?.pinned) - Number(!!a.details?.pinned) ||
+          (b.last?.id ?? 0) - (a.last?.id ?? 0)
+        : Number(!!b.details?.favorite) - Number(!!a.details?.favorite) ||
+          Number(b.online) - Number(a.online) ||
+          b.unread - a.unread ||
+          displayName(a).localeCompare(displayName(b), "zh"),
     );
   return (
     <aside data-open={open}>
@@ -97,6 +120,35 @@ export function Contacts({
           aria-label={hint}
         />
       </label>
+      {!recent &&
+        (groups.length > 0 ||
+          favorite ||
+          Object.values(peers).some((p) => p.details?.favorite)) && (
+          <div className="category-filter">
+            <select
+              aria-label="按分组筛选"
+              value={selectedGroup}
+              onChange={(e) => setCategory(e.target.value)}
+            >
+              <option value="">全部分组</option>
+              {groups.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            <Button
+              size="icon"
+              variant="outline"
+              aria-pressed={favorite}
+              aria-label="只看收藏"
+              title="只看收藏"
+              onClick={() => setFavorite((v) => !v)}
+            >
+              <Star />
+            </Button>
+          </div>
+        )}
       <section aria-label={recent ? "最近会话" : "联系人列表"}>
         {!found.length ? (
           <Empty>
@@ -108,7 +160,9 @@ export function Contacts({
                 ? unreadOnly
                   ? "没有未读消息"
                   : "暂无会话"
-                : "暂无在线联系人"}
+                : favorite || selectedGroup
+                  ? "没有符合条件的联系人"
+                  : "暂无在线联系人"}
           </Empty>
         ) : (
           found.map((p) => (
@@ -119,7 +173,7 @@ export function Contacts({
               onClick={() => onSelect(p.key)}
             >
               <span className="avatar">
-                {Array.from(p.nick)[0]}
+                {Array.from(displayName(p))[0]}
                 <i
                   data-active={p.online}
                   aria-label={p.online ? "在线" : "离线"}
@@ -127,7 +181,13 @@ export function Contacts({
               </span>
               <span className="min-w-0 flex-1">
                 <span className="person-heading">
-                  <strong className="truncate">{p.nick}</strong>
+                  <strong className="truncate">{displayName(p)}</strong>
+                  {recent && p.details?.pinned && (
+                    <Pin className="pin-icon" aria-label="已置顶" />
+                  )}
+                  {!recent && p.details?.favorite && (
+                    <Star className="star-icon" aria-label="已收藏" />
+                  )}
                   {recent && p.last && <time>{stamp(p.last.at)}</time>}
                 </span>
                 <small className="truncate">
@@ -137,7 +197,9 @@ export function Contacts({
                         : p.last.status
                           ? "我："
                           : "") + p.last.text
-                    : p.client + " · " + p.addr.split(":")[0]}
+                    : (p.details?.category || p.client) +
+                      " · " +
+                      (p.online ? p.addr.split(":")[0] : "离线")}
                 </small>
               </span>
               {p.unread > 0 && (

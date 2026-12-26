@@ -11,7 +11,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { formatSize } from "./Transfers";
-import { useSession, type Contact } from "./session";
+import { useSession, displayName, type Contact } from "./session";
 
 type Picked = { token: string; name: string; size: number };
 type Draft = Picked | { url: string; size: number };
@@ -168,7 +168,7 @@ export function Composer({
                 {"url" in draft ? "发送图片" : "发送文件"}
               </DialogTitle>
               <DialogDescription className="truncate">
-                发送给 {contact.nick} · {formatSize(draft.size)}
+                发送给 {displayName(contact)} · {formatSize(draft.size)}
               </DialogDescription>
               {"url" in draft && !contact.clipboard && (
                 <p className="text-sm text-muted-foreground">

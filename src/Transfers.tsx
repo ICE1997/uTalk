@@ -18,7 +18,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useSession, inProgress, type Transfer } from "./session";
+import { useSession, inProgress, displayName, type Transfer } from "./session";
 
 export function formatSize(n: number) {
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -241,7 +241,7 @@ export function Transfers() {
               {item.outgoing ? <ArrowUpRight /> : <ArrowDownLeft />}
               <span className="truncate">
                 {item.outgoing ? "发送给 " : "来自 "}
-                {peers[key]?.nick || "离线联系人"}
+                {peers[key] ? displayName(peers[key]) : "离线联系人"}
               </span>
               <time>
                 {new Date(at).toLocaleString("zh-CN", {

@@ -71,6 +71,14 @@ export type Contact = Peer & {
   details?: Details;
 };
 export const displayName = (p: Contact) => p.details?.alias || p.nick;
+export const categories = (peers: Record<string, Contact>) =>
+  Array.from(
+    new Set(
+      Object.values(peers)
+        .map((p) => p.details?.category || "")
+        .filter(Boolean),
+    ),
+  ).sort((a, b) => a.localeCompare(b, "zh"));
 type Page = { messages: Message[]; more: boolean };
 type Notice =
   | { type: "online"; key: string; peer: Peer }
