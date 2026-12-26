@@ -154,11 +154,21 @@ fn render(m: &Message, options: &Export) -> String {
     let author = if m.status.is_some() {
         "我"
     } else {
-        &options.name
+        m.details
+            .as_ref()
+            .map_or(options.name.as_str(), |d| d.author.nick.as_str())
     };
     let mut body = String::new();
     if let Some(q) = &m.quote {
-        body.push_str(&format!("> {}\n", q.excerpt));
+        body.push_str(&format!(
+            "> {}{}\n",
+            m.details
+                .as_ref()
+                .and_then(|d| d.reply.as_ref())
+                .map(|r| format!("{} · ", r.name))
+                .unwrap_or_default(),
+            q.excerpt
+        ));
     }
     body.push_str(&m.text);
     if options.html {
@@ -279,6 +289,7 @@ mod tests {
             client: Client::IpMsg,
             charset: Charset::Utf8,
             replies: true,
+            node: None,
             clipboard: true,
         };
         journal.push(Event::Online { peer }).await.unwrap();
@@ -338,6 +349,9 @@ mod tests {
             offset: 480,
         };
         let m = Message {
+            device: None,
+            details: None,
+            recalled: false,
             id: 3,
             packet: "1".into(),
             text: "<script>\n&".into(),

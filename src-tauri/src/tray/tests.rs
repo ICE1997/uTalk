@@ -146,6 +146,9 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
     )
     .await
     .map_err(|_| "batch echo timed out")??;
+    tokio::time::timeout(Duration::from_secs(8), check_room(app))
+        .await
+        .map_err(|_| "group echo timed out")??;
     crate::shutdown(&app.state::<Connection>()).await?;
     crate::network::verify_recovery(app).await
 }
@@ -225,8 +228,82 @@ fn shell_icon_and_close_to_tray() {
     assert_eq!(code, 31);
     tauri::async_runtime::block_on(async {
         let db = History::open(&db_path).await.unwrap();
-        // One text, one reply, six returned files, one retry and one forward while hidden.
-        assert_eq!(db.unread_total().await.unwrap(), 10);
+        // Direct text, reply, eight file returns, one batch text and a group reply.
+        assert_eq!(db.unread_total().await.unwrap(), 12);
         db.close().await;
     });
+}
+
+async fn check_room(app: &AppHandle) -> Result<(), String> {
+    use utalk_core::rooms::{Edit, new_id};
+    let db = app.state::<utalk_storage::History>();
+    let peer = db
+        .threads()
+        .await
+        .map_err(|e| e.to_string())?
+        .remove(0)
+        .peer;
+    let report =
+        crate::rooms::send_batch(app.state(), vec![peer], "群发测试".into(), vec![]).await?;
+    if report[0].sent != 1 {
+        return Err("batch failed".into());
+    }
+    let id = new_id();
+    let key = format!("room:{id}");
+    crate::rooms::edit_room(
+        app.state(),
+        Edit::Save {
+            id: id.clone(),
+            version: 0,
+            name: "本机小组".into(),
+            members: vec![crate::rooms::BOT.into()],
+            announcement: String::new(),
+        },
+    )
+    .await?;
+    loop {
+        let seats = crate::rooms::room_list(db.clone()).await?;
+        if seats
+            .iter()
+            .any(|s| s.room.id == id && s.room.joined(crate::rooms::BOT))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    crate::rooms::post_room(
+        app.state(),
+        db.clone(),
+        crate::rooms::Target { id, version: 2 },
+        "回声测试".into(),
+        None,
+        vec![],
+    )
+    .await?;
+    loop {
+        let page = db.page(&key, None, "").await.map_err(|e| e.to_string())?;
+        if page.messages.len() == 2 && page.messages[0].status.as_deref() == Some("delivered") {
+            if page.messages[1]
+                .details
+                .as_ref()
+                .is_none_or(|m| m.author.id != crate::rooms::BOT)
+            {
+                return Err("wrong author".into());
+            }
+            crate::rooms::recall_message(app.state(), db.clone(), key.clone(), page.messages[0].id)
+                .await?;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    while !db
+        .page(&key, None, "")
+        .await
+        .map_err(|e| e.to_string())?
+        .messages[0]
+        .recalled
+    {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    Ok(())
 }

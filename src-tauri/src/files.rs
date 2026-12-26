@@ -61,7 +61,8 @@ pub(crate) async fn retry_file(
 ) -> Result<(), String> {
     let item = db.transfer(&uid).await.map_err(error)?;
     let (original, peer) = db.transfer_peer(&uid).await.map_err(error)?;
-    if !item.outgoing
+    if key.starts_with("room:")
+        || !item.outgoing
         || !matches!(
             item.stage,
             Stage::Failed | Stage::Cancelled | Stage::Expired | Stage::Rejected
@@ -158,6 +159,7 @@ pub(crate) async fn send_image(
     user: String,
     host: String,
     data: String,
+    room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
     if data.len() > IMAGE_LIMIT.div_ceil(3) * 4 {
@@ -179,10 +181,12 @@ pub(crate) async fn send_image(
         file.write_all(&bytes).await.map_err(error)?;
         file.flush().await.map_err(error)?;
         drop(file);
-        handle
-            .offer(addr, user, host, path.clone(), true)
-            .await
-            .map_err(error)
+        if let Some(room) = room {
+            handle.post(room.post(), Some((path.clone(), true))).await
+        } else {
+            handle.offer(addr, user, host, path.clone(), true).await
+        }
+        .map_err(error)
     }
     .await;
     if result.is_err() {

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chat;
+mod rooms;
+use utalk_core::rooms::{self as room_core, Book, Edit, State as Membership, Update};
 mod dialogs;
 mod files;
 mod network;
@@ -14,7 +16,7 @@ use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
 };
-use utalk_core::{Config, Event, Handle, Stage, start_with_files};
+use utalk_core::{Config, Event, Handle, Stage};
 use utalk_storage::{
     History, Page, Thread,
     journal::{Journal, Notice},
@@ -47,12 +49,24 @@ async fn shutdown(state: &Connection) -> Result<(), String> {
 }
 
 // Local tests exercise the real wire codec and sockets without a LAN broadcast.
-async fn loopback()
--> Result<(Handle, tokio::sync::oneshot::Sender<SocketAddrV4>), utalk_core::Error> {
+async fn loopback(
+    book: &Book,
+) -> Result<(Handle, tokio::sync::oneshot::Sender<SocketAddrV4>), utalk_core::Error> {
     let tmp = tempfile::tempdir()?;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (origin, ready) = tokio::sync::oneshot::channel();
-    let bot = start_with_files(Config::local("回声助手".into()), move |event| {
+    let mut robot = Book {
+        me: rooms::BOT.into(),
+        ..Default::default()
+    };
+    for (id, seat) in &book.seats {
+        if seat.state == Membership::Active && seat.room.joined(rooms::BOT) {
+            let mut s = seat.clone();
+            s.me = rooms::BOT.into();
+            robot.seats.insert(id.clone(), s);
+        }
+    }
+    let bot = room_core::start(Config::local("回声助手".into()), robot, move |event| {
         let _ = tx.send(event);
     })
     .await?;
@@ -60,9 +74,38 @@ async fn loopback()
     tokio::spawn(async move {
         let Ok(allowed) = ready.await else { return };
         let mut peer = None;
+        let mut group_files = std::collections::HashMap::new();
         while let Some(event) = rx.recv().await {
             match event {
                 Event::Online { peer: p } if p.addr == allowed => peer = Some(p),
+                Event::Space(update) => match *update {
+                    Update::Roster(s) if s.state == Membership::Invited => {
+                        let _ = handle.edit_room(Edit::Join { id: s.room.id }).await;
+                    }
+                    Update::Message {
+                        seat,
+                        text,
+                        details,
+                        file,
+                        ..
+                    } if details.author.id != rooms::BOT => {
+                        if let Some(f) = file {
+                            group_files.insert(f.uid.clone(), (seat.room.id, seat.room.version));
+                            let _ = handle.accept(f.uid.clone(), tmp.path().join(&f.uid)).await;
+                        } else {
+                            let post = room_core::Post {
+                                room: seat.room.id,
+                                version: seat.room.version,
+                                id: room_core::new_id(),
+                                text,
+                                reply: details.reply,
+                                mentions: vec![],
+                            };
+                            let _ = handle.post(post, None).await;
+                        }
+                    }
+                    _ => {}
+                },
                 Event::Reply {
                     addr,
                     text,
@@ -86,7 +129,19 @@ async fn loopback()
                             let _ = handle.accept(item.uid, dir).await;
                         }
                         Stage::Completed => {
-                            if let (Some(p), Some(path)) = (&peer, item.path) {
+                            if let Some((room, version)) = group_files.remove(&item.uid) {
+                                if let Some(path) = item.path {
+                                    let post = room_core::Post {
+                                        room,
+                                        version,
+                                        id: room_core::new_id(),
+                                        text: String::new(),
+                                        reply: None,
+                                        mentions: vec![],
+                                    };
+                                    let _ = handle.post(post, Some((path, item.file.image))).await;
+                                }
+                            } else if let (Some(p), Some(path)) = (&peer, item.path) {
                                 let _ = handle
                                     .offer(
                                         allowed,
@@ -167,15 +222,22 @@ async fn connect(
 }
 
 async fn start_session(app: &AppHandle, mut cfg: Config, local: bool) -> Result<Session, String> {
+    let mut book = app
+        .state::<History>()
+        .book()
+        .await
+        .map_err(|e| e.to_string())?;
+    book.seats
+        .retain(|_, s| s.room.member(rooms::BOT).is_some() == local);
     let (echo, origin) = if local {
-        let (bot, origin) = loopback().await.map_err(|e| e.to_string())?;
+        let (bot, origin) = loopback(&book).await.map_err(|e| e.to_string())?;
         cfg.targets.push(bot.addr());
         (Some(bot), Some(origin))
     } else {
         (None, None)
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    let node = match start_with_files(cfg, move |event| {
+    let node = match room_core::start(cfg, book, move |event| {
         let _ = tx.send(event);
     })
     .await
@@ -316,6 +378,11 @@ fn main() {
             network::contact_profiles,
             network::save_profile,
             send_message,
+            rooms::room_list,
+            rooms::edit_room,
+            rooms::post_room,
+            rooms::recall_message,
+            rooms::send_batch,
             chat::reply_message,
             chat::search_messages,
             chat::around_message,
@@ -365,11 +432,11 @@ mod tests {
     #[tokio::test]
     async fn echo_round_trip_uses_real_files_and_waits_for_confirmation() {
         timeout(Duration::from_secs(10), async {
-            let (bot, origin) = loopback().await.unwrap();
+            let (bot, origin) = loopback(&Book::default()).await.unwrap();
             let mut cfg = Config::local("测试".into());
             cfg.targets.push(bot.addr());
             let (tx, mut rx) = mpsc::unbounded_channel();
-            let node = start_with_files(cfg, move |e| {
+            let node = utalk_core::start_with_files(cfg, move |e| {
                 let _ = tx.send(e);
             })
             .await

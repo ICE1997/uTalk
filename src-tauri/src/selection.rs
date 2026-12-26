@@ -106,7 +106,10 @@ pub struct Problem {
     token: String,
     reason: String,
 }
-fn take_selected(picked: &mut Vec<Picked>, tokens: &[String]) -> Result<Vec<Picked>, String> {
+pub(crate) fn take_selected(
+    picked: &mut Vec<Picked>,
+    tokens: &[String],
+) -> Result<Vec<Picked>, String> {
     if tokens.is_empty()
         || tokens.len() > LIMIT
         || tokens
@@ -122,6 +125,35 @@ fn take_selected(picked: &mut Vec<Picked>, tokens: &[String]) -> Result<Vec<Pick
         .collect())
 }
 
+impl Picked {
+    pub(super) async fn send(
+        &self,
+        handle: &utalk_core::Handle,
+        addr: SocketAddrV4,
+        user: String,
+        host: String,
+        room: Option<&crate::rooms::Target>,
+    ) -> Result<(), String> {
+        let meta = tokio::fs::symlink_metadata(&self.path)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() != self.size || meta.modified().ok() != Some(self.modified)
+        {
+            return Err("文件已移动或变化，请重新选择".into());
+        }
+        if let Some(room) = room {
+            handle
+                .post(room.clone().post(), Some((self.path.clone(), false)))
+                .await
+        } else {
+            handle
+                .offer(addr, user, host, self.path.clone(), false)
+                .await
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
 #[tauri::command]
 pub async fn send_files(
     state: State<'_, Connection>,
@@ -129,6 +161,7 @@ pub async fn send_files(
     user: String,
     host: String,
     tokens: Vec<String>,
+    room: Option<crate::rooms::Target>,
 ) -> Result<Vec<Problem>, String> {
     let (handle, selected) = {
         let mut slot = state.lock().await;
@@ -140,19 +173,9 @@ pub async fn send_files(
     };
     let mut failures = vec![];
     for p in selected {
-        let result = match tokio::fs::symlink_metadata(&p.path).await {
-            Ok(meta)
-                if meta.is_file()
-                    && meta.len() == p.size
-                    && meta.modified().ok() == Some(p.modified) =>
-            {
-                handle
-                    .offer(addr, user.clone(), host.clone(), p.path, false)
-                    .await
-                    .map_err(|e| e.to_string())
-            }
-            _ => Err("文件已移动或变化，请重新选择".into()),
-        };
+        let result = p
+            .send(&handle, addr, user.clone(), host.clone(), room.as_ref())
+            .await;
         if let Err(reason) = result {
             failures.push(Problem {
                 token: p.token,
@@ -217,6 +240,7 @@ pub(crate) async fn verify_batch(
         peer.user.clone(),
         peer.host.clone(),
         selected,
+        None,
     )
     .await?
     .is_empty()
