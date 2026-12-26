@@ -855,9 +855,10 @@ export const useSession = create<Session>((set, get) => ({
             : {}),
           ...(m.transfer
             ? {
-                transfers: s.transfers.map((t) =>
-                  t.id === m.id ? { ...t, item: m.transfer! } : t,
-                ),
+                transfers: [
+                  { id: m.id, key, item: m.transfer, at: m.at },
+                  ...s.transfers.filter((t) => t.id !== m.id),
+                ].filter((r, i) => i < 100 || inProgress(r.item)),
               }
             : {}),
         };

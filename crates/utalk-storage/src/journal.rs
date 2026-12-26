@@ -269,12 +269,13 @@ impl Journal {
                             .insert(item.uid.clone(), (key.clone(), row, index));
                         return Ok(Some(Notice::Revised { key, message }));
                     }
-                    if self.db.transfer_peer(&item.uid).await?.0 != key {
-                        return Err(Error::Missing);
-                    }
+                    let row:i64=sqlx::query_scalar("SELECT m.id FROM messages m JOIN attachments a ON a.message_id=m.id JOIN message_context x ON x.id=m.id WHERE a.uid=? AND m.thread=? AND m.status IS NULL AND json_extract(x.details,'$.id')=? AND json_extract(x.details,'$.author.id')=? AND x.recalled=0")
+                        .bind(&item.uid).bind(&key).bind(&link.post).bind(&link.member).fetch_one(&self.db.0).await?;
                     self.db.finish_file(&item).await?;
                     self.transfers.insert(item.uid.clone(), key.clone());
-                    return Ok(Some(Notice::Transfer { key, item }));
+                    // The original record may no longer be in the desktop's recent 100.
+                    let message = self.db.get_message(&key, row).await?;
+                    return Ok(Some(Notice::Revised { key, message }));
                 }
                 if let Some((key, row, index)) = self.uploads.get(&item.uid).cloned() {
                     let status = match item.stage {

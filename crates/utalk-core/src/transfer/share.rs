@@ -69,8 +69,9 @@ impl Engine {
         if self.pool.active.contains_key(&old.uid) {
             return Err(Error::Inactive);
         }
-        let addr = self.share_peer(&link.room, &link.member)?;
         if old.outgoing {
+            // The journal card belongs to the first recipient. Resolve the requested
+            // member from that UID's own retained source in rearm().
             let index = self
                 .pool
                 .replay
@@ -105,6 +106,7 @@ impl Engine {
             }
             return Ok(());
         }
+        let addr = self.share_peer(&link.room, &link.member)?;
         let id = utalk_protocol::nwt::device_id(link.ticket.as_bytes()).ok_or(Error::Inactive)?;
         old.file.validate()?;
         let offer = Attachment {

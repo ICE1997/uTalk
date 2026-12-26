@@ -183,7 +183,12 @@ async fn directory_loopback_independent_group_recipients() {
             .post(post(&seat, ""), Some((file, false)))
             .await
             .unwrap();
-        let Update::Message { details, .. } = next_room(&mut tx).await else {
+        let Update::Message {
+            details,
+            file: Some(primary),
+            ..
+        } = next_room(&mut tx).await
+        else {
             panic!()
         };
         assert_eq!(details.deliveries.len(), 2);
@@ -200,6 +205,10 @@ async fn directory_loopback_independent_group_recipients() {
                 }
             }
         }
+        assert_ne!(
+            cards[0].group_share.as_ref().unwrap().ticket,
+            cards[1].group_share.as_ref().unwrap().ticket
+        );
         one.cancel(cards[0].uid.clone()).await.unwrap();
         for n in 0..2 {
             if n == 1 {
@@ -218,6 +227,33 @@ async fn directory_loopback_independent_group_recipients() {
                 }
             }
         }
+        // Simulate retry from a journal row whose primary member is now offline.
+        let mut retry = *primary;
+        retry.uid = details
+            .deliveries
+            .iter()
+            .find(|d| d.member.id == z)
+            .unwrap()
+            .uid
+            .clone()
+            .unwrap();
+        retry.group_share.as_mut().unwrap().member = new_id();
+        let mut completions = 0;
+        while completions < 2 {
+            if let Event::Transfer { item } = tx.recv().await.unwrap()
+                && item.uid == retry.uid
+                && item.stage == Stage::Completed
+            {
+                completions += 1;
+            }
+        }
+        owner.retry_group(retry.clone()).await.unwrap();
+        assert!(owner.retry_group(retry).await.is_err());
+        let offered = room_file(&mut second, false, false).await;
+        assert_eq!(
+            offered.group_share.unwrap().ticket,
+            cards[1].group_share.as_ref().unwrap().ticket
+        );
         for h in [&one, &two, &owner] {
             h.stop().await.unwrap();
         }

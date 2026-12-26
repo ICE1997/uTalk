@@ -797,7 +797,13 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
             .push(Event::Transfer { item: item.clone() })
             .await
             .unwrap();
-        assert!(matches!(notice,Some(Notice::Transfer{key:ref actual,..}) if *actual==key));
+        if stage == Stage::Waiting {
+            assert!(
+                matches!(notice,Some(Notice::Revised{key:ref actual,message}) if *actual==key && message.id==3 && message.transfer.as_ref().unwrap().uid=="repeat")
+            );
+        } else {
+            assert!(matches!(notice,Some(Notice::Transfer{key:ref actual,..}) if *actual==key));
+        }
     }
     let threads = db.threads().await.unwrap();
     assert_eq!(threads.len(), 1);
