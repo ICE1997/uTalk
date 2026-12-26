@@ -1203,9 +1203,22 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
       path: null,
     }),
   );
-  await page.getByText(/已保留 512 KB，重发后选原目录续传/).waitFor();
+  await page.getByText(/已保留 512 KB，重发后选原目录，校验通过后续传/).waitFor();
   assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await shot("folder-resume");
+  await page.evaluate(() =>
+    window.receiveNative("[文件] 日报", {
+      uid: "dir-restart",
+      file: { name: "日报", image: false, size: 1540096 },
+      stage: "cancelled",
+      interrupted: true,
+      done: 262144,
+      retained: 262144,
+      outgoing: false,
+      path: null,
+    }),
+  );
+  await page.getByText(/已保留 256 KB，重发后选原目录，校验通过后续传/).waitFor();
   await page.evaluate(() =>
     window.receiveNative("[文件夹] 完成.png", {
       uid: "dir-2",

@@ -327,6 +327,15 @@ async fn udp_exit_does_not_truncate_the_last_bytes_of_a_tcp_download() {
 
 #[tokio::test]
 async fn cancel_in_flight_removes_partial_download_and_keeps_existing_file() {
+    end_active_download(false).await;
+}
+
+#[tokio::test]
+async fn stopping_session_interrupts_stalled_download_without_publishing() {
+    end_active_download(true).await;
+}
+
+async fn end_active_download(stopping: bool) {
     let (a, mut rx) = launch(Config::local("QA".into())).await;
     let (listener, sock) = loop {
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -360,14 +369,26 @@ async fn cancel_in_flight_removes_partial_download_and_keeps_existing_file() {
             break;
         }
     }
-    a.cancel(invite.uid).await.unwrap();
-    assert_eq!(stage(&mut rx, Stage::Cancelled).await.done, 8192);
+    if stopping {
+        timeout(Duration::from_secs(2), a.stop())
+            .await
+            .unwrap()
+            .unwrap();
+    } else {
+        a.cancel(invite.uid).await.unwrap();
+    }
+    let event = stage(&mut rx, Stage::Cancelled).await;
+    assert_eq!(event.done, 8192);
+    assert_eq!(event.interrupted, stopping);
+    assert_eq!(event.retained, 0); // legacy IPMsg has no authenticated resume source
     let mut byte = [0u8; 1];
     let closed = timeout(Duration::from_secs(2), stream.read(&mut byte))
         .await
         .unwrap();
     assert!(!matches!(closed, Ok(1)));
-    a.stop().await.unwrap();
+    if !stopping {
+        a.stop().await.unwrap();
+    }
     assert_eq!(fs::read(old).unwrap(), b"original");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

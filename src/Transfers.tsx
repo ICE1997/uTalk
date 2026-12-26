@@ -350,12 +350,12 @@ export function FileCard({
             {formatSize(resumed)}
           </div>
         )}
-      {!outgoing && stage === "failed" && retained > 0 && (
+      {!outgoing && (stage === "failed" || item.interrupted) && retained > 0 && (
         <div className="file-resume">
           <History aria-hidden="true" size={13} />
           <span>
             已保留 {formatSize(retained)}，
-            {item.group_share ? "重试接收时" : "重发后"}选原目录续传。
+            {item.group_share ? "重试接收时" : "重发后"}选原目录，校验通过后续传。
           </span>
         </div>
       )}
@@ -364,13 +364,14 @@ export function FileCard({
           重新选择原文件夹发送，对方可在原目录尝试续传。
         </p>
       )}
-      {item.interrupted && (
+      {item.interrupted && !retained && (
         <p className="hint mt-1">
           {outgoing
             ? "上次会话已结束，请重新选择原文件或文件夹发送。"
             : item.group_share
               ? "上次接收已中断。发送方仍在线且分享有效时，可从原卡片重试。"
               : "上次接收已中断，请对方重新发送，再选择原接收目录。"}
+          {!outgoing && !image && " 此次未记录可用断点，可能需要从头接收。"}
         </p>
       )}
       {ask && (

@@ -312,7 +312,7 @@ pub(crate) async fn download(
     send(&mut link, &response).await?;
     count.set_items(hello.entries);
     let mut cache = resume::Cache::new(dir, count.clone()).await;
-    let result = async {
+    let work = async {
         let mut names = Names::default();
         let mut index = 0;
         let mut remaining = total;
@@ -373,8 +373,8 @@ pub(crate) async fn download(
         }
         read(&mut link, 7, 72, 72).await?;
         Ok(())
-    }
-    .await;
+    };
+    let result = count.interruptible(work).await;
     cache.finish(result).await?;
     Ok(Download(staging, link))
 }

@@ -59,6 +59,20 @@ async fn adapters() -> Result<Vec<Interface>, String> {
         .map_err(|e| format!("读取本机网卡失败。{e}"))
 }
 
+// A single OS enumeration error during a background refresh should not
+// interrupt ongoing transfers. A successful empty list is still a real loss.
+async fn poll_adapters(
+    retry: bool,
+    mut read: impl AsyncFnMut() -> Result<Vec<Interface>, String>,
+) -> Result<Vec<Interface>, String> {
+    let first = read().await;
+    if first.is_ok() || !retry {
+        return first;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    read().await
+}
+
 impl Link {
     pub fn active(&self) -> bool {
         self.session.is_some() || self.lan.is_some()
@@ -103,7 +117,8 @@ impl Link {
 
     async fn check(&mut self, app: &AppHandle, wake: bool, manual: bool) {
         let Some((_, prefs)) = &self.lan else { return };
-        let plan = match adapters().await {
+        let retry = self.session.is_some() && !wake && !manual;
+        let plan = match poll_adapters(retry, adapters).await {
             Ok(list) => prefs.plan(&list),
             Err(e) => Err(e),
         };
@@ -548,6 +563,22 @@ pub async fn export_diagnostics(
 #[cfg(test)]
 mod diagnostics_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_transient_background_read_failures_get_one_retry() {
+        let mut values = [
+            Err("busy".to_string()),
+            Ok(vec![]),
+            Ok(vec![]),
+            Err("manual".to_string()),
+        ]
+        .into_iter();
+        let mut read = async || values.next().unwrap();
+        assert!(poll_adapters(true, &mut read).await.unwrap().is_empty());
+        assert!(poll_adapters(true, &mut read).await.unwrap().is_empty());
+        assert_eq!(poll_adapters(false, &mut read).await.unwrap_err(), "manual");
+    }
+
     #[test]
     fn export_uses_only_safe_fields_and_preserves_existing_files() {
         let dir = tempfile::tempdir().unwrap();

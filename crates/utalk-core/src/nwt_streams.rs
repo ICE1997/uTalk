@@ -262,7 +262,7 @@ pub(super) async fn download(
     let mut cache = resume::Cache::new(dir, count.clone()).await;
     let id = cache.prepare(&path, &mut file, "", size, modified).await?;
     let mut offset = cache.part(id).offset();
-    let result = async {
+    let work = async {
         send(&mut tcp, &header(3, 108, &[fid, offset])).await?;
         count.reused(offset);
         let mut hash = Md5::new();
@@ -292,8 +292,8 @@ pub(super) async fn download(
         file.flush().await?;
         file.sync_all().await?;
         Ok(extension)
-    }
-    .await;
+    };
+    let result = count.interruptible(work).await;
     let _ = file.flush().await;
     drop(file);
     let extension = cache.finish(result).await?;
@@ -393,6 +393,7 @@ mod tests {
             "modified",
             "corrupt",
             "second disconnect",
+            "restart",
         ] {
             let dir = tempfile::tempdir().unwrap();
             for attempt in 0..=if mode == "second disconnect" { 2 } else { 1 } {
@@ -439,6 +440,19 @@ mod tests {
                             b[DATA] ^= 1;
                         }
                         send(&mut tcp, &b).await.unwrap();
+                        if attempt == 0 && mode == "restart" {
+                            timeout(Duration::from_secs(2), async {
+                                while counter.done() < CHUNK as u64 {
+                                    tokio::task::yield_now().await;
+                                }
+                            })
+                            .await
+                            .unwrap();
+                            counter.interrupt();
+                            let mut buf = [0; 1];
+                            assert_eq!(tcp.read(&mut buf).await.unwrap(), 0);
+                            return;
+                        }
                         if attempt == 0 || mode == "overlap" {
                             return;
                         }
@@ -450,6 +464,12 @@ mod tests {
                     download(ip, addr, dir.path(), fid, total, None, counter.clone())
                 );
                 if attempt == 0 || mode == "second disconnect" && attempt == 1 {
+                    if mode == "restart" {
+                        assert_eq!(
+                            result.as_ref().err().unwrap().kind(),
+                            io::ErrorKind::ConnectionAborted
+                        );
+                    }
                     assert!(result.is_err());
                     assert_eq!(counter.retained(), CHUNK as u64);
                     assert_eq!(dir.path().read_dir().unwrap().count(), 1);

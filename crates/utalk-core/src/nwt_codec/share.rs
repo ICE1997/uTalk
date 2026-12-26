@@ -81,6 +81,27 @@ pub(crate) enum Control {
 }
 
 pub(super) fn parse(code: u32, root: Node) -> Option<Control> {
+    // Conflicting control fields cannot safely identify a share or retry.
+    for key in [
+        "REQ_ID",
+        "SHARE_ID",
+        "CHANNEL_ID",
+        "CHECK_PWD",
+        "GO_ON",
+        "ERR",
+        "FILE_ID",
+        "FILE_SIZE",
+        "LAST_MODIFY",
+    ] {
+        if root
+            .children()
+            .filter(|n| n.has_tag_name(key))
+            .nth(1)
+            .is_some()
+        {
+            return None;
+        }
+    }
     let request = number(field(root, "REQ_ID")?)?;
     let channel = || wire::device_id(field(root, "CHANNEL_ID")?.as_bytes());
     Some(match code {
@@ -237,7 +258,27 @@ mod tests {
                 channel: None
             })]
         );
+        // GO_ON is a hint. The offset in the subsequent TCP request wins.
+        let retry = |flag: &str| {
+            encode(
+                5004,
+                format!(
+                    "<REQ_ID>3</REQ_ID><SHARE_ID>{ID}</SHARE_ID><SHARE_PATH/><SHARE_PWD/><CHECK_PWD>0</CHECK_PWD><GO_ON>{flag}</GO_ON>"
+                ),
+            )
+        };
+        assert_eq!(
+            read(retry("1")),
+            [Payload::Share(Control::Request {
+                request: 3,
+                id: ID.into(),
+                channel: None
+            })]
+        );
         for p in [
+            retry("2"),
+            retry("0</GO_ON><GO_ON>1"),
+            retry("1</GO_ON><REQ_ID>4</REQ_ID><GO_ON>0"),
             req("sub", ""),
             req("<name/>", ""),
             req("", "pw"),

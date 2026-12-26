@@ -710,6 +710,14 @@ impl Engine {
             task.abort()
         }
         let mut item = a.item.clone();
+        let (stage, detail) = if stage == Stage::Completed {
+            item.interrupted = false;
+            (stage, detail)
+        } else if item.interrupted {
+            (Stage::Cancelled, None)
+        } else {
+            (stage, detail)
+        };
         item.done = a.count.done();
         item.resumed = a.count.resumed();
         item.retained = a.count.retained();
@@ -755,6 +763,41 @@ impl Engine {
             self.pool.remember_share(a);
         }
         (self.emit)(Event::Transfer { item });
+    }
+
+    // A session replacement would otherwise abort all file workers before
+    // Cache::finish can validate and retain their partial downloads. Explicit
+    // user cancellation still goes straight to end() and discards new data.
+    pub(super) async fn interrupt_transfers(&mut self) {
+        for a in self.pool.active.values_mut() {
+            if a.item.stage != Stage::Transferring {
+                continue;
+            }
+            a.item.interrupted = true;
+            if !a.item.outgoing && !a.item.file.image {
+                a.count.interrupt();
+            }
+        }
+        let draining = async {
+            while self
+                .pool
+                .active
+                .values()
+                .any(|a| a.item.interrupted && !a.item.outgoing && !a.item.file.image)
+            {
+                let Some(done) = self.pool.jobs.join_next().await else {
+                    break;
+                };
+                // No new connections during shutdown.
+                if let Ok(
+                    job @ (Job::Done(..) | Job::NativeDownload(..) | Job::FolderDownload(..)),
+                ) = done
+                {
+                    self.job(job).await;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(1), draining).await;
     }
 
     pub(super) fn terminate(&mut self, filter: impl Fn(&Transfer) -> bool, stage: Stage) {

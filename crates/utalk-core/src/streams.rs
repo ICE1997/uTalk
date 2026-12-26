@@ -30,6 +30,7 @@ pub(crate) struct Counter {
 }
 #[derive(Default)]
 struct Totals {
+    interrupt: tokio::sync::Notify,
     pause: std::sync::OnceLock<tokio::sync::watch::Sender<bool>>,
     items: AtomicU64,
     items_done: AtomicU64,
@@ -45,6 +46,23 @@ impl Counter {
             ..self.clone()
         }
     }
+    // Each counter has one worker. A permit also covers stopping before
+    // the first read or while the user has paused the transfer.
+    pub fn interrupt(&self) {
+        self.totals.interrupt.notify_one();
+    }
+
+    pub async fn interruptible<T>(
+        &self,
+        work: impl Future<Output = io::Result<T>>,
+    ) -> io::Result<T> {
+        tokio::select! {
+            biased;
+            _ = self.totals.interrupt.notified() => Err(io::ErrorKind::ConnectionAborted.into()),
+            result = work => result,
+        }
+    }
+
     pub fn pause(&self, paused: bool) {
         self.totals
             .pause
@@ -195,7 +213,7 @@ pub async fn download(
     let part = cache.part(id);
     let offset = part.offset();
     let request = request(offset)?;
-    let result = async {
+    let work = async {
         let mut stream = secure::connect(bind, addr).await?;
         if let Some((id, key)) = route {
             let mut ch = timeout(IDLE, Channel::request(stream, &id, &key, &request)).await??;
@@ -216,11 +234,11 @@ pub async fn download(
             file.flush().await?;
         } else {
             timeout(IDLE, stream.write_all(&request)).await??;
-            copy(stream, &mut file, size, count).await?;
+            copy(stream, &mut file, size, count.clone()).await?;
         }
         file.sync_all().await
-    }
-    .await;
+    };
+    let result = count.interruptible(work).await;
     let _ = file.flush().await;
     drop(file);
     cache.finish(result).await?;

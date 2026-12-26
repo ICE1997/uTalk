@@ -1283,6 +1283,7 @@ impl Engine {
             }
         };
         // Drain pending receipts and file states before the next bind starts.
+        self.interrupt_transfers().await;
         for addr in self.peers.keys().copied().collect::<Vec<_>>() {
             self.offline(addr);
         }
