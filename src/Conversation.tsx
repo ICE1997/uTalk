@@ -345,7 +345,19 @@ export function Conversation({
     anchor,
     manage,
     muted,
+    peers,
+    select,
   } = useSession();
+  const relocated =
+    !p.online && p.nwt_uid && !p.changed
+      ? Object.values(peers).find(
+          (other) =>
+            other.online &&
+            !other.changed &&
+            other.nwt_uid === p.nwt_uid &&
+            other.addr !== p.addr,
+        )
+      : undefined;
   const last = page.messages.at(-1)?.id;
   const lastStage = page.messages.at(-1)?.transfer?.stage;
   const silent = muted.includes(p.key);
@@ -715,7 +727,8 @@ export function Conversation({
               "正在读取记录…"
             ) : query ? (
               "没有匹配的聊天记录"
-            ) : !p.seat && (!canText(p) || (!p.online && p.remembered)) ? (
+            ) : !p.seat &&
+              (!canText(p) || (!p.online && p.client === "内网通")) ? (
               <div className="device-summary">
                 <span>
                   <Monitor className="size-7" />
@@ -730,6 +743,14 @@ export function Conversation({
                 <p>
                   {department(p) || "内网通"} · {p.addr.split(":")[0]}
                 </p>
+                {!p.online && !!p.lastSeen && (
+                  <small>
+                    最近在线 ·{" "}
+                    {new Date(p.lastSeen).toLocaleString("zh-CN", {
+                      hour12: false,
+                    })}
+                  </small>
+                )}
                 {p.online && (
                   <small>
                     {p.native_profile
@@ -894,6 +915,16 @@ export function Conversation({
                     ? "联系人已离线"
                     : "正在查看本地聊天记录"}
             </small>
+            {relocated && (
+              <Button
+                variant="outline"
+                size="sm"
+                title="设备标识相同，发送前请核对对方身份"
+                onClick={() => select(relocated.key)}
+              >
+                查看新地址 {relocated.addr.split(":")[0]}
+              </Button>
+            )}
             {p.seat && p.seat.state === "invited" && (
               <Button size="sm" onClick={() => setPanel(true)}>
                 查看邀请

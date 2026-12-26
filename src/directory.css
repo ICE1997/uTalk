@@ -1,3 +1,47 @@
+.presence-filter {
+  display: flex;
+  margin: 0.64rem 0.86rem 0.1rem;
+  padding: 3px;
+  border-radius: 0.6rem;
+  background: #edf2f1;
+  gap: 2px;
+}
+.presence-filter button {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.32rem;
+  padding: 0.32rem 0;
+  border-radius: 0.44rem;
+  color: #50615e;
+  font-size: 0.81rem;
+}
+.presence-filter span {
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+.presence-filter button[aria-pressed="true"] {
+  color: var(--color-primary);
+  background: white;
+  box-shadow: 0 1px 3px #15483616;
+  font-weight: 600;
+}
+.presence-filter button:hover {
+  color: var(--color-primary);
+}
+.department-more {
+  padding: 0.45rem 1.8rem;
+  color: var(--color-primary);
+  font-size: 0.82rem;
+}
+.contact-section .contact-section {
+  margin-left: 0.85rem;
+  border-left: 1px solid #e1ebe8;
+}
+.contact-section[data-depth="0"] > .department-heading {
+  color: #253f39;
+}
 .contact-section {
   min-width: 0;
   flex: none;

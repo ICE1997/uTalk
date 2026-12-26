@@ -172,6 +172,7 @@ export type Contact = Peer & {
   key: string;
   online: boolean;
   remembered?: boolean;
+  lastSeen?: number | null;
   hidden?: boolean;
   unread: number;
   last?: Message;
@@ -213,10 +214,22 @@ export function belongsToGroup(p: Contact, name: string) {
     contactGroup(p) === name || path === name || path.startsWith(name + "/")
   );
 }
+// Keep address-scoped history and local notes intact. A previous address
+// with a saved profile must not appear as a second device in the directory.
+export function directoryContacts(peers: Record<string, Contact>) {
+  const rows = Object.values(peers).filter(
+    (p) => !p.seat && (p.online || p.details || p.remembered),
+  );
+  const devices = new Set(
+    rows.filter((p) => p.online || p.remembered).map((p) => p.nwt_uid),
+  );
+  return rows.filter(
+    (p) => p.online || p.remembered || !p.nwt_uid || !devices.has(p.nwt_uid),
+  );
+}
 export function categories(peers: Record<string, Contact>) {
   const result = new Set<string>();
-  for (const p of Object.values(peers)) {
-    if (p.seat || (!p.online && !p.details && !p.remembered)) continue;
+  for (const p of directoryContacts(peers)) {
     if (p.details?.category) result.add(p.details.category);
     const path = department(p);
     if (path) {
@@ -233,7 +246,7 @@ type Notice =
   | { type: "room"; seat: Seat }
   | { type: "revised"; key: string; message: Message }
   | { type: "online"; key: string; peer: Peer }
-  | { type: "offline"; key: string }
+  | { type: "offline"; key: string; last_seen?: number | null }
   | { type: "warning"; detail: string }
   | { type: "message"; key: string; message: Message }
   | { type: "transfer"; key: string; item: Transfer }
@@ -778,7 +791,7 @@ export const useSession = create<Session>((set, get) => ({
           delete peers[key];
           return { peers, log: addLog(s.log, current.addr + "  已下线") };
         }
-        return patch(offlineFlags, "已下线");
+        return patch({ ...offlineFlags, lastSeen: event.last_seen }, "已下线");
       }
       const active = s.selected === key;
       if (event.type === "revised") {
@@ -876,13 +889,13 @@ function preferredTab(peers: Record<string, Contact>) {
     ? ("recent" as const)
     : ("contacts" as const);
 }
-type DirectoryEntry = { key: string; peer: Peer };
+type DirectoryEntry = { key: string; peer: Peer; last_seen?: number | null };
 const readDirectory = () => invoke<DirectoryEntry[]>("nwt_contacts");
 function mergeDirectory(
   peers: Record<string, Contact>,
   entries: DirectoryEntry[],
 ) {
-  for (const { key, peer } of entries) {
+  for (const { key, peer, last_seen } of entries) {
     const existing = peers[key];
     if (existing?.online) {
       peers[key] = {
@@ -903,6 +916,7 @@ function mergeDirectory(
         ...peer,
         key,
         remembered: true,
+        lastSeen: last_seen,
         ...offlineFlags,
         unread: existing?.unread ?? 0,
       };

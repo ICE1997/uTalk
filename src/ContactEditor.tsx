@@ -157,6 +157,14 @@ export function ContactEditor({ person }: { person: Contact }) {
                 {person.host && person.host + " · "}
                 {person.key === "local:echo" ? "本机测试" : person.addr}
               </small>
+              {!person.online && !!person.lastSeen && (
+                <small className="block">
+                  最近在线 ·{" "}
+                  {new Date(person.lastSeen).toLocaleString("zh-CN", {
+                    hour12: false,
+                  })}
+                </small>
+              )}
               {department(person) && (
                 <small className="block break-all">
                   部门 · {department(person)}

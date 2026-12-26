@@ -2,9 +2,9 @@ import { GroupButtons } from "./RoomActions";
 import { states, joined } from "./rooms";
 import { Monitor, UsersRound } from "lucide-react";
 import { useDrafts } from "./drafts";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { DepartmentTree } from "./DepartmentTree";
 import {
-  ChevronRight,
   ListFilter,
   BellOff,
   RefreshCw,
@@ -18,7 +18,7 @@ import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import {
-  contactGroup,
+  directoryContacts,
   nativeStatus,
   discoveryLabel,
   canText,
@@ -54,7 +54,7 @@ export function Contacts({
   const [query, setQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [favorite, setFavorite] = useState(false);
-  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const [presence, setPresence] = useState<"全部" | "在线" | "离线">("全部");
   const [category, setCategory] = useState("");
   const {
     customNick,
@@ -71,57 +71,176 @@ export function Contacts({
   const muted = useSession((s) => s.muted);
   const rooms = tab === "rooms";
   const recent = tab === "recent";
-  const groups = categories(peers);
+  const grouped = !recent && !rooms;
+  const groups = useMemo(
+    () => (grouped ? categories(peers) : []),
+    [grouped, peers],
+  );
   const selectedGroup = groups.includes(category) ? category : "";
   const hint = rooms ? "搜索群聊" : recent ? "搜索会话" : "搜索联系人或 IP";
-  const found = Object.values(peers)
-    .filter(
-      (p) =>
-        (rooms
-          ? !!p.seat
-          : recent
-            ? !p.hidden && (p.last || drafts[p.key])
-            : !p.seat && (p.online || p.details || p.remembered)) &&
-        (!favorite || p.details?.favorite) &&
-        (!selectedGroup || belongsToGroup(p, selectedGroup)) &&
-        (!unreadOnly || p.unread > 0) &&
-        [
-          p.nick,
-          p.addr,
-          p.host,
-          p.group,
-          p.details?.alias,
-          p.details?.category,
-          recent ? p.last?.text : "",
-        ].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
-    )
-    .sort((a, b) =>
-      recent
-        ? Number(!!b.details?.pinned) - Number(!!a.details?.pinned) ||
-          Math.max(b.last?.at ?? 0, drafts[b.key]?.at ?? 0) -
-            Math.max(a.last?.at ?? 0, drafts[a.key]?.at ?? 0) ||
-          (b.last?.id ?? 0) - (a.last?.id ?? 0)
-        : Number(!!b.details?.favorite) - Number(!!a.details?.favorite) ||
-          Number(b.online) - Number(a.online) ||
-          b.unread - a.unread ||
-          displayName(a).localeCompare(displayName(b), "zh"),
-    );
-  const sections = new Map<string, Contact[]>();
-  for (const person of found) {
-    const name = rooms || recent ? "" : contactGroup(person);
-    const members = sections.get(name);
-    if (members) members.push(person);
-    else sections.set(name, [person]);
-  }
-  const groupsInView = [...sections].sort(
-    ([a], [b]) =>
-      Number(a === "未分组") - Number(b === "未分组") ||
-      a.localeCompare(b, "zh"),
+  const term = query.trim().toLowerCase();
+  const candidates = useMemo(
+    () =>
+      (grouped ? directoryContacts(peers) : Object.values(peers)).filter(
+        (p) =>
+          (rooms
+            ? !!p.seat
+            : recent
+              ? !p.hidden && (p.last || drafts[p.key])
+              : true) &&
+          (!favorite || p.details?.favorite) &&
+          (!selectedGroup || belongsToGroup(p, selectedGroup)) &&
+          (!unreadOnly || p.unread > 0) &&
+          (!term ||
+            [
+              p.nick,
+              p.addr,
+              p.host,
+              p.group,
+              p.details?.alias,
+              p.details?.category,
+              recent ? p.last?.text : "",
+            ].some((v) => v?.toLowerCase().includes(term))),
+      ),
+    [
+      grouped,
+      peers,
+      rooms,
+      recent,
+      drafts,
+      favorite,
+      selectedGroup,
+      unreadOnly,
+      term,
+    ],
   );
-  function toggle(name: string) {
-    const next = new Set(collapsed);
-    if (!next.delete(name)) next.add(name);
-    setCollapsed(next);
+  const active = candidates.reduce((n, p) => n + Number(p.online), 0);
+  const found = useMemo(
+    () =>
+      candidates
+        .filter(
+          (p) => presence === "全部" || p.online === (presence === "在线"),
+        )
+        .sort((a, b) =>
+          recent
+            ? Number(!!b.details?.pinned) - Number(!!a.details?.pinned) ||
+              Math.max(b.last?.at ?? 0, drafts[b.key]?.at ?? 0) -
+                Math.max(a.last?.at ?? 0, drafts[a.key]?.at ?? 0) ||
+              (b.last?.id ?? 0) - (a.last?.id ?? 0)
+            : Number(!!b.details?.favorite) - Number(!!a.details?.favorite) ||
+              Number(b.online) - Number(a.online) ||
+              b.unread - a.unread ||
+              displayName(a).localeCompare(displayName(b), "zh"),
+        ),
+    [candidates, presence, recent, drafts],
+  );
+  function row(p: Contact) {
+    return (
+      <button
+        key={p.key}
+        className="person"
+        data-selected={selected === p.key}
+        onClick={() => onSelect(p.key)}
+      >
+        <span className="avatar">
+          {p.seat ? (
+            <UsersRound className="size-5" />
+          ) : p.discovery_only && p.nick === p.addr.split(":")[0] ? (
+            <Monitor className="size-5" />
+          ) : (
+            Array.from(displayName(p))[0]
+          )}
+          <i
+            data-presence={
+              p.online && p.native_profile ? p.native_info?.status : undefined
+            }
+            data-active={p.online && canText(p)}
+            data-pending={!canText(p) && p.online}
+            aria-label={
+              p.online
+                ? p.discovery_only || p.native_chat
+                  ? discoveryLabel(p)
+                  : "在线"
+                : "离线"
+            }
+          />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="person-heading">
+            <strong className="truncate">{displayName(p)}</strong>
+            {!recent &&
+              nativeStatus(p) &&
+              p.native_info?.status !== "available" && (
+                <span
+                  className="native-presence"
+                  data-presence={p.native_info?.status}
+                >
+                  {nativeStatus(p)}
+                </span>
+              )}
+            {muted.includes(p.key) && (
+              <BellOff
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-label="消息免打扰"
+              />
+            )}
+            {recent && p.details?.pinned && (
+              <Pin className="pin-icon" aria-label="已置顶" />
+            )}
+            {!recent && p.details?.favorite && (
+              <Star className="star-icon" aria-label="已收藏" />
+            )}
+            {grouped && !p.online && !!p.lastSeen && (
+              <time
+                className="seen-at"
+                title={
+                  "最近在线 · " + new Date(p.lastSeen).toLocaleString("zh-CN")
+                }
+              >
+                {stamp(p.lastSeen)}
+              </time>
+            )}
+            {recent && (
+              <time>
+                {stamp(Math.max(drafts[p.key]?.at ?? 0, p.last?.at ?? 0))}
+              </time>
+            )}
+          </span>
+          <small className="truncate">
+            {rooms && p.seat ? (
+              <>
+                {joined(p.seat).length} 人 · {states[p.seat.state]}
+                {p.seat.room.owner === p.seat.me ? " · 我创建" : ""}
+              </>
+            ) : recent && drafts[p.key] ? (
+              <>
+                <b className="text-primary">[草稿] </b>
+                {drafts[p.key].text || "引用回复"}
+              </>
+            ) : recent && p.last ? (
+              (!p.last.transfer && p.last.status === "timeout"
+                ? "[未确认] "
+                : p.last.status
+                  ? "我："
+                  : p.last.details
+                    ? p.last.details.author.nick + "："
+                    : "") + p.last.text
+            ) : (
+              (p.online
+                ? p.discovery_only || p.native_chat
+                  ? discoveryLabel(p)
+                  : p.client
+                : "离线") +
+              " · " +
+              p.addr.split(":")[0]
+            )}
+          </small>
+        </span>
+        {p.unread > 0 && (
+          <b className="unread">{p.unread > 99 ? "99+" : p.unread}</b>
+        )}
+      </button>
+    );
   }
   return (
     <aside data-open={open}>
@@ -212,6 +331,26 @@ export function Contacts({
             </Button>
           </div>
         )}
+      {grouped && (
+        <div
+          className="presence-filter"
+          role="group"
+          aria-label="按在线状态筛选"
+        >
+          {(["全部", "在线", "离线"] as const).map((label, i) => (
+            <button
+              key={label}
+              aria-pressed={presence === label}
+              onClick={() => setPresence(label)}
+            >
+              {label}
+              <span>
+                {[candidates.length, active, candidates.length - active][i]}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       <section
         aria-label={rooms ? "群聊列表" : recent ? "最近会话" : "联系人列表"}
       >
@@ -229,142 +368,19 @@ export function Contacts({
                   ? unreadOnly
                     ? "没有未读消息"
                     : "暂无会话"
-                  : favorite || selectedGroup
+                  : favorite || selectedGroup || presence !== "全部"
                     ? "没有符合条件的联系人"
                     : "暂无联系人，可刷新发现或点 + 导入通讯录"}
           </Empty>
-        ) : (
-          groupsInView.map(([name, members]) => {
-            const expanded =
-              !!query.trim() || !!selectedGroup || !collapsed.has(name);
-            const active = members.filter((p) => p.online).length;
-            const rows = members.map((p) => (
-              <button
-                key={p.key}
-                className="person"
-                data-selected={selected === p.key}
-                onClick={() => onSelect(p.key)}
-              >
-                <span className="avatar">
-                  {p.seat ? (
-                    <UsersRound className="size-5" />
-                  ) : p.discovery_only && p.nick === p.addr.split(":")[0] ? (
-                    <Monitor className="size-5" />
-                  ) : (
-                    Array.from(displayName(p))[0]
-                  )}
-                  <i
-                    data-presence={
-                      p.online && p.native_profile
-                        ? p.native_info?.status
-                        : undefined
-                    }
-                    data-active={p.online && canText(p)}
-                    data-pending={!canText(p) && p.online}
-                    aria-label={
-                      p.online
-                        ? p.discovery_only || p.native_chat
-                          ? discoveryLabel(p)
-                          : "在线"
-                        : "离线"
-                    }
-                  />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="person-heading">
-                    <strong className="truncate">{displayName(p)}</strong>
-                    {!recent &&
-                      nativeStatus(p) &&
-                      p.native_info?.status !== "available" && (
-                        <span
-                          className="native-presence"
-                          data-presence={p.native_info?.status}
-                        >
-                          {nativeStatus(p)}
-                        </span>
-                      )}
-                    {muted.includes(p.key) && (
-                      <BellOff
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                        aria-label="消息免打扰"
-                      />
-                    )}
-                    {recent && p.details?.pinned && (
-                      <Pin className="pin-icon" aria-label="已置顶" />
-                    )}
-                    {!recent && p.details?.favorite && (
-                      <Star className="star-icon" aria-label="已收藏" />
-                    )}
-                    {recent && (
-                      <time>
-                        {stamp(
-                          Math.max(drafts[p.key]?.at ?? 0, p.last?.at ?? 0),
-                        )}
-                      </time>
-                    )}
-                  </span>
-                  <small className="truncate">
-                    {rooms && p.seat ? (
-                      <>
-                        {joined(p.seat).length} 人 · {states[p.seat.state]}
-                        {p.seat.room.owner === p.seat.me ? " · 我创建" : ""}
-                      </>
-                    ) : recent && drafts[p.key] ? (
-                      <>
-                        <b className="text-primary">[草稿] </b>
-                        {drafts[p.key].text || "引用回复"}
-                      </>
-                    ) : recent && p.last ? (
-                      (!p.last.transfer && p.last.status === "timeout"
-                        ? "[未确认] "
-                        : p.last.status
-                          ? "我："
-                          : p.last.details
-                            ? p.last.details.author.nick + "："
-                            : "") + p.last.text
-                    ) : (
-                      (p.online
-                        ? p.discovery_only || p.native_chat
-                          ? discoveryLabel(p)
-                          : p.client
-                        : "离线") +
-                      " · " +
-                      p.addr.split(":")[0]
-                    )}
-                  </small>
-                </span>
-                {p.unread > 0 && (
-                  <b className="unread">{p.unread > 99 ? "99+" : p.unread}</b>
-                )}
-              </button>
-            ));
-            if (!name) return rows;
-            return (
-              <div className="contact-section" key={name}>
-                <button
-                  className="department-heading"
-                  title={
-                    name +
-                    " · 在线 " +
-                    active +
-                    " 人，共 " +
-                    members.length +
-                    " 人"
-                  }
-                  aria-expanded={expanded}
-                  onClick={() => toggle(name)}
-                  disabled={!!query.trim() || !!selectedGroup}
-                >
-                  <ChevronRight className="size-3.5 shrink-0" />
-                  <strong className="truncate">{name}</strong>
-                  <span>
-                    {active} / {members.length}
-                  </span>
-                </button>
-                {expanded && rows}
-              </div>
-            );
-          })
+        ) : !grouped ? (
+          found.map(row)
+        ) : null}
+        {grouped && (
+          <DepartmentTree
+            people={found}
+            searching={!!term || !!selectedGroup}
+            row={row}
+          />
         )}
       </section>
       <Separator />

@@ -101,6 +101,7 @@ function desktop() {
       announce({
         type: "offline",
         key: state === "gone" ? "new-contact" : addr,
+        last_seen: Date.now() - 600_000,
       });
     if (state !== "gone")
       announce({
@@ -565,7 +566,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v098-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v099-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1211,6 +1212,95 @@ test("同地址更换设备后保留离线名片，原设备换地址后按设�
   await page.getByLabel("按分组筛选").selectOption({ label: "总部/财务" });
   await list.getByText("王丹").waitFor();
   assert.equal(await list.locator(".person").count(), 1);
+});
+
+test("部门树逐级折叠、在线筛选和离线时间，原地址备注不重复计数", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  const bar = page.getByLabel("按在线状态筛选");
+  await page.evaluate(() => window.presence("ready"));
+  const root = list.getByTitle("总部 · 在线 1 人，共 1 人");
+  const rd = list.getByTitle("总部/研发 · 在线 1 人，共 1 人");
+  await rd.click();
+  assert.equal(await list.getByText("李川").count(), 0);
+  await root.click();
+  await root.click();
+  assert.equal(await list.getByText("李川").count(), 0);
+  const search = page.getByLabel("搜索联系人或 IP");
+  await search.fill("李川");
+  await list.getByText("李川").waitFor();
+  await search.clear();
+  await rd.click();
+  await list.getByText("李川").click();
+  await click("联系人资料");
+  await page.getByLabel("备注名").fill("旧地址备注");
+  await click("保存资料");
+  await list.getByText("旧地址备注").waitFor();
+  await page.evaluate(() => window.presence("gone"));
+  await list.locator(".seen-at").waitFor();
+  await click("联系人资料");
+  await page
+    .getByRole("dialog")
+    .getByText(/最近在线/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.presence("replacement"));
+  await list.getByTitle("总部 · 在线 1 人，共 2 人").waitFor();
+  await page.setViewportSize({ width: 1080, height: 860 });
+  await list.getByText("旧地址备注").scrollIntoViewIfNeeded();
+  await shot("tree");
+  await bar.getByRole("button", { name: /离线/ }).click();
+  assert.equal(await list.locator(".person").count(), 1);
+  await list.getByText("旧地址备注").waitFor();
+  await bar.getByRole("button", { name: /在线/ }).click();
+  assert.equal(await list.getByText("旧地址备注").count(), 0);
+  await bar.getByRole("button", { name: /全部/ }).click();
+  await page.evaluate(() => window.presence("moved"));
+  await list.getByText("李川").waitFor();
+  assert.equal(await list.getByText("旧地址备注").count(), 0);
+  assert.equal(await list.locator(".person").count(), 4);
+  await list.getByTitle("总部 · 在线 2 人，共 2 人").waitFor();
+  await page.setViewportSize({ width: 760, height: 510 });
+  assert(await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("tree-small");
+  await click("查看新地址 192.0.2.22");
+  await page.getByText("已收到内网通名片").waitFor();
+});
+test("大部门按需展开，搜索仍可直接定位第 2048 人", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "test-roster",
+      JSON.stringify(
+        Array.from({ length: 2048 }, (_, i) => ({
+          key: "row-" + i,
+          last_seen: Date.now() - i * 10000,
+          peer: {
+            addr:
+              "192.0." + Math.floor(i / 250) + "." + ((i % 250) + 1) + ":2425",
+            client: "内网通",
+            user: "",
+            host: "",
+            charset: "Gbk",
+            discovery_only: true,
+            nick: "成员" + String(i + 1).padStart(4, "0"),
+            group: "总部/服务部/技术支持",
+          },
+        })),
+      ),
+    );
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  await click("联系人");
+  const list = page.getByLabel("联系人列表");
+  await list.getByTitle("总部 · 在线 0 人，共 2048 人").waitFor();
+  assert.equal(await list.locator(".person").count(), 60);
+  await click("再显示 60 人");
+  assert.equal(await list.locator(".person").count(), 120);
+  await page.getByLabel("搜索联系人或 IP").fill("成员2048");
+  await list.getByText("成员2048").click();
+  assert.equal(await list.locator(".person").count(), 1);
+  assert.equal(await page.getByLabel("输入消息").count(), 0);
 });
 
 test("本机通讯录拒绝重复项、预览表格、导入后重新加载并确认清除", async (t) => {
