@@ -467,8 +467,11 @@ async fn directory_loopback_direct_retrieve_both_directions() {
             loop {
                 match events.recv().await.unwrap() {
                     Event::Transfer { item } if item.stage == Stage::Cancelled => stopped += 1,
-                    Event::Space(u) if matches!(*u,Update::Recall{ref target,..} if target==&doc) => {
-                        break;
+                    Event::Space(u) => {
+                        if let Update::Recall { target, .. } = *u {
+                            assert_eq!(target, doc);
+                            break;
+                        }
                     }
                     _ => (),
                 }
