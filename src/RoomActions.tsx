@@ -48,7 +48,7 @@ import {
   type Seat,
   type Member,
 } from "./rooms";
-import { formatSize } from "./Transfers";
+import { formatSize, metrics } from "./Transfers";
 
 const live = (peers: Record<string, Contact>) =>
   Object.values(peers).filter(
@@ -871,7 +871,20 @@ export function DeliveryInfo({ m }: { m: Message }) {
               return (
                 <div key={d.member.id} className="room-row">
                   <span className="mini-face">{d.member.nick[0]}</span>
-                  <span className="flex-1 truncate">{d.member.nick}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{d.member.nick}</span>
+                    {d.summary && !m.transfer?.file.image && (
+                      <small className="block text-muted-foreground">
+                        {metrics(d.summary)}
+                        {d.summary.resumed > 0
+                          ? " · 沿用 " + formatSize(d.summary.resumed)
+                          : d.status === "delivered" &&
+                            (d.summary.repeated
+                              ? " · 从头重传"
+                              : " · 完整传输")}
+                      </small>
+                    )}
+                  </span>
                   <span>
                     {current &&
                     d.status === "pending" &&

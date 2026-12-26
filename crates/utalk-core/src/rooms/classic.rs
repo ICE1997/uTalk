@@ -813,6 +813,7 @@ impl Engine {
             .filter(|m| m.id != seat.me && m.joined)
         {
             let mut d = Delivery {
+                summary: None,
                 member: m.clone(),
                 status: "offline".into(),
                 uid: None,

@@ -21,6 +21,7 @@ impl Pool {
             self.replay.pop_front();
         }
         a.item.stage = Stage::Waiting;
+        a.item.group_share.as_mut().unwrap().repeated = true;
         a.item.done = 0;
         a.item.bps = 0;
         a.item.paused = false;
@@ -130,6 +131,7 @@ impl Engine {
         );
         let mut a = self.pool.active.remove(&item.uid).unwrap();
         item.uid = old.uid;
+        item.group_share.as_mut().unwrap().repeated = true;
         item.classic_document = old.classic_document;
         a.item = item.clone();
         self.pool.active.insert(item.uid.clone(), a);
@@ -156,6 +158,7 @@ impl Engine {
             service.hold(*item.addr.ip(), true);
         }
         item.group_share = Some(Box::new(GroupShare {
+            repeated: false,
             ticket: id.clone(),
             room: room.into(),
             post: post.into(),

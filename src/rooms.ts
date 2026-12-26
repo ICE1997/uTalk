@@ -15,7 +15,17 @@ export type Seat = {
   room: Room;
   state: "active" | "invited" | "left" | "removed" | "closed";
 };
-export type Delivery = { member: Member; uid?: string; status: string };
+export type Delivery = {
+  summary?: {
+    done: number;
+    resumed: number;
+    elapsed_ms: number;
+    repeated: boolean;
+  };
+  member: Member;
+  uid?: string;
+  status: string;
+};
 export type PostDetails = {
   id: string;
   author: Member;

@@ -124,7 +124,12 @@ export function peerInfo({
   };
 }
 export type Transfer = {
-  group_share?: { room: string; member: string; post: string };
+  group_share?: {
+    repeated?: boolean;
+    room: string;
+    member: string;
+    post: string;
+  };
   classic_document?: string;
   elapsed_ms?: number;
   folder?: boolean;
@@ -329,6 +334,7 @@ type Session = {
   peers: Record<string, Contact>;
   progressByMember: Record<string, Transfer>;
   transfers: TransferRecord[];
+  lastRecall?: number;
   directory: string;
   setDirectory: (action?: "choose" | "reset") => Promise<void>;
   log: string[];
@@ -870,7 +876,10 @@ export const useSession = create<Session>((set, get) => ({
             ? { page: { ...s.page, messages: s.page.messages.map(refresh) } }
             : {}),
           ...(m.recalled
-            ? { transfers: s.transfers.filter((t) => t.id !== m.id) }
+            ? {
+                lastRecall: m.id,
+                transfers: s.transfers.filter((t) => t.id !== m.id),
+              }
             : m.transfer
               ? {
                   transfers: [

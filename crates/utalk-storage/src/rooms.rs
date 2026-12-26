@@ -45,6 +45,16 @@ impl History {
         let details = msg.details.as_mut().ok_or(Error::Missing)?;
         let delivery = details.deliveries.get_mut(index).ok_or(Error::Missing)?;
         delivery.status = status.into();
+        // Only keep counters here. Tickets, source paths and peer addresses stay
+        // out of per-recipient delivery metadata.
+        delivery.summary =
+            item.filter(|t| t.elapsed_ms > 0)
+                .map(|t| utalk_core::rooms::TransferSummary {
+                    done: t.done,
+                    resumed: t.resumed,
+                    elapsed_ms: t.elapsed_ms,
+                    repeated: t.group_share.as_ref().is_some_and(|share| share.repeated),
+                });
         let mut tx = self.0.begin().await?;
         if let Some(t) = item
             && msg

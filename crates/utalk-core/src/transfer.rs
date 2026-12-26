@@ -32,6 +32,8 @@ pub enum Stage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupShare {
+    #[serde(default)]
+    pub repeated: bool,
     pub room: String,
     pub member: String,
     pub ticket: String,

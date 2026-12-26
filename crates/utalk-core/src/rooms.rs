@@ -146,7 +146,16 @@ impl Post {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferSummary {
+    pub done: u64,
+    pub resumed: u64,
+    pub elapsed_ms: u64,
+    pub repeated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Delivery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<TransferSummary>,
     pub member: Member,
     pub status: String,
     pub uid: Option<String>,
@@ -570,6 +579,7 @@ impl Engine {
             }
             let data = self.payload(&m.id, Wire::Post(post.clone()))?;
             let mut d = Delivery {
+                summary: None,
                 member: m.clone(),
                 status: "offline".into(),
                 uid: None,

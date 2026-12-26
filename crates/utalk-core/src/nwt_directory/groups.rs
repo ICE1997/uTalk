@@ -542,6 +542,8 @@ async fn roundtrip() {
                 Event::Transfer { item }
                     if item.uid == offer.uid && item.stage == Stage::Completed =>
                 {
+                    assert!(item.group_share.as_ref().unwrap().repeated);
+                    assert_eq!(item.resumed, 0);
                     let mut dest = item.path.unwrap();
                     if item.folder {
                         dest.push("记录.bin");
