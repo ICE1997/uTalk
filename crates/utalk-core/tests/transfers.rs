@@ -464,13 +464,34 @@ async fn batch_promotes_in_order_and_cancels_without_advertising() {
     b.accept_as(waiting[1].uid.clone(), destination.clone())
         .await
         .unwrap();
-    let saved = stage(&mut rb, Stage::Completed).await.path.unwrap();
+    // The sender can free a slot and send the next UDP invitation while the
+    // receiver still finalizes the previous TCP download. Check both events
+    // exactly once, keeping the ordering assertions on the sender below.
+    let mut saved = None;
+    let mut offered = false;
+    while saved.is_none() || !offered {
+        let Event::Transfer { item } = event(&mut rb).await else {
+            continue;
+        };
+        match item.stage {
+            Stage::Transferring => assert_eq!(item.uid, waiting[1].uid),
+            Stage::Completed if saved.is_none() => {
+                assert_eq!(item.uid, waiting[1].uid);
+                saved = Some(item.path.unwrap());
+            }
+            Stage::Waiting if !offered => {
+                assert_eq!(item.file.name, "样本 5.txt");
+                offered = true;
+            }
+            _ => panic!("unexpected transfer event {item:?}"),
+        }
+    }
+    let saved = saved.unwrap();
     assert_eq!(fs::read_to_string(destination).unwrap(), "原件");
     assert_eq!(saved, dir.path().join("改名 (1).txt"));
     assert_eq!(fs::read_to_string(saved).unwrap(), "样本 1.txt");
     stage(&mut ra, Stage::Completed).await;
     assert_eq!(stage(&mut ra, Stage::Waiting).await.uid, queued[2].uid);
-    assert_eq!(stage(&mut rb, Stage::Waiting).await.file.name, "样本 5.txt");
     b.accept_unless_exists(waiting[2].uid.clone(), dir.path().to_path_buf())
         .await
         .unwrap();
