@@ -274,6 +274,9 @@ function desktop() {
         case "configure_network":
           prefs = args.prefs;
           return { status: idle, prefs, interfaces: [], startup: false };
+        case "trace_native":
+          window.tracing = args.enabled;
+          return;
         case "network_diagnostics":
           return {
             state: "lan",
@@ -296,6 +299,12 @@ function desktop() {
               profiles: window.portBusy ? 0 : 1,
               chat: window.portBusy ? 0 : 1,
               filePeers: window.portBusy ? 0 : 1,
+              groupPeers: 1,
+              folderPeers: 0,
+              tracing: !!window.tracing,
+              commands: window.tracing
+                ? [{ code: 9876, outgoing: false, known: false, count: 2 }]
+                : [],
               events: window.portBusy
                 ? [{ signal: "sessionUnavailable", agoSeconds: 1, count: 2 }]
                 : [
@@ -1543,8 +1552,12 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
       .locator("dd")
       .allTextContents()
       .then((v) => v.join(",")),
-    "1,1,1,1",
+    "1,1,1,1,0,1",
   );
+  await click("开始记录命令号");
+  await diagnostic.getByText("接收 · 9876 · 未识别").waitFor();
+  await click("停止并清空");
+  await diagnostic.getByLabel("原生命令", { exact: true }).waitFor({ state: "detached" });
   await diagnostic.locator("summary").click();
   await diagnostic.getByText("原生会话断开").waitFor();
   await shot("diagnostics");

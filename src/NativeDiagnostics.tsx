@@ -22,6 +22,10 @@ const signals = {
   receiptTimeout: "原生文字回执超时",
   fileCompleted: "附件传输完成",
   fileFailed: "附件传输失败或已过期",
+  fileTimeout: "文件邀请过期或传输超时",
+  fileConnectionLost: "文件连接中断或对方拒绝连接",
+  fileAccessDenied: "无法读写文件，请检查权限",
+  fileInvalid: "传输数据或文件信息校验失败",
   fileCancelled: "附件传输已取消",
   fileRejected: "文件邀请已拒绝",
 };
@@ -38,6 +42,15 @@ type Native = {
   profiles: number;
   chat: number;
   filePeers: number;
+  folderPeers: number;
+  groupPeers: number;
+  tracing: boolean;
+  commands: {
+    code: number;
+    outgoing: boolean;
+    known: boolean;
+    count: number;
+  }[];
   events: { signal: keyof typeof signals; agoSeconds: number; count: number }[];
 };
 type Report = {
@@ -84,6 +97,19 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [changing, setChanging] = useState(false);
+  async function trace(enabled: boolean) {
+    setChanging(true);
+    setNotice("");
+    try {
+      await invoke("trace_native", { enabled });
+      setReport(await invoke<Report>("network_diagnostics"));
+    } catch (e) {
+      setNotice("切换命令记录失败，" + String(e));
+    } finally {
+      setChanging(false);
+    }
+  }
   const [notice, setNotice] = useState("");
   useEffect(() => {
     if (!isTauri() || refreshing) return;
@@ -136,6 +162,8 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
     ["名片", n?.profiles],
     ["文字", n?.chat],
     ["文件", n?.filePeers],
+    ["文件夹", n?.folderPeers],
+    ["群聊", n?.groupPeers],
   ] as const;
   const recovery = report?.recovery;
   return (
@@ -193,6 +221,42 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
         </div>
       )}
       {!report && <p className="hint">{error || "正在读取原生服务状态…"}</p>}
+      {tracking && (
+        <div className="diagnostic-events">
+          <div className="network-heading">
+            <strong>原生命令记录</strong>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={changing}
+              onClick={() => trace(!n.tracing)}
+            >
+              {n.tracing ? "停止并清空" : "开始记录命令号"}
+            </Button>
+          </div>
+          <p className="hint">
+            {n.tracing
+              ? "最近 64 条，随脱敏报告导出。停止记录或重建连接后清空。"
+              : "默认关闭。仅记录收发方向、命令号、识别状态和次数，不保存正文。"}
+          </p>
+          {n.tracing &&
+            (n.commands.length ? (
+              <ol aria-label="原生命令">
+                {n.commands.map(({ outgoing, code, count, known }, i) => (
+                  <li key={i}>
+                    <span>
+                      {outgoing ? "发送" : "接收"} · {code}
+                      {known ? "" : " · 未识别"}
+                    </span>
+                    <small>× {count}</small>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="hint">等待新的原生命令…</p>
+            ))}
+        </div>
+      )}
       {recovery &&
         !!(
           recovery.wakes ||

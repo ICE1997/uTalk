@@ -153,7 +153,14 @@ fn transform(body: &mut [u8], send: bool) {
     }
 }
 
-fn tag(code: u32) -> Option<&'static str> {
+pub(super) fn command(data: &[u8]) -> Option<u32> {
+    if !(8..=LIMIT).contains(&data.len()) || data[..4] != (data.len() as u32).to_be_bytes() {
+        return None;
+    }
+    Some(u32::from_be_bytes(data[4..8].try_into().ok()?))
+}
+
+pub(super) fn tag(code: u32) -> Option<&'static str> {
     Some(match code {
         1000 => "X_HANDSHARK",
         1001 => "X_CHANGE_STATUS",
@@ -530,10 +537,7 @@ impl Session {
     }
 
     pub fn receive(&mut self, uid: &str, mut data: Vec<u8>) -> Result<Vec<Payload>, ()> {
-        if !(8..=LIMIT).contains(&data.len()) || data[..4] != (data.len() as u32).to_be_bytes() {
-            return Err(());
-        }
-        let code = u32::from_be_bytes(data[4..8].try_into().unwrap());
+        let code = command(&data).ok_or(())?;
         if code == 4 {
             if data.len() != wire::SIZE
                 || data[62] != 0

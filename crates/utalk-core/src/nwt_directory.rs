@@ -309,6 +309,7 @@ impl Directory {
                 file,
                 bytes,
             } => {
+                let code = codec::command(&bytes);
                 if self
                     .contacts
                     .get(&ip)
@@ -322,6 +323,7 @@ impl Directory {
                         .send(0, &Frame::reliable(bytes))
                         .is_ok()
                 {
+                    self.settings.diagnostics.observe(true, code);
                     conn.last = Instant::now();
                 } else if let Some(failed) = id {
                     self.emit(ip, &uid, Payload::Failed { failed })
@@ -477,6 +479,7 @@ impl Directory {
                 card[7] = 4;
                 card[280..].fill(0);
                 for frame in std::iter::once(card.to_vec()).chain(self.hello.clone()) {
+                    let code = codec::command(&frame);
                     if self
                         .host
                         .peer_mut(id)
@@ -486,6 +489,7 @@ impl Directory {
                         self.close(ip, true);
                         break;
                     }
+                    self.settings.diagnostics.observe(true, code);
                 }
             }
             EventNoRef::Receive {
@@ -496,6 +500,9 @@ impl Directory {
                 let Some(conn) = self.sessions.get_mut(&ip).filter(|c| c.peer == id) else {
                     return;
                 };
+                self.settings
+                    .diagnostics
+                    .observe(false, codec::command(packet.data()));
                 let Ok(events) = conn.state.receive(&uid, packet.data().to_vec()) else {
                     self.settings.diagnostics.record(Signal::InvalidFrame);
                     self.close(ip, true);

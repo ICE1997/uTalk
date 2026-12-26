@@ -454,6 +454,15 @@ enum LinkState {
 }
 
 #[tauri::command]
+pub async fn trace_native(state: State<'_, Connection>, enabled: bool) -> Result<(), String> {
+    super::node(&state)
+        .await?
+        .trace_native(enabled)
+        .await
+        .map_err(|_| "连接已变化，请刷新诊断".to_string())
+}
+
+#[tauri::command]
 pub async fn network_diagnostics(state: State<'_, Connection>) -> Result<Report, String> {
     let (status, recovery, node) = {
         let slot = state.lock().await;

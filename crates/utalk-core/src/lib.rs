@@ -186,6 +186,7 @@ pub enum Event {
 }
 
 enum Action {
+    Trace(bool),
     Inspect(oneshot::Sender<diagnostics::Snapshot>),
     NativeAvatar(Addr, String, oneshot::Sender<nwt::AvatarSource>),
     Policy(secure::Policy),
@@ -1172,6 +1173,7 @@ impl Engine {
                     }
                     let result=match action {
                         Action::NativeAvatar(addr,uid,tx)=>self.avatar_source(addr,&uid).map(|source|{let _=tx.send(source);}),
+                        Action::Trace(enabled)=>{self.diagnostics.trace(enabled);Ok(())},
                         Action::Inspect(tx)=>{let _=tx.send(self.snapshot());Ok(())},
                         Action::Policy(p)=>{
                             self.reset_directory();

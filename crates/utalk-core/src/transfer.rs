@@ -549,7 +549,12 @@ impl Engine {
                         .await;
                         self.end(&uid, Stage::Completed, None)
                     }
-                    Err(e) => self.end(&uid, Stage::Failed, Some(e.to_string())),
+                    Err(e) => {
+                        if a.native.is_some() {
+                            self.diagnostics.file_error(e.kind());
+                        }
+                        self.end(&uid, Stage::Failed, Some(e.to_string()))
+                    }
                 }
             }
             Job::NativeDownload(uid, result) => {
@@ -585,7 +590,12 @@ impl Engine {
         });
         match result {
             Ok(()) => self.end(&uid, Stage::Completed, None),
-            Err(e) => self.end(&uid, Stage::Failed, Some(e.to_string())),
+            Err(e) => {
+                if a.native.is_some() {
+                    self.diagnostics.file_error(e.kind());
+                }
+                self.end(&uid, Stage::Failed, Some(e.to_string()))
+            }
         }
     }
 

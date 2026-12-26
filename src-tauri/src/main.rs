@@ -436,6 +436,7 @@ fn main() {
             refresh,
             network::network_info,
             network::network_diagnostics,
+            network::trace_native,
             network::export_diagnostics,
             network::configure_network,
             network::contact_profiles,

@@ -514,6 +514,7 @@ impl Engine {
             Stage::Completed => Signal::FileCompleted,
             Stage::Rejected => Signal::FileRejected,
             Stage::Cancelled => Signal::FileCancelled,
+            Stage::Expired => Signal::FileTimeout,
             _ => Signal::FileFailed,
         });
     }
