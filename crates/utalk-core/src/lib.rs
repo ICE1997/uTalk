@@ -136,6 +136,8 @@ pub enum Event {
     },
     Offline {
         addr: Addr,
+        /// Last observation (Unix milliseconds), excluding the expiry grace period.
+        last_seen: i64,
     },
     Incoming {
         addr: Addr,
@@ -747,8 +749,13 @@ impl Engine {
     fn offline(&mut self, addr: Addr) {
         self.stop_native_files(Some(addr));
         self.peer_left(addr);
-        if self.peers.remove(&addr).is_some() {
-            (self.emit)(Event::Offline { addr })
+        if let Some((_, last)) = self.peers.remove(&addr) {
+            let last_seen = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .saturating_sub(last.elapsed())
+                .as_millis() as i64;
+            (self.emit)(Event::Offline { addr, last_seen })
         }
         self.pending.retain(|&(to, id), pending| {
             if to == addr {
@@ -874,11 +881,12 @@ impl Engine {
                 }
             }
             Body::Exit => {
-                if self
-                    .peers
-                    .get(&addr)
-                    .is_some_and(|(known, _)| known.user == p.user && known.host == p.host)
+                if let Some((known, last)) = self.peers.get_mut(&addr)
+                    && !known.discovery_only
+                    && known.user == p.user
+                    && known.host == p.host
                 {
+                    *last = Instant::now();
                     self.legacy_departure(addr);
                 }
             }

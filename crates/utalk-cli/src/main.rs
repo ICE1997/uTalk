@@ -62,7 +62,7 @@ fn report(event: &Event) {
                 },
         } => println!("ONLINE {addr} {client:?} {charset:?} {nick:?}"),
         Event::Space(_) => {}
-        Event::Offline { addr } => println!("OFFLINE {addr}"),
+        Event::Offline { addr, .. } => println!("OFFLINE {addr}"),
         Event::Reply {
             addr,
             id,

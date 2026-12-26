@@ -300,7 +300,12 @@ async fn attachment_uses_one_message_survives_search_and_cancels_after_restart()
     for stage in [Stage::Waiting, Stage::Transferring, Stage::Completed] {
         item.stage = stage;
         if stage == Stage::Completed {
-            j.push(Event::Offline { addr: p.addr }).await.unwrap();
+            j.push(Event::Offline {
+                addr: p.addr,
+                last_seen: 1,
+            })
+            .await
+            .unwrap();
             let mut other = p.clone();
             other.host = "new-host".into();
             assert_ne!(key, online(&mut j, other).await);
@@ -893,6 +898,7 @@ async fn nwt_directory_survives_without_chat_and_never_grants_online_status() {
     );
     assert!(db.nwt_contacts().await.unwrap().is_empty());
     db.import_nwt(vec![card("192.0.2.5")]).await.unwrap();
+    assert_eq!(db.nwt_contacts().await.unwrap()[0].last_seen, None);
     let addr = "192.0.2.5:2425".parse().unwrap();
     let mut j = Journal::new(db.clone(), None);
     let hint = online(&mut j, Peer::nwt_device(addr)).await;
@@ -905,7 +911,7 @@ async fn nwt_directory_survives_without_chat_and_never_grants_online_status() {
     p.group = "内网通联系人".into();
     let key = online(&mut j, p.clone()).await;
     assert_ne!(key, hint);
-    j.push(Event::Offline { addr }).await.unwrap();
+    j.push(Event::Offline { addr, last_seen: 1 }).await.unwrap();
     db.close().await;
     let db = History::open(&path).await.unwrap();
     assert!(db.threads().await.unwrap().is_empty());
@@ -1107,6 +1113,78 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
 }
 
 #[tokio::test]
+async fn last_observation_and_thread_follow_the_right_card_on_ip_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("last.db");
+    let db = History::open(&path).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let mut other = Journal::new(db.clone(), None);
+    let mut p = peer(2425);
+    p.addr = "192.0.2.88:2425".parse().unwrap();
+    let addr = p.addr;
+    p.nwt_uid = Some("a".repeat(32));
+    let key = online(&mut journal, p.clone()).await;
+    let mut beacon = Peer::nwt_device(addr);
+    beacon.nwt_uid.clone_from(&p.nwt_uid);
+    assert_eq!(online(&mut journal, beacon).await, key);
+    let when = db.nwt_contacts().await.unwrap()[0].last_seen.unwrap() + 30_000;
+    let event = journal
+        .push(Event::Offline {
+            addr,
+            last_seen: when,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(event,Some(Notice::Offline{last_seen:Some(at),..}) if at==when));
+    let backup = db.backup().await.unwrap();
+    db.clear_nwt().await.unwrap();
+    db.restore(&backup).await.unwrap();
+    assert_eq!(db.nwt_contacts().await.unwrap()[0].last_seen, Some(when));
+    // Both logins and addresses can be identical on two different devices.
+    assert_eq!(online(&mut journal, p.clone()).await, key);
+    p.nwt_uid = Some("b".repeat(32));
+    let second = online(&mut other, p.clone()).await;
+    assert_ne!(key, second);
+    journal
+        .push(Event::Offline {
+            addr,
+            last_seen: when + 50_000,
+        })
+        .await
+        .unwrap();
+    let rows = db.nwt_contacts().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .find(|e| e.key == second)
+            .unwrap()
+            .last_seen
+            .unwrap()
+            < when + 50_000
+    );
+    other
+        .push(Event::Offline {
+            addr,
+            last_seen: when + 60_000,
+        })
+        .await
+        .unwrap();
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert_eq!(
+        db.nwt_contacts()
+            .await
+            .unwrap()
+            .iter()
+            .find(|e| e.key == second)
+            .unwrap()
+            .last_seen,
+        Some(when + 60_000)
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn native_directory_roams_and_keeps_displaced_offline_devices_separate() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("native.db");
@@ -1120,7 +1198,7 @@ async fn native_directory_roams_and_keeps_displaced_offline_devices_separate() {
     first.native_profile = true;
     first.group = "总部/工程/一组".into();
     assert_eq!(online(&mut j, first.clone()).await, key);
-    j.push(Event::Offline { addr }).await.unwrap();
+    j.push(Event::Offline { addr, last_seen: 1 }).await.unwrap();
     let mut second = Peer::nwt_device(addr);
     second.nwt_uid = Some("b".repeat(32));
     let other = online(&mut j, second.clone()).await;
@@ -1199,7 +1277,10 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
         })
         .await
         .unwrap();
-    journal.push(Event::Offline { addr }).await.unwrap();
+    journal
+        .push(Event::Offline { addr, last_seen: 1 })
+        .await
+        .unwrap();
     db.close().await;
     let db = History::open(&path).await.unwrap();
     let mut journal = Journal::new(db.clone(), None);

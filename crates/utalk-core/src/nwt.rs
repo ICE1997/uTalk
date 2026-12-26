@@ -457,7 +457,7 @@ impl Engine {
             return;
         };
         let addr = Addr::new(ip, local.port());
-        let Some((peer, _)) = self.peers.get_mut(&addr) else {
+        let Some((peer, last)) = self.peers.get_mut(&addr) else {
             return;
         };
         if peer.client != Client::Nwt
@@ -477,6 +477,7 @@ impl Engine {
                 n.seen.remove(&ip);
             }
             if peer.discovery_only && matches!(payload, Payload::Quit) {
+                *last = Instant::now();
                 self.offline(addr);
             } else {
                 self.disable_native_chat(Some(addr));
@@ -490,6 +491,10 @@ impl Engine {
             .is_none()
         {
             return;
+        }
+        // Native traffic must not extend the IPMsg lease of a dual-protocol peer.
+        if peer.discovery_only {
+            *last = Instant::now();
         }
         match payload {
             Payload::Profile {

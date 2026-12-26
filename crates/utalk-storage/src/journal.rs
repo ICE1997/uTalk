@@ -39,6 +39,7 @@ pub enum Notice {
     },
     Offline {
         key: String,
+        last_seen: Option<i64>,
     },
     Message {
         key: String,
@@ -179,11 +180,19 @@ impl Journal {
                 self.live.insert(peer.addr, (key.clone(), peer.clone()));
                 Notice::Online { key, peer }
             }
-            Event::Offline { addr } => {
-                let Some((key, _)) = self.live.remove(&addr) else {
+            Event::Offline { addr, last_seen } => {
+                let Some((key, peer)) = self.live.remove(&addr) else {
                     return Ok(None);
                 };
-                Notice::Offline { key }
+                let last_seen = (self.echo.is_none() && super::directory::trackable(&peer))
+                    .then_some(last_seen);
+                if let Some(at) = last_seen {
+                    // A failed cache update must never leave a closed session online.
+                    if let Err(e) = self.db.seen_until(&peer, at).await {
+                        eprintln!("更新通讯录时间失败 {e}");
+                    }
+                }
+                Notice::Offline { key, last_seen }
             }
             Event::Reply { addr, id, text, .. }
             | Event::Outgoing { addr, id, text }

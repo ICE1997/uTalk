@@ -53,7 +53,15 @@ async fn periodic_discovery_and_silent_peer_expiry() {
         assert!(events.try_recv().is_err());
     }
     tokio::time::advance(Duration::from_secs(10)).await;
-    assert!(matches!(event(&mut events).await, Event::Offline { .. }));
+    let Event::Offline { last_seen, .. } = event(&mut events).await else {
+        panic!()
+    };
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    // Tokio's clock jumped while the wall clock stood still.
+    assert!((wall - last_seen) >= 283_000);
     tokio::time::resume();
     for _ in 0..3 {
         assert_eq!(receive(&sock).await.1, node.addr());
@@ -123,7 +131,7 @@ async fn discovery_both_directions_ack_and_shutdown() {
         assert!(matches!(event(tx).await,Event::Delivered{id:i,..} if i==id));
     }
     a.stop().await.unwrap();
-    assert!(matches!(event(&mut rb).await,Event::Offline{addr} if addr==a.addr()));
+    assert!(matches!(event(&mut rb).await,Event::Offline{addr, ..} if addr==a.addr()));
     assert!(matches!(
         b.send(a.addr(), "下线".into()).await,
         Err(Error::Offline)

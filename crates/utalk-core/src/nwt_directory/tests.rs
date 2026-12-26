@@ -291,7 +291,7 @@ async fn profile_then_chat() {
         assert!(!json.contains(value))
     }
     handle.set_targets(vec![]).await.unwrap();
-    assert!(matches!(events.recv().await,Some(Event::Offline{addr:a}) if a==addr));
+    assert!(matches!(events.recv().await,Some(Event::Offline{addr:a, ..}) if a==addr));
     assert!(
         handle
             .native_text(addr, "b".repeat(32), "范围外".into(), None)
