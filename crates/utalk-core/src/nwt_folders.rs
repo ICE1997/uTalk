@@ -375,6 +375,63 @@ mod tests {
     use super::*;
     use tokio::net::{TcpListener, TcpStream};
 
+    #[tokio::test]
+    async fn classic_folder_resume_skips_at_zero_then_requests_partial_file() -> io::Result<()> {
+        const OFFSET: usize = 5 * 1024 * 1024;
+        let input = tempfile::tempdir()?;
+        let mut second = vec![0; OFFSET];
+        second.extend_from_slice(b"remaining bytes");
+        fs::write(input.path().join("a.bin"), vec![1; 155_019]).await?;
+        fs::write(input.path().join("b.bin"), &second).await?;
+        let folder = Folder::inspect(input.path().to_owned()).await.unwrap();
+        let count = Counter::default();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mut peer = Link::Legacy(TcpStream::connect(listener.local_addr()?).await?);
+        let (socket, _) = listener.accept().await?;
+        let job = tokio::spawn(upload(
+            Link::Legacy(socket),
+            "retry".into(),
+            folder,
+            count.clone(),
+        ));
+        let hello = read(&mut peer, 1, 684, 684).await?;
+        let mut reply = frame(2, 672);
+        reply[32..632].copy_from_slice(&hello[32..632]);
+        send(&mut peer, &reply).await?;
+        let list = read(&mut peer, 3, 1346, 1346).await?;
+        assert_eq!(word(&list, 32), 2);
+
+        // Windows Classic reports zero for both the offset and the ACK length
+        // of a skipped, nonempty file. The next offset is relative to b.bin.
+        let mut request = frame(4, 128);
+        put(&mut request, 32, 2);
+        put(&mut request, 76 + 12, 1);
+        put(&mut request, 102, 1);
+        long(&mut request, 102 + 4, OFFSET as u64);
+        send(&mut peer, &request).await?;
+        let skip = read(&mut peer, 5, 55, 55).await?;
+        assert_eq!((word(&skip, 32), word(&skip, 40)), (0, 1));
+        let mut ack = frame(6, 58);
+        put(&mut ack, 44, 1);
+        send(&mut peer, &ack).await?;
+
+        let start = read(&mut peer, 5, 55, 55).await?;
+        assert_eq!((word(&start, 32), word(&start, 40)), (1, 2));
+        let data = read(&mut peer, 5, 55, 54 + BLOCK).await?;
+        assert_eq!((word(&data, 32), word(&data, 40)), (1, 0));
+        assert_eq!(&data[54..], &second[OFFSET..]);
+        let mut ack = frame(6, 58);
+        put(&mut ack, 32, 1);
+        long(&mut ack, 36, second.len() as u64);
+        send(&mut peer, &ack).await?;
+        read(&mut peer, 7, 72, 72).await?;
+        send(&mut peer, &frame(8, 72)).await?;
+        job.await??;
+        assert_eq!(count.resumed(), 5_397_899);
+        assert_eq!(count.done(), 155_019 + second.len() as u64);
+        Ok(())
+    }
+
     // Construct independent wire records, including a split prefix. No use of
     // upload() or the frame encoders for this peer.
     #[tokio::test]
