@@ -151,6 +151,41 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an active non-loopback IPv4 adapter"]
+    async fn bind_system_adapters_without_discovery() {
+        let list = interfaces().unwrap();
+        assert!(!list.is_empty());
+        let mut checked = HashSet::new();
+        for item in &list {
+            assert!(!item.id.is_empty());
+            if !checked.insert(&item.id) {
+                continue;
+            }
+            let prefs = Preferences {
+                adapter: item.id.clone(),
+                manual: vec!["192.0.2.123".parse().unwrap()],
+                broadcast: false,
+                auto_connect: false,
+            };
+            let plan = prefs.plan(&list).unwrap();
+            assert!(
+                list.iter()
+                    .any(|i| i.id == item.id && i.ip == *plan.bind.ip())
+            );
+            let mut cfg = plan.config("测试".into());
+            // No discovery or exit packets are sent by this adapter check.
+            cfg.targets.clear();
+            cfg.bind.set_port(0);
+            let node = crate::start_with_files(cfg, |_| {}).await.unwrap();
+            assert_eq!(node.addr().ip(), plan.bind.ip());
+            assert!(node.files_enabled());
+            node.stop().await.unwrap();
+        }
+        println!("Bound {} unique IPv4 adapters", checked.len());
+    }
+
     fn iface(id: &str, ip: &str) -> Interface {
         Interface {
             id: id.into(),
