@@ -30,6 +30,7 @@ import {
   watchNotices,
   displayName,
   peerInfo,
+  canText,
   inProgress,
   contactGroup as group,
   type Contact,
@@ -40,7 +41,7 @@ import { formatSize } from "./Transfers";
 
 const live = (peers: Record<string, Contact>) =>
   Object.values(peers).filter(
-    (p) => !p.seat && p.online && !p.discovery_only && !p.changed,
+    (p) => !p.seat && p.online && canText(p) && !p.changed,
   );
 
 type Picked = { token: string; name: string; size: number };
@@ -91,6 +92,8 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
     p: recipients.find((p) => key(p) === id),
     m: base?.room.members.find((m) => m.id === id),
   }));
+  const textOnlyWithFiles =
+    files.length > 0 && chosen.some((x) => x.p?.discovery_only);
   const invalid = chosen.some((x) => !x.p && !x.m);
   const removed =
     base?.room.members.filter((m) => m.id !== base.me && !ids.includes(m.id)) ??
@@ -396,6 +399,11 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
             )}
           </>
         )}
+        {textOnlyWithFiles && !results.length && (
+          <p role="alert" className="file-error">
+            原生文字联系人暂不支持文件，请移除文件或取消选择该联系人。
+          </p>
+        )}
         {invalid && !results.length && (
           <p className="file-error">有联系人已离线，请重新选择。</p>
         )}
@@ -421,6 +429,7 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
               disabled={
                 busy ||
                 invalid ||
+                textOnlyWithFiles ||
                 !mode ||
                 (!ids.length && !base) ||
                 (batch ? !text.trim() && !files.length : !name.trim())

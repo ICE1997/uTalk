@@ -26,7 +26,7 @@ export function Emoji({
 }: {
   insert: (emoji: string) => void;
   legacy: boolean;
-  sticker: (url: string) => void;
+  sticker?: (url: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const { items, save } = useStickers();
@@ -71,7 +71,7 @@ export function Emoji({
       </Button>
       {open && (
         <section className="emoji-picker" aria-label="Emoji 表情">
-          {items.length > 0 && (
+          {sticker && items.length > 0 && (
             <div>
               <strong>自定义表情</strong>
               <div className="sticker-tiles">

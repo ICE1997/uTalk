@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useSession, displayName, type NetworkPrefs } from "./session";
+import { useSession, displayName, canText, type NetworkPrefs } from "./session";
 
 import { Directory } from "./Directory";
 import { validIp } from "./contactList";
@@ -68,7 +68,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
   const prefs = network?.prefs;
   const adapters = network?.interfaces ?? [];
   const discovered = Object.values(peers).filter((p) => p.online && !p.seat);
-  const online = discovered.filter((p) => !p.discovery_only);
+  const online = discovered.filter(canText);
   const nwt = online.filter((p) => p.client === "内网通").length;
   const local = mode === "local";
   useEffect(() => {
@@ -278,7 +278,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                 <label htmlFor="nwt">内网通设备发现</label>
                 <p>
                   用 UDP 9011 发现设备，用 UDP 9012
-                  交换设备标识、姓名和部门。查看名片无需开启飞鸽/飞秋互通。
+                  交换设备标识、姓名和部门。原生文字和名片无需开启飞鸽/飞秋互通。
                 </p>
               </div>
               <Switch.Root
@@ -403,17 +403,19 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               return (
                 <div className="network-row" key={addr}>
                   <i
-                    data-active={!!peer && !peer.discovery_only}
-                    data-pending={peer?.discovery_only}
+                    data-active={!!peer && canText(peer)}
+                    data-pending={!!peer && !canText(peer)}
                   />
                   <span>{addr}</span>
                   <small className="truncate">
                     {peer
-                      ? peer.discovery_only
-                        ? peer.native_profile
-                          ? displayName(peer) + " · 仅名片"
-                          : "仅发现"
-                        : displayName(peer)
+                      ? peer.native_chat
+                        ? displayName(peer) + " · 原生文字"
+                        : peer.discovery_only
+                          ? peer.native_profile
+                            ? displayName(peer) + " · 仅名片"
+                            : "仅发现"
+                          : displayName(peer)
                       : mode === "lan" && !waiting
                         ? "未收到回应"
                         : "未连接"}
@@ -469,12 +471,10 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               </p>
             )}
             <p className="protocol-note">
-              在线 {discovered.length}　可互通 {online.length}（内网通 {nwt}
-              ，IPMsg {online.length - nwt}）　仅名片{" "}
-              {
-                discovered.filter((p) => p.discovery_only && p.native_profile)
-                  .length
-              }
+              在线 {discovered.length}　可聊天 {online.length}（内网通 {nwt}
+              ，IPMsg {online.length - nwt}）　原生文字{" "}
+              {online.filter((p) => p.native_chat).length}　仅名片{" "}
+              {discovered.filter((p) => !canText(p) && p.native_profile).length}
               　仅发现{" "}
               {
                 discovered.filter((p) => p.discovery_only && !p.native_profile)
@@ -491,7 +491,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                     ? "监听中"
                     : "未启用，请检查端口占用和日志"}
               {native && mode === "lan" && !waiting && (
-                <>　名片 · UDP 9012 {profiles ? "监听中" : "未启用"}</>
+                <>　名片与文字 · UDP 9012 {profiles ? "监听中" : "未启用"}</>
               )}
             </p>
             <div className="network-heading">

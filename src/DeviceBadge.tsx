@@ -78,7 +78,9 @@ export function DeviceBadge({ person: p }: { person: Contact }) {
     : p.changed
       ? "身份变化"
       : !key
-        ? "明文"
+        ? p.native_chat
+          ? "未验证"
+          : "明文"
         : verified
           ? "加密 · 已验证"
           : "加密 · 未验证";
@@ -137,7 +139,9 @@ export function DeviceBadge({ person: p }: { person: Contact }) {
               {displayName(p)} 的设备
             </DialogTitle>
             <DialogDescription>
-              {p.host} · {p.addr}
+              {p.native_chat
+                ? "内网通原生文字 · " + p.addr.split(":")[0] + ":9012"
+                : p.host + " · " + p.addr}
             </DialogDescription>
           </DialogHeader>
           <section className="device-state" data-warning={!!p.changed || !key}>
@@ -150,7 +154,9 @@ export function DeviceBadge({ person: p }: { person: Contact }) {
                   : p.changed
                     ? "与已验证的设备记录不一致，收发已暂停。请通过其他可信方式核对指纹，在安全设置中处理旧记录。"
                     : !key
-                      ? "此设备使用旧版协议，文字、图片和文件均为明文。请勿发送敏感内容。"
+                      ? p.native_chat
+                        ? "内网通原生文字不提供 uTalk 的端到端加密和设备指纹验证。请勿发送敏感内容。"
+                        : "此设备使用旧版协议，文字、图片和文件均为明文。请勿发送敏感内容。"
                       : verified
                         ? "单聊文字、图片与文件使用端到端加密。设备密钥变化时会暂停收发。"
                         : "单聊使用端到端加密。请与对方当面或通过可信渠道核对完整指纹，确认设备归属。"}

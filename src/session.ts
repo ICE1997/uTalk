@@ -47,6 +47,8 @@ export type Peer = {
   discovery_only?: boolean;
   nwt_uid?: string | null;
   native_profile?: boolean;
+  native_chat?: boolean;
+  nwt_thread?: boolean;
   fingerprint?: string | null;
   changed?: boolean;
   node?: string | null;
@@ -63,6 +65,8 @@ export type Peer = {
 export function peerInfo({
   discovery_only,
   native_profile,
+  native_chat,
+  nwt_thread,
   nwt_uid,
   fingerprint,
   changed,
@@ -80,6 +84,8 @@ export function peerInfo({
   return {
     discovery_only,
     native_profile,
+    native_chat,
+    nwt_thread,
     nwt_uid,
     fingerprint,
     changed,
@@ -155,7 +161,13 @@ export type Contact = Peer & {
   details?: Details;
 };
 export const displayName = (p: Contact) => p.details?.alias || p.nick;
+// discovery_only describes the absence of an IPMsg endpoint. Native text
+// is a separate, live capability that never enables files by itself.
+export function canText(p: Peer) {
+  return !p.discovery_only || !!(p.native_chat && p.nwt_uid);
+}
 export function discoveryLabel(p: Peer) {
+  if (p.native_chat) return "原生文字";
   return p.native_profile ? "在线 · 仅名片" : "仅发现";
 }
 export function department(p: Contact) {
@@ -259,7 +271,7 @@ type Session = {
 };
 
 export const charset = (peer: Peer) =>
-  peer.charset === "Utf8" ? "UTF-8" : "GBK";
+  peer.native_chat || peer.charset === "Utf8" ? "UTF-8" : "GBK";
 const now = () => new Date().toLocaleTimeString("zh-CN", { hour12: false });
 const addLog = (log: string[], info: string) =>
   [now() + "  " + info, ...log].slice(0, 100);
@@ -596,8 +608,7 @@ export const useSession = create<Session>((set, get) => ({
   },
   async send(key, text, reply) {
     const p = get().peers[key];
-    if (!p?.online || p.discovery_only || p.changed || !get().mode)
-      return false;
+    if (!p?.online || !canText(p) || p.changed || !get().mode) return false;
     set({ error: "" });
     try {
       if (p.seat) {
@@ -625,10 +636,7 @@ export const useSession = create<Session>((set, get) => ({
         });
       else
         await invoke("send_message", {
-          addr: p.addr,
-          user: p.user,
-          host: p.host,
-          fingerprint: p.fingerprint,
+          peer: peerInfo(p),
           text,
         });
       return true;
@@ -703,11 +711,13 @@ export const useSession = create<Session>((set, get) => ({
         log: addLog(
           s.log,
           peer.addr +
-            (peer.discovery_only
-              ? peer.native_profile
-                ? "  已收到内网通名片"
-                : "  已发现内网通设备，等待互通"
-              : "  " + peer.client + " 上线 · " + charset(peer)),
+            (peer.native_chat
+              ? "  内网通原生文字已连接"
+              : peer.discovery_only
+                ? peer.native_profile
+                  ? "  已收到内网通名片"
+                  : "  已发现内网通设备，等待互通"
+                : "  " + peer.client + " 上线 · " + charset(peer)),
         ),
       }));
       if (follow) get().select(key);

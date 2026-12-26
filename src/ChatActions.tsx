@@ -29,6 +29,7 @@ import { Input } from "@/components/ui/input";
 import {
   displayName,
   peerInfo,
+  canText,
   useSession,
   type Contact,
   type Message,
@@ -263,11 +264,13 @@ export function ConfirmAction({
   const [result, setResult] = useState("");
   const name = displayName(person);
   const dangerous = action === "clear" || action === "delete";
+  const canForward = (p: Contact) =>
+    canText(p) && !(p.discovery_only && items.some((m) => m.transfer));
   const options = Object.values(peers).filter(
     (p) =>
       !p.seat &&
       p.online &&
-      !p.discovery_only &&
+      canForward(p) &&
       !p.changed &&
       p.key !== person.key &&
       [displayName(p), p.nick, p.addr].some((value) =>
@@ -313,7 +316,7 @@ export function ConfirmAction({
           const peer = peers[key];
           for (const m of items) {
             try {
-              if (!peer?.online || peer.discovery_only || peer.changed)
+              if (!peer?.online || !canForward(peer) || peer.changed)
                 throw Error("联系人暂时无法接收消息");
               if (m.transfer)
                 await invoke("forward_file", {
@@ -323,10 +326,7 @@ export function ConfirmAction({
                 });
               else
                 await invoke("send_message", {
-                  addr: peer.addr,
-                  user: peer.user,
-                  host: peer.host,
-                  fingerprint: peer.fingerprint,
+                  peer: peerInfo(peer),
                   text: m.text,
                 });
               sent++;
@@ -506,7 +506,7 @@ export function ConfirmAction({
                     to.some(
                       (k) =>
                         !peers[k]?.online ||
-                        peers[k].discovery_only ||
+                        !canForward(peers[k]) ||
                         peers[k].changed,
                     )))
               }

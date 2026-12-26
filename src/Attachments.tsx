@@ -75,6 +75,7 @@ export function Composer({
   sendButton: ReactNode;
   jump: () => void;
 }) {
+  const textOnly = !!contact.discovery_only;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -119,7 +120,7 @@ export function Composer({
     if (inside && token) void choose(token);
   });
   useEffect(() => {
-    if (!isTauri()) return;
+    if (textOnly || !isTauri()) return;
     let alive = true;
     const stop = listen<DragInfo>("utalk-drag", ({ payload }) => {
       if (alive) drag(payload);
@@ -128,13 +129,19 @@ export function Composer({
       alive = false;
       void stop.then((fn) => fn()).catch(() => {});
     };
-  }, []);
+  }, [textOnly]);
   function paste(e: ClipboardEvent) {
     const image = Array.from(e.clipboardData.files).find((f) =>
       f.type.startsWith("image/"),
     );
     if (!image || draft) return;
     e.preventDefault();
+    if (textOnly) {
+      useSession.setState({
+        error: "当前原生连接仅支持文字，图片和文件需要飞鸽/飞秋互通。",
+      });
+      return;
+    }
     void prepare(() => png(image));
   }
   async function screenshot() {
@@ -211,36 +218,45 @@ export function Composer({
         <div className="file-tools">
           {contact.seat && <MemberPicker seat={contact.seat} insert={insert} />}
           <Emoji
-            sticker={(url) =>
-              setDraft({ url, size: atob(url.split(",")[1]).length })
+            sticker={
+              textOnly
+                ? undefined
+                : (url) =>
+                    setDraft({ url, size: atob(url.split(",")[1]).length })
             }
             insert={insert}
-            legacy={contact.charset === "Gbk"}
+            legacy={!contact.native_chat && contact.charset === "Gbk"}
           />
-          <Button
-            size="icon"
-            variant="ghost"
-            title="选择文件，可多选或拖入聊天窗口"
-            aria-label="选择文件"
-            disabled={busy}
-            onClick={() => choose()}
-          >
-            <Paperclip />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            title="截图后按 Ctrl + V 粘贴"
-            aria-label="截图"
-            disabled={busy}
-            onClick={screenshot}
-          >
-            <Scissors />
-          </Button>
+          {!textOnly && (
+            <>
+              <Button
+                size="icon"
+                variant="ghost"
+                title="选择文件，可多选或拖入聊天窗口"
+                aria-label="选择文件"
+                disabled={busy}
+                onClick={() => choose()}
+              >
+                <Paperclip />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                title="截图后按 Ctrl + V 粘贴"
+                aria-label="截图"
+                disabled={busy}
+                onClick={screenshot}
+              >
+                <Scissors />
+              </Button>
+            </>
+          )}
           <small className={snipping ? "clip-hint" : ""} aria-live="polite">
-            {snipping
-              ? "截图后按 Ctrl + V 粘贴"
-              : "Enter 发送 · Shift + Enter 换行"}
+            {textOnly
+              ? "原生文字 · Enter 发送 · Shift + Enter 换行"
+              : snipping
+                ? "截图后按 Ctrl + V 粘贴"
+                : "Enter 发送 · Shift + Enter 换行"}
           </small>
         </div>
         {sendButton}

@@ -55,6 +55,7 @@ import {
   charset,
   department,
   discoveryLabel,
+  canText,
   displayName,
   type Contact,
   type Message,
@@ -286,7 +287,7 @@ export function Conversation({
     [],
   );
   const [unsupported, setUnsupported] = useState("");
-  const legacy = p.charset === "Gbk";
+  const legacy = !p.native_chat && p.charset === "Gbk";
   const checkText = legacy ? (reply?.excerpt || "") + text : "";
   useEffect(() => {
     if (!checkText) return;
@@ -303,6 +304,11 @@ export function Conversation({
       clearTimeout(timer);
     };
   }, [checkText]);
+  const tooLong =
+    p.native_chat &&
+    Array.from(text).length +
+      (reply ? Array.from(reply.excerpt).length + 3 : 0) >
+      4096;
   const incompatible = !!checkText && unsupported === checkText;
   function insert(emoji: string) {
     const el = editor.current;
@@ -407,13 +413,14 @@ export function Conversation({
   const canSend =
     !!text.trim() &&
     !incompatible &&
+    !tooLong &&
     p.online &&
-    !p.discovery_only &&
+    canText(p) &&
     !p.changed &&
     !sending &&
     !busy;
   const canRetry =
-    !!mode && p.online && !p.discovery_only && !p.changed && !sending && !busy;
+    !!mode && p.online && canText(p) && !p.changed && !sending && !busy;
   async function resend() {
     if (!canRetry || !retry || retry.transfer || retry.status !== "timeout")
       return;
@@ -557,8 +564,8 @@ export function Conversation({
           <div className="peer-security">
             <p className="truncate">
               <i
-                data-active={p.online && !p.changed && !p.discovery_only}
-                data-pending={p.online && !!p.discovery_only}
+                data-active={p.online && !p.changed && canText(p)}
+                data-pending={p.online && !canText(p)}
               />
               {p.seat ? (
                 joined(p.seat).length +
@@ -568,18 +575,23 @@ export function Conversation({
               ) : (
                 <>
                   {p.online
-                    ? p.discovery_only
-                      ? "内网通 · " + discoveryLabel(p)
-                      : p.client
+                    ? p.native_chat
+                      ? "内网通 · 原生文字"
+                      : p.discovery_only
+                        ? "内网通 · " + discoveryLabel(p)
+                        : p.client
                     : "离线"}{" "}
-                  · {p.key === "local:echo" ? "本机测试" : p.addr}
-                  {!p.discovery_only && " · " + charset(p)}
+                  ·{" "}
+                  {p.key === "local:echo"
+                    ? "本机测试"
+                    : p.native_chat
+                      ? p.addr.split(":")[0] + ":9012"
+                      : p.addr}
+                  {canText(p) && " · " + charset(p)}
                 </>
               )}
             </p>
-            {!p.seat && !p.discovery_only && (
-              <DeviceBadge key={p.key} person={p} />
-            )}
+            {!p.seat && canText(p) && <DeviceBadge key={p.key} person={p} />}
           </div>
         </div>
         {p.seat ? (
@@ -702,7 +714,7 @@ export function Conversation({
               "正在读取记录…"
             ) : query ? (
               "没有匹配的聊天记录"
-            ) : !p.seat && (p.discovery_only || (!p.online && p.remembered)) ? (
+            ) : !p.seat && (!canText(p) || (!p.online && p.remembered)) ? (
               <div className="device-summary">
                 <span>
                   <Monitor className="size-7" />
@@ -802,13 +814,13 @@ export function Conversation({
           <div className="offline-panel" role="alert">
             设备身份有变，已暂停收发。请先核对指纹。
           </div>
-        ) : p.online && p.discovery_only ? (
+        ) : p.online && !canText(p) ? (
           <div className="offline-panel nwt-pending" role="status">
-            查看名片无需开启互通。聊天和传文件需要对方开启「飞鸽/飞秋互通」（UDP
-            2425）。
+            暂未建立原生文字连接。请检查 UDP 9012 后刷新联系人。
           </div>
         ) : p.online ? (
           <Composer
+            key={p.key + (p.discovery_only ? ":text" : ":full")}
             contact={p}
             insert={insert}
             jump={jump}
@@ -832,6 +844,11 @@ export function Conversation({
             )}
             {reply && !p.replies && (
               <p className="hint">对方将收到带引用摘要的普通文字。</p>
+            )}
+            {tooLong && (
+              <p role="status" className="file-error">
+                原生文字最多 4096 个字符（含引用），请分条发送。
+              </p>
             )}
             {incompatible && (
               <p role="status" className="file-error">

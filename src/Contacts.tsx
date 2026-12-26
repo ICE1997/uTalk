@@ -20,6 +20,7 @@ import { Separator } from "@/components/ui/separator";
 import {
   contactGroup,
   discoveryLabel,
+  canText,
   belongsToGroup,
   type Contact,
   categories,
@@ -252,11 +253,11 @@ export function Contacts({
                     Array.from(displayName(p))[0]
                   )}
                   <i
-                    data-active={p.online && !p.discovery_only}
-                    data-pending={!!p.discovery_only && p.online}
+                    data-active={p.online && canText(p)}
+                    data-pending={!canText(p) && p.online}
                     aria-label={
                       p.online
-                        ? p.discovery_only
+                        ? p.discovery_only || p.native_chat
                           ? discoveryLabel(p)
                           : "在线"
                         : "离线"
@@ -307,7 +308,7 @@ export function Contacts({
                             : "") + p.last.text
                     ) : (
                       (p.online
-                        ? p.discovery_only
+                        ? p.discovery_only || p.native_chat
                           ? discoveryLabel(p)
                           : p.client
                         : "离线") +

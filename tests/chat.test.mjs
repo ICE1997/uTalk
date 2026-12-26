@@ -86,6 +86,12 @@ function desktop() {
     messages.b.push(message);
     announce({ type: "message", key: "b", message });
   };
+  window.receiveNative = (text) => {
+    const key = "192.0.2.13:2425";
+    const message = msg(90, text);
+    (messages[key] ??= []).push(message);
+    announce({ type: "message", key, message });
+  };
   window.presence = (state) => {
     const addr = "192.0.2.13:2425";
     if (state === "ready" || state === "gone")
@@ -109,6 +115,8 @@ function desktop() {
           addr: state === "moved" ? "192.0.2.22:2425" : addr,
           nwt_uid: state === "replacement" ? "b".repeat(32) : "a".repeat(32),
           native_profile: state !== "device",
+          native_chat: state === "chat",
+          nwt_thread: state === "chat",
           ...(state !== "ready"
             ? {
                 discovery_only: true,
@@ -460,8 +468,17 @@ function desktop() {
           );
         case "export_chat":
           return { count: 4, path: "D:/临时/聊天记录.html" };
+        case "send_message": {
+          if (args.peer.native_chat) {
+            const key = args.peer.addr;
+            const message = { ...msg(91, text, true), status: "pending" };
+            (messages[key] ??= []).push(message);
+            announce({ type: "message", key, message });
+            announce({ type: "receipt", key, id: 91, delivered: true });
+          }
+          return;
+        }
         case "forward_file":
-        case "send_message":
         case "reveal":
           return;
         default:
@@ -500,7 +517,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v094-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v095-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -899,7 +916,7 @@ test("仅发现的内网通设备不开放发送，互通后合并为一个联�
   await list.getByText("在线 · 仅名片 · 192.0.2.13").waitFor();
   assert.equal(await page.getByLabel("输入消息").count(), 0);
   assert.equal(await list.locator(".person").count(), 3);
-  await page.getByText(/查看名片无需开启互通/).waitFor();
+  await page.getByText(/暂未建立原生文字连接/).waitFor();
   await shot("native");
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("输入消息").waitFor();
@@ -915,6 +932,54 @@ test("仅发现的内网通设备不开放发送，互通后合并为一个联�
   await click("群聊");
   await click("群发消息");
   assert.equal(await page.getByRole("dialog").getByText("李川").count(), 0);
+});
+test("原生聊天无需互通即可发送中文、换行和表情，并隔离文件入口", async (t) => {
+  const { page, shot, edit } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  await page.evaluate(() => window.presence("chat"));
+  await list.getByText("李川").click();
+  await page.getByText(/内网通 · 原生文字 · 192.0.2.13:9012 · UTF-8/).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "选择文件", exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    await page.getByRole("button", { name: "截图", exact: true }).count(),
+    0,
+  );
+  await page.evaluate(() =>
+    window.receiveNative("开发环境已经更新，下午一起看下？"),
+  );
+  await page
+    .getByText("开发环境已经更新，下午一起看下？", { exact: true })
+    .first()
+    .waitFor();
+  await edit.fill("中".repeat(4097));
+  await page.getByText(/原生文字最多 4096/).waitFor();
+  assert(
+    await page.getByRole("button", { name: "发送", exact: true }).isDisabled(),
+  );
+  const body = "可以，下午两点见。\n会议室 A & B 👋";
+  await edit.fill(body);
+  await edit.press("Enter");
+  await page
+    .getByText(/已送达/)
+    .first()
+    .waitFor();
+  const sent = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "send_message").args,
+  );
+  assert.equal(sent.text, body);
+  assert.equal(sent.peer.nwt_uid, "a".repeat(32));
+  assert.equal(sent.peer.native_chat, true);
+  assert.equal(sent.peer.nwt_thread, true);
+  assert.equal(sent.peer.discovery_only, true);
+  await shot("native-chat");
+  await page.setViewportSize({ width: 820, height: 580 });
+  await shot("native-chat-small");
+  await page.evaluate(() => window.presence("native"));
+  await page.getByText(/暂未建立原生文字连接/).waitFor();
+  assert.equal(await edit.count(), 0);
 });
 test("同地址更换设备后保留离线名片，原设备换地址后按设备标识合并", async (t) => {
   const { page, shot } = await screen(t);
