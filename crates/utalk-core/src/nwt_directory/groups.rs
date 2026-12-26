@@ -35,6 +35,17 @@ fn post(s: &Seat, text: &str) -> Post {
     }
 }
 async fn node(local: Addr, other: Addr, id: String) -> (Handle, Rx<Event>) {
+    restore(
+        local,
+        other,
+        Book {
+            me: id,
+            ..Default::default()
+        },
+    )
+    .await
+}
+async fn restore(local: Addr, other: Addr, book: Book) -> (Handle, Rx<Event>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let cfg = Config {
         bind: local,
@@ -43,17 +54,9 @@ async fn node(local: Addr, other: Addr, id: String) -> (Handle, Rx<Event>) {
         nick: format!("用户{}", local.ip()),
         department: "研发".into(),
     };
-    let h = start_native_only(
-        cfg,
-        Book {
-            me: id,
-            ..Default::default()
-        },
-        Default::default(),
-        move |e| {
-            let _ = tx.send(e);
-        },
-    )
+    let h = start_native_only(cfg, book, Default::default(), move |e| {
+        let _ = tx.send(e);
+    })
     .await
     .unwrap();
     assert!(h.nwt_profiles());
@@ -195,6 +198,214 @@ async fn roundtrip() {
     assert!(roster(&mut left).await.room.member(&y).is_none());
     owner.edit_room(Edit::Leave { id }).await.unwrap();
     assert_eq!(roster(&mut left).await.state, State::Closed);
+    owner.stop().await.unwrap();
+    user.stop().await.unwrap();
+}
+
+// Model a Classic owner that pushes a complete roster without an invite.
+// Drive actual ENet sessions, including repeated frames, with no 2425 socket.
+#[tokio::test]
+#[ignore = "requires loopback UDP 9011/9012"]
+async fn directory_loopback_classic_push_and_replay() {
+    tokio::time::timeout(Duration::from_secs(15), classic_push())
+        .await
+        .unwrap();
+}
+async fn classic_push() {
+    use crate::nwt_codec::group;
+    use crate::rooms::{Classic, Member, Room};
+    let a = Ipv4Addr::LOCALHOST;
+    let b = Ipv4Addr::new(127, 0, 0, 2);
+    let me = new_id();
+    let owner = "b".repeat(32);
+    let subnet = Ipv4Addr::new(127, 255, 255, 255);
+    let remote = Worker::start(Settings {
+        bind: b,
+        device: [b'b'; 32],
+        instance: [b'f'; 16],
+        port: 0,
+        diagnostics: Default::default(),
+        name: "群主".into(),
+        department: String::new(),
+    })
+    .await
+    .unwrap();
+    let announce = UdpSocket::bind((b, wire::PORT)).await.unwrap();
+    let (local, mut events) = node(Addr::new(a, PORT), Addr::new(b, PORT), me.clone()).await;
+    let mut beacon = wire::encode(wire::Presence::Entry, subnet, &[b'b'; 32], &[b'f'; 16]);
+    beacon[280..].fill(0);
+    remote.observe(a, &me, subnet);
+    announce.send_to(&beacon, (a, wire::PORT)).await.unwrap();
+    live(&mut events).await;
+    let send = |bytes| remote.send(a, &me, None, false, bytes).unwrap();
+    let id = format!("nwt:{}", new_id());
+    let member = |id: &str| Member {
+        id: id.into(),
+        nick: id[..4].into(),
+        joined: true,
+    };
+    let mut group = Seat {
+        room: Room {
+            id: id.clone(),
+            version: 1,
+            owner: owner.clone(),
+            name: "协作".into(),
+            announcement: String::new(),
+            members: vec![member(&owner), member(&me)],
+        },
+        state: State::Active,
+        me: owner.clone(),
+        native: Some(Classic::default()),
+    };
+    group.native.as_mut().unwrap().user_version = 3;
+    let push = group::roster(3003, &group);
+    let msg = group::message(
+        &id,
+        33,
+        serde_json::json!({"txt":{"t":"normal","v":"测试 & 群消息"}}),
+    );
+    let mut wrong = group.clone();
+    wrong.room.owner = me.clone();
+    send(group::roster(3003, &wrong));
+    send(msg.clone());
+    send(push.clone());
+    send(push.clone());
+    send(msg.clone());
+    let invite = roster(&mut events).await;
+    assert_eq!(invite.state, State::Invited);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(220), next_room(&mut events))
+            .await
+            .is_err()
+    );
+    local
+        .edit_room(Edit::Join { id: id.clone() })
+        .await
+        .unwrap();
+    let joined = roster(&mut events).await;
+    assert_eq!(joined.state, State::Active);
+    assert!(joined.native.unwrap().synced);
+    send(msg.clone());
+    send(msg.clone());
+    assert!(
+        matches!(next_room(&mut events).await,Update::Message{details,text,..} if details.author.id==owner && text=="测试 & 群消息")
+    );
+    group.room.members.pop();
+    send(group::roster(3003, &group)); // same version, different members
+    group.native.as_mut().unwrap().user_version = 2;
+    send(group::roster(3003, &group));
+    group.native.as_mut().unwrap().user_version = 4;
+    send(group::roster(3002, &group)); // info-only update invalidates our list
+    let stale = roster(&mut events).await;
+    assert_eq!(stale.state, State::Active);
+    assert!(!stale.native.as_ref().unwrap().synced);
+    assert!(local.post(post(&stale, "名单未确认"), None).await.is_err());
+    send(push.clone());
+    send(group::roster(3007, &group));
+    assert_eq!(roster(&mut events).await.state, State::Removed);
+    send(push);
+    send(msg);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), next_room(&mut events))
+            .await
+            .is_err()
+    );
+    local.stop().await.unwrap();
+}
+#[tokio::test]
+#[ignore = "requires loopback UDP 9011/9012"]
+async fn directory_loopback_restart_resync_and_exit() {
+    tokio::time::timeout(Duration::from_secs(15), resync())
+        .await
+        .unwrap()
+}
+async fn resync() {
+    use crate::rooms::{Classic, Member, Room};
+    let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
+    let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);
+    let x = "a".repeat(32);
+    let y = "b".repeat(32);
+    let ids = [format!("nwt:{}", new_id()), format!("nwt:{}", new_id())];
+    let snapshot = |me: &str| {
+        let mut book = Book {
+            me: me.into(),
+            ..Default::default()
+        };
+        for id in &ids {
+            let room = Room {
+                id: id.clone(),
+                owner: x.clone(),
+                version: 3,
+                name: "同名群".into(),
+                members: vec![
+                    Member {
+                        id: x.clone(),
+                        nick: "群主".into(),
+                        joined: true,
+                    },
+                    Member {
+                        id: y.clone(),
+                        nick: "用户".into(),
+                        joined: true,
+                    },
+                ],
+                announcement: if me == x {
+                    "更新".into()
+                } else {
+                    "旧公告".into()
+                },
+            };
+            let mut n = Classic::default();
+            n.confirmed = true;
+            n.synced = true;
+            n.info_version = if me == x { 5 } else { 3 };
+            n.user_version = 2;
+            book.seats.insert(
+                id.clone(),
+                Seat {
+                    me: me.into(),
+                    room,
+                    native: Some(n),
+                    state: State::Active,
+                },
+            );
+        }
+        book
+    };
+    let old = snapshot(&y);
+    let (user, mut right) = restore(b, a, snapshot(&y)).await;
+    assert!(
+        user.post(post(&old.seats[&ids[0]], "未经同步"), None)
+            .await
+            .is_err()
+    );
+    let (owner, mut left) = restore(a, b, snapshot(&x)).await;
+    owner.discover().await.unwrap();
+    user.discover().await.unwrap();
+    live(&mut right).await;
+    live(&mut left).await;
+    let mut seen = HashSet::new();
+    while seen.len() < 2 {
+        let s = roster(&mut right).await;
+        if s.native.unwrap().synced {
+            assert_eq!(s.room.announcement, "更新");
+            seen.insert(s.room.id);
+        }
+    }
+    user.edit_room(Edit::Leave { id: ids[0].clone() })
+        .await
+        .unwrap();
+    assert_eq!(roster(&mut right).await.state, State::Left);
+    let after = roster(&mut left).await;
+    assert_eq!(after.room.id, ids[0]);
+    assert!(!after.room.joined(&y));
+    owner
+        .edit_room(Edit::Leave { id: ids[1].clone() })
+        .await
+        .unwrap();
+    let closed = roster(&mut right).await;
+    assert_eq!(closed.room.id, ids[1]);
+    assert_eq!(closed.state, State::Closed);
     owner.stop().await.unwrap();
     user.stop().await.unwrap();
 }

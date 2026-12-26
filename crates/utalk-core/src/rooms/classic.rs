@@ -15,6 +15,8 @@ pub struct Classic {
     pub synced: bool,
     #[serde(default)]
     pub confirmed: bool,
+    #[serde(default)]
+    min_user_version: u32,
     #[serde(skip)]
     requested: bool,
 }
@@ -71,7 +73,9 @@ fn update_members(seat: &mut Seat, info: Info, code: u32) -> Option<()> {
         state.info_version = info.info_version;
     }
     if let Some(mut members) = info.users {
-        if state.confirmed && info.user_version < state.user_version {
+        if info.user_version < state.min_user_version
+            || state.confirmed && info.user_version < state.user_version
+        {
             return None;
         }
         members.sort_by(|a, b| a.id.cmp(&b.id));
@@ -92,12 +96,16 @@ fn update_members(seat: &mut Seat, info: Info, code: u32) -> Option<()> {
         state.confirmed = true;
         state.user_version = info.user_version;
         state.requested = false;
-        state.synced = seat.state == State::Active;
-    } else if code == 3000 {
-        state.explicit = true;
-    } else if info.user_version > state.user_version {
-        state.synced = false;
+        state.synced = matches!(seat.state, State::Active | State::Invited);
+    } else {
+        if code == 3000 {
+            state.explicit = true;
+        }
+        if info.user_version > state.user_version {
+            state.synced = false;
+        }
     }
+    state.min_user_version = state.min_user_version.max(info.user_version);
     Some(())
 }
 
@@ -133,8 +141,8 @@ impl Engine {
             .ok_or(Error::Offline)?
             .send(ip, uid, None, false, data)
     }
-    fn push_group(&self, seat: &Seat) {
-        let roster = group::roster(3003, seat);
+    fn push_group(&self, seat: &Seat, members_changed: bool) {
+        let roster = group::roster(if members_changed { 3003 } else { 3002 }, seat);
         let invite = group::roster(3000, seat);
         for m in seat.room.members.iter().filter(|m| m.id != seat.me) {
             let _ = self.group_send(
@@ -296,7 +304,7 @@ impl Engine {
                     let n = s.native.as_mut().unwrap();
                     n.info_version = n.info_version.saturating_add(1)
                 }
-                self.push_group(&s);
+                self.push_group(&s, membership_changed);
                 self.remember(s);
             }
             Command::Edit(Edit::Join { id }) => {
@@ -306,11 +314,17 @@ impl Engine {
                         || s.state == State::Active && !current(&s) && s.room.owner != s.me,
                 )?;
                 let n = s.native.as_ref().unwrap();
-                if n.explicit && !n.confirmed {
+                if n.explicit && (!n.confirmed || s.state == State::Invited) {
                     self.group_send(&s.room.owner, group::response(&id, &self.cfg.nick, true))?
                 }
-                self.query_group(&mut s);
-                check(s.native.as_ref().unwrap().requested)?;
+                // An unsolicited full roster already contains both the owner and
+                // this device. Consent is still required, another reply isn't.
+                if !n.synced || !n.confirmed {
+                    self.query_group(&mut s);
+                    if !s.native.as_ref().unwrap().requested {
+                        return Err(Error::Room("请等待群主上线后再同步成员"));
+                    }
+                }
                 s.state = State::Active;
                 revise(&mut s);
                 self.remember(s);
@@ -325,7 +339,7 @@ impl Engine {
                     s.state = State::Closed;
                 } else {
                     let n = s.native.as_ref().unwrap();
-                    let data = if s.state == State::Invited && n.explicit && !n.confirmed {
+                    let data = if s.state == State::Invited && n.explicit {
                         group::response(&id, &self.cfg.nick, false)
                     } else {
                         group::signal(3009, &id)
@@ -407,6 +421,12 @@ impl Engine {
                         },
                     }
                 };
+                if code == 3000 && seat.state == State::Active && current(&seat) {
+                    if seat.native.as_ref().unwrap().explicit {
+                        let _ = self.group_send(uid, group::response(&id, &self.cfg.nick, true));
+                    }
+                    return;
+                }
                 if update_members(&mut seat, info, code).is_none() {
                     return;
                 }
@@ -457,7 +477,7 @@ impl Engine {
                     s.room.members.retain(|m| m.id != uid);
                 }
                 change_members(&mut s);
-                self.push_group(&s);
+                self.push_group(&s, true);
                 s
             }
             Body::Dismiss | Body::Removed => {
