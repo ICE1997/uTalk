@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod files;
+#[cfg(windows)]
+mod tray;
 use std::net::SocketAddrV4;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
@@ -227,13 +229,22 @@ async fn mark_read(db: State<'_, History>, key: String, through: i64) -> Result<
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            tray::show(app)
+        }))
+        .manage(tray::Tray::default());
+    builder
         .manage(Connection::default())
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let db = tauri::async_runtime::block_on(History::open(&dir.join("history.sqlite3")))?;
             app.manage(db);
+            #[cfg(windows)]
+            tray::install(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
