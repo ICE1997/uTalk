@@ -95,6 +95,7 @@ impl Journal {
                     delivered,
                 }
             }
+            Event::Transfer { .. } => return Ok(None),
             Event::Warning { detail } => Notice::Warning { detail },
         }))
     }

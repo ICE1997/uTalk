@@ -12,7 +12,7 @@ publish = false
 utalk-storage = { path = "crates/utalk-storage" }
 utalk-protocol = { path = "crates/utalk-protocol" }
 utalk-core = { path = "crates/utalk-core" }
-tokio = { version = "1", features = ["net", "sync", "rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["net", "fs", "io-util", "sync", "rt-multi-thread", "macros", "time"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 

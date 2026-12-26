@@ -1,0 +1,194 @@
+use std::{fs, net::Ipv4Addr, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream, UdpSocket},
+    sync::mpsc::{self, UnboundedReceiver},
+    time::timeout,
+};
+use utalk_core::{Config, Event, Handle, Peer, Stage, Transfer, start_with_files};
+use utalk_protocol::{Body, Codec, IpMsg};
+
+type Events = UnboundedReceiver<Event>;
+async fn launch(cfg: Config) -> (Handle, Events) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let h = start_with_files(cfg, move |e| {
+        let _ = tx.send(e);
+    })
+    .await
+    .unwrap();
+    (h, rx)
+}
+async fn event(rx: &mut Events) -> Event {
+    timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+async fn peer(rx: &mut Events) -> Peer {
+    let first = event(rx).await;
+    let Event::Online { peer } = first else {
+        panic!("{first:?}")
+    };
+    peer
+}
+async fn stage(rx: &mut Events, stage: Stage) -> Transfer {
+    loop {
+        if let Event::Transfer { item } = event(rx).await {
+            if item.stage == stage {
+                return item;
+            }
+            assert_eq!(item.stage, Stage::Transferring, "{item:?}");
+        }
+    }
+}
+async fn pair() -> (Handle, Events, Handle, Events, Peer) {
+    let (b, mut rb) = launch(Config::local("B".into())).await;
+    let mut cfg = Config::local("A".into());
+    cfg.targets.push(b.addr());
+    let (a, mut ra) = launch(cfg).await;
+    a.discover().await.unwrap();
+    let p = peer(&mut ra).await;
+    peer(&mut rb).await;
+    (a, ra, b, rb, p)
+}
+#[tokio::test]
+async fn confirm_before_download_no_clobber_and_exact_content() {
+    let (a, mut ra, b, mut rb, p) = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("截图.png");
+    let data: Vec<u8> = (0..1_357_899).map(|i| i as u8).collect();
+    fs::write(&path, &data).unwrap();
+    a.offer(p.addr, p.user, p.host, path.clone(), true)
+        .await
+        .unwrap();
+    let tx = stage(&mut ra, Stage::Waiting).await;
+    let rx = stage(&mut rb, Stage::Waiting).await;
+    assert!(rx.file.image && !rx.outgoing && tx.outgoing && rx.path.is_none());
+    assert_eq!(rx.file.name, "截图.png");
+    assert_ne!(tx.uid, rx.uid);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    b.accept(rx.uid.clone(), dir.path().into()).await.unwrap();
+    assert!(b.accept(rx.uid, dir.path().into()).await.is_err());
+    let received = stage(&mut rb, Stage::Completed).await;
+    assert_eq!(received.done, data.len() as u64);
+    assert_eq!(received.path.unwrap(), dir.path().join("截图 (1).png"));
+    assert_eq!(fs::read(dir.path().join("截图 (1).png")).unwrap(), data);
+    assert_eq!(fs::read(path).unwrap(), data);
+    assert_eq!(stage(&mut ra, Stage::Completed).await.done, received.done);
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn reject_clears_offer_and_disconnect_invalidates_pending() {
+    let (a, mut ra, b, mut rb, p) = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    fs::write(&path, "test").unwrap();
+    assert!(
+        a.offer(
+            p.addr,
+            "unknown".into(),
+            p.host.clone(),
+            path.clone(),
+            false
+        )
+        .await
+        .is_err()
+    );
+    for reject in [true, false] {
+        a.offer(p.addr, p.user.clone(), p.host.clone(), path.clone(), false)
+            .await
+            .unwrap();
+        let tx = stage(&mut ra, Stage::Waiting).await;
+        let rx = stage(&mut rb, Stage::Waiting).await;
+        if reject {
+            b.cancel(rx.uid).await.unwrap();
+            stage(&mut rb, Stage::Rejected).await;
+            assert_eq!(stage(&mut ra, Stage::Rejected).await.uid, tx.uid);
+            assert!(a.cancel(tx.uid).await.is_err());
+        } else {
+            a.stop().await.unwrap();
+            stage(&mut ra, Stage::Cancelled).await;
+            stage(&mut rb, Stage::Cancelled).await;
+        }
+    }
+    b.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_matching_request_can_read_selected_bytes_once() {
+    let (a, mut ra, _b, mut rb, p) = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    fs::write(&path, b"abcdef").unwrap();
+    a.offer(p.addr, p.user.clone(), p.host.clone(), path, false)
+        .await
+        .unwrap();
+    let t = stage(&mut rb, Stage::Waiting).await;
+    stage(&mut ra, Stage::Waiting).await;
+    for (user, id, offset, expected) in [
+        ("x", t.file.id, 0, ""),
+        (&*p.user, t.file.id + 1, 0, ""),
+        (&*p.user, t.file.id, 7, ""),
+        (&*p.user, t.file.id, 2, "cdef"),
+    ] {
+        let mut stream = TcpStream::connect(a.addr()).await.unwrap();
+        let req = format!(
+            "1@shiyeline:3:{user}:{}:96:{:x}:{id:x}:{offset:x}:\0",
+            p.host, t.packet
+        );
+        stream.write_all(&req.as_bytes()[..10]).await.unwrap();
+        stream.write_all(&req.as_bytes()[10..]).await.unwrap();
+        let mut out = String::new();
+        timeout(Duration::from_secs(3), stream.read_to_string(&mut out))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, expected);
+    }
+    stage(&mut ra, Stage::Completed).await;
+    a.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_short_stream_does_not_publish_or_leave_partial_file() {
+    let (a, mut ra) = launch(Config::local("A".into())).await;
+    let (listener, sock) = loop {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
+            break (tcp, udp);
+        }
+    };
+    sock.send_to(
+        b"1@shiyeline:99:u:h:2097440:\0\x31\x37:x:ff:0:1:\x07\0",
+        a.addr(),
+    )
+    .await
+    .unwrap();
+    peer(&mut ra).await;
+    let rx = stage(&mut ra, Stage::Waiting).await;
+    let dir = tempfile::tempdir().unwrap();
+    a.accept(rx.uid, dir.path().into()).await.unwrap();
+    let (mut stream, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut buf = vec![];
+    while buf.last() != Some(&0) {
+        buf.push(stream.read_u8().await.unwrap());
+    }
+    assert_eq!(
+        IpMsg::new("a", "b").unwrap().decode(&buf).unwrap().body,
+        Body::GetFile {
+            packet: 99,
+            file: 17,
+            offset: 0
+        }
+    );
+    stream.write_all(b"short").await.unwrap();
+    stream.shutdown().await.unwrap();
+    stage(&mut ra, Stage::Failed).await;
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    a.stop().await.unwrap();
+}

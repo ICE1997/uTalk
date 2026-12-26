@@ -1,4 +1,6 @@
 //! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
+mod streams;
+mod transfer;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -12,6 +14,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, interval},
 };
+pub use transfer::{Stage, Transfer};
 use utalk_protocol::{Body, Codec, IpMsg, MAX_PACKET, Packet, Presence};
 pub use utalk_protocol::{Charset, Client};
 
@@ -25,6 +28,12 @@ const MAX_PEERS: usize = 2048;
 pub enum Error {
     #[error("UDP 端口已被占用。请关闭占用端口的程序，或使用本机测试。")]
     Busy,
+    #[error("请选择非空的普通文件")]
+    File,
+    #[error("文件服务未启用或传输任务过多")]
+    Capacity,
+    #[error("此传输已处理或失效")]
+    Inactive,
     #[error("网络错误：{0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -60,12 +69,16 @@ pub enum Event {
     Outgoing { addr: Addr, id: u64, text: String },
     Delivered { addr: Addr, id: u64 },
     Timeout { addr: Addr, id: u64 },
+    Transfer { item: Transfer },
     Warning { detail: String },
 }
 
 enum Action {
     Discover,
     Send(Addr, String, Option<(String, String)>),
+    Offer(Addr, String, String, Box<transfer::Source>),
+    Accept(String, std::path::PathBuf),
+    Cancel(String),
     Stop,
 }
 struct Request {
@@ -141,6 +154,7 @@ impl Config {
 
 struct Engine {
     socket: UdpSocket,
+    pool: transfer::Pool,
     codec: Box<dyn Codec>,
     cfg: Config,
     local: HashSet<Addr>,
@@ -154,7 +168,15 @@ struct Engine {
 /// Start listening. Call discover after the consumer is ready for events.
 /// The callback should forward events immediately and never block the network task.
 pub async fn start(cfg: Config, emit: impl Fn(Event) + Send + Sync + 'static) -> Result<Handle> {
-    IpMsg::validate_nick(&cfg.nick)?;
+    start_with(cfg, Box::new(identity()?), emit).await
+}
+pub async fn start_with_files(
+    cfg: Config,
+    emit: impl Fn(Event) + Send + Sync + 'static,
+) -> Result<Handle> {
+    launch(cfg, None, emit).await
+}
+fn identity() -> Result<IpMsg> {
     let name = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_default();
@@ -168,15 +190,14 @@ pub async fn start(cfg: Config, emit: impl Fn(Event) + Send + Sync + 'static) ->
     } else {
         &name
     };
-    let codec = IpMsg::new("utalk", host)?;
-    start_with(cfg, Box::new(codec), emit).await
+    Ok(IpMsg::new("utalk", host)?)
 }
-
-pub async fn start_with(
+async fn launch(
     cfg: Config,
-    codec: Box<dyn Codec>,
+    codec: Option<Box<dyn Codec>>,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
+    IpMsg::validate_nick(&cfg.nick)?;
     if cfg.targets.iter().any(|a| {
         a.port() == 0
             || a.ip().is_unspecified()
@@ -185,12 +206,27 @@ pub async fn start_with(
     }) {
         return Err(Error::Address);
     }
-    let socket = UdpSocket::bind(cfg.bind)
-        .await
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::AddrInUse => Error::Busy,
-            _ => Error::Io(e),
-        })?;
+    // Windows may exclude entire ranges for TCP but permit UDP there.
+    // In local mode let TCP choose the port and reserve both before announcing.
+    let (socket, reserved) = if codec.is_none() && cfg.bind.port() == 0 {
+        let mut retries = 32;
+        loop {
+            let tcp = tokio::net::TcpListener::bind(cfg.bind).await?;
+            match UdpSocket::bind(tcp.local_addr()?).await {
+                Ok(udp) => break (udp, Some(tcp)),
+                Err(_) if retries > 0 => retries -= 1,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    } else {
+        let udp = UdpSocket::bind(cfg.bind)
+            .await
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::AddrInUse => Error::Busy,
+                _ => Error::Io(e),
+            })?;
+        (udp, None)
+    };
     socket.set_broadcast(true)?;
     let SocketAddr::V4(addr) = socket.local_addr()? else {
         return Err(Error::Address);
@@ -208,7 +244,30 @@ pub async fn start_with(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u32;
+    let mut pool = transfer::Pool::default();
+    let codec: Box<dyn Codec> = if let Some(codec) = codec {
+        codec
+    } else {
+        let codec = identity()?;
+        let listener = match reserved {
+            Some(l) => Ok(l),
+            None => tokio::net::TcpListener::bind(addr).await,
+        };
+        match listener {
+            Ok(listener) => {
+                pool.listener = Some(listener);
+                Box::new(codec.enable_transfers())
+            }
+            Err(e) => {
+                emit(Event::Warning {
+                    detail: format!("TCP 文件端口不可用，仅支持文字。{e}"),
+                });
+                Box::new(codec)
+            }
+        }
+    };
     let engine = Engine {
+        pool,
         socket,
         codec,
         cfg,
@@ -221,6 +280,14 @@ pub async fn start_with(
     };
     tokio::spawn(engine.run(rx));
     Ok(Handle { addr, tx })
+}
+
+pub async fn start_with(
+    cfg: Config,
+    codec: Box<dyn Codec>,
+    emit: impl Fn(Event) + Send + Sync + 'static,
+) -> Result<Handle> {
+    launch(cfg, Some(codec), emit).await
 }
 
 impl Engine {
@@ -254,14 +321,19 @@ impl Engine {
             return Err(Error::Offline);
         }
         let charset = peer.charset;
-        if self.pending.len() >= 256 {
-            return Err(Error::Full);
-        }
         let msg = Body::Text {
             content: text.clone(),
             receipt: true,
         };
-        let (id, bytes) = self.packet(&msg, charset)?;
+        let id = self.send_packet(to, &msg, charset).await?;
+        (self.emit)(Event::Outgoing { addr: to, id, text });
+        Ok(())
+    }
+    async fn send_packet(&mut self, to: Addr, msg: &Body, charset: Charset) -> Result<u64> {
+        if self.pending.len() >= 256 {
+            return Err(Error::Full);
+        }
+        let (id, bytes) = self.packet(msg, charset)?;
         self.socket.send_to(&bytes, to).await?;
         self.pending.insert(
             (to, id),
@@ -271,8 +343,7 @@ impl Engine {
                 retries: 2,
             },
         );
-        (self.emit)(Event::Outgoing { addr: to, id, text });
-        Ok(())
+        Ok(id)
     }
     fn update(&mut self, peer: Peer) {
         if self
@@ -290,6 +361,8 @@ impl Engine {
         }
     }
     fn offline(&mut self, addr: Addr) {
+        self.pool.images.remove(&addr);
+        self.terminate(|t| t.addr == addr, Stage::Cancelled);
         if self.peers.remove(&addr).is_some() {
             (self.emit)(Event::Offline { addr })
         }
@@ -318,14 +391,40 @@ impl Engine {
                     client: p.client,
                     charset: p.charset,
                 });
+                if p.clipboard {
+                    self.pool.images.insert(addr);
+                } else {
+                    self.pool.images.remove(&addr);
+                }
                 if kind == Presence::Entry {
                     let (_, bytes) = self.packet(&self.online(Presence::Answer), Charset::Gbk)?;
                     self.socket.send_to(&bytes, addr).await?;
                 }
             }
-            Body::GetFile { .. } | Body::Release(_) | Body::Files { .. } => {}
+            Body::GetFile { .. } => {}
+            Body::Release(packet) => {
+                if self
+                    .peers
+                    .get(&addr)
+                    .is_some_and(|(peer, _)| peer.user == p.user && peer.host == p.host)
+                {
+                    self.terminate(
+                        |t| t.outgoing && t.addr == addr && t.packet == packet,
+                        Stage::Rejected,
+                    );
+                }
+            }
             Body::Exit => self.offline(addr),
-            Body::Text { content, receipt } => {
+            body @ (Body::Text { .. } | Body::Files { .. }) => {
+                let (content, receipt, files) = match body {
+                    Body::Text { content, receipt } => (content, receipt, vec![]),
+                    Body::Files {
+                        content,
+                        receipt,
+                        files,
+                    } => (content, receipt, files),
+                    _ => unreachable!(),
+                };
                 if let Some((known, last)) = self.peers.get_mut(&addr)
                     && known.user == p.user
                     && known.host == p.host
@@ -346,12 +445,24 @@ impl Engine {
                     if self.seen.len() >= 16_384 {
                         return Ok(());
                     }
+                    if !files.is_empty()
+                        && (!self.pool.can_add(files.len()) || files.iter().any(|f| f.size == 0))
+                    {
+                        let (_, bytes) = self.packet(&Body::Release(id), Charset::Gbk)?;
+                        self.socket.send_to(&bytes, addr).await?;
+                        return Ok(());
+                    }
                     self.seen.insert((addr, id), Instant::now());
-                    (self.emit)(Event::Incoming {
-                        addr,
-                        id,
-                        text: content,
-                    });
+                    if !content.is_empty() {
+                        (self.emit)(Event::Incoming {
+                            addr,
+                            id,
+                            text: content,
+                        });
+                    }
+                    for file in files {
+                        self.invite(addr, id, file, None);
+                    }
                 }
                 // A lost receipt causes retransmission. ACK every copy, display only once.
                 if receipt {
@@ -371,6 +482,7 @@ impl Engine {
         Ok(())
     }
     async fn maintain(&mut self) {
+        self.progress();
         let now = Instant::now();
         self.seen
             .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
@@ -413,10 +525,17 @@ impl Engine {
                     let result=match action {
                         Action::Discover=>self.announce(self.online(Presence::Entry)).await,
                         Action::Send(to,text,expected)=>self.send(to,text,expected).await,
+                        Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source).await,
+                        Action::Accept(uid,dir)=>self.accept_file(uid,dir),
+                        Action::Cancel(uid)=>self.cancel_file(&uid).await,
                         Action::Stop=>break Some(reply)
                     };
                     let _=reply.send(result);
                 }
+                Ok((stream,_))=async { self.pool.listener.as_ref().unwrap().accept().await }, if self.pool.listen()=>{
+                    self.pool.read_header(stream)
+                }
+                Some(Ok(job))=self.pool.jobs.join_next(), if !self.pool.jobs.is_empty()=>self.job(job),
                 result=self.socket.recv_from(&mut buf)=>{
                     match result{
                         Ok((n,SocketAddr::V4(addr))) if !self.local.contains(&addr) && addr.port()!=0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast() && !addr.ip().is_broadcast()=>{
@@ -442,6 +561,8 @@ impl Engine {
                 }
             }
         };
+        self.terminate(|_| true, Stage::Cancelled);
+        self.pool.jobs.shutdown().await;
         let result = self.announce(Body::Exit).await;
         drop(self);
         if let Some(reply) = stop {

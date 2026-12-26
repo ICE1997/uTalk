@@ -10,3 +10,5 @@ tokio.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 if-addrs = "0.14"
+tempfile = "3"
+uuid = {version = "1", features = ["v4"]}

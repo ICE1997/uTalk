@@ -42,6 +42,7 @@ fn report(event: &Event) {
         Event::Outgoing { addr, id, .. } => println!("OUT {addr} #{id}"),
         Event::Delivered { addr, id } => println!("ACK {addr} #{id}"),
         Event::Timeout { addr, id } => println!("TIMEOUT {addr} #{id}"),
+        Event::Transfer { item } => println!("FILE {} {:?}", item.uid, item.stage),
         Event::Warning { detail } => eprintln!("WARN {detail}"),
     }
 }

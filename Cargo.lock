@@ -3829,9 +3829,11 @@ version = "0.2.0"
 dependencies = [
  "if-addrs",
  "serde",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "utalk-protocol",
+ "uuid",
 ]
 
 [[package]]
