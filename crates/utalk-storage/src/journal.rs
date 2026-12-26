@@ -10,12 +10,11 @@ use utalk_core::{
 pub const ECHO_KEY: &str = "local:echo";
 
 pub fn peer_key(peer: &Peer) -> Result<String> {
-    if peer.discovery_only
-        && peer.user.is_empty()
-        && peer.host.is_empty()
+    if (peer.nwt_thread || (peer.discovery_only && peer.user.is_empty() && peer.host.is_empty()))
+        && peer.client == utalk_core::Client::Nwt
         && let Some(uid) = &peer.nwt_uid
     {
-        // UID differentiates discovery placeholders at the same address only.
+        // The native key stays scoped to this address even if the UID moves.
         return Ok(format!("nwt:{}:{uid}", peer.addr));
     }
     if let Some(f) = &peer.fingerprint {

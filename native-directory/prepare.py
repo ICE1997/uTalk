@@ -1,4 +1,4 @@
-"""Prepare the optional, standalone Windows contact directory service."""
+"""Prepare the optional, standalone Windows contact and text service."""
 from pathlib import Path
 import hashlib
 import shutil

@@ -259,7 +259,7 @@ impl Engine {
     pub(super) fn route(&self, to: Addr) -> Result<Option<(Identity, String)>> {
         let p = &self.peers.get(&to).ok_or(Error::Offline)?.0;
         if p.discovery_only {
-            return Err(Error::Room("仅发现内网通设备，请让对方开启飞鸽/飞秋互通"));
+            return Err(Error::Room("当前没有 IPMsg 互通连接，请刷新联系人"));
         }
         if p.changed || self.policy.blocked(p) {
             return Err(Error::Identity);

@@ -325,16 +325,12 @@ async fn refresh(app: AppHandle, state: State<'_, Connection>) -> Result<network
 #[tauri::command]
 async fn send_message(
     state: State<'_, Connection>,
-    addr: SocketAddrV4,
-    user: String,
-    host: String,
-    fingerprint: Option<String>,
+    peer: utalk_core::Peer,
     text: String,
 ) -> Result<(), String> {
     node(&state)
         .await?
-        .expecting(fingerprint)
-        .send_checked(addr, user, host, text)
+        .text_for(&peer, text, None)
         .await
         .map_err(|e| e.to_string())
 }

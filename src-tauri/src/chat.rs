@@ -77,11 +77,7 @@ pub async fn reply_message(
         excerpt: Quote::excerpt(&original.text),
         local: Some(id),
     };
-    handle
-        .expecting(peer.fingerprint)
-        .reply(peer.addr, peer.user, peer.host, text, quote)
-        .await
-        .map_err(err)
+    handle.text_for(&peer, text, Some(quote)).await.map_err(err)
 }
 
 #[tauri::command]
@@ -297,6 +293,8 @@ mod tests {
             discovery_only: false,
             nwt_uid: None,
             native_profile: false,
+            native_chat: false,
+            nwt_thread: false,
             clipboard: true,
         };
         journal.push(Event::Online { peer }).await.unwrap();

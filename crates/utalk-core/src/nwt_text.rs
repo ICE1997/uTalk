@@ -1,0 +1,150 @@
+//! Native direct text uses ENet reliability and an application-level delivery
+//! receipt. Never resend its frames via the IPMsg socket.
+use super::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use uuid::Uuid;
+
+const MAX_TEXT: usize = 4096;
+const RECEIPT_WAIT: Duration = Duration::from_secs(8);
+
+fn valid_text(s: &str) -> bool {
+    !s.trim().is_empty()
+        && s.chars().count() <= MAX_TEXT
+        && s.chars().all(|ch| {
+            matches!(ch, '\t' | '\r' | '\n')
+                || (ch >= ' ' && !matches!(ch, '\u{fffe}' | '\u{ffff}'))
+        })
+}
+
+#[derive(Default)]
+pub(super) struct RecentText {
+    // Some Classic clients restart the counter after reconnecting. Distinguish
+    // different bodies without retaining a second copy of the conversation.
+    entries: HashMap<(String, u64, u64), Instant>,
+}
+impl RecentText {
+    pub fn expire(&mut self, now: Instant) {
+        self.entries
+            .retain(|_, received| now.duration_since(*received) < Duration::from_secs(120));
+    }
+
+    fn accept(&mut self, uid: &str, id: u64, text: &str) -> Option<bool> {
+        let mut hash = DefaultHasher::new();
+        text.hash(&mut hash);
+        let key = (uid.to_owned(), id, hash.finish());
+        if self.entries.contains_key(&key) {
+            return Some(false);
+        }
+        if self.entries.len() >= 16384 {
+            return None;
+        }
+        self.entries.insert(key, Instant::now());
+        Some(true)
+    }
+}
+
+impl Engine {
+    pub(super) fn send_native(
+        &mut self,
+        addr: Addr,
+        uid: &str,
+        text: String,
+        quote: Option<Quote>,
+    ) -> Result<()> {
+        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
+        if !peer.native_chat || peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
+            return Err(Error::Offline);
+        }
+        if peer.changed || self.policy.changed(peer) || self.policy.blocked(peer) {
+            return Err(Error::Identity);
+        }
+        let service = self
+            .native
+            .as_ref()
+            .and_then(|n| n.service(*addr.ip(), uid))
+            .ok_or(Error::Offline)?;
+        if self.pending.len() >= 256 {
+            return Err(Error::Full);
+        }
+        let body = quote.as_ref().map(|q| q.plain(&text));
+        let content = body.as_deref().unwrap_or(&text);
+        if text.trim().is_empty() || !valid_text(content) {
+            return Err(Error::Room(
+                "原生文字须为 1 至 4096 个字符（含引用），不能包含无效控制字符",
+            ));
+        }
+        // Reserve the upper range for native messages, apart from IPMsg's u31 sequence.
+        let id = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
+        service.message(*addr.ip(), uid, id, content)?;
+        self.pending.insert(
+            (addr, id),
+            Pending {
+                native: true,
+                task: None,
+                room: None,
+                bytes: vec![],
+                next: Instant::now() + RECEIPT_WAIT,
+                retries: 0,
+            },
+        );
+        (self.emit)(if let Some(quote) = quote {
+            Event::Reply {
+                addr,
+                id,
+                text,
+                quote,
+                outgoing: true,
+            }
+        } else {
+            Event::Outgoing { addr, id, text }
+        });
+        Ok(())
+    }
+
+    pub(super) fn receive_native(&mut self, addr: Addr, uid: &str, id: u64, text: String) {
+        if id == 0 || !valid_text(&text) {
+            return;
+        }
+        let Some(native) = self.native.as_mut() else {
+            return;
+        };
+        let Some(first) = native.recent.accept(uid, id, &text) else {
+            return;
+        };
+        if first {
+            (self.emit)(Event::Incoming { addr, id, text });
+        }
+        // ACK every accepted copy, never generate a read receipt.
+        if let Some(service) = native.service(*addr.ip(), uid) {
+            service.ack(*addr.ip(), uid, id);
+        }
+    }
+
+    pub(super) fn native_receipt(&mut self, addr: Addr, id: u64, delivered: bool) {
+        if self.pending.get(&(addr, id)).is_some_and(|p| p.native) {
+            self.pending.remove(&(addr, id));
+            (self.emit)(if delivered {
+                Event::Delivered { addr, id }
+            } else {
+                Event::Timeout { addr, id }
+            });
+        }
+    }
+
+    pub(super) fn disable_native_chat(&mut self, target: Option<Addr>) {
+        for (peer, _) in self.peers.values_mut() {
+            if peer.native_chat && target.is_none_or(|addr| addr == peer.addr) {
+                peer.native_chat = false;
+                (self.emit)(Event::Online { peer: peer.clone() });
+            }
+        }
+        self.pending.retain(|&(addr, id), p| {
+            if p.native && target.is_none_or(|a| a == addr) {
+                (self.emit)(Event::Timeout { addr, id });
+                false
+            } else {
+                true
+            }
+        });
+    }
+}

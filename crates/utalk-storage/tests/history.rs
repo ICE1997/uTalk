@@ -26,6 +26,8 @@ fn peer(port: u16) -> Peer {
         discovery_only: false,
         nwt_uid: None,
         native_profile: false,
+        native_chat: false,
+        nwt_thread: false,
     }
 }
 
@@ -1150,5 +1152,67 @@ async fn native_directory_roams_and_keeps_displaced_offline_devices_separate() {
     assert_eq!(changed.nick, "张明");
     assert_eq!(changed.group, "");
     assert!(db.threads().await.unwrap().is_empty());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_ip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("native-chat.sqlite3");
+    let db = History::open(&path).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let addr = "192.0.2.8:2425".parse().unwrap();
+    let mut card = Peer::nwt_device(addr);
+    card.nwt_uid = Some("b".repeat(32));
+    card.nick = "林工".into();
+    card.native_profile = true;
+    card.native_chat = true;
+    let key = online(&mut journal, card.clone()).await;
+    let id = (1u64 << 61) + 127;
+    journal
+        .push(Event::Outgoing {
+            addr,
+            id,
+            text: "原生聊天 🐈".into(),
+        })
+        .await
+        .unwrap();
+    let mut ipmsg = card.clone();
+    ipmsg.discovery_only = false;
+    ipmsg.user = "desk".into();
+    ipmsg.host = "host".into();
+    assert_eq!(online(&mut journal, ipmsg.clone()).await, key);
+    journal.push(Event::Delivered { addr, id }).await.unwrap();
+    journal
+        .push(Event::Incoming {
+            addr,
+            id: u64::MAX,
+            text: "好的\n下午见".into(),
+        })
+        .await
+        .unwrap();
+    journal.push(Event::Offline { addr }).await.unwrap();
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    assert_eq!(db.nwt_contacts().await.unwrap()[0].key, key);
+    assert_eq!(online(&mut journal, card.clone()).await, key);
+    assert_eq!(db.threads().await.unwrap().len(), 1);
+    let rows = db.page(&key, None, "").await.unwrap().messages;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].packet, id.to_string());
+    assert_eq!(rows[0].status.as_deref(), Some("delivered"));
+    assert_eq!(rows[0].text, "原生聊天 🐈");
+    assert_eq!(rows[1].text, "好的\n下午见");
+    card.nwt_uid = Some("c".repeat(32));
+    let replacement = online(&mut journal, card).await;
+    assert_ne!(replacement, key);
+    assert!(
+        db.page(&replacement, None, "")
+            .await
+            .unwrap()
+            .messages
+            .is_empty()
+    );
     db.close().await;
 }

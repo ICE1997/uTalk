@@ -85,6 +85,12 @@ impl History {
             let same_device = peer.nwt_uid.is_some() && peer.nwt_uid == old.nwt_uid;
             let same_login =
                 old.addr == peer.addr && old.user == peer.user && old.host == peer.host;
+            saved.nwt_thread = same_device
+                && old.addr == peer.addr
+                && old.nwt_thread
+                && (peer.discovery_only
+                    || same_login
+                    || (old.user.is_empty() && old.host.is_empty()));
             let legacy_hint = old.nwt_uid.is_none() && (old.user.is_empty() || same_login);
             if peer.discovery_only
                 && old.addr == peer.addr
@@ -115,6 +121,15 @@ impl History {
                     saved.group = old.group;
                 }
             }
+        }
+        // An existing IPMsg conversation keeps its original login-based key.
+        // A native-first conversation keeps its key if IPMsg becomes available later.
+        if saved.native_chat
+            && saved.discovery_only
+            && saved.user.is_empty()
+            && saved.host.is_empty()
+        {
+            saved.nwt_thread = true;
         }
         let json = serde_json::to_string(&saved)?;
         if raw.as_ref() != Some(&json) {

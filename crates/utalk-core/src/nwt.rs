@@ -1,6 +1,7 @@
 //! Optional parallel discovery channel. The UDP 2425 engine remains the only
 //! owner of chat endpoints. A 9011 announcement cannot replace that identity.
-use super::nwt_directory::{Profile, Worker};
+use super::nwt_directory::{NativeEvent, Payload, Worker};
+use super::nwt_text::RecentText;
 use super::*;
 use tokio::sync::mpsc::error::TryRecvError;
 use utalk_protocol::nwt::{self as wire, Presence as Beacon};
@@ -20,6 +21,7 @@ pub(super) struct Discovery {
     networks: Vec<(Ipv4Addr, u8, Ipv4Addr)>,
     // Throttle replies and IPMsg introductions separately from online expiry.
     seen: HashMap<Ipv4Addr, Observation>,
+    pub recent: RecentText,
 }
 impl Discovery {
     pub async fn bind(ip: Ipv4Addr, port: u16, node: Option<&str>) -> io::Result<Self> {
@@ -46,8 +48,18 @@ impl Discovery {
             active: Arc::new(AtomicBool::new(false)),
             networks,
             seen: HashMap::new(),
+            recent: RecentText::default(),
         })
     }
+    pub fn service(&self, ip: Ipv4Addr, uid: &str) -> Option<&Worker> {
+        let seen = self.seen.get(&ip)?;
+        if seen.uid == uid && seen.when.elapsed() <= Duration::from_secs(110) {
+            self.worker.as_ref()
+        } else {
+            None
+        }
+    }
+
     pub async fn enable_profiles(&mut self, cfg: &Config) -> io::Result<()> {
         #[cfg(not(test))]
         let folder = std::env::current_exe()?.with_file_name("native-directory");
@@ -116,6 +128,8 @@ impl Peer {
             discovery_only: true,
             nwt_uid: None,
             native_profile: false,
+            native_chat: false,
+            nwt_thread: false,
         }
     }
 }
@@ -131,13 +145,14 @@ impl Engine {
                 && let Err(err) = n.enable_profiles(&self.cfg).await
             {
                 (self.emit)(Event::Warning {
-                    detail: format!("无法重新启用内网通名片。{err}"),
+                    detail: format!("无法重新启用内网通原生名片和文字服务。{err}"),
                 });
             }
         }
     }
 
     pub(super) fn reset_directory(&mut self) {
+        self.disable_native_chat(None);
         if let Some(n) = &mut self.native {
             n.seen.clear();
             if n.worker.as_ref().is_some_and(|w| !w.reset()) {
@@ -163,6 +178,7 @@ impl Engine {
             }
             if old.native_profile && old.nwt_uid.is_some() && old.nwt_uid == peer.nwt_uid {
                 peer.native_profile = true;
+                peer.native_chat = old.native_chat;
                 peer.nick.clone_from(&old.nick);
                 if !old.group.is_empty() {
                     peer.group.clone_from(&old.group);
@@ -172,18 +188,22 @@ impl Engine {
     }
 
     pub(super) fn poll_directory(&mut self) {
-        for _ in 0..32 {
+        if let Some(n) = self.native.as_mut() {
+            n.recent.expire(Instant::now());
+        }
+        for _ in 0..64 {
             let Some(n) = self.native.as_mut() else {
                 return;
             };
             let Some(worker) = &mut n.worker else { return };
             match worker.next() {
-                Ok(card) => self.apply_profile(card),
+                Ok(event) => self.native_event(event),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
                     n.worker = None;
+                    self.disable_native_chat(None);
                     (self.emit)(Event::Warning {
-                        detail: "内网通名片服务已退出，仍可使用设备发现和 IPMsg。".into(),
+                        detail: "内网通原生名片和文字服务已退出，仍可使用设备发现和 IPMsg。".into(),
                     });
                     return;
                 }
@@ -191,54 +211,80 @@ impl Engine {
         }
     }
 
-    fn apply_profile(&mut self, card: Profile) {
-        let Some(seen) = self.native.as_ref().and_then(|n| n.seen.get(&card.ip)) else {
-            return;
-        };
-        if seen.uid != card.uid || seen.when.elapsed() > Duration::from_secs(110) {
-            return;
-        }
+    fn native_event(&mut self, event: NativeEvent) {
+        let NativeEvent { ip, uid, payload } = event;
         let Ok(local) = self.socket.local_addr() else {
             return;
         };
-        let addr = Addr::new(card.ip, local.port());
-        if card.quit {
-            if self.peers.get(&addr).is_some_and(|(p, _)| {
-                p.discovery_only && p.client == Client::Nwt && p.nwt_uid.as_ref() == Some(&card.uid)
-            }) {
-                self.offline(addr);
-            }
-            return;
-        }
-        if card.name.trim().is_empty()
-            || card.name.chars().count() > 64
-            || card.name.chars().any(char::is_control)
-            || (!card.department.is_empty()
-                && (card.department.split('/').count() > 3
-                    || card.department.chars().any(char::is_control)
-                    || card
-                        .department
-                        .split('/')
-                        .any(|s| s.trim().is_empty() || s.chars().count() > 32)))
-        {
-            return;
-        }
+        let addr = Addr::new(ip, local.port());
         let Some((peer, _)) = self.peers.get_mut(&addr) else {
             return;
         };
         if peer.client != Client::Nwt
-            || peer.nwt_uid.as_ref() != Some(&card.uid)
+            || peer.nwt_uid.as_ref() != Some(&uid)
             || peer.changed
             || self.policy.blocked(peer)
             || self.policy.changed(peer)
         {
             return;
         }
-        if !peer.native_profile || peer.nick != card.name || peer.group != card.department {
-            peer.nick = card.name;
-            peer.group = card.department;
-            peer.native_profile = true;
-            (self.emit)(Event::Online { peer: peer.clone() });
+        // Losing the ENet connection only revokes its own capability. An IPMsg
+        // chat may still be active at the same address.
+        if matches!(
+            payload,
+            Payload::Lost { lost: true } | Payload::Quit { quit: true }
+        ) {
+            if peer.discovery_only && matches!(payload, Payload::Quit { quit: true }) {
+                self.offline(addr);
+            } else {
+                self.disable_native_chat(Some(addr));
+            }
+            return;
+        }
+        if self
+            .native
+            .as_ref()
+            .and_then(|n| n.service(ip, &uid))
+            .is_none()
+        {
+            return;
+        }
+        match payload {
+            Payload::Profile {
+                name,
+                department,
+                chat,
+            } => {
+                if name.trim().is_empty()
+                    || name.chars().count() > 64
+                    || name.chars().any(char::is_control)
+                    || (!department.is_empty()
+                        && (department.split('/').count() > 3
+                            || department.chars().any(char::is_control)
+                            || department
+                                .split('/')
+                                .any(|s| s.trim().is_empty() || s.chars().count() > 32)))
+                {
+                    return;
+                }
+                if !peer.native_profile
+                    || peer.nick != name
+                    || peer.group != department
+                    || peer.native_chat != chat
+                {
+                    peer.nick = name;
+                    peer.group = department;
+                    peer.native_profile = true;
+                    peer.native_chat = chat;
+                    (self.emit)(Event::Online { peer: peer.clone() });
+                }
+            }
+            Payload::Message { message, text } if peer.native_chat => {
+                self.receive_native(addr, &uid, message, text)
+            }
+            Payload::Ack { ack } if peer.native_chat => self.native_receipt(addr, ack, true),
+            Payload::Failed { failed } => self.native_receipt(addr, failed, false),
+            _ => {}
         }
     }
 

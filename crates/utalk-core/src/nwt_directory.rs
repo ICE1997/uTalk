@@ -1,4 +1,4 @@
-//! Optional contact card service, isolated from message and file handling.
+//! Native contacts and direct text over a bounded local JSON Lines interface.
 use super::*;
 use serde_json::json;
 use std::{
@@ -10,21 +10,44 @@ use std::{
 };
 
 #[derive(serde::Deserialize, Debug)]
-pub(super) struct Profile {
+pub(super) struct NativeEvent {
     pub ip: Ipv4Addr,
     pub uid: String,
-    #[serde(default)]
-    pub quit: bool,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub department: String,
+    #[serde(flatten)]
+    pub payload: Payload,
+}
+
+#[derive(serde::Deserialize, Debug)]
+#[serde(untagged)]
+pub(super) enum Payload {
+    Profile {
+        name: String,
+        department: String,
+        #[serde(default)]
+        chat: bool,
+    },
+    Message {
+        message: u64,
+        text: String,
+    },
+    Ack {
+        ack: u64,
+    },
+    Failed {
+        failed: u64,
+    },
+    Quit {
+        quit: bool,
+    },
+    Lost {
+        lost: bool,
+    },
 }
 
 pub(super) struct Worker {
     child: Child,
     requests: SyncSender<String>,
-    answers: mpsc::Receiver<Profile>,
+    answers: mpsc::Receiver<NativeEvent>,
     pub active: Arc<AtomicBool>,
 }
 
@@ -97,13 +120,25 @@ impl Worker {
             .try_send(json!({"ip":ip,"uid":uid,"subnet":subnet}).to_string());
     }
 
+    pub fn message(&self, ip: Ipv4Addr, uid: &str, id: u64, text: &str) -> Result<()> {
+        self.requests
+            .try_send(json!({"ip":ip,"uid":uid,"message":id,"text":text}).to_string())
+            .map_err(|_| Error::Full)
+    }
+
+    pub fn ack(&self, ip: Ipv4Addr, uid: &str, id: u64) {
+        let _ = self
+            .requests
+            .try_send(json!({"ip":ip,"uid":uid,"ack":id}).to_string());
+    }
+
     pub fn reset(&self) -> bool {
         self.requests
             .try_send(json!({"reset":true}).to_string())
             .is_ok()
     }
 
-    pub fn next(&mut self) -> std::result::Result<Profile, mpsc::error::TryRecvError> {
+    pub fn next(&mut self) -> std::result::Result<NativeEvent, mpsc::error::TryRecvError> {
         self.answers.try_recv()
     }
 }
@@ -146,8 +181,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result.ip, b);
-        assert_eq!(result.name, "乙 & 二");
-        assert_eq!(result.department, "总部/研发/平台");
+        assert!(
+            matches!(result.payload, Payload::Profile {name, department,chat:true} if name=="乙 & 二" && department=="总部/研发/平台")
+        );
         assert!(first.reset());
         drop(first);
         Worker::start(&path, init(a, "a", "甲")).await.unwrap();
@@ -155,9 +191,21 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires native-directory/prepare.py .local/nwt-runtime, loopback UDP 9011 and 9012"]
     async fn directory_process_announcement_profile_then_chat() {
-        tokio::time::timeout(Duration::from_secs(10), profile_then_chat())
+        tokio::time::timeout(Duration::from_secs(20), profile_then_chat())
             .await
             .unwrap();
+    }
+
+    async fn receive_event(worker: &mut Worker) -> Payload {
+        loop {
+            match worker.next() {
+                Ok(event) => return event.payload,
+                Err(mpsc::error::TryRecvError::Empty) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                Err(err) => panic!("{err}"),
+            }
+        }
     }
 
     async fn profile_then_chat() {
@@ -169,7 +217,7 @@ mod tests {
         let a = Ipv4Addr::LOCALHOST;
         let b = Ipv4Addr::new(127, 0, 0, 2);
         let subnet = Ipv4Addr::new(127, 255, 255, 255);
-        let other = Worker::start(&path,json!({"bind":b, "uid":"b".repeat(32), "instance":"f".repeat(16), "name":"林工","department":"总部/开发/平台"})).await.unwrap();
+        let mut other = Worker::start(&path,json!({"bind":b, "uid":"b".repeat(32), "instance":"f".repeat(16), "name":"林工","department":"总部/开发/平台"})).await.unwrap();
         let announce = UdpSocket::bind((b, wire::PORT)).await.unwrap();
         let mut cfg = Config::local("甲".into());
         cfg.nwt = true;
@@ -194,15 +242,120 @@ mod tests {
             matches!(events.recv().await,Some(Event::Online{peer}) if peer.discovery_only && !peer.native_profile)
         );
         assert!(
-            matches!(events.recv().await,Some(Event::Online{peer}) if peer.discovery_only && peer.native_profile && peer.nick=="林工" && peer.group=="总部/开发/平台")
+            matches!(events.recv().await,Some(Event::Online{peer}) if peer.discovery_only && peer.native_profile && peer.native_chat && peer.nick=="林工" && peer.group=="总部/开发/平台")
         );
-        assert!(handle.send(addr, "不可发送".into()).await.is_err());
+        // No IPMsg introduction or answer has arrived. All content travels over ENet.
+        assert!(matches!(
+            receive_event(&mut other).await,
+            Payload::Profile { chat: true, .. }
+        ));
+        let selected = "b".repeat(32);
+        assert!(
+            handle
+                .native_text(addr, "c".repeat(32), "wrong recipient".into(), None)
+                .await
+                .is_err()
+        );
+        assert!(
+            handle
+                .native_text(addr, selected.clone(), "a".repeat(4097), None)
+                .await
+                .is_err()
+        );
+        let body = "原生 & <消息> 🐈\n第二行";
+        handle
+            .native_text(addr, selected.clone(), body.into(), None)
+            .await
+            .unwrap();
+        let Some(Event::Outgoing { id, text, .. }) = events.recv().await else {
+            panic!()
+        };
+        assert_eq!(text, body);
+        assert!(
+            matches!(receive_event(&mut other).await,Payload::Message{message,text} if message==id && text==body)
+        );
+        // An IPMsg receipt with the same number must not confirm a native message.
+        let forged = format!("1@shiyeline:123:u:pc:33:{id}\0");
+        chat.send_to(forged.as_bytes(), handle.addr())
+            .await
+            .unwrap();
+        other.ack(a, &uid, id + 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), events.recv())
+                .await
+                .is_err()
+        );
+        other.ack(a, &uid, id);
+        assert!(
+            matches!(events.recv().await,Some(Event::Delivered{id:delivered,..}) if delivered==id)
+        );
+
+        let number = u64::MAX - 1;
+        for _ in 0..2 {
+            other.message(a, &uid, number, "收到").unwrap();
+        }
+        assert!(
+            matches!(events.recv().await,Some(Event::Incoming{id,text,..}) if id==number && text=="收到")
+        );
+        for _ in 0..2 {
+            assert!(matches!(receive_event(&mut other).await,Payload::Ack{ack} if ack==number));
+        }
+        other.message(a, &uid, number, "新内容").unwrap();
+        assert!(
+            matches!(events.recv().await,Some(Event::Incoming{id,text,..}) if id==number && text=="新内容")
+        );
+        assert!(matches!(receive_event(&mut other).await,Payload::Ack{ack} if ack==number));
+        let quote = Quote {
+            packet: number,
+            mine: false,
+            excerpt: "新内容".into(),
+            local: None,
+        };
+        handle
+            .native_text(addr, selected, "好的".into(), Some(quote))
+            .await
+            .unwrap();
+        let Some(Event::Reply {
+            id: reply_id,
+            outgoing: true,
+            ..
+        }) = events.recv().await
+        else {
+            panic!()
+        };
+        assert!(
+            matches!(receive_event(&mut other).await,Payload::Message{message,text} if message==reply_id && text=="> 新内容\n好的")
+        );
+        // Do not send an IPMsg fallback after a missing ACK.
+        assert!(matches!(events.recv().await,Some(Event::Timeout{id,..}) if id==reply_id));
+        let mut buffer = [0; 8192];
+        while let Ok((len, _)) = chat.try_recv_from(&mut buffer) {
+            assert!(matches!(
+                IpMsg::new("u", "pc")
+                    .unwrap()
+                    .decode(&buffer[..len])
+                    .unwrap()
+                    .body,
+                Body::Online { .. }
+            ));
+        }
+        handle
+            .native_text(addr, "b".repeat(32), "互通切换".into(), None)
+            .await
+            .unwrap();
+        let Some(Event::Outgoing { id: upgrade_id, .. }) = events.recv().await else {
+            panic!()
+        };
+        assert!(
+            matches!(receive_event(&mut other).await,Payload::Message{message,..} if message==upgrade_id)
+        );
         let hello = format!("1@shiyeline:99:u:pc:3:user\0default\0{}\0", "B".repeat(32));
         chat.send_to(hello.as_bytes(), handle.addr()).await.unwrap();
-        assert!(matches!(events.recv().await, Some(Event::Offline { .. })));
+        other.ack(a, &uid, upgrade_id);
         assert!(
-            matches!(events.recv().await,Some(Event::Online{peer}) if !peer.discovery_only && peer.native_profile && peer.nick=="林工" && peer.group=="总部/开发/平台")
+            matches!(events.recv().await,Some(Event::Online{peer}) if !peer.discovery_only && peer.native_profile && peer.native_chat && peer.nick=="林工" && peer.group=="总部/开发/平台")
         );
+        assert!(matches!(events.recv().await,Some(Event::Delivered{id,..}) if id==upgrade_id));
         handle
             .set_policy(secure::Policy {
                 require_secure: true,

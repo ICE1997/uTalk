@@ -93,6 +93,8 @@ impl Seat {
             discovery_only: false,
             nwt_uid: None,
             native_profile: false,
+            native_chat: false,
+            nwt_thread: false,
         }
     }
 }

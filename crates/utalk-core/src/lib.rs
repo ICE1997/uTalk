@@ -2,6 +2,7 @@
 pub mod network;
 mod nwt;
 mod nwt_directory;
+mod nwt_text;
 pub mod rooms;
 pub mod secure;
 mod streams;
@@ -72,6 +73,12 @@ pub struct Peer {
     pub nwt_uid: Option<String>,
     #[serde(default)]
     pub native_profile: bool,
+    /// The live ENet session advertised direct text. Do not infer file support.
+    #[serde(default)]
+    pub native_chat: bool,
+    /// The journal selected the native thread key before IPMsg was available.
+    #[serde(default)]
+    pub nwt_thread: bool,
     pub addr: Addr,
     pub nick: String,
     pub host: String,
@@ -139,6 +146,7 @@ enum Action {
     Space(Box<rooms::Command>),
     Discover,
     Targets(Vec<Addr>),
+    NativeText(Addr, String, String, Option<Quote>),
     Send(Addr, String, Option<(String, String)>, Option<Quote>),
     Offer(Addr, String, String, Box<transfer::Source>),
     Accept(String, std::path::PathBuf, Option<String>),
@@ -201,6 +209,35 @@ impl Handle {
     pub async fn send(&self, to: Addr, text: String) -> Result<()> {
         self.request(Action::Send(to, text, None, None)).await
     }
+    /// Use the same live route and identity checks for typing, quoting and forwarding.
+    pub async fn text_for(&self, peer: &Peer, text: String, quote: Option<Quote>) -> Result<()> {
+        let handle = self.expecting(peer.fingerprint.clone());
+        if peer.native_chat {
+            let uid = peer.nwt_uid.clone().ok_or(Error::Offline)?;
+            handle.native_text(peer.addr, uid, text, quote).await
+        } else {
+            handle
+                .request(Action::Send(
+                    peer.addr,
+                    text,
+                    Some((peer.user.clone(), peer.host.clone())),
+                    quote,
+                ))
+                .await
+        }
+    }
+
+    /// Bind native sends to the device selected by the user, even on a reused IP.
+    pub async fn native_text(
+        &self,
+        to: Addr,
+        uid: String,
+        text: String,
+        quote: Option<Quote>,
+    ) -> Result<()> {
+        self.request(Action::NativeText(to, uid, text, quote)).await
+    }
+
     pub async fn send_checked(
         &self,
         to: Addr,
@@ -228,6 +265,7 @@ impl Handle {
 }
 
 struct Pending {
+    native: bool,
     task: Option<tokio::task::AbortHandle>,
     room: Option<(String, String)>,
     bytes: Vec<u8>,
@@ -455,7 +493,7 @@ async fn launch(
                 {
                     emit(Event::Warning {
                         detail: format!(
-                            "内网通名片服务不可用，请检查 native-directory 目录及 UDP 9012 端口。{e}"
+                            "内网通原生名片和文字服务不可用，请检查 native-directory 目录及 UDP 9012 端口。{e}"
                         ),
                     });
                 }
@@ -585,6 +623,12 @@ impl Engine {
         quote: Option<Quote>,
     ) -> Result<()> {
         let peer = &self.peers.get(&to).ok_or(Error::Offline)?.0;
+        if expected.is_none()
+            && peer.native_chat
+            && let Some(uid) = peer.nwt_uid.clone()
+        {
+            return self.send_native(to, &uid, text, quote);
+        }
         if expected.is_some_and(|(user, host)| peer.user != user || peer.host != host) {
             return Err(Error::Offline);
         }
@@ -636,6 +680,7 @@ impl Engine {
         self.pending.insert(
             (to, id),
             Pending {
+                native: false,
                 task,
                 bytes,
                 next: Instant::now() + RETRY,
@@ -664,9 +709,15 @@ impl Engine {
             self.offline(addr);
         }
         if self.peers.get(&peer.addr).is_some_and(|(old, _)| {
-            old.user != peer.user
+            // An IPMsg introduction can add files to an existing ENet chat.
+            // Do not terminate pending native receipts on this same-device upgrade.
+            let upgrade = old.discovery_only
+                && old.native_chat
+                && peer.native_chat
+                && old.nwt_uid.is_some()
+                && old.nwt_uid == peer.nwt_uid;
+            (!upgrade && (old.user != peer.user || old.host != peer.host))
                 || (old.nwt_uid.is_some() && peer.nwt_uid.is_some() && old.nwt_uid != peer.nwt_uid)
-                || old.host != peer.host
                 || old.node != peer.node
                 || old.fingerprint != peer.fingerprint
                 || old.changed != peer.changed
@@ -758,6 +809,8 @@ impl Engine {
                     discovery_only: false,
                     nwt_uid: p.nwt_uid,
                     native_profile: false,
+                    native_chat: false,
+                    nwt_thread: false,
                 };
                 self.merge_nwt(&mut peer);
                 if self.policy.blocked(&peer) {
@@ -866,6 +919,8 @@ impl Engine {
                         discovery_only: false,
                         nwt_uid: None,
                         native_profile: false,
+                        native_chat: false,
+                        nwt_thread: false,
                     });
                 }
                 if !self.seen.contains_key(&(addr, id)) {
@@ -907,7 +962,8 @@ impl Engine {
                 }
             }
             Body::Ack(acked) => {
-                if self.pending.remove(&(addr, acked)).is_some() {
+                if self.pending.get(&(addr, acked)).is_some_and(|p| !p.native) {
+                    self.pending.remove(&(addr, acked));
                     if let Some((_, last)) = self.peers.get_mut(&addr) {
                         *last = Instant::now()
                     }
@@ -941,7 +997,7 @@ impl Engine {
             if p.task.is_some() || p.next > now {
                 continue;
             }
-            if p.retries == 0 || self.socket.send_to(&p.bytes, key.0).await.is_err() {
+            if p.native || p.retries == 0 || self.socket.send_to(&p.bytes, key.0).await.is_err() {
                 failed.push(key);
             } else {
                 p.retries -= 1;
@@ -963,7 +1019,7 @@ impl Engine {
             tokio::select! {
                 req=rx.recv()=>{
                     let Some(Request{action,reply,expected})=req else{break None};
-                    if let (Some(key),Action::Send(to,..)|Action::Offer(to,..))=(expected,&action)
+                    if let (Some(key),Action::Send(to,..)|Action::NativeText(to,..)|Action::Offer(to,..))=(expected,&action)
                         && self.peers.get(to).is_none_or(|(p,_)|p.fingerprint!=key){
                         let _=reply.send(Err(Error::Identity));continue;
                     }
@@ -979,6 +1035,7 @@ impl Engine {
                             self.cfg.targets=targets;
                             self.announce(self.online(Presence::Entry)).await
                         },
+                        Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
                         Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
                         Action::Space(cmd)=>self.room_command(*cmd).await,
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
