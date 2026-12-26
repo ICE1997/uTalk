@@ -1,0 +1,81 @@
+{
+  "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}"
+  },
+  "windows": {
+    "options": {
+      "shell": {
+        "executable": "powershell.exe",
+        "args": [
+          "-NoLogo",
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "RemoteSigned",
+          "-Command",
+          ". .\\scripts\\env.ps1;"
+        ]
+      }
+    }
+  },
+  "tasks": [
+    {
+      "label": "uTalk: 启动桌面端",
+      "type": "shell",
+      "command": "pnpm desktop",
+      "problemMatcher": []
+    },
+    {
+      "label": "uTalk: 启动前端",
+      "type": "shell",
+      "command": "pnpm dev --clearScreen false",
+      "windows": { "command": ".\\.vscode\\frontend.ps1" },
+      "isBackground": true,
+      "problemMatcher": {
+        "base": "$tsc",
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "VITE .*ready in",
+          "endsPattern": "Local.*127\\.0\\.0\\.1:.*1420"
+        }
+      }
+    },
+    {
+      "label": "uTalk: 构建前端",
+      "type": "shell",
+      "command": "pnpm build",
+      "problemMatcher": "$tsc"
+    },
+    {
+      "label": "uTalk: 构建 Rust 调试程序",
+      "type": "shell",
+      "command": "cargo build --locked --config .vscode/debug.toml -p utalk -p utalk-cli",
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "uTalk: 构建",
+      "dependsOn": ["uTalk: 构建前端", "uTalk: 构建 Rust 调试程序"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "uTalk: 准备桌面调试",
+      "dependsOn": ["uTalk: 构建 Rust 调试程序", "uTalk: 启动前端"],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "uTalk: Rust 测试",
+      "type": "shell",
+      "command": "cargo test --workspace --locked",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "uTalk: Clippy",
+      "type": "shell",
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "problemMatcher": "$rustc"
+    }
+  ]
+}

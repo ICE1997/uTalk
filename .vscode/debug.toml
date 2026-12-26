@@ -1,0 +1,6 @@
+# Include symbols for the workspace crates without rebuilding all dependencies with symbols.
+[profile.dev]
+debug = 2
+
+[profile.dev.package."*"]
+debug = 0

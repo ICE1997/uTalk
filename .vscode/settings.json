@@ -1,0 +1,44 @@
+{
+  "npm.packageManager": "pnpm",
+  "js/ts.tsdk.path": "node_modules/typescript/lib",
+  "js/ts.tsdk.promptToUseWorkspaceVersion": true,
+  "[typescript][typescriptreact][css]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer"
+  },
+  "rust-analyzer.server.extraEnv": {
+    "CARGO_HOME": "${workspaceFolder}\\.local\\cargo",
+    "RUSTUP_HOME": "${workspaceFolder}\\.local\\rustup",
+    "PATH": "${workspaceFolder}\\.local\\cargo\\bin;${env:Path}"
+  },
+  "terminal.integrated.profiles.windows": {
+    "uTalk": {
+      "path": "powershell.exe",
+      "args": [
+        "-NoLogo",
+        "-NoExit",
+        "-ExecutionPolicy",
+        "RemoteSigned",
+        "-File",
+        "${workspaceFolder}/scripts/env.ps1"
+      ]
+    }
+  },
+  "terminal.integrated.defaultProfile.windows": "uTalk",
+  "files.watcherExclude": {
+    "**/.local/**": true,
+    "**/target/**": true,
+    "**/dist/**": true,
+    "**/releases/**": true,
+    "**/src-tauri/gen/**": true
+  },
+  "search.exclude": {
+    "**/.local": true,
+    "**/target": true,
+    "**/dist": true,
+    "**/releases": true,
+    "**/src-tauri/gen": true
+  }
+}

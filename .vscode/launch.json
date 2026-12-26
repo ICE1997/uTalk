@@ -1,0 +1,32 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "uTalk: 桌面端 (Windows)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "preLaunchTask": "uTalk: 准备桌面调试",
+      "program": "${workspaceFolder}/target/debug/utalk.exe",
+      "cwd": "${workspaceFolder}/src-tauri",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "uTalk: 命令行 (本机)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "preLaunchTask": "uTalk: 构建 Rust 调试程序",
+      "program": "${workspaceFolder}/target/debug/utalk-cli.exe",
+      "cwd": "${workspaceFolder}",
+      "args": ["--bind", "127.0.0.1:32425", "--peer", "127.0.0.1:32426"],
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "uTalk: 前端预览 (Edge)",
+      "type": "msedge",
+      "request": "launch",
+      "preLaunchTask": "uTalk: 启动前端",
+      "url": "http://127.0.0.1:1420",
+      "webRoot": "${workspaceFolder}"
+    }
+  ]
+}
