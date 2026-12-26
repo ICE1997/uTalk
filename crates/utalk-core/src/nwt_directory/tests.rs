@@ -534,8 +534,19 @@ async fn native_files(standalone: bool) {
         let mut wrong = peer.clone();
         wrong.nwt_uid = Some("d".repeat(32));
         assert!(handle.offer_for(&wrong, path.clone(), image).await.is_err());
-        handle.offer_for(&peer, path.clone(), image).await.unwrap();
+        let queued = if !image && standalone {
+            let checked = crate::CheckedOffer::inspect(&path).await.unwrap();
+            let uid = checked.uid();
+            checked.submit(&handle, &peer).await.unwrap();
+            Some(uid)
+        } else {
+            handle.offer_for(&peer, path.clone(), image).await.unwrap();
+            None
+        };
         let sent = transfer_event(&mut events, Stage::Waiting).await;
+        if let Some(uid) = queued {
+            assert_eq!(sent.uid, uid);
+        }
         // Adding another destination must not cancel an existing native invitation.
         handle
             .set_targets(vec![

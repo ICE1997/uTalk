@@ -1094,8 +1094,19 @@ async fn native_folder_direct_accept_reject_and_cancel() {
         std::fs::write(root.join("one/数据.txt"), vec![17; 70000]).unwrap();
         let tree = Folder::inspect(root).await.unwrap();
         for result in [Stage::Rejected, Stage::Cancelled, Stage::Completed] {
-            owner.offer_folder_for(&peer, tree.clone()).await.unwrap();
+            let queued = if result == Stage::Completed {
+                let checked = crate::CheckedOffer::inspect(&tree.root).await.unwrap();
+                let uid = checked.uid();
+                checked.submit(&owner, &peer).await.unwrap();
+                Some(uid)
+            } else {
+                owner.offer_folder_for(&peer, tree.clone()).await.unwrap();
+                None
+            };
             let sent = folder_event(&mut left, Stage::Waiting).await;
+            if let Some(uid) = queued {
+                assert_eq!(sent.uid, uid);
+            }
             let r = folder_event(&mut right, Stage::Waiting).await;
             assert!(r.folder && r.file.size == 70000 && !out.exists());
             match result {

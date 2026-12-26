@@ -340,7 +340,8 @@ impl Engine {
                 codec::offer(&offer, source.meta.modified),
             )?;
         }
-        let item = self.invite(
+        let item = self.invite_with_id(
+            source.uid,
             addr,
             task,
             source.meta,

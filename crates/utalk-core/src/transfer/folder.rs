@@ -5,8 +5,11 @@ use crate::{nwt_codec as codec, nwt_folders as wire, secure::Link};
 
 impl Handle {
     pub async fn offer_folder_for(&self, peer: &Peer, folder: Folder) -> Result<()> {
+        self.send_tree(peer, folder, Uuid::new_v4()).await
+    }
+    pub(super) async fn send_tree(&self, peer: &Peer, folder: Folder, uid: Uuid) -> Result<()> {
         folder.verify().await?;
-        let uid = if peer.fingerprint.is_none() {
+        let device = if peer.fingerprint.is_none() {
             Some(
                 peer.nwt_uid
                     .clone()
@@ -16,7 +19,12 @@ impl Handle {
             None
         };
         self.expecting(peer.fingerprint.clone())
-            .request(Action::OfferFolder(peer.addr, uid, Box::new(folder)))
+            .request(Action::OfferFolder(
+                peer.addr,
+                device,
+                Box::new(folder),
+                uid,
+            ))
             .await
     }
 }
@@ -68,6 +76,7 @@ impl Engine {
         addr: Addr,
         device: Option<String>,
         folder: Folder,
+        uid: Uuid,
     ) -> Result<()> {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
@@ -95,7 +104,7 @@ impl Engine {
                 Some(packet),
                 codec::folder_offer(&offer),
             )?;
-            let item = self.invite(addr, packet, meta, None, None);
+            let item = self.invite_with_id(uid, addr, packet, meta, None, None);
             self.track_folder(item, device, port, offer.task, Some(folder));
         } else {
             if self.route(addr)?.is_none() || !self.peers[&addr].0.folders || !self.pool.can_add(1)
@@ -110,7 +119,7 @@ impl Engine {
                 receipt: true,
             };
             let packet = self.send_packet(addr, &msg, Charset::Utf8).await?;
-            let item = self.invite(addr, packet, meta, None, None);
+            let item = self.invite_with_id(uid, addr, packet, meta, None, None);
             let item = self.mark_folder(item, Some(folder));
             (self.emit)(Event::Transfer { item });
         }

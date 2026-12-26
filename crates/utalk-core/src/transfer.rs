@@ -1,4 +1,6 @@
+mod checked;
 mod folder;
+pub use checked::{CheckedOffer, FileSnapshot};
 pub(super) mod native;
 mod share;
 pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
@@ -80,6 +82,7 @@ pub struct Transfer {
 }
 
 pub(super) struct Source {
+    uid: Uuid,
     file: File,
     meta: FileMeta,
     path: PathBuf,
@@ -126,7 +129,12 @@ impl Source {
                 .as_secs(),
         };
         meta.validate()?;
-        Ok(Source { file, meta, path })
+        Ok(Source {
+            uid: Uuid::new_v4(),
+            file,
+            meta,
+            path,
+        })
     }
 }
 impl Handle {
@@ -326,7 +334,8 @@ impl Engine {
             let (id, bytes) = self.packet(&msg, peer.charset)?;
             (id, Some(bytes))
         };
-        Ok(self.invite(
+        Ok(self.invite_with_id(
+            source.uid,
             addr,
             id,
             source.meta,
@@ -343,9 +352,21 @@ impl Engine {
         source: Option<(File, PathBuf)>,
         deferred: Option<Vec<u8>>,
     ) -> Transfer {
+        self.invite_with_id(Uuid::new_v4(), addr, packet, file, source, deferred)
+    }
+
+    fn invite_with_id(
+        &mut self,
+        uid: Uuid,
+        addr: Addr,
+        packet: u64,
+        file: FileMeta,
+        source: Option<(File, PathBuf)>,
+        deferred: Option<Vec<u8>>,
+    ) -> Transfer {
         let (source, path) = source.unzip();
         let item = Transfer {
-            uid: Uuid::new_v4().to_string(),
+            uid: uid.to_string(),
             addr,
             packet,
             file,
@@ -911,6 +932,15 @@ impl Engine {
     }
     pub(super) fn peer_left(&mut self, addr: Addr) {
         self.pool.replay.retain(|a| a.item.addr != addr);
+        // Peer disappearance is distinct from a remote refusal or a local cancel.
+        for a in self.pool.active.values_mut().filter(|a| {
+            a.item.addr == addr
+                && a.item.outgoing
+                && a.item.group_share.is_none()
+                && !a.item.file.image
+        }) {
+            a.item.interrupted = true;
+        }
         // UDP EXIT can overtake the tail of an accepted TCP download. Let the
         // existing stream finish or time out; never signal a new owner of this IP.
         self.terminate(

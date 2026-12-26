@@ -41,7 +41,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, interval},
 };
-pub use transfer::{GroupShare, Stage, Transfer};
+pub use transfer::{CheckedOffer, FileSnapshot, GroupShare, Stage, Transfer};
 use utalk_protocol::{Body, Codec, IpMsg, MAX_PACKET, Packet, Presence};
 pub use utalk_protocol::{Charset, Client, Quote, encodable};
 
@@ -222,7 +222,7 @@ enum Action {
     NativeText(Addr, String, String, Option<Quote>),
     Send(Addr, String, Option<(String, String)>, Option<Quote>),
     Offer(Addr, String, String, Box<transfer::Source>),
-    OfferFolder(Addr, Option<String>, Box<Folder>),
+    OfferFolder(Addr, Option<String>, Box<Folder>, uuid::Uuid),
     NativeOffer(Addr, String, Box<transfer::Source>, Option<[u8; 16]>),
     ReceiveImage(String, String, std::path::PathBuf, u64),
     Limits(TransferLimits),
@@ -1283,7 +1283,7 @@ impl Engine {
                         Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
                         Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
                         Action::Space(cmd)=>self.room_command(*cmd).await,
-                        Action::OfferFolder(addr,device,folder)=>self.offer_folder(addr,device,*folder).await,
+                        Action::OfferFolder(addr,device,folder,uid)=>self.offer_folder(addr,device,*folder,uid).await,
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
                         Action::ReceiveImage(uid,scope,dir,limit)=>self.auto_image(uid,scope,dir,limit),
