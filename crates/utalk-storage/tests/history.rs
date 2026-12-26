@@ -655,3 +655,162 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
     );
     assert!(db.export_page(&key, 0, 1, 0, 3).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn room_thread_reopens_with_attribution_receipts_search_mute_and_scoped_recall() {
+    use utalk_core::rooms::*;
+    use utalk_storage::{Change, Search};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("groups.db");
+    let db = History::open(&path).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let a = Member {
+        id: db.book().await.unwrap().me,
+        nick: "甲".into(),
+        joined: true,
+    };
+    let b = Member {
+        id: new_id(),
+        nick: "乙".into(),
+        joined: true,
+    };
+    let room = Room {
+        id: new_id(),
+        version: 1,
+        name: "研发".into(),
+        owner: a.id.clone(),
+        members: vec![a.clone(), b.clone()],
+        announcement: "会议".into(),
+    };
+    let seat = Seat {
+        me: a.id.clone(),
+        room,
+        state: State::Active,
+    };
+    let key = seat.key();
+    let addr = peer(7777).addr;
+    let event = |u| Event::Space(Box::new(u));
+    j.push(event(Update::Roster(seat.clone()))).await.unwrap();
+    let id = new_id();
+    let entry = || {
+        event(Update::Message {
+            seat: seat.clone(),
+            packet: 77,
+            text: "第一版设计图".into(),
+            file: None,
+            details: Box::new(Details {
+                id: id.clone(),
+                author: a.clone(),
+                mentions: vec![b.id.clone()],
+                reply: None,
+                deliveries: vec![Delivery {
+                    member: b.clone(),
+                    status: "pending".into(),
+                    uid: None,
+                    route: Some((addr, 77)),
+                }],
+            }),
+        })
+    };
+    j.push(entry()).await.unwrap();
+    assert!(j.push(entry()).await.is_err());
+    j.push(Event::Delivered { addr, id: 77 }).await.unwrap();
+    let sent = db.get_message(&key, 1).await.unwrap();
+    assert_eq!(sent.status.as_deref(), Some("delivered"));
+    assert_eq!(sent.details.unwrap().deliveries[0].status, "delivered");
+    let second = new_id();
+    j.push(event(Update::Message {
+        seat: seat.clone(),
+        packet: 77,
+        text: "周五开会".into(),
+        file: None,
+        details: Box::new(Details {
+            id: second.clone(),
+            author: b.clone(),
+            mentions: vec![],
+            reply: Some(Snippet {
+                id,
+                author: a.id.clone(),
+                name: a.nick.clone(),
+                excerpt: "第一版设计图".into(),
+            }),
+            deliveries: vec![],
+        }),
+    }))
+    .await
+    .unwrap();
+    let reply = db.get_message(&key, 2).await.unwrap();
+    assert_eq!(reply.quote.unwrap().target, Some(1));
+    db.change(&key, Change::Mute { value: true }).await.unwrap();
+    let recall = |author: String| {
+        event(Update::Recall {
+            addr,
+            room: Some(seat.room.id.clone()),
+            author,
+            target: second.clone(),
+            outgoing: false,
+        })
+    };
+    assert!(j.push(recall(a.id.clone())).await.unwrap().is_none());
+    let search = || Search {
+        query: "周五开会".into(),
+        ..Default::default()
+    };
+    assert_eq!(db.search(search()).await.unwrap().len(), 1);
+    j.push(recall(b.id)).await.unwrap();
+    assert!(db.search(search()).await.unwrap().is_empty());
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    let book = db.book().await.unwrap();
+    assert_eq!(book.me, a.id);
+    assert_eq!(book.seats[&seat.room.id].room, seat.room);
+    assert!(db.is_muted(&key).await.unwrap());
+    assert!(db.get_message(&key, 2).await.unwrap().recalled);
+    assert_eq!(db.threads().await.unwrap().len(), 1);
+    assert_eq!(
+        db.export_page(&key, 0, i64::MAX, 0, 2).await.unwrap().len(),
+        2
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn direct_recall_requires_original_device_and_direction() {
+    use utalk_core::rooms::{Update, new_id};
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("recall.db")).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let mut p = peer(7777);
+    let addr = p.addr;
+    let author = new_id();
+    p.node = Some(author.clone());
+    let key = online(&mut j, p).await;
+    j.push(Event::Incoming {
+        addr,
+        id: 1,
+        text: "请撤回".into(),
+    })
+    .await
+    .unwrap();
+    j.push(Event::Outgoing {
+        addr,
+        id: 1,
+        text: "不撤回".into(),
+    })
+    .await
+    .unwrap();
+    let revoke = |author| {
+        Event::Space(Box::new(Update::Recall {
+            author,
+            addr,
+            target: "1".into(),
+            room: None,
+            outgoing: false,
+        }))
+    };
+    assert!(j.push(revoke(new_id())).await.unwrap().is_none());
+    j.push(revoke(author)).await.unwrap();
+    assert!(db.get_message(&key, 1).await.unwrap().recalled);
+    assert_eq!(db.get_message(&key, 2).await.unwrap().text, "不撤回");
+    db.close().await;
+}

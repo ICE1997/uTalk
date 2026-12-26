@@ -63,7 +63,23 @@ CREATE TABLE IF NOT EXISTS replies (
 CREATE INDEX IF NOT EXISTS reply_targets ON replies(target);
 CREATE INDEX IF NOT EXISTS message_packets ON messages(thread,packet,id);
 
-CREATE VIEW IF NOT EXISTS message_details AS
-SELECT m.*,a.data,b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt
+CREATE TABLE IF NOT EXISTS installation (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), device TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rooms (
+    id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_context (
+    id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    device TEXT, details TEXT, recalled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS received_posts (
+    thread TEXT NOT NULL, author TEXT NOT NULL, post TEXT NOT NULL,
+    PRIMARY KEY(thread,author,post)
+);
+DROP VIEW IF EXISTS message_details;
+CREATE VIEW message_details AS
+SELECT m.*,a.data,b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt,x.device,x.details,coalesce(x.recalled,0) AS recalled
 FROM messages m LEFT JOIN attachments a ON a.message_id=m.id
-LEFT JOIN bookmarks b ON b.id=m.id LEFT JOIN replies r ON r.id=m.id;
+LEFT JOIN bookmarks b ON b.id=m.id LEFT JOIN replies r ON r.id=m.id
+LEFT JOIN message_context x ON x.id=m.id;

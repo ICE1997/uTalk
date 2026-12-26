@@ -6,6 +6,7 @@ use utalk_core::{Quote, Transfer};
 pub(crate) enum Extra {
     File(Box<Transfer>),
     Quote(Quote),
+    Room(Box<utalk_core::rooms::Details>, Option<Box<Transfer>>),
 }
 
 #[derive(Debug, Clone, Serialize)]

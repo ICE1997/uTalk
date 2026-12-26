@@ -17,6 +17,7 @@ mod chat;
 use chat::Extra;
 pub use chat::{Change, Hit, ReplyRef, Search};
 mod files;
+mod rooms;
 pub use files::{FileFilter, FileStatus};
 pub mod journal;
 mod preferences;
@@ -42,6 +43,9 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Message {
+    pub device: Option<String>,
+    pub details: Option<Box<utalk_core::rooms::Details>>,
+    pub recalled: bool,
     pub id: i64,
     pub packet: String,
     pub text: String,
@@ -80,6 +84,12 @@ pub struct History(SqlitePool, bool);
 
 fn message(row: &SqliteRow) -> Result<Message> {
     Ok(Message {
+        device: row.try_get("device")?,
+        recalled: row.try_get("recalled")?,
+        details: row
+            .try_get::<Option<&str>, _>("details")?
+            .map(serde_json::from_str)
+            .transpose()?,
         id: row.try_get("id")?,
         packet: row.try_get("packet")?,
         text: row.try_get("body")?,
@@ -132,6 +142,21 @@ impl History {
                 .execute(&mut *tx)
                 .await?;
         }
+        if fts {
+            sqlx::raw_sql(
+                "CREATE TRIGGER IF NOT EXISTS search_edit AFTER UPDATE OF body ON messages BEGIN
+                INSERT INTO message_fts(message_fts,rowid,body) VALUES('delete',old.id,old.body);
+                INSERT INTO message_fts(rowid,body) VALUES(new.id,new.body);
+            END;",
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("INSERT OR IGNORE INTO installation VALUES(1,?)")
+            .bind(utalk_core::rooms::new_id())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE message_context SET details=replace(details,'\"status\":\"pending\"','\"status\":\"failed\"') WHERE id IN (SELECT id FROM messages WHERE status='pending')").execute(&mut *tx).await?;
         // No outstanding UDP requests survive an application restart.
         sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending'")
             .execute(&mut *tx)
@@ -244,7 +269,12 @@ impl History {
         mine: bool,
         extra: Option<Extra>,
     ) -> Result<Message> {
+        let mut details = None;
         let (transfer, reference) = match extra {
+            Some(Extra::Room(data, file)) => {
+                details = Some(data);
+                (file, None)
+            }
             Some(Extra::File(file)) => (Some(file), None),
             Some(Extra::Quote(quote)) => (None, Some(quote)),
             None => (None, None),
@@ -284,6 +314,22 @@ impl History {
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();
+        if let Some(d) = &details {
+            sqlx::query("INSERT INTO received_posts VALUES(?,?,?)")
+                .bind(key)
+                .bind(&d.author.id)
+                .bind(&d.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if details.is_some() || peer.node.is_some() {
+            sqlx::query("INSERT INTO message_context(id,device,details) VALUES(?,?,?)")
+                .bind(id)
+                .bind(&peer.node)
+                .bind(details.as_ref().map(serde_json::to_string).transpose()?)
+                .execute(&mut *tx)
+                .await?;
+        }
         if let Some(item) = &transfer {
             sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")
                 .bind(id)
@@ -292,7 +338,26 @@ impl History {
                 .execute(&mut *tx)
                 .await?;
         }
-        let quote = if let Some(q) = reference {
+        let quote = if let Some(q) = details.as_ref().and_then(|d| d.reply.as_ref()) {
+            let target:Option<i64>=sqlx::query_scalar("SELECT id FROM message_details WHERE thread=? AND id<? AND json_extract(details,'$.id')=? AND json_extract(details,'$.author.id')=? AND recalled=0 AND substr(replace(replace(body,char(13),' '),char(10),' '),1,120)=?")
+            .bind(key).bind(id).bind(&q.id).bind(&q.author).bind(&q.excerpt).fetch_optional(&mut *tx).await?;
+            let me: String = sqlx::query_scalar("SELECT device FROM installation")
+                .fetch_one(&mut *tx)
+                .await?;
+            let mine = q.author == me;
+            sqlx::query("INSERT INTO replies VALUES(?,?,?,?)")
+                .bind(id)
+                .bind(target)
+                .bind(mine)
+                .bind(&q.excerpt)
+                .execute(&mut *tx)
+                .await?;
+            Some(ReplyRef {
+                target,
+                mine,
+                excerpt: q.excerpt.clone(),
+            })
+        } else if let Some(q) = reference {
             let target:Option<i64>=sqlx::query_scalar("SELECT id FROM messages WHERE thread=? AND packet=? AND (status IS NOT NULL)=? AND id<? AND (?5 IS NULL OR id=?5)
                 AND substr(replace(replace(body,char(13),' '),char(10),' '),1,120)=?6 ORDER BY id DESC LIMIT 1")
                 .bind(key).bind(q.packet.to_string()).bind(q.mine).bind(id).bind(q.local).bind(&q.excerpt)
@@ -314,6 +379,9 @@ impl History {
         };
         tx.commit().await?;
         Ok(Message {
+            device: peer.node.clone(),
+            details,
+            recalled: false,
             quote,
             starred: false,
             id,

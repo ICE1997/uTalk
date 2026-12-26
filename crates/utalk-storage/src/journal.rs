@@ -2,7 +2,10 @@
 use super::{Error, Extra, History, Message, Result};
 use serde::Serialize;
 use std::{collections::HashMap, net::SocketAddrV4};
-use utalk_core::{Event, Peer, Stage, Transfer};
+use utalk_core::{
+    Event, Peer, Stage, Transfer,
+    rooms::{Seat, Update},
+};
 
 pub const ECHO_KEY: &str = "local:echo";
 
@@ -13,6 +16,13 @@ pub fn peer_key(peer: &Peer) -> Result<String> {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Notice {
+    Room {
+        seat: Seat,
+    },
+    Revised {
+        key: String,
+        message: Message,
+    },
     Online {
         key: String,
         peer: Peer,
@@ -45,6 +55,8 @@ pub struct Journal {
     pending: HashMap<(SocketAddrV4, u64), (String, i64)>,
     // A download can outlive the live peer or its address assignment.
     transfers: HashMap<String, String>,
+    receipts: HashMap<(SocketAddrV4, u64), (String, i64, usize)>,
+    uploads: HashMap<String, (String, i64, usize)>,
 }
 
 impl Journal {
@@ -55,6 +67,8 @@ impl Journal {
             live: HashMap::new(),
             pending: HashMap::new(),
             transfers: HashMap::new(),
+            receipts: HashMap::new(),
+            uploads: HashMap::new(),
         }
     }
 
@@ -69,6 +83,74 @@ impl Journal {
         };
         let delivered = matches!(event, Event::Delivered { .. });
         Ok(Some(match event {
+            Event::Space(event) => match *event {
+                Update::Roster(seat) => {
+                    self.db.roster(&seat).await?;
+                    Notice::Room { seat }
+                }
+                Update::Message {
+                    seat,
+                    packet,
+                    text,
+                    details,
+                    file,
+                } => {
+                    let key = seat.key();
+                    let outgoing = details.author.id == seat.me;
+                    let message = self
+                        .db
+                        .append(
+                            &key,
+                            &seat.peer(),
+                            packet,
+                            text,
+                            outgoing,
+                            Some(Extra::Room(details, file)),
+                        )
+                        .await?;
+                    if let Some(d) = &message.details {
+                        for (i, r) in d.deliveries.iter().enumerate() {
+                            if let Some(uid) = &r.uid {
+                                self.uploads
+                                    .insert(uid.clone(), (key.clone(), message.id, i));
+                            } else if let Some(route) = r.route {
+                                self.receipts.insert(route, (key.clone(), message.id, i));
+                            }
+                        }
+                    }
+                    if !outgoing && let Some(file) = &message.transfer {
+                        self.transfers.insert(file.uid.clone(), key.clone());
+                    }
+                    Notice::Message { key, message }
+                }
+                Update::Recall {
+                    addr,
+                    room,
+                    author,
+                    target,
+                    outgoing,
+                } => {
+                    let (key, device) = if let Some(room) = room {
+                        (format!("room:{room}"), author)
+                    } else {
+                        let Some((key, peer)) = self.live.get(&addr) else {
+                            return Ok(None);
+                        };
+                        let Some(node) = &peer.node else {
+                            return Ok(None);
+                        };
+                        if !outgoing && author != *node {
+                            return Ok(None);
+                        }
+                        (key.clone(), node.clone())
+                    };
+                    let Some(message) = self.db.redact(&key, &device, &target, outgoing).await?
+                    else {
+                        return Ok(None);
+                    };
+                    Notice::Revised { key, message }
+                }
+            },
             Event::Online { peer } => {
                 let key = if let Some(echo) = self.echo {
                     if peer.addr != echo {
@@ -105,6 +187,19 @@ impl Journal {
                 }
             }
             Event::Delivered { addr, id } | Event::Timeout { addr, id } => {
+                if let Some((key, row, index)) = self.receipts.remove(&(addr, id)) {
+                    let message = self
+                        .db
+                        .delivered_to(
+                            &key,
+                            row,
+                            index,
+                            if delivered { "delivered" } else { "failed" },
+                            None,
+                        )
+                        .await?;
+                    return Ok(Some(Notice::Revised { key, message }));
+                }
                 let Some((key, row)) = self.pending.remove(&(addr, id)) else {
                     return Ok(None);
                 };
@@ -116,6 +211,21 @@ impl Journal {
                 }
             }
             Event::Transfer { item } => {
+                if let Some((key, row, index)) = self.uploads.get(&item.uid).cloned() {
+                    let status = match item.stage {
+                        Stage::Completed => "delivered",
+                        Stage::Cancelled => "cancelled",
+                        Stage::Rejected => "rejected",
+                        Stage::Expired | Stage::Failed => "failed",
+                        _ => return Ok(Some(Notice::Transfer { key, item })),
+                    };
+                    self.uploads.remove(&item.uid);
+                    let message = self
+                        .db
+                        .delivered_to(&key, row, index, status, Some(&item))
+                        .await?;
+                    return Ok(Some(Notice::Revised { key, message }));
+                }
                 if self.echo.is_some_and(|a| a != item.addr) {
                     return Ok(None);
                 }
@@ -165,6 +275,15 @@ impl Journal {
     }
 
     pub async fn finish(self) -> Result<()> {
+        for (key, id, index) in self
+            .receipts
+            .into_values()
+            .chain(self.uploads.into_values())
+        {
+            self.db
+                .delivered_to(&key, id, index, "failed", None)
+                .await?;
+        }
         for (_, id) in self.pending.into_values() {
             self.db.finish(id, false).await?
         }
