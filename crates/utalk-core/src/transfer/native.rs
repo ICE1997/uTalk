@@ -339,7 +339,7 @@ impl Engine {
         dir: PathBuf,
         limit: u64,
     ) -> Result<()> {
-        let a = self.pool.active.get_mut(&uid).ok_or(Error::Inactive)?;
+        let a = self.pool.active.get(&uid).ok_or(Error::Inactive)?;
         let n = a.native.clone().ok_or(Error::Inactive)?;
         let identity = self
             .room_files
@@ -356,8 +356,7 @@ impl Engine {
         {
             return Err(Error::Inactive);
         }
-        a.count.image_limit = Some(limit);
-        self.accept_native(uid, dir, None, n)
+        self.accept_native(uid, dir, None, n, Some(limit))
     }
     pub(super) fn accept_native(
         &mut self,
@@ -365,6 +364,7 @@ impl Engine {
         dir: PathBuf,
         name: Option<String>,
         n: Native,
+        image_limit: Option<u64>,
     ) -> Result<()> {
         let a = &self.pool.active[&uid];
         let addr = a.item.addr;
@@ -397,6 +397,8 @@ impl Engine {
             rx
         });
         a.save_as = name;
+        // A rejected automatic request must not cap a later manual download.
+        a.count.image_limit = image_limit;
         let size = a.item.file.size;
         let count = if n.digest.is_none() {
             a.count.with_source(resume::Source::Classic(format!(

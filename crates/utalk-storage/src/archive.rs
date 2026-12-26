@@ -77,6 +77,15 @@ impl History {
         if archive.device != me || !supported {
             return Err(Error::Archive);
         }
+        // A pending send must stay visible and cancellable after a restore.
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state IN ('waiting','sending'))",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            return Err(Error::PendingTexts);
+        }
         for (name, _) in TABLES.iter().rev() {
             sqlx::query(&format!("DELETE FROM {name}"))
                 .execute(&mut *tx)

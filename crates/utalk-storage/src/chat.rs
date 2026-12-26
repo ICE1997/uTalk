@@ -129,6 +129,13 @@ impl History {
 
     pub async fn change(&self, key: &str, change: Change) -> Result<()> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        if matches!(change, Change::Hide { .. } | Change::Clear { .. })
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE thread=? AND state IN ('waiting','sending'))"
+            ).bind(key).fetch_one(&mut *tx).await?
+        {
+            return Err(Error::PendingTexts);
+        }
         match change {
             Change::Mute { value } => {
                 sqlx::query("INSERT INTO thread_flags(thread,muted) VALUES(?,?) ON CONFLICT(thread) DO UPDATE SET muted=excluded.muted").bind(key).bind(value).execute(&mut *tx).await?;

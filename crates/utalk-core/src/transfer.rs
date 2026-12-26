@@ -491,7 +491,7 @@ impl Engine {
             return self.accept_folder(uid, dir);
         }
         if let Some(n) = a.native.clone() {
-            return self.accept_native(uid, dir, name, n);
+            return self.accept_native(uid, dir, name, n, None);
         }
         let addr = a.item.addr;
         let route = self.route(addr)?;

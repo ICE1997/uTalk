@@ -1592,3 +1592,36 @@ async fn deferred_send_is_bound_to_identity_and_never_replays_uncertain_claims()
     db.cancel_text(&key, claimed.0).await.unwrap();
     assert!(db.queued_texts(&key).await.unwrap().is_empty());
 }
+#[tokio::test]
+async fn queued_text_stays_visible_and_is_never_imported_from_backup() {
+    use utalk_storage::{Change, Error};
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("pending.db")).await.unwrap();
+    let mut device = peer(2425);
+    device.fingerprint = Some("c".repeat(64));
+    let key = utalk_storage::journal::peer_key(&device).unwrap();
+    db.enqueue_text(&key, &device, "pending body")
+        .await
+        .unwrap();
+    let data = db.backup().await.unwrap();
+    assert!(!String::from_utf8_lossy(&data).contains("pending body"));
+    assert!(matches!(db.restore(&data).await, Err(Error::PendingTexts)));
+    for operation in [Change::Clear { through: 9 }, Change::Hide { through: 9 }] {
+        assert!(matches!(
+            db.change(&key, operation).await,
+            Err(Error::PendingTexts)
+        ));
+    }
+    let mut other = device.clone();
+    other.fingerprint = Some("d".repeat(64));
+    assert!(db.claim_text(&key, &other).await.unwrap().is_none());
+    other = device.clone();
+    other.changed = true;
+    assert!(db.claim_text(&key, &other).await.unwrap().is_none());
+    other = device.clone();
+    other.addr.set_port(2426);
+    let (id, _) = db.claim_text(&key, &other).await.unwrap().unwrap();
+    db.finish_queued(id, true).await.unwrap();
+    db.restore(&data).await.unwrap();
+    assert!(db.queued_texts(&key).await.unwrap().is_empty());
+}
