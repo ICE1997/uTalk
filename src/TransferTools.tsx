@@ -1,7 +1,9 @@
+import Outbox from "./Outbox";
 import { wasInterrupted } from "./recovery";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  Clock3,
   Gauge,
   Download,
   HardDrive,
@@ -305,10 +307,16 @@ function Checkpoints() {
 }
 
 export function TransferTools() {
-  const [panel, open] = useState<"limits" | "checkpoints" | null>(null);
+  const [panel, open] = useState<"limits" | "checkpoints" | "outbox" | null>(
+    null,
+  );
   return (
     <>
-      <div className="flex gap-1">
+      <div className="flex gap-1 flex-wrap">
+        <Button size="sm" variant="ghost" onClick={() => open("outbox")}>
+          <Clock3 />
+          待发送中心
+        </Button>
         <Button size="sm" variant="ghost" onClick={() => open("limits")}>
           <Gauge />
           传输设置
@@ -318,8 +326,9 @@ export function TransferTools() {
           断点管理
         </Button>
       </div>
+      {panel === "outbox" && <Outbox close={() => open(null)} />}
       <Dialog
-        open={!!panel}
+        open={!!panel && panel !== "outbox"}
         onOpenChange={(v) => {
           if (!v) open(null);
         }}

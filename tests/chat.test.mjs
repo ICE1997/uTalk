@@ -437,11 +437,45 @@ function desktop() {
           };
         case "export_diagnostics":
           return !window.cancelSave;
-        case "queued_texts":
+        case "all_queued":
           return window.outbox ?? [];
+        case "queued_texts":
+          return (window.outbox ?? []).filter((i) => i.key === args.key);
+        case "pick_pending":
+          return args.folder
+            ? [{ name: "设计素材", items: 3, size: 24576, token: "tree-id" }]
+            : [
+                {
+                  name: "下周排期.xlsx",
+                  items: null,
+                  size: 8192,
+                  token: "file-id",
+                },
+              ];
+        case "enqueue_files":
+          window.outbox ??= [];
+          for (const token of args.tokens) {
+            const folder = token === "tree-id";
+            window.outbox.push({
+              key: args.key,
+              id: window.outbox.length + 1,
+              body: folder ? "设计素材" : "下周排期.xlsx",
+              file: {
+                size: folder ? 24576 : 8192,
+                items: folder ? 3 : null,
+                attempts: 0,
+              },
+              state: args.schedule.manual ? "manual" : "waiting",
+              expires: args.schedule.ttl
+                ? Math.floor(Date.now() / 1000) + args.schedule.ttl
+                : null,
+            });
+          }
+          return;
         case "enqueue_text":
           window.outbox ??= [];
           const next = {
+            key: args.key,
             id: args.schedule.id ?? window.outbox.length + 1,
             state: args.schedule.manual ? "manual" : "waiting",
             body: args.text,
@@ -461,7 +495,7 @@ function desktop() {
           window.outbox = window.outbox.filter((i) => !args.ids.includes(i.id));
           return;
         case "cancel_queued":
-          window.outbox = [];
+          window.outbox = window.outbox.filter((i) => i.id !== args.id);
           return;
         case "own_card":
           if (args?.card) window.ownCard = args.card;
@@ -876,7 +910,7 @@ async function screen(t, scale = 1) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v021-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v022-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -3155,4 +3189,88 @@ test("高 DPI 下的会话栏、快捷操作和窄窗口", async (t) => {
     }),
   );
   assert.deepEqual(overflow, []);
+});
+
+test("离线附件单独确认、按令牌排队并跨会话管理", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => window.presence("ready"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.evaluate(() => window.presence("gone"));
+  await click("上线后发送");
+  await click("添加文件");
+  await click("添加文件夹");
+  await page.getByText("已选 2 项").waitFor();
+  assert.equal(await page.getByLabel("发送方式").inputValue(), "manual");
+  assert.equal(await page.getByLabel("有效期").inputValue(), "86400");
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "enqueue_files"),
+    ),
+    false,
+  );
+  await page.getByLabel("发送方式").selectOption("auto");
+  await shot("pending-preview");
+  await click("确认加入待发送");
+  const list = page.getByLabel("待发送列表");
+  await list.getByText("下周排期.xlsx").waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "enqueue_files").args.tokens,
+    ),
+    ["file-id", "tree-id"],
+  );
+  assert.equal(await page.getByRole("button", { name: "立即发送" }).count(), 0);
+  await page.getByPlaceholder("写下对方上线后要发送的文字").fill("请查看附件");
+  await click("加入待发送");
+  await list.getByText("请查看附件").waitFor();
+  await page.keyboard.press("Escape");
+  await click("文件传输");
+  await click("待发送中心");
+  await list.getByText("设计素材").waitFor();
+  await shot("outbox-center");
+  await page.getByLabel("搜索待发送").fill("排期");
+  assert.equal(await list.locator("li").count(), 1);
+  await click("取消待发送");
+  await page.getByText("没有匹配的待发项目").waitFor();
+  await page.getByLabel("搜索待发送").clear();
+  assert.equal(await list.locator("li").count(), 2);
+  await page.setViewportSize({ width: 390, height: 660 });
+  await shot("outbox-narrow");
+  assert(
+    await page
+      .locator(".outbox-dialog")
+      .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+  );
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) =>
+        ["send_message", "send_composition", "submit_queued"].includes(c.cmd),
+      ),
+    ),
+    false,
+  );
+});
+test("待发附件按文件通道显示等待原因和立即发送", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => window.presence("chat"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await click("会话设置");
+  await page.getByRole("menuitem", { name: "待发送消息" }).click();
+  await click("添加文件");
+  await click("确认加入待发送");
+  await page.getByText(/等待文件通道/).waitFor();
+  await page.evaluate(() => window.presence("media"));
+  await page.getByRole("button", { name: "立即发送" }).waitFor();
+  await shot("outbox-online");
+  await page.keyboard.press("Escape");
+  await page.getByText("1 项待手动发送").waitFor();
+  await click("查看待发送");
+  await click("立即发送");
+  await page.getByText("暂无待发送消息").waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "submit_queued").length,
+    ),
+    1,
+  );
 });

@@ -1,7 +1,7 @@
 import { Portrait } from "./OwnCard";
 import { GroupRoster } from "./GroupRoster";
 import { avatarTone } from "./appearance";
-import { RecoveryHint } from "./TransferActivity";
+import { RecoveryHint, ContactHint } from "./TransferActivity";
 import { MoveHint } from "./Relocation";
 import { windowHistory } from "./HistoryWindow";
 import { DeviceBadge } from "./DeviceBadge";
@@ -1029,9 +1029,18 @@ export function Conversation({
             <Ellipsis />
           </Button>
         </header>
-        {p.online && !p.seat && (
-          <RecoveryHint person={p} open={() => onFiles(true)} />
-        )}
+        {p.online &&
+          !p.seat &&
+          (canQueue && !outbox && !covered ? (
+            <ContactHint
+              key={p.key}
+              person={p}
+              open={() => onFiles(true)}
+              queue={() => setOutbox(true)}
+            />
+          ) : (
+            <RecoveryHint person={p} open={() => onFiles(true)} />
+          ))}
         {p.nwt_uid && (
           <MoveHint person={p} refresh={() => revise((n) => n + 1)} />
         )}

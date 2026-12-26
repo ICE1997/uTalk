@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { ArrowUpRight, ArrowDownLeft, History } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { Item } from "./Outbox";
+import { ArrowUpRight, ArrowDownLeft, History, Clock3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useSession, type Contact } from "./session";
 import { latestIssue } from "./recovery";
@@ -89,10 +92,80 @@ export function Traffic({ thread }: { thread: string }) {
   );
 }
 
+export function ContactHint({
+  person,
+  open,
+  queue,
+}: {
+  person: Contact;
+  open: () => void;
+  queue: () => void;
+}) {
+  const key = person.key;
+  const [items, setItems] = useState<Item[]>([]);
+  useEffect(() => {
+    let serial = 0;
+    let timer: number | undefined;
+    const load = async () => {
+      const id = ++serial;
+      const rows = await invoke<Item[]>("queued_texts", { key }).catch(
+        () => [],
+      );
+      if (serial !== id) return;
+      setItems(rows);
+      window.clearTimeout(timer);
+      const next = Math.min(
+        ...rows
+          .filter((i) => ["manual", "waiting", "failed"].includes(i.state))
+          .map((i) => i.expires ?? Infinity),
+      );
+      if (Number.isFinite(next))
+        timer = window.setTimeout(
+          load,
+          Math.max(1000, next * 1000 - Date.now() + 100),
+        );
+    };
+    let active = true;
+    const sub = listen<string>("utalk-outbox", (e) => {
+      if (active && e.payload === key) void load();
+    });
+    void load();
+    return () => {
+      active = false;
+      serial++;
+      window.clearTimeout(timer);
+      void sub.then((off) => off());
+    };
+  }, [key]);
+  const attention = items.filter((i) =>
+    ["manual", "changed", "failed", "unknown"].includes(i.state),
+  );
+  const issue = attention.find((i) => i.state !== "manual");
+  if (attention.length)
+    return (
+      <div className="move-hint">
+        <Clock3 size={16} />
+        <span className="truncate">
+          {issue?.state === "changed"
+            ? "待发附件已变更或无法读取"
+            : issue
+              ? "有待发任务需要核对"
+              : attention.length + " 项待手动发送"}
+        </span>
+        <Button size="sm" variant="outline" onClick={queue}>
+          查看待发送
+        </Button>
+      </div>
+    );
+  return <RecoveryHint person={person} open={open} pending={items} />;
+}
+
 export function RecoveryHint({
   person,
   open,
+  pending = [],
 }: {
+  pending?: Item[];
   person: Contact;
   open: () => void;
 }) {
@@ -100,6 +173,17 @@ export function RecoveryHint({
   const [hidden, hide] = useState("");
   if (!issue || issue.item.uid === hidden) return null;
   const t = issue.item;
+  if (
+    t.outgoing &&
+    pending.some(
+      (i) =>
+        i.file &&
+        i.file.attempts > 0 &&
+        ["waiting", "sending"].includes(i.state) &&
+        i.body === t.file.name,
+    )
+  )
+    return null;
   return (
     <div className="move-hint">
       <History size={16} />

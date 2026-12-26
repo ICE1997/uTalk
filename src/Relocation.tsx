@@ -192,7 +192,7 @@ function MergeNotice({
           </div>
           <p className="text-sm wrap-anywhere">设备标识 · {dest.nwt_uid}</p>
           <p className="text-sm">
-            历史、收藏、草稿、备注和免打扰设置将归入当前会话。不会发送消息、重试文件或转移图片自动接收权限。有待发送文字时请先处理原队列。
+            历史、收藏、草稿、备注和免打扰设置将归入当前会话。不会发送消息、重试文件或转移图片自动接收权限。有待发送消息或附件时请先处理原队列。
           </p>
           {labelsConflict && (
             <label className="text-sm">
