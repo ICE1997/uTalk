@@ -155,9 +155,14 @@ export function Popup({
             isImage(m.transfer) &&
             entry("sticker", "收藏为表情", <SmilePlus />)}
           {(!nativeRoom ||
-            m.details?.deliveries.some((d) => d.status === "sent")) &&
+            m.details?.deliveries.some(
+              (d) => d.status === "sent" || !!d.uid,
+            )) &&
             !!m.status &&
-            !m.transfer &&
+            (!m.transfer ||
+              (nativeRoom &&
+                !!m.transfer.classic_document &&
+                m.transfer.classic_document === m.details?.id)) &&
             (m.device || m.details) &&
             Date.now() - m.at < 120000 &&
             entry("recall", "撤回", <Undo2 />)}
@@ -478,7 +483,9 @@ export function ConfirmAction({
           <DialogTitle>{titles[action]}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {action === "recall"
-              ? "将向在线设备发送撤回请求。对方可能已保存副本，离线设备和引用摘要不受影响。部分客户端无法确认撤回结果。"
+              ? items[0]?.transfer
+                ? "将停止本次分享并向在线群成员发送撤回请求。对方已保存的文件和离线副本仍会保留。"
+                : "将向在线设备发送撤回请求。对方可能已保存副本，离线设备和引用摘要不受影响。部分客户端无法确认撤回结果。"
               : action === "clear"
                 ? "清空与 " +
                   name +

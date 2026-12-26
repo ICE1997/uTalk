@@ -41,6 +41,9 @@ pub struct GroupShare {
 pub struct Transfer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_share: Option<Box<GroupShare>>,
+    /// Document UUID for a single Classic group attachment (not a share ticket).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classic_document: Option<String>,
     pub uid: String,
     pub addr: Addr,
     pub packet: u64,
@@ -201,6 +204,7 @@ struct Active {
     item: Transfer,
     detached: bool,
     since: Instant,
+    created: Instant,
     running: Option<Instant>,
     sample: u64,
     save_as: Option<String>,
@@ -346,6 +350,7 @@ impl Engine {
             outgoing: source.is_some(),
             folder: false,
             group_share: None,
+            classic_document: None,
             image_acknowledged: false,
             done: 0,
             resumed: 0,
@@ -380,6 +385,7 @@ impl Engine {
                 source,
                 since: Instant::now(),
                 sample: 0,
+                created: Instant::now(),
                 running: None,
                 save_as: None,
                 count: streams::Counter::limited(self.pool.bandwidth.select(item.outgoing)),
@@ -836,6 +842,43 @@ impl Engine {
             }
         };
         let _ = tokio::time::timeout(Duration::from_secs(1), draining).await;
+    }
+
+    pub(crate) fn bind_classic_document(&mut self, item: &mut Transfer, document: &str) {
+        item.classic_document = Some(document.to_owned());
+        self.pool
+            .active
+            .get_mut(&item.uid)
+            .unwrap()
+            .item
+            .classic_document = item.classic_document.clone();
+    }
+
+    // A peer can only withdraw its own attachment in this room. Invalidate
+    // outstanding offers and the sender's retry tickets, never a saved path.
+    pub(crate) fn withdraw_classic(&mut self, room: &str, author: &str, target: &str, mine: bool) {
+        if mine {
+            self.pool
+                .invalidate_shares(|s| s.room == room && s.post == target);
+        }
+        let ids: Vec<_> = self
+            .pool
+            .active
+            .values()
+            .filter(|a| {
+                a.created.elapsed() < Duration::from_secs(120)
+                    && a.item.outgoing == mine
+                    && a.item.classic_document.as_deref() == Some(target)
+                    && self
+                        .room_files
+                        .get(&a.item.uid)
+                        .is_some_and(|(id, uid)| id == room && (mine || uid == author))
+            })
+            .map(|a| a.item.uid.clone())
+            .collect();
+        for uid in ids {
+            self.end(&uid, Stage::Cancelled, None);
+        }
     }
 
     pub(super) fn terminate(&mut self, filter: impl Fn(&Transfer) -> bool, stage: Stage) {

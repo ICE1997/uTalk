@@ -485,8 +485,10 @@ impl Engine {
                         sent = Some(p.addr);
                     }
                 }
+                let addr = sent.ok_or(Error::Offline)?;
+                self.withdraw_classic(&seat.room.id, &seat.me, &target, true);
                 self.room_event(Update::Recall {
-                    addr: sent.ok_or(Error::Offline)?,
+                    addr,
                     room,
                     author: seat.me,
                     target,
@@ -644,6 +646,7 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|s| current(s) && s.room.joined(uid) && uid != s.me)
                 {
+                    self.withdraw_classic(&id, uid, &target, false);
                     self.room_event(Update::Recall {
                         addr: peer.addr,
                         room: Some(id),
@@ -689,7 +692,7 @@ impl Engine {
         // Classic counters can restart. Use the document UUID if present,
         // otherwise distinguish documents by body. This is a storage key only.
         let sequence = if mid.is_some() { 0 } else { packet };
-        let single_text = matches!(parts.as_slice(), [Part::Text(_)]);
+        let single = parts.len() == 1;
         let identity = mid.clone().unwrap_or_else(|| format!("{parts:?}"));
         let scope = format!("{}:{uid}", s.room.id);
         match self
@@ -710,12 +713,12 @@ impl Engine {
             }
         }
         for (index, part) in parts.into_iter().enumerate() {
-            let id = mid.clone().filter(|_| single_text).unwrap_or_else(|| {
+            let id = mid.clone().filter(|_| single).unwrap_or_else(|| {
                 hex::encode(Md5::digest(format!(
                     "{scope}:{sequence}:{index}:{identity}"
                 )))
             });
-            let (text, file) = match part {
+            let (text, mut file) = match part {
                 Part::Text(text) => (text, None),
                 Part::Share(offer) => {
                     let share_port = self.share_port(addr, &uid, &offer).expect("admitted share");
@@ -733,6 +736,12 @@ impl Engine {
                     (format!("[图片] {}", item.file.name), Some(Box::new(item)))
                 }
             };
+            if single
+                && mid.is_some()
+                && let Some(t) = file.as_mut()
+            {
+                self.bind_classic_document(t, &id);
+            }
             let mentions = if file.is_none() {
                 mentioned(&s.room, &text)
             } else {
@@ -820,7 +829,7 @@ impl Engine {
                     }
                     for (i, f) in files.iter().enumerate() {
                         let p = &rows[offset + i].0;
-                        let t = match f {
+                        let mut t = match f {
                             Attachment::Image(path) => {
                                 self.group_image(addr, m.id.clone(), path.clone(), &mut parts)
                                     .await?
@@ -848,6 +857,7 @@ impl Engine {
                                 .await?
                             }
                         };
+                        self.bind_classic_document(&mut t, &p.id);
                         items.push(t);
                     }
                     // Windows shows only the file card when file2 shares a
@@ -860,7 +870,7 @@ impl Engine {
                             (
                                 task,
                                 if let Some(task) = task {
-                                    group::message(&post.room, task, part)
+                                    group::document(&post.room, task, part, &rows[i].0.id)
                                 } else {
                                     group::document(&post.room, packet, part, &post.id)
                                 },

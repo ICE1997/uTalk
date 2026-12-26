@@ -125,6 +125,8 @@ export function peerInfo({
 }
 export type Transfer = {
   group_share?: { room: string; member: string; post: string };
+  classic_document?: string;
+  elapsed_ms?: number;
   folder?: boolean;
   uid: string;
   file: { name: string; size: number; image: boolean };
@@ -850,7 +852,8 @@ export const useSession = create<Session>((set, get) => ({
         const m = event.message;
         const progressByMember = { ...s.progressByMember };
         for (const d of m.details?.deliveries ?? [])
-          if (d.uid && d.status !== "pending") delete progressByMember[d.uid];
+          if (d.uid && (m.recalled || d.status !== "pending"))
+            delete progressByMember[d.uid];
         const refresh = (old: Message) =>
           old.id === m.id
             ? m
@@ -866,14 +869,16 @@ export const useSession = create<Session>((set, get) => ({
           ...(active
             ? { page: { ...s.page, messages: s.page.messages.map(refresh) } }
             : {}),
-          ...(m.transfer
-            ? {
-                transfers: [
-                  { id: m.id, key, item: m.transfer, at: m.at },
-                  ...s.transfers.filter((t) => t.id !== m.id),
-                ].filter((r, i) => i < 100 || inProgress(r.item)),
-              }
-            : {}),
+          ...(m.recalled
+            ? { transfers: s.transfers.filter((t) => t.id !== m.id) }
+            : m.transfer
+              ? {
+                  transfers: [
+                    { id: m.id, key, item: m.transfer, at: m.at },
+                    ...s.transfers.filter((t) => t.id !== m.id),
+                  ].filter((r, i) => i < 100 || inProgress(r.item)),
+                }
+              : {}),
         };
       }
       if (event.type === "message") {

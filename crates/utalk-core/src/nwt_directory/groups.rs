@@ -593,6 +593,42 @@ async fn roundtrip() {
             break;
         }
     }
+    // A recalled attachment must no longer be downloadable from either side.
+    for attachment in [
+        rooms::Attachment::File(root.join("记录.bin")),
+        rooms::Attachment::Image(dir.path().join("test.png")),
+        rooms::Attachment::Folder(crate::Folder::inspect(root.clone()).await.unwrap()),
+    ] {
+        owner
+            .post_bundle(post(&joined, ""), vec![attachment])
+            .await
+            .unwrap();
+        let Update::Message {
+            file: Some(sent), ..
+        } = next_room(&mut left).await
+        else {
+            panic!()
+        };
+        let Update::Message {
+            file: Some(received),
+            ..
+        } = next_room(&mut right).await
+        else {
+            panic!()
+        };
+        let doc = sent.classic_document.clone().unwrap();
+        assert_eq!(received.classic_document.as_ref(), Some(&doc));
+        owner
+            .recall(Some(id.clone()), doc.clone(), vec![y.clone()])
+            .await
+            .unwrap();
+        for events in [&mut left, &mut right] {
+            assert!(matches!(next_room(events).await,Update::Recall{target,..} if target==doc));
+        }
+        assert!(user.accept(received.uid, out.clone()).await.is_err());
+        assert!(owner.retry_group(*sent).await.is_err());
+    }
+
     owner
         .edit_room(save(joined.room.version, vec![y.clone()]))
         .await

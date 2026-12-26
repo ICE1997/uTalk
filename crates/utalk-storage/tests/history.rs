@@ -827,7 +827,7 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
     };
     details.id = new_id();
     let mut item:Transfer=serde_json::from_value(serde_json::json!({
-        "uid":"repeat","addr":peer(2425).addr,"packet":42,"file":{"id":17,"name":"表格.csv","size":20,"modified":0,"image":false},
+        "uid":"repeat","classic_document":details.id,"addr":peer(2425).addr,"packet":42,"file":{"id":17,"name":"表格.csv","size":20,"modified":0,"image":false},
         "stage":"waiting","done":0,"outgoing":false,
         "group_share":{"room":seat.room.id,"member":remote.id,"ticket":new_id(),"post":details.id}
     })).unwrap();
@@ -853,6 +853,21 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
     let threads = db.threads().await.unwrap();
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].unread, 2);
+    let withdraw = |author: String| {
+        Event::Space(Box::new(Update::Recall {
+            addr: peer(2425).addr,
+            room: Some(seat.room.id.clone()),
+            author,
+            target: item.classic_document.clone().unwrap(),
+            outgoing: false,
+        }))
+    };
+    assert!(journal.push(withdraw(new_id())).await.unwrap().is_none());
+    assert!(db.transfer("repeat").await.is_ok());
+    assert!(
+        matches!(journal.push(withdraw(remote.id)).await.unwrap(),Some(Notice::Revised{message,..}) if message.recalled && message.transfer.is_none())
+    );
+    assert!(db.transfer("repeat").await.is_err());
 }
 
 #[tokio::test]

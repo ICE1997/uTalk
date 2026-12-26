@@ -130,6 +130,7 @@ impl Engine {
         );
         let mut a = self.pool.active.remove(&item.uid).unwrap();
         item.uid = old.uid;
+        item.classic_document = old.classic_document;
         a.item = item.clone();
         self.pool.active.insert(item.uid.clone(), a);
         self.room_files

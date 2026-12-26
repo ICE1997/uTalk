@@ -105,12 +105,18 @@ impl History {
             .unwrap_or_default()
             .as_millis() as i64;
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let row:Option<i64>=sqlx::query_scalar("SELECT id FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2 AND sent_at>=?3 AND recalled=0 AND data IS NULL
+        let row:Option<i64>=sqlx::query_scalar("SELECT id FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2 AND sent_at>=?3 AND recalled=0 AND (data IS NULL OR
+            (thread LIKE 'room:nwt:%' AND json_extract(data,'$.classic_document')=?5))
             AND ((details IS NULL AND device=?4 AND packet=?5) OR
             (details IS NULL AND ?4 LIKE 'nwt:%' AND device=(?4||':'||?5)) OR
             (json_extract(details,'$.author.id')=?4 AND json_extract(details,'$.id')=?5)) ORDER BY id DESC LIMIT 1")
             .bind(key).bind(outgoing).bind(now-120_000).bind(author).bind(target).fetch_optional(&mut *tx).await?;
         let Some(id) = row else { return Ok(None) };
+        // Only the card is retracted. Never unlink an already saved file.
+        sqlx::query("DELETE FROM attachments WHERE message_id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM nwt_promotion WHERE id=?")
             .bind(id)
             .execute(&mut *tx)

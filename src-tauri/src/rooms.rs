@@ -83,10 +83,14 @@ pub async fn recall_message(
         .as_millis() as i64;
     if message.status.is_none()
         || message.recalled
-        || message.transfer.is_some()
+        || message.transfer.as_ref().is_some_and(|t| {
+            !key.starts_with("room:nwt:")
+                || t.classic_document.is_none()
+                || t.classic_document.as_ref() != message.details.as_ref().map(|d| &d.id)
+        })
         || now - message.at >= 120_000
     {
-        return Err("只能撤回两分钟内自己发送的文字".into());
+        return Err("只能撤回两分钟内自己发送的文字或支持撤回的原生群附件".into());
     }
     if message.details.is_none()
         && let Some((uid, doc)) = message
