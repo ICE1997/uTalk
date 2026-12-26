@@ -139,6 +139,8 @@ export type Transfer = {
   outgoing: boolean;
   image_acknowledged?: boolean;
   done: number;
+  resumed?: number;
+  retained?: number;
   bps?: number;
   path: string | null;
   detail: string | null;

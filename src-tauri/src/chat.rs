@@ -287,6 +287,7 @@ mod tests {
             charset: Charset::Utf8,
             replies: true,
             folders: false,
+            resume: false,
             node: None,
             fingerprint: None,
             changed: false,

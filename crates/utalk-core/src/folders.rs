@@ -134,8 +134,12 @@ impl Folder {
             }
             for child in fs::read_dir(&parent)? {
                 let child = child?.path();
-                let path = format!("{prefix}{}", file_name(&child)?);
+                let name = file_name(&child)?;
                 let stat = check_type(&child)?;
+                if stat.is_file() && crate::resume::checkpoint_name(&name).is_some() {
+                    continue;
+                }
+                let path = format!("{prefix}{name}");
                 let directory = stat.is_dir();
                 names.add(&path, directory)?;
                 if directory {
@@ -274,6 +278,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_owned();
         fs::write(root.join("zero"), []).unwrap();
+        let checkpoint = format!(".utalk-{}-{}.part", "a".repeat(32), "0".repeat(64));
+        fs::write(root.join(checkpoint), b"unrelated private attachment").unwrap();
         assert!(Folder::inspect(root.clone()).await.is_err());
         fs::write(root.join("file"), "x").unwrap();
         let tree = Folder::inspect(root.clone()).await.unwrap();

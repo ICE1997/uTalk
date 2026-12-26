@@ -615,7 +615,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v011-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v012-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1098,17 +1098,34 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
   await page.evaluate(() => window.presence("media"));
   await button.waitFor({ state: "detached" });
   await page.evaluate(() =>
+    window.receiveNative("[文件夹] 中断", {
+      uid: "dir-break",
+      folder: true,
+      file: { name: "中断", image: false, size: 1540096 },
+      stage: "failed",
+      done: 524288,
+      retained: 524288,
+      outgoing: false,
+      path: null,
+    }),
+  );
+  await page.getByText(/已保留 512 KB，重发后选原目录续传/).waitFor();
+  assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await shot("folder-resume");
+  await page.evaluate(() =>
     window.receiveNative("[文件夹] 完成.png", {
       uid: "dir-2",
       folder: true,
       file: { name: "完成.png", image: false, size: 1540096 },
       stage: "completed",
       done: 1540096,
+      resumed: 520192,
       outgoing: false,
       path: "out/完成.png",
     }),
   );
   await page.getByRole("button", { name: "显示文件夹位置" }).waitFor();
+  await page.getByText("已续传 · 沿用 508 KB").waitFor();
   assert.equal(
     await page
       .locator(".file-card")

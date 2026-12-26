@@ -127,6 +127,7 @@ pub struct Packet {
     pub clipboard: bool,
     pub replies: bool,
     pub folders: bool,
+    pub resume: bool,
     pub node: Option<String>,
     pub fingerprint: Option<String>,
 }
@@ -258,6 +259,7 @@ impl Codec for IpMsg {
         let mut host = decode_text(host_bytes, encoding)?;
         let mut replies = false;
         let mut folders = false;
+        let mut resume = false;
         let mut node = None;
         let mut secure = false;
         let mut fingerprint = None;
@@ -294,6 +296,7 @@ impl Codec for IpMsg {
                                 "GN" => group = value.into(),
                                 "UT" if client == Client::IpMsg => {
                                     replies = value.split(',').any(|v| v == "reply/1");
+                                    resume = value.split(',').any(|v| v == "resume/1");
                                     folders = value.split(',').any(|v| v == "folder/1");
                                     secure = value.split(',').any(|v| v == "secure/1");
                                     spaces = value.split(',').any(|v| v == "room/1");
@@ -406,6 +409,7 @@ impl Codec for IpMsg {
             clipboard: cmd & CLIPBOARD != 0,
             replies,
             folders: folders && secure && cmd & ATTACH != 0,
+            resume: resume && secure && cmd & ATTACH != 0,
             fingerprint: if secure {
                 Some(fingerprint.ok_or(Error::Invalid)?)
             } else {
@@ -436,7 +440,11 @@ impl Codec for IpMsg {
                     .fingerprint
                     .as_ref()
                     .map(|k| {
-                        let folder = if self.transfers { ",folder/1" } else { "" };
+                        let folder = if self.transfers {
+                            ",folder/1,resume/1"
+                        } else {
+                            ""
+                        };
                         format!(",secure/1{folder}{ut}\nUK:{k}")
                     })
                     .unwrap_or(ut);

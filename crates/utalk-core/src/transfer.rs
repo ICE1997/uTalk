@@ -3,7 +3,7 @@ mod native;
 pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
 use super::*;
 use serde::Deserialize;
-use std::{collections::VecDeque, path::PathBuf, pin::Pin, sync::atomic::Ordering};
+use std::{collections::VecDeque, path::PathBuf, pin::Pin};
 use tokio::{
     fs::File,
     net::{TcpListener, TcpStream},
@@ -42,6 +42,10 @@ pub struct Transfer {
     #[serde(default)]
     pub image_acknowledged: bool,
     pub done: u64,
+    #[serde(default)]
+    pub resumed: u64,
+    #[serde(default)]
+    pub retained: u64,
     #[serde(default)]
     pub bps: u64,
     pub stage: Stage,
@@ -255,6 +259,8 @@ impl Engine {
             folder: false,
             image_acknowledged: false,
             done: 0,
+            resumed: 0,
+            retained: 0,
             bps: 0,
             stage: if deferred.is_some() {
                 Stage::Queued
@@ -359,7 +365,7 @@ impl Engine {
             let (uid, job) = self.pool.ready.remove(upload.unwrap_or(0)).unwrap();
             let a = self.pool.active.get_mut(&uid).unwrap();
             a.item.stage = Stage::Transferring;
-            a.sample = a.item.done;
+            a.sample = a.item.done.saturating_sub(a.count.resumed());
             a.since = Instant::now();
             a.task = Some(self.pool.jobs.spawn(job));
             (self.emit)(Event::Transfer {
@@ -389,24 +395,38 @@ impl Engine {
         }
         let addr = a.item.addr;
         let route = self.route(addr)?;
-        let charset = self.peers.get(&addr).ok_or(Error::Offline)?.0.charset;
-        let (_, req) = self.packet(
-            &Body::GetFile {
-                packet: a.item.packet,
-                file: a.item.file.id,
-                offset: 0,
-            },
-            charset,
-        )?;
-        let a = self.pool.active.get_mut(&uid).unwrap();
-        a.save_as = name;
-        let size = a.item.file.size;
+        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
+        let charset = peer.charset;
+        let packet = a.item.packet;
+        let meta = a.item.file.clone();
+        let file = meta.id;
+        let count = match &route {
+            Some((_, key)) if peer.resume && !meta.image => a
+                .count
+                .with_source(resume::Source::Secure(format!("file/{key}\0{}", meta.name))),
+            _ => a.count.clone(),
+        };
+        let codec = self.codec.clone();
+        let id = self.next_packet_id();
+        let req = move |offset| {
+            codec
+                .encode(
+                    id,
+                    &Body::GetFile {
+                        packet,
+                        file,
+                        offset,
+                    },
+                    charset,
+                )
+                .map_err(io::Error::other)
+        };
+        self.pool.active.get_mut(&uid).unwrap().save_as = name;
         let bind = *self.cfg.bind.ip();
-        let count = a.count.clone();
         self.enqueue(uid.clone(), async move {
             Job::Done(
                 uid,
-                streams::download(bind, addr, req, &dir, size, count, route)
+                streams::download(bind, addr, req, &dir, &meta, count, route)
                     .await
                     .map(Some),
             )
@@ -471,7 +491,7 @@ impl Engine {
         let uid = t.uid.clone();
         let size = t.file.size;
         let count = a.count.clone();
-        count.store(offset, Ordering::Relaxed);
+        count.reused(offset);
         self.enqueue(uid.clone(), async move {
             Job::Done(
                 uid,
@@ -566,7 +586,9 @@ impl Engine {
             task.abort()
         }
         let mut item = a.item;
-        item.done = a.count.load(Ordering::Relaxed);
+        item.done = a.count.done();
+        item.resumed = a.count.resumed();
+        item.retained = a.count.retained();
         item.bps = 0;
         item.stage = stage;
         item.detail = detail;
@@ -671,12 +693,14 @@ impl Engine {
     pub(super) fn progress(&mut self) {
         let mut expired = vec![];
         for a in self.pool.active.values_mut() {
-            let done = a.count.load(Ordering::Relaxed);
+            let done = a.count.done();
+            a.item.resumed = a.count.resumed().min(done);
+            let sent = done - a.item.resumed;
             let previous = a.item.bps;
             let elapsed = a.since.elapsed();
             if a.task.is_some() && elapsed >= Duration::from_millis(500) {
-                a.item.bps = (done.saturating_sub(a.sample) as f64 / elapsed.as_secs_f64()) as u64;
-                a.sample = done;
+                a.item.bps = (sent.saturating_sub(a.sample) as f64 / elapsed.as_secs_f64()) as u64;
+                a.sample = sent;
                 a.since = Instant::now();
             }
             if a.item.done != done || previous != a.item.bps {

@@ -189,6 +189,7 @@ impl Peer {
             clipboard: false,
             replies: false,
             folders: false,
+            resume: false,
             node: None,
             fingerprint: None,
             changed: false,
@@ -382,6 +383,7 @@ impl Engine {
         peer.clipboard = false;
         peer.replies = false;
         peer.folders = false;
+        peer.resume = false;
         peer.user.clear();
         peer.host.clear();
         self.terminate_legacy(|t| t.addr == addr, Stage::Cancelled);

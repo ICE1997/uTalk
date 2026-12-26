@@ -1,6 +1,6 @@
 //! Bounded TCP work. Only the actor may publish a finished download.
 use crate::{
-    Addr,
+    Addr, resume,
     secure::{self, Channel, Identity, Link},
 };
 const CHUNK: usize = 32 * 1024;
@@ -16,13 +16,50 @@ use std::{
 use tempfile::{NamedTempFile, TempPath};
 use tokio::{
     fs::File,
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
     time::timeout,
 };
 use utalk_protocol::MAX_PACKET;
 
-pub type Counter = Arc<AtomicU64>;
+#[derive(Clone, Default)]
+pub(crate) struct Counter {
+    totals: Arc<Totals>,
+    pub source: Option<resume::Source>,
+}
+#[derive(Default)]
+struct Totals {
+    transferred: AtomicU64,
+    resumed: AtomicU64,
+    retained: AtomicU64,
+}
+
+impl Counter {
+    pub fn with_source(&self, source: resume::Source) -> Self {
+        Self {
+            source: Some(source),
+            ..self.clone()
+        }
+    }
+    pub fn advance(&self, n: u64) {
+        self.totals.transferred.fetch_add(n, Ordering::Relaxed);
+    }
+    pub fn reused(&self, n: u64) {
+        self.totals.resumed.fetch_add(n, Ordering::Relaxed);
+    }
+    pub fn saved(&self, n: u64) {
+        self.totals.retained.fetch_add(n, Ordering::Relaxed);
+    }
+    pub fn resumed(&self) -> u64 {
+        self.totals.resumed.load(Ordering::Relaxed)
+    }
+    pub fn retained(&self) -> u64 {
+        self.totals.retained.load(Ordering::Relaxed)
+    }
+    pub fn done(&self) -> u64 {
+        self.totals.transferred.load(Ordering::Relaxed) + self.resumed()
+    }
+}
 const IDLE: Duration = Duration::from_secs(30);
 
 pub async fn handshake(mut stream: TcpStream) -> io::Result<(TcpStream, Vec<u8>)> {
@@ -71,7 +108,7 @@ async fn copy(
         }
         timeout(IDLE, writer.write_all(&buf[..len])).await??;
         left -= len as u64;
-        count.fetch_add(len as u64, Ordering::Relaxed);
+        count.advance(len as u64);
     }
     timeout(IDLE, writer.flush()).await??;
     Ok(())
@@ -79,12 +116,12 @@ async fn copy(
 
 pub async fn upload(
     mut file: File,
-    stream: Link,
+    mut stream: Link,
     offset: u64,
     size: u64,
     count: Counter,
 ) -> io::Result<()> {
-    file.seek(io::SeekFrom::Start(offset)).await?;
+    resume::seek(&mut file, &mut stream, offset).await?;
     let mut left = size - offset;
     match stream {
         Link::Legacy(mut tcp) => {
@@ -98,7 +135,7 @@ pub async fn upload(
                 timeout(IDLE, file.read_exact(&mut buf[..n])).await??;
                 timeout(IDLE, ch.send(&buf[..n])).await??;
                 left -= n as u64;
-                count.fetch_add(n as u64, Ordering::Relaxed);
+                count.advance(n as u64);
             }
             ch.stream.shutdown().await
         }
@@ -108,36 +145,51 @@ pub async fn upload(
 pub async fn download(
     bind: std::net::Ipv4Addr,
     addr: Addr,
-    request: Vec<u8>,
+    request: impl FnOnce(u64) -> io::Result<Vec<u8>>,
     dir: &Path,
-    size: u64,
+    meta: &utalk_protocol::FileMeta,
     count: Counter,
     route: Option<(Identity, String)>,
 ) -> io::Result<TempPath> {
     tokio::fs::create_dir_all(dir).await?;
     let (f, path) = NamedTempFile::new_in(dir)?.into_parts();
     let mut file = File::from_std(f);
-    let mut stream = secure::connect(bind, addr).await?;
-    if let Some((id, key)) = route {
-        let mut ch = timeout(IDLE, Channel::request(stream, &id, &key, &request)).await??;
-        let mut left = size;
-        while left > 0 {
-            let n = left.min(CHUNK as u64) as usize;
-            let block = timeout(IDLE, ch.read(n)).await??;
-            if block.len() != n {
-                return Err(io::Error::other("加密文件块不完整"));
+    let size = meta.size;
+    let mut cache = resume::Cache::new(dir, count.clone()).await;
+    let id = cache
+        .prepare(&path, &mut file, "", size, meta.modified)
+        .await?;
+    let part = cache.part(id);
+    let offset = part.offset();
+    let request = request(offset)?;
+    let result = async {
+        let mut stream = secure::connect(bind, addr).await?;
+        if let Some((id, key)) = route {
+            let mut ch = timeout(IDLE, Channel::request(stream, &id, &key, &request)).await??;
+            part.verify(&mut ch).await?;
+            count.reused(offset);
+            let mut left = size - offset;
+            while left > 0 {
+                let n = left.min(CHUNK as u64) as usize;
+                let block = timeout(IDLE, ch.read(n)).await??;
+                if block.len() != n {
+                    return Err(io::Error::other("加密文件块不完整"));
+                }
+                timeout(IDLE, part.write(&mut file, &block)).await??;
+                left -= n as u64;
+                count.advance(n as u64);
             }
-            timeout(IDLE, file.write_all(&block)).await??;
-            left -= n as u64;
-            count.fetch_add(n as u64, Ordering::Relaxed);
+            file.flush().await?;
+        } else {
+            timeout(IDLE, stream.write_all(&request)).await??;
+            copy(stream, &mut file, size, count).await?;
         }
-        file.flush().await?;
-    } else {
-        timeout(IDLE, stream.write_all(&request)).await??;
-        copy(stream, &mut file, size, count).await?;
+        file.sync_all().await
     }
-    file.sync_all().await?;
+    .await;
+    let _ = file.flush().await;
     drop(file);
+    cache.finish(result).await?;
     Ok(path)
 }
 

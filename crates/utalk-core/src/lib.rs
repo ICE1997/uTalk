@@ -4,6 +4,7 @@ use diagnostics::Signal;
 mod folders;
 pub mod network;
 mod nwt_folders;
+mod resume;
 pub use folders::Folder;
 mod nwt;
 mod nwt_codec;
@@ -129,6 +130,8 @@ pub struct Peer {
     pub replies: bool,
     #[serde(default)]
     pub folders: bool,
+    #[serde(default)]
+    pub resume: bool,
     #[serde(default)]
     pub node: Option<String>,
     #[serde(default)]
@@ -365,7 +368,7 @@ struct Engine {
     socket: Option<UdpSocket>,
     faulty: Arc<AtomicBool>,
     pool: transfer::Pool,
-    codec: Box<dyn Codec>,
+    codec: Arc<dyn Codec>,
     cfg: Config,
     local: HashSet<Addr>,
     peers: HashMap<Addr, (Peer, Instant)>,
@@ -602,7 +605,7 @@ async fn launch(
         faulty: faulty.clone(),
         pool,
         socket,
-        codec,
+        codec: codec.into(),
         cfg,
         local,
         peers: HashMap::new(),
@@ -663,9 +666,12 @@ impl Engine {
             },
         }
     }
-    fn packet(&mut self, body: &Body, charset: Charset) -> Result<(u64, Vec<u8>)> {
+    fn next_packet_id(&mut self) -> u64 {
         self.seq = (self.seq % 0x7fff_ffff) + 1;
-        let id = u64::from(self.seq);
+        u64::from(self.seq)
+    }
+    fn packet(&mut self, body: &Body, charset: Charset) -> Result<(u64, Vec<u8>)> {
+        let id = self.next_packet_id();
         Ok((id, self.codec.encode(id, body, charset)?))
     }
     fn ipmsg(&self) -> Result<&UdpSocket> {
@@ -902,6 +908,7 @@ impl Engine {
                     clipboard: p.clipboard,
                     replies: p.replies,
                     folders: self.identity.is_some() && p.folders,
+                    resume: self.identity.is_some() && p.resume,
                     node: p.node,
                     fingerprint: if self.identity.is_some() {
                         p.fingerprint
@@ -1020,6 +1027,7 @@ impl Engine {
                         clipboard: false,
                         replies: false,
                         folders: false,
+                        resume: false,
                         node: None,
                         fingerprint: None,
                         changed: false,

@@ -231,9 +231,15 @@ impl Engine {
         let addr = a.item.addr;
         let total = a.item.file.size;
         let count = a.count.clone();
+        let root = &a.item.file.name;
         let packet = a.item.packet;
         if let Some(n) = &a.native {
             let task = n.folder.clone().ok_or(Error::Inactive)?;
+            let count = count.with_source(resume::Source::Classic(format!(
+                "folder/{}/{}\0{root}\0{total}",
+                addr.ip(),
+                n.device
+            )));
             let (service, port) = self.native_endpoint(addr, &n.device, true)?;
             if n.port != port {
                 return Err(Error::Inactive);
@@ -258,6 +264,13 @@ impl Engine {
             });
         } else {
             let (identity, key) = self.route(addr)?.ok_or(Error::Identity)?;
+            let count = if self.peers[&addr].0.resume {
+                count.with_source(resume::Source::Secure(format!(
+                    "folder/{key}\0{root}\0{total}"
+                )))
+            } else {
+                count
+            };
             let (_, req) = self.packet(
                 &Body::GetFile {
                     packet,

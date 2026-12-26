@@ -11,6 +11,7 @@ import {
   CircleCheck,
   Inbox,
   RotateCcw,
+  History,
   Save,
   Search,
   FileArchive,
@@ -156,7 +157,7 @@ export function FileCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
-  const { stage, file, done, outgoing } = item;
+  const { stage, file, done, outgoing, resumed = 0, retained = 0 } = item;
   const groupUpload = outgoing && thread.startsWith("room:");
   const ask = stage === "waiting" && !outgoing;
   const active = inProgress(item);
@@ -303,6 +304,26 @@ export function FileCard({
               : "正在校验图片"}
           </div>
         </>
+      )}
+      {!groupUpload &&
+        resumed > 0 &&
+        (stage === "completed" || stage === "transferring") && (
+          <div className="file-resume">
+            <History aria-hidden="true" size={13} />
+            {stage === "completed" ? "已续传" : "续传中"} · 沿用{" "}
+            {formatSize(resumed)}
+          </div>
+        )}
+      {!outgoing && stage === "failed" && retained > 0 && (
+        <div className="file-resume">
+          <History aria-hidden="true" size={13} />
+          <span>已保留 {formatSize(retained)}，重发后选原目录续传。</span>
+        </div>
+      )}
+      {outgoing && !groupUpload && item.folder && stage === "failed" && (
+        <p className="hint mt-1">
+          重新选择原文件夹发送，对方可在原目录尝试续传。
+        </p>
       )}
       {ask && (
         <div className="file-actions">

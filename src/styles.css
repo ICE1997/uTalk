@@ -1241,6 +1241,18 @@ mark {
   min-width: 0;
   flex: none;
 }
+.file-resume {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.file-resume svg {
+  flex-shrink: 0;
+}
 .file-card .file-speed {
   font-size: 0.75rem;
   color: var(--selected);

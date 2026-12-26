@@ -1,11 +1,10 @@
 //! Direct Classic file and inline image transport. Control frames use ENet,
 //! bytes flow only on an explicitly offered or accepted TCP connection.
-use super::{Addr, Ipv4Addr, secure, streams::Counter};
+use super::{Addr, Ipv4Addr, resume, secure, streams::Counter};
 use md5::{Digest, Md5};
 use std::{
     io,
     path::Path,
-    sync::atomic::Ordering,
     time::{Duration, UNIX_EPOCH},
 };
 use tempfile::{NamedTempFile, TempPath};
@@ -117,6 +116,7 @@ pub(super) async fn upload(
         return Err(invalid());
     }
     file.seek(io::SeekFrom::Start(offset)).await?;
+    count.reused(offset);
     while offset < size {
         let n = (size - offset).min(CHUNK as u64) as usize;
         let mut b = header(4, DATA + n, &[fid, size, offset]);
@@ -124,7 +124,7 @@ pub(super) async fn upload(
         timeout(IDLE, file.read_exact(&mut b[DATA..])).await??;
         send(&mut tcp, &b).await?;
         offset += n as u64;
-        count.store(offset, Ordering::Relaxed);
+        count.advance(n as u64);
     }
     tcp.shutdown().await
 }
@@ -160,7 +160,7 @@ pub(super) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 
     Ok(hash.finalize().into())
 }
 
-async fn begin(bind: Ipv4Addr, addr: Addr, fid: u64) -> io::Result<(TcpStream, u64)> {
+async fn begin(bind: Ipv4Addr, addr: Addr, fid: u64) -> io::Result<(TcpStream, u64, u64)> {
     let mut tcp = secure::connect(bind, addr).await?;
     send(&mut tcp, &header(1, 500, &[fid])).await?;
     let b = receive(&mut tcp, 2, 108).await?;
@@ -168,7 +168,7 @@ async fn begin(bind: Ipv4Addr, addr: Addr, fid: u64) -> io::Result<(TcpStream, u
     if field(&b, 52) != fid || size == 0 {
         return Err(invalid());
     }
-    Ok((tcp, size))
+    Ok((tcp, size, field(&b, 68)))
 }
 
 async fn chunk(tcp: &mut TcpStream, fid: u64, size: u64, offset: u64) -> io::Result<Vec<u8>> {
@@ -193,7 +193,7 @@ pub(super) async fn avatar(
     digest: [u8; 16],
 ) -> io::Result<Vec<u8>> {
     timeout(Duration::from_secs(6), async {
-        let (mut tcp, size) = begin(bind, addr, fid).await?;
+        let (mut tcp, size, _) = begin(bind, addr, fid).await?;
         if size > 512 * 1024 {
             return Err(invalid());
         }
@@ -226,41 +226,50 @@ pub(super) async fn download(
     digest: Option<[u8; 16]>,
     count: Counter,
 ) -> io::Result<Download> {
-    let (mut tcp, size) = begin(bind, addr, fid).await?;
+    let (mut tcp, size, modified) = begin(bind, addr, fid).await?;
     if (digest.is_some() && size > IMAGE_MAX) || (digest.is_none() && size != expected) {
         return Err(invalid());
     }
     tokio::fs::create_dir_all(dir).await?;
     let (file, path) = NamedTempFile::new_in(dir)?.into_parts();
     let mut file = File::from_std(file);
-    send(&mut tcp, &header(3, 108, &[fid, 0])).await?;
-    let mut offset = 0;
-    let mut hash = Md5::new();
-    let mut signature = Vec::with_capacity(12);
-    while offset < size {
-        let b = chunk(&mut tcp, fid, size, offset).await?;
-        let part = &b[DATA..];
-        let n = part.len();
-        if digest.is_some() {
-            signature.extend_from_slice(&part[..n.min(12 - signature.len())]);
-            hash.update(part);
+    let mut cache = resume::Cache::new(dir, count.clone()).await;
+    let id = cache.prepare(&path, &mut file, "", size, modified).await?;
+    let mut offset = cache.part(id).offset();
+    let result = async {
+        send(&mut tcp, &header(3, 108, &[fid, offset])).await?;
+        count.reused(offset);
+        let mut hash = Md5::new();
+        let mut signature = Vec::with_capacity(12);
+        while offset < size {
+            let b = chunk(&mut tcp, fid, size, offset).await?;
+            let part = &b[DATA..];
+            let n = part.len();
+            if digest.is_some() {
+                signature.extend_from_slice(&part[..n.min(12 - signature.len())]);
+                hash.update(part);
+            }
+            timeout(IDLE, cache.part(id).write(&mut file, part)).await??;
+            offset += n as u64;
+            count.advance(n as u64);
         }
-        timeout(IDLE, file.write_all(part)).await??;
-        offset += n as u64;
-        count.store(offset, Ordering::Relaxed);
+        let extension = if let Some(expected) = digest {
+            // MD5 here is Classic's image identifier, never a peer authentication check.
+            if <[u8; 16]>::from(hash.finalize()) != expected {
+                return Err(io::Error::other("图片校验失败"));
+            }
+            Some(image_type(&signature)?)
+        } else {
+            None
+        };
+        file.flush().await?;
+        file.sync_all().await?;
+        Ok(extension)
     }
-    let extension = if let Some(expected) = digest {
-        // MD5 here is Classic's image identifier, never a peer authentication check.
-        if <[u8; 16]>::from(hash.finalize()) != expected {
-            return Err(io::Error::other("图片校验失败"));
-        }
-        Some(image_type(&signature)?)
-    } else {
-        None
-    };
-    file.flush().await?;
-    file.sync_all().await?;
+    .await;
+    let _ = file.flush().await;
     drop(file);
+    let extension = cache.finish(result).await?;
     Ok(Download {
         path,
         size,
@@ -271,6 +280,103 @@ pub(super) async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn resume_classic_single_file_validates_overlap_and_identity() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+        let addr = Addr::new(ip, listener.local_addr().unwrap().port());
+        let total = 75007;
+        let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        for mode in [
+            "ok",
+            "overlap",
+            "peer",
+            "modified",
+            "corrupt",
+            "second disconnect",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            for attempt in 0..=if mode == "second disconnect" { 2 } else { 1 } {
+                let expected = if attempt == 0 || matches!(mode, "peer" | "modified" | "corrupt") {
+                    0
+                } else {
+                    CHUNK - 4096
+                };
+                let sender = if mode == "peer" && attempt > 0 {
+                    "other"
+                } else {
+                    "sender"
+                };
+                let modified = if mode == "modified" && attempt > 0 {
+                    56
+                } else {
+                    55
+                };
+                let fid = 7 + attempt;
+                let counter =
+                    Counter::default().with_source(resume::Source::Classic(sender.into()));
+                let server = async {
+                    let (mut tcp, id) = request(listener.accept().await.unwrap().0).await.unwrap();
+                    assert_eq!(id, fid);
+                    send(&mut tcp, &header(2, 108, &[id, total, modified]))
+                        .await
+                        .unwrap();
+                    let offset = field(&receive(&mut tcp, 3, 108).await.unwrap(), 60) as usize;
+                    assert_eq!(offset, expected, "{mode}");
+                    if mode == "second disconnect" && attempt == 1 {
+                        return;
+                    }
+                    let mut at = offset;
+                    while at < data.len() {
+                        let n = if attempt == 0 {
+                            CHUNK
+                        } else {
+                            (data.len() - at).min(2187)
+                        };
+                        let mut b = header(4, DATA + n, &[id, total, at as u64]);
+                        b[76..80].copy_from_slice(&(n as u32).to_be_bytes());
+                        b[DATA..].copy_from_slice(&data[at..at + n]);
+                        if attempt > 0 && mode == "overlap" {
+                            b[DATA] ^= 1;
+                        }
+                        send(&mut tcp, &b).await.unwrap();
+                        if attempt == 0 || mode == "overlap" {
+                            return;
+                        }
+                        at += n;
+                    }
+                };
+                let ((), result) = tokio::join!(
+                    server,
+                    download(ip, addr, dir.path(), fid, total, None, counter.clone())
+                );
+                if attempt == 0 || mode == "second disconnect" && attempt == 1 {
+                    assert!(result.is_err());
+                    assert_eq!(counter.retained(), CHUNK as u64);
+                    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+                    if mode == "corrupt" {
+                        let path = dir
+                            .path()
+                            .read_dir()
+                            .unwrap()
+                            .next()
+                            .unwrap()
+                            .unwrap()
+                            .path();
+                        std::fs::write(path, vec![9; CHUNK]).unwrap();
+                    }
+                } else if mode == "overlap" {
+                    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+                    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+                } else {
+                    assert_eq!(std::fs::read(result.unwrap().path).unwrap(), data);
+                    assert_eq!(counter.resumed(), expected as u64);
+                    assert_eq!(counter.done(), total);
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn native_avatar_is_bounded_and_digest_checked() {
         let ip = Ipv4Addr::LOCALHOST;
@@ -329,13 +435,13 @@ mod tests {
         first[76..80].copy_from_slice(&(CHUNK as u32).to_be_bytes());
         send(&mut socket, &first).await.unwrap();
         timeout(Duration::from_secs(4), async {
-            while progress.load(Ordering::Relaxed) == 0 {
+            while progress.done() == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await
             }
         })
         .await
         .unwrap();
-        assert_eq!(progress.load(Ordering::Relaxed), CHUNK as u64);
+        assert_eq!(progress.done(), CHUNK as u64);
         client.abort();
         assert!(matches!(client.await,Err(e) if e.is_cancelled()));
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);

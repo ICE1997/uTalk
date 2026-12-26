@@ -2,13 +2,13 @@
 //! channel between uTalk peers. The latter never opens a plaintext listener.
 use crate::{
     folders::{self, Folder, Names, invalid},
+    resume,
     secure::Link,
     streams::Counter,
 };
 use std::{
     io,
     path::Path,
-    sync::atomic::Ordering,
     time::{Duration, UNIX_EPOCH},
 };
 use tempfile::TempDir;
@@ -175,33 +175,45 @@ pub(crate) async fn upload(
             return Err(invalid());
         }
         for (e, row) in batch.iter().zip(reply[LIST..].as_chunks::<REQUEST>().0) {
-            let empty = u32::from(e.size == 0);
-            if word(row, 0) != index || size(row, 4) != 0 || word(row, 12) != empty {
-                return Err(io::Error::other("对方请求跳过或续传，请选择空目录重新发送"));
+            let offset = size(row, 4);
+            let skip = word(row, 12);
+            let secure = matches!(&link, Link::Secure(_));
+            if word(row, 0) != index
+                || offset > e.size
+                || skip > 1
+                || (skip == 0 && offset == e.size)
+                || (skip == 1 && offset != e.size && (secure || offset != 0))
+            {
+                return Err(invalid());
             }
-            if e.size == 0 {
-                send(&mut link, &data(index, 1, 1)).await?;
-            } else {
+            if e.size > 0 {
                 let mut file = folder.open(index as usize).await?;
-                send(&mut link, &data(index, 2, 1)).await?;
-                let mut left = e.size;
-                while left > 0 {
-                    let n = left.min(BLOCK as u64) as usize;
-                    let mut b = data(index, 0, n);
-                    timeout(IDLE, file.read_exact(&mut b[54..])).await??;
-                    send(&mut link, &b).await?;
-                    left -= n as u64;
-                    count.fetch_add(n as u64, Ordering::Relaxed);
+                resume::seek(&mut file, &mut link, offset).await?;
+                count.reused(if skip == 1 { e.size } else { offset });
+                if skip == 0 {
+                    send(&mut link, &data(index, 2, 1)).await?;
+                    let mut left = e.size - offset;
+                    while left > 0 {
+                        let n = left.min(BLOCK as u64) as usize;
+                        let mut b = data(index, 0, n);
+                        timeout(IDLE, file.read_exact(&mut b[54..])).await??;
+                        send(&mut link, &b).await?;
+                        left -= n as u64;
+                        count.advance(n as u64);
+                    }
                 }
+            }
+            if skip == 1 {
+                send(&mut link, &data(index, 1, 1)).await?;
             }
             let mut previous = 0;
             loop {
                 let ack = read(&mut link, 6, 58, 58).await?;
                 let done = size(&ack, 36);
-                if word(&ack, 32) != index || done > e.size || word(&ack, 44) != empty {
+                if word(&ack, 32) != index || done > e.size || word(&ack, 44) != skip {
                     return Err(invalid());
                 }
-                if done == e.size {
+                if done == e.size || (skip == 1 && done == 0) {
                     break;
                 }
                 if done <= previous {
@@ -224,38 +236,46 @@ pub(crate) async fn finish(mut link: Link) -> io::Result<()> {
 
 async fn receive_entry(
     link: &mut Link,
-    path: &Path,
+    target: Option<(File, &mut resume::Part)>,
     index: u32,
-    directory: bool,
     bytes: u64,
     count: &Counter,
 ) -> io::Result<()> {
-    let flag = u32::from(bytes == 0);
+    let offset = target.as_ref().map_or(0, |(_, p)| p.offset());
+    let flag = u32::from(bytes == offset);
+    if let Some((_, part)) = &target
+        && let Link::Secure(ch) = link
+    {
+        part.verify(ch).await?;
+    }
+    count.reused(offset);
     let marker = read(link, 5, 55, 55).await?;
     if word(&marker, 32) != index || word(&marker, 40) != 2 - flag || word(&marker, 36) != 1 {
         return Err(invalid());
     }
-    if directory {
-        fs::create_dir_all(path).await?;
-    } else {
-        fs::create_dir_all(path.parent().ok_or_else(invalid)?).await?;
-        let mut f = File::create_new(path).await?;
-        let mut left = bytes;
-        while left > 0 {
-            let data = read(link, 5, 55, 54 + BLOCK).await?;
-            let n = word(&data, 36) as u64;
-            if word(&data, 32) != index
-                || word(&data, 40) != 0
-                || n != data.len() as u64 - 54
-                || n > left
-            {
-                return Err(invalid());
+    if let Some((mut f, part)) = target {
+        let mut left = bytes - offset;
+        let receive = async {
+            while left > 0 {
+                let data = read(link, 5, 55, 54 + BLOCK).await?;
+                let n = word(&data, 36) as u64;
+                if word(&data, 32) != index
+                    || word(&data, 40) != 0
+                    || n != data.len() as u64 - 54
+                    || n > left
+                {
+                    return Err(invalid());
+                }
+                timeout(IDLE, part.write(&mut f, &data[54..])).await??;
+                count.advance(n);
+                left -= n;
             }
-            timeout(IDLE, f.write_all(&data[54..])).await??;
-            count.fetch_add(n, Ordering::Relaxed);
-            left -= n;
+            Ok::<_, io::Error>(())
         }
+        .await;
+        // Tokio can still have a write in flight when the next network read fails.
         f.flush().await?;
+        receive?;
         f.sync_all().await?;
     }
     let mut ack = frame(6, 58);
@@ -285,46 +305,69 @@ pub(crate) async fn download(
     let mut response = frame(2, 672);
     wide(&mut response[32..], task);
     send(&mut link, &response).await?;
-    let mut names = Names::default();
-    let mut index = 0;
-    let mut remaining = total;
-    while index < hello.entries {
-        let list = read(&mut link, 3, LIST + ENTRY, MAX_FRAME).await?;
-        let n = word(&list, 32) as usize;
-        if n > hello.entries - index || n > 100 || LIST + n * ENTRY != list.len() {
-            return Err(invalid());
-        }
-        let mut request = frame(4, LIST + n * REQUEST);
-        put(&mut request, 32, n as u32);
-        let mut batch = vec![];
-        for (i, row) in list[LIST..].as_chunks::<ENTRY>().0.iter().enumerate() {
-            let directory = match row[600] {
-                1 => false,
-                2 => true,
-                _ => return Err(invalid()),
-            };
-            let id = word(row, 601);
-            let bytes = size(row, 605);
-            let flag = u32::from(bytes == 0);
-            if id as usize != index + i || word(row, 621) != flag || (directory && bytes > 0) {
+    let mut cache = resume::Cache::new(dir, count.clone()).await;
+    let result = async {
+        let mut names = Names::default();
+        let mut index = 0;
+        let mut remaining = total;
+        while index < hello.entries {
+            let list = read(&mut link, 3, LIST + ENTRY, MAX_FRAME).await?;
+            let n = word(&list, 32) as usize;
+            if n > hello.entries - index || n > 100 || LIST + n * ENTRY != list.len() {
                 return Err(invalid());
             }
-            remaining = remaining.checked_sub(bytes).ok_or_else(invalid)?;
-            let path = names.add(&string(row)?, directory)?;
-            batch.push((staging.path().join(path), id, directory, bytes));
-            put(&mut request, LIST + i * REQUEST, id);
-            put(&mut request, LIST + i * REQUEST + 12, flag);
+            let mut request = frame(4, LIST + n * REQUEST);
+            put(&mut request, 32, n as u32);
+            let mut batch = vec![];
+            for (i, row) in list[LIST..].as_chunks::<ENTRY>().0.iter().enumerate() {
+                let directory = match row[600] {
+                    1 => false,
+                    2 => true,
+                    _ => return Err(invalid()),
+                };
+                let id = word(row, 601);
+                let bytes = size(row, 605);
+                let flag = u32::from(bytes == 0);
+                if id as usize != index + i || word(row, 621) != flag || (directory && bytes > 0) {
+                    return Err(invalid());
+                }
+                remaining = remaining.checked_sub(bytes).ok_or_else(invalid)?;
+                let relative = string(row)?;
+                let path = staging.path().join(names.add(&relative, directory)?);
+                let mut offset = 0;
+                let target = if directory {
+                    fs::create_dir_all(path).await?;
+                    None
+                } else {
+                    fs::create_dir_all(path.parent().ok_or_else(invalid)?).await?;
+                    let mut file = File::create_new(&path).await?;
+                    let part = cache
+                        .prepare(&path, &mut file, &relative, bytes, size(row, 613))
+                        .await?;
+                    offset = cache.part(part).offset();
+                    Some((file, part))
+                };
+                batch.push((target, id, bytes));
+                let start = LIST + i * REQUEST;
+                put(&mut request, start, id);
+                long(&mut request, start + 4, offset);
+                put(&mut request, start + 12, u32::from(bytes == offset));
+            }
+            send(&mut link, &request).await?;
+            for (target, id, bytes) in batch {
+                let target = target.map(|(file, i)| (file, cache.part(i)));
+                receive_entry(&mut link, target, id, bytes, &count).await?;
+            }
+            index += n;
         }
-        send(&mut link, &request).await?;
-        for (path, id, directory, bytes) in batch {
-            receive_entry(&mut link, &path, id, directory, bytes, &count).await?;
+        if remaining != 0 {
+            return Err(invalid());
         }
-        index += n;
+        read(&mut link, 7, 72, 72).await?;
+        Ok(())
     }
-    if remaining != 0 {
-        return Err(invalid());
-    }
-    read(&mut link, 7, 72, 72).await?;
+    .await;
+    cache.finish(result).await?;
     Ok(Download(staging, link))
 }
 #[cfg(test)]

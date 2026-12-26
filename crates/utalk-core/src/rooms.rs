@@ -92,6 +92,7 @@ impl Seat {
             clipboard: true,
             replies: true,
             folders: false,
+            resume: false,
             node: None,
             fingerprint: None,
             changed: false,

@@ -337,7 +337,16 @@ impl Engine {
         let a = self.pool.active.get_mut(&uid).unwrap();
         a.save_as = name;
         let size = a.item.file.size;
-        let count = a.count.clone();
+        let count = if n.digest.is_none() {
+            a.count.with_source(resume::Source::Classic(format!(
+                "file/{}/{}\0{}",
+                addr.ip(),
+                n.device,
+                a.item.file.name
+            )))
+        } else {
+            a.count.clone()
+        };
         let bind = *self.cfg.bind.ip();
         let tcp_addr = Addr::new(*addr.ip(), port);
         self.enqueue(uid.clone(), async move {

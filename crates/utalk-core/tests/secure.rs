@@ -377,7 +377,8 @@ async fn folder_over_secure_channel_preserves_tree_and_never_merges() {
     .await;
     a.discover().await.unwrap();
     let pb = peer(&mut ra).await;
-    assert!(peer(&mut rb).await.folders && pb.folders);
+    let pa = peer(&mut rb).await;
+    assert!(pa.folders && pb.folders && pa.resume && pb.resume);
     let tmp = tempfile::tempdir().unwrap();
     let input = tmp.path().join("中文 & 测试");
     let dst = tmp.path().join("out");
