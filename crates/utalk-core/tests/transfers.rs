@@ -192,3 +192,61 @@ async fn legacy_short_stream_does_not_publish_or_leave_partial_file() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     a.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn shiyeline_getfile_waits_for_data_without_nul_or_half_close() {
+    let (a, mut ra, _b, mut rb, p) = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("中文 测试.txt");
+    fs::write(&path, b"hello").unwrap();
+    a.offer(p.addr, p.user.clone(), p.host.clone(), path, false)
+        .await
+        .unwrap();
+    let t = stage(&mut rb, Stage::Waiting).await;
+    stage(&mut ra, Stage::Waiting).await;
+    let mut stream = TcpStream::connect(a.addr()).await.unwrap();
+    let req = format!(
+        "1@shiyeline:6:{}:{}:96:{:x}:{:x}:",
+        p.user, p.host, t.packet, t.file.id
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    assert!(
+        timeout(Duration::from_millis(60), stream.read_to_end(&mut out))
+            .await
+            .is_err()
+    );
+    assert!(out.is_empty());
+    stream.write_all(b"0:").await.unwrap();
+    timeout(Duration::from_secs(2), stream.read_to_end(&mut out))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out, b"hello");
+    stage(&mut ra, Stage::Completed).await;
+    a.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn shiyeline_file_offer_zero_id_and_padded_size() {
+    let (a, mut rx) = launch(Config::local("QA".into())).await;
+    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let offer =
+        b"1@shiyeline:77:u:h:2097440:\0\x30:\xd6\xd0\xce\xc4 test.txt:000001036:1bc:1:\x07\0";
+    for _ in 0..2 {
+        sock.send_to(offer, a.addr()).await.unwrap();
+        let mut buf = [0; 256];
+        let n = timeout(Duration::from_secs(2), sock.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(buf[..n].ends_with(b":33:77\0"));
+    }
+    peer(&mut rx).await;
+    let t = stage(&mut rx, Stage::Waiting).await;
+    assert_eq!(t.file.name, "中文 test.txt");
+    assert_eq!((t.file.id, t.file.size), (0, 4150));
+    a.cancel(t.uid).await.unwrap();
+    stage(&mut rx, Stage::Rejected).await;
+    a.stop().await.unwrap()
+}

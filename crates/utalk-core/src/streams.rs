@@ -35,6 +35,17 @@ pub async fn handshake(mut stream: TcpStream) -> io::Result<(TcpStream, Vec<u8>)
                 return Ok((stream, buf));
             }
             n += len;
+            // ShiYeLine ends GETFILEDATA after the third data separator and
+            // waits for bytes without sending a NUL or closing the stream.
+            // Only recognise a full header + packet:file:offset: here. The
+            // codec and the active offer still validate every field.
+            if buf[..n].starts_with(b"1@shiyeline:")
+                && buf[n - 1] == b':'
+                && buf[..n].iter().filter(|&&b| b == b':').count() == 8
+            {
+                buf.truncate(n);
+                return Ok((stream, buf));
+            }
         }
         Err(io::Error::other("文件请求不完整"))
     })
