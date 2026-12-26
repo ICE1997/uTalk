@@ -13,6 +13,8 @@ use std::{
 use thiserror::Error;
 use utalk_core::{Peer, Stage, Transfer};
 
+mod files;
+pub use files::{FileFilter, FileStatus};
 pub mod journal;
 mod preferences;
 pub use preferences::Profile;
@@ -43,6 +45,7 @@ pub struct Message {
 
 #[derive(Debug, Serialize)]
 pub struct TransferRecord {
+    pub id: i64,
     pub key: String,
     pub at: i64,
     pub item: Transfer,
@@ -267,21 +270,7 @@ impl History {
         Ok(())
     }
     pub async fn recent_transfers(&self) -> Result<Vec<TransferRecord>> {
-        let rows = sqlx::query(
-            "SELECT thread,sent_at,data FROM attachments JOIN messages ON message_id=id
-            ORDER BY message_id DESC LIMIT 100",
-        )
-        .fetch_all(&self.0)
-        .await?;
-        rows.iter()
-            .map(|r| {
-                Ok(TransferRecord {
-                    key: r.try_get("thread")?,
-                    at: r.try_get("sent_at")?,
-                    item: serde_json::from_str(r.try_get("data")?)?,
-                })
-            })
-            .collect()
+        self.file_page(FileFilter::default()).await
     }
     pub async fn transfer(&self, uid: &str) -> Result<Transfer> {
         let row = sqlx::query("SELECT data FROM attachments WHERE uid=?")

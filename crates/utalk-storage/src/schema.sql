@@ -33,3 +33,8 @@ CREATE TABLE IF NOT EXISTS network_preferences (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     data TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS downloads (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    directory TEXT NOT NULL
+);

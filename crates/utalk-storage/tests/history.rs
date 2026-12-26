@@ -386,3 +386,61 @@ async fn overlapping_markers_only_remove_rendered_incoming_rows() {
     assert_eq!(db.unread_total().await.unwrap(), 1);
     db.close().await;
 }
+
+#[tokio::test]
+async fn attachment_archive_paginates_without_crossing_threads_or_matching_wildcards() {
+    use utalk_core::{Stage, Transfer};
+    use utalk_storage::{FileFilter, FileStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("archive.sqlite3");
+    let db = History::open(&path).await.unwrap();
+    let mut j = Journal::new(db.clone(), None);
+    let first = peer(2425);
+    let second = peer(2426);
+    let key = online(&mut j, first.clone()).await;
+    online(&mut j, second.clone()).await;
+    for i in 0..103 {
+        let mut t:Transfer=serde_json::from_value(serde_json::json!({
+            "uid":format!("batch{i}"),"packet":i,"addr":if i==0{second.addr}else{first.addr},
+            "file":{"id":i,"name":if i<3{"样本%_.PNG"}else{"报价单.xlsx"},"image":false,"modified":10,"size":23},
+            "stage":"waiting","outgoing":i%2==0,"done":0
+        })).unwrap();
+        j.push(Event::Transfer { item: t.clone() }).await.unwrap();
+        t.stage = if i == 2 {
+            Stage::Expired
+        } else {
+            Stage::Completed
+        };
+        j.push(Event::Transfer { item: t }).await.unwrap();
+    }
+    let recent = db.recent_transfers().await.unwrap();
+    assert_eq!(recent.len(), 100);
+    let old = db
+        .file_page(FileFilter {
+            key: Some(key.clone()),
+            before: Some(recent.last().unwrap().id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(old.len(), 2);
+    let failed = db
+        .file_page(FileFilter {
+            query: "%_".into(),
+            images: true,
+            status: FileStatus::Failed,
+            outgoing: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].item.uid, "batch2");
+    assert_eq!(db.transfer_peer("batch2").await.unwrap(), (key, first));
+    db.set_download_dir(Some("目录 A")).await.unwrap();
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert_eq!(db.download_dir().await.unwrap().as_deref(), Some("目录 A"));
+    db.set_download_dir(None).await.unwrap();
+    assert!(db.download_dir().await.unwrap().is_none());
+}
