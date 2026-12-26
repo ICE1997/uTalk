@@ -15,8 +15,9 @@ pub(crate) async fn enqueue_text(
     key: String,
     peer: Peer,
     text: String,
+    schedule: Option<utalk_storage::outbox::Schedule>,
 ) -> Result<(), String> {
-    db.enqueue_text(&key, &peer, &text)
+    db.schedule_text(&key, &peer, &text, schedule.unwrap_or_default())
         .await
         .map_err(|e| e.to_string())
 }
@@ -29,6 +30,40 @@ pub(crate) async fn cancel_queued(
     db.cancel_text(&key, id)
         .await
         .map_err(|_| "这条消息已开始发送或已被移除".to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_pending_texts(
+    db: State<'_, History>,
+    key: String,
+    ids: Vec<i64>,
+) -> Result<u64, String> {
+    db.cancel_pending_texts(&key, &ids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn submit_queued(
+    app: AppHandle,
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    key: String,
+    peer: Peer,
+    id: i64,
+) -> Result<(), String> {
+    let handle = node(&state).await?;
+    let (_, body) = db
+        .claim_scheduled(&key, &peer, Some(id))
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("消息已过期、已提交或设备不匹配")?;
+    let result = handle.text_for(&peer, body, None).await;
+    db.finish_queued(id, result.is_ok())
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("utalk-outbox", key);
+    result.map_err(|e| e.to_string())
 }
 
 // Called by the ordered journal writer only, once the peer's live capabilities

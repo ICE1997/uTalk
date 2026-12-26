@@ -203,6 +203,16 @@ impl History {
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE message_context SET details=replace(details,'\"status\":\"pending\"','\"status\":\"failed\"') WHERE id IN (SELECT id FROM messages WHERE status='pending')").execute(&mut *tx).await?;
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name='expires')",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            sqlx::query("ALTER TABLE outbox ADD COLUMN expires INTEGER")
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query("UPDATE outbox SET state='unknown' WHERE state='sending'")
             .execute(&mut *tx)
             .await?;

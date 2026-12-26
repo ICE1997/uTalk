@@ -79,7 +79,7 @@ impl History {
         }
         // A pending send must stay visible and cancellable after a restore.
         if sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state IN ('waiting','sending'))",
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state='sending' OR (state IN ('waiting','manual') AND (expires IS NULL OR expires>unixepoch())))",
         )
         .fetch_one(&mut *tx)
         .await?

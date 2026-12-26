@@ -1625,3 +1625,76 @@ async fn queued_text_stays_visible_and_is_never_imported_from_backup() {
     db.restore(&data).await.unwrap();
     assert!(db.queued_texts(&key).await.unwrap().is_empty());
 }
+#[tokio::test]
+async fn outbox_deadline_manual_claim_and_cancel_selection_are_atomic() {
+    use utalk_storage::outbox::Schedule;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.db");
+    let db = History::open(&path).await.unwrap();
+    let mut device = peer(2425);
+    device.fingerprint = Some("d".repeat(64));
+    let key = utalk_storage::journal::peer_key(&device).unwrap();
+    for text in ["old", "future", "cancel"] {
+        db.schedule_text(
+            &key,
+            &device,
+            text,
+            Schedule {
+                manual: true,
+                ttl: Some(3600),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let first = db.queued_texts(&key).await.unwrap().remove(0);
+    assert!(first.expires.is_some());
+    assert!(db.claim_text(&key, &device).await.unwrap().is_none());
+    db.schedule_text(
+        &key,
+        &device,
+        "updated",
+        Schedule {
+            manual: true,
+            id: Some(first.id),
+            ttl: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.queued_texts(&key).await.unwrap()[0].expires,
+        first.expires
+    );
+    let (a, b) = tokio::join!(
+        db.claim_scheduled(&key, &device, Some(first.id)),
+        db.claim_scheduled(&key, &device, Some(first.id))
+    );
+    let claims: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
+    assert_eq!(claims, vec![(first.id, "updated".to_string())]);
+    assert_eq!(
+        db.cancel_pending_texts(&key, &[first.id, 3]).await.unwrap(),
+        1
+    );
+    db.finish_queued(first.id, true).await.unwrap();
+    db.close().await;
+    let pool =
+        sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path))
+            .await
+            .unwrap();
+    sqlx::query("UPDATE outbox SET expires=unixepoch()-1,state='waiting'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert!(db.claim_text(&key, &device).await.unwrap().is_none());
+    assert!(
+        db.claim_scheduled(&key, &device, Some(2))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "expired");
+}

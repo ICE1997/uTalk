@@ -326,7 +326,25 @@ function desktop() {
         case "queued_texts":
           return window.outbox ?? [];
         case "enqueue_text":
-          window.outbox = [{ id: 1, state: "waiting", body: args.text }];
+          window.outbox ??= [];
+          const next = {
+            id: args.schedule.id ?? window.outbox.length + 1,
+            state: args.schedule.manual ? "manual" : "waiting",
+            body: args.text,
+            expires: args.schedule.ttl
+              ? Math.floor(Date.now() / 1000) + args.schedule.ttl
+              : null,
+          };
+          window.outbox = [
+            ...window.outbox.filter((i) => i.id !== next.id),
+            next,
+          ];
+          return;
+        case "submit_queued":
+          window.outbox = window.outbox.filter((i) => i.id !== args.id);
+          return;
+        case "cancel_pending_texts":
+          window.outbox = window.outbox.filter((i) => !args.ids.includes(i.id));
           return;
         case "cancel_queued":
           window.outbox = [];
@@ -665,7 +683,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v015-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v016-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1294,6 +1312,33 @@ test("离线单聊单独确认待发送文字，可以取消", async (t) => {
   );
 });
 
+test("待发送文字支持修改、手动提交、到期和批量取消", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await click("会话设置");
+  await page.getByRole("menuitem", { name: "待发送消息" }).click();
+  const field = page.getByPlaceholder("写下对方上线后要发送的文字");
+  await field.fill("第一版");
+  await click("加入待发送");
+  await click("编辑待发送");
+  await field.fill("更新后的排期");
+  await page.getByLabel("有效期").selectOption("3600");
+  await click("保存修改");
+  await page.getByText("更新后的排期").waitFor();
+  await page.getByText(/到期/).first().waitFor();
+  await shot("scheduled");
+  await click("立即发送");
+  await page.getByText("暂无待发送消息").waitFor();
+  for (const s of ["一", "二"]) {
+    await field.fill(s);
+    await click("加入待发送");
+    await page.getByText(s, { exact: true }).waitFor();
+  }
+  await page.getByRole("button", { name: /批量取消待发送/ }).click();
+  await click("确认取消");
+  await page.getByText("暂无待发送消息").waitFor();
+});
 test("内网通自动接收图片按会话和设备设置，默认关闭", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => window.presence("media"));

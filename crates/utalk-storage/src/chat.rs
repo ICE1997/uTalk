@@ -131,7 +131,7 @@ impl History {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         if matches!(change, Change::Hide { .. } | Change::Clear { .. })
             && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM outbox WHERE thread=? AND state IN ('waiting','sending'))"
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE thread=? AND (state='sending' OR (state IN ('waiting','manual') AND (expires IS NULL OR expires>unixepoch()))))"
             ).bind(key).fetch_one(&mut *tx).await?
         {
             return Err(Error::PendingTexts);

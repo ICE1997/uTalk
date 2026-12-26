@@ -490,6 +490,8 @@ fn main() {
             outbox::queued_texts,
             outbox::enqueue_text,
             outbox::cancel_queued,
+            outbox::cancel_pending_texts,
+            outbox::submit_queued,
             mark_unread,
             mark_read,
             settings::desktop_settings,
