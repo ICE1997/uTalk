@@ -104,6 +104,32 @@ function desktop() {
     messages.b.push(message);
     announce({ type: "message", key: "b", message });
   };
+  window.directDocument = (mine = true) => {
+    const key = "192.0.2.13:2425";
+    const document = "e".repeat(32);
+    const device = "nwt:" + "a".repeat(32) + ":" + document;
+    const photo = {
+      ...doc,
+      outgoing: mine,
+      classic_document: document,
+      uid: "direct-image",
+      file: { name: "样图.png", size: 80, image: true },
+    };
+    for (const [i, text] of [
+      "看一下这份设计稿",
+      "[图片] 样图.png",
+      "边距已经调整了",
+    ].entries()) {
+      const message = {
+        ...msg(90 + i, text, mine),
+        at: Date.now(),
+        transfer: i === 1 ? photo : null,
+        device: !mine && i === 2 ? device + ":t2" : device,
+      };
+      (messages[key] ??= []).push(message);
+      announce({ type: "message", key, message });
+    }
+  };
   window.receiveNative = (text, transfer) => {
     const key = "192.0.2.13:2425";
     const message = {
@@ -332,7 +358,15 @@ function desktop() {
           return "测试接收目录";
         case "configure_network":
           prefs = args.prefs;
-          return { status: idle, prefs, interfaces: [], startup: false };
+          return {
+            status: idle,
+            prefs,
+            interfaces: [
+              { id: "test", name: "以太网", ip: "192.0.2.10", prefix: 24 },
+              { id: "vpn", name: "VPN", ip: "192.0.2.50", prefix: 26 },
+            ],
+            startup: false,
+          };
         case "trace_native":
           window.tracing = args.enabled;
           return;
@@ -409,6 +443,7 @@ function desktop() {
             prefs,
             interfaces: [
               { id: "test", name: "以太网", ip: "192.0.2.10", prefix: 24 },
+              { id: "vpn", name: "VPN", ip: "192.0.2.50", prefix: 26 },
             ],
             startup: localStorage.getItem("test-autostart") === "yes",
           };
@@ -424,6 +459,29 @@ function desktop() {
         case "adjacent_images":
           return [null, null];
         case "preview":
+          if (args.uid === "direct-image" || /^image\d*$/.test(args.uid)) {
+            const canvas = document.createElement("canvas");
+            canvas.width = 480;
+            canvas.height = 264;
+            const ctx = canvas.getContext("2d");
+            const n = Number(args.uid.replace(/\D/g, "")) || 36;
+            const base = ["#136c62", "#284a64", "#77523a"][n % 3];
+            ctx.fillStyle = base;
+            ctx.fillRect(0, 0, 480, 264);
+            ctx.fillStyle = "#ffffff25";
+            ctx.beginPath();
+            ctx.arc(415, 18, 140, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#fff";
+            ctx.font = "bold 26px sans-serif";
+            ctx.fillText("设计评审   /   0" + (n - 35), 32, 70);
+            for (let i = 0; i < 8; i++) {
+              const h = 28 + ((i * 33 + n * 15) % 83);
+              ctx.fillStyle = i === 7 ? "#f5d079" : "#ffffff8c";
+              ctx.fillRect(32 + 54 * i, 231 - h, 38, h);
+            }
+            return canvas.toDataURL();
+          }
           if (args.uid === "zoom-test") {
             const canvas = document.createElement("canvas");
             canvas.width = 1440;
@@ -525,6 +583,23 @@ function desktop() {
         }
         case "recall_message": {
           const m = messages[key].find((m) => m.id === args.id);
+          if (m.device?.startsWith("nwt:")) {
+            for (const sibling of messages[key].filter(
+              (v) => v.device === m.device,
+            )) {
+              announce({
+                type: "revised",
+                key,
+                message: {
+                  ...sibling,
+                  transfer: null,
+                  text: "消息已撤回",
+                  recalled: true,
+                },
+              });
+            }
+            return;
+          }
           announce({
             type: "revised",
             key,
@@ -763,7 +838,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v018-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v019-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -812,6 +887,120 @@ async function pasteImages(edit, count = 2) {
   }, count);
 }
 
+test("编辑器拖动附件改变顺序且可以撤销", async (t) => {
+  const { page, edit } = await screen(t);
+  await pasteImages(edit);
+  const pictures = edit.getByAltText("待发送图片");
+  await pictures.nth(1).waitFor();
+  const first = await pictures.first().boundingBox();
+  const last = await edit.locator(".compose-attachment").last().boundingBox();
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(last.x + last.width + 2, last.y + last.height / 2, {
+    steps: 12,
+  });
+  await page.locator(".compose-drop-marker").waitFor();
+  await page.mouse.up();
+  const cards = () =>
+    edit
+      .locator(".compose-attachment")
+      .evaluateAll((els) => els.map((e) => e.title.split(" · ")[0]));
+  assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
+  await edit.press("Control+z");
+  assert.deepEqual(await cards(), ["QG0.png", "QG1.png"]);
+  assert.equal(await page.locator(".compose-drop-marker").count(), 0);
+});
+test("原生单聊图文按文档计一次未读，普通文件只允许取消传输", async (t) => {
+  const { page, entry, menu } = await screen(t);
+  await page.evaluate(() => {
+    window.presence("media");
+    window.directDocument(false);
+  });
+  const list = page.getByLabel("联系人列表");
+  await list.getByText("李川").waitFor();
+  assert.equal(await list.locator(".unread").innerText(), "1");
+  await page.evaluate(() =>
+    window.mockTransfer({
+      id: 48,
+      item: {
+        uid: "pending-file",
+        file: { name: "图例.zip", size: 99, image: false },
+        outgoing: true,
+        stage: "waiting",
+        done: 0,
+      },
+    }),
+  );
+  await menu(48);
+  assert.equal(await page.getByRole("menuitem", { name: "撤回" }).count(), 0);
+  await entry("取消发送文件");
+  await page.waitForFunction(() =>
+    window.calls.some(
+      (c) => c.cmd === "cancel_file" && c.args.uid === "pending-file",
+    ),
+  );
+});
+test("原生单聊图文同一气泡，双击复制文字，从图片撤回整条", async (t) => {
+  const { page, click, menu, entry, shot } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByLabel("输入消息").waitFor();
+  await page.evaluate(() => window.directDocument());
+  const doc = page.locator(".direct-document");
+  await doc.getByLabel("放大图片").waitFor();
+  assert.deepEqual(
+    await doc
+      .locator(".line")
+      .evaluateAll((els) => els.map((e) => e.dataset.id)),
+    ["90", "91", "92"],
+  );
+  await doc.locator(".image-thumb img").waitFor();
+  await shot("direct-document");
+  await doc.getByText("边距已经调整了").dblclick();
+  assert.equal(await page.evaluate(() => window.copied), "边距已经调整了");
+  await menu(91);
+  await entry("撤回");
+  await page.getByText(/单聊消息中的文字和图片将一起撤回/).waitFor();
+  await click("确认撤回");
+  await page.locator(".recalled").waitFor();
+  assert.equal(await doc.count(), 0);
+  assert.equal(await page.locator(".recalled").count(), 1);
+});
+test("定向地址批量校验、重叠网卡和跨网段提示", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await click("连接日志");
+  await click("定向地址");
+  const input = page.getByLabel("通过 IP 添加联系人");
+  await input.fill("192.0.2.13,192.0.2.13");
+  await click("添加");
+  await page.getByText("输入中有重复地址").waitFor();
+  await input.fill("192.0.2.13 192.0.2.0/24");
+  await click("添加");
+  await page.getByText("请输入有效的对端 IPv4 地址").waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "configure_network").length,
+    ),
+    0,
+  );
+  await input.evaluate((el) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "192.0.2.13\n192.0.2.97，198.51.100.4");
+    el.select();
+    el.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await click("添加");
+  await page.getByText("多网卡匹配，最长前缀 VPN /26").waitFor();
+  await page.getByText("同网段 以太网 /24").waitFor();
+  await page.getByText("跨网段，请确认双向可达").waitFor();
+  await shot("addresses");
+});
 test("编辑器图文混排、调整顺序、跨会话和部分提交后重试", async (t) => {
   const { page, click, edit, shot } = await screen(t);
   await edit.fill("请看下面两张图");
@@ -917,10 +1106,20 @@ test("编辑器长文折叠保留完整复制，连续图片可独立引用", as
   assert.equal(await page.evaluate(() => window.copied), text);
   await page.evaluate(() => {
     window.imagePost();
-    window.imagePost(37);
+    for (let i = 37; i <= 44; i++) window.imagePost(i);
   });
   const gallery = page.locator(".photo-series");
   await gallery.getByLabel("放大图片").nth(1).waitFor();
+  assert.equal(await gallery.getByLabel("放大图片").count(), 9);
+  assert.equal(
+    await gallery.evaluate(
+      (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
+    ),
+    3,
+  );
+  await page.mouse.move(100, 45);
+  await shot("nine-images");
+  await gallery.locator(".line").last().hover();
   await gallery.getByLabel("引用消息").last().click();
   await page.getByAltText("引用图片").waitFor();
   await shot("photo-series");
@@ -961,6 +1160,11 @@ test("编辑器调整高度时跟随最新消息，上翻历史保留阅读位�
   assert.ok(
     Math.abs((await offset()) - previous) < 2,
     "位置变化 " + previous + " → " + (await offset()),
+  );
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".history-block .line").length > 0 &&
+      document.querySelectorAll(".history-block .line").length < 200,
   );
   await edit.fill("翻页后不应回到底部");
   await frame();

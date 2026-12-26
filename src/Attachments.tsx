@@ -593,7 +593,12 @@ export default function Composer({
                 <p className="hint">
                   {nativeRoom
                     ? "连续的文字和图片合成群图文，每条最多 16 张图片。文件和文件夹单独发送。"
-                    : "按下列顺序提交，文件的接收时间由对方决定。"}
+                    : !contact.seat &&
+                        contact.native_chat &&
+                        contact.native_file_port &&
+                        !contact.fingerprint
+                      ? "连续的文字和图片合成单聊图文，每条最多 16 张图片，可一起撤回。文件和文件夹单独发送。"
+                      : "按下列顺序提交，文件的接收时间由对方决定。"}
                 </p>
               )}
             </DialogHeader>

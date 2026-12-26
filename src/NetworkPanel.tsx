@@ -26,6 +26,7 @@ import {
   canText,
   discoveryLabel,
   type NetworkPrefs,
+  type Adapter,
 } from "./session";
 
 import { NativeDiagnostics } from "./NativeDiagnostics";
@@ -40,10 +41,46 @@ const tabs = {
 };
 export type NetworkTab = keyof typeof tabs;
 
-function addressError(value: string, prefs: NetworkPrefs) {
-  if (!validIp(value)) return "请输入有效的对端 IPv4 地址";
-  if (prefs.manual.includes(value)) return "这个地址已添加";
-  if (prefs.manual.length >= 32) return "最多保存 32 个定向地址";
+function addressError(
+  values: string[],
+  prefs: NetworkPrefs,
+  adapters: Adapter[],
+) {
+  if (!values.length || !values.every(validIp))
+    return "请输入有效的对端 IPv4 地址";
+  if (values.some((v) => adapters.some((a) => a.ip === v)))
+    return "不能添加本机地址";
+  if (values.some((v) => prefs.manual.includes(v))) return "这个地址已添加";
+  if (new Set(values).size !== values.length) return "输入中有重复地址";
+  if (prefs.manual.length + values.length > 32) return "最多保存 32 个定向地址";
+}
+
+// Show subnet matches, not a guessed OS route (VPN route metrics may differ).
+function subnetHint(addr: string, adapters: Adapter[], selected: string) {
+  const numeric = (ip: string) =>
+    ip.split(".").reduce((n, v) => n * 256 + Number(v), 0);
+  const matches = adapters
+    .filter(
+      (a) =>
+        a.prefix > 0 &&
+        a.prefix <= 32 &&
+        (numeric(a.ip) ^ numeric(addr)) >>> (32 - a.prefix) === 0,
+    )
+    .sort((a, b) => b.prefix - a.prefix);
+  if (selected && !adapters.some((a) => a.id === selected))
+    return "已选网卡暂不可用";
+  const match = selected ? matches.find((a) => a.id === selected) : matches[0];
+  if (!match)
+    return matches.length
+      ? "目标匹配其他网卡，请检查所选网卡"
+      : "跨网段，请确认双向可达";
+  const overlap = !selected && matches.some((a) => a.id !== match.id);
+  return (
+    (overlap ? "多网卡匹配，最长前缀 " : "同网段 ") +
+    match.name +
+    " /" +
+    match.prefix
+  );
 }
 
 export function NetworkPanel({ initial }: { initial: NetworkTab }) {
@@ -109,8 +146,11 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
   }
   async function add() {
     if (!prefs) return;
-    const value = ip.trim();
-    const issue = addressError(value, prefs);
+    const values = ip
+      .trim()
+      .split(/[\s,，、;；]+/u)
+      .filter(Boolean);
+    const issue = addressError(values, prefs, adapters);
     if (issue) {
       setError(issue);
       setNotice("");
@@ -118,7 +158,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
     }
     if (
       await save(
-        { manual: [...prefs.manual, value] },
+        { manual: [...prefs.manual, ...values] },
         mode === "lan"
           ? "已添加，连接可用时将定向发现"
           : "已保存，连接局域网后生效",
@@ -405,7 +445,20 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                     setNotice("");
                   }}
                   placeholder="例如 192.168.1.25"
-                  maxLength={15}
+                  maxLength={640}
+                  onPaste={(e) => {
+                    const value = e.clipboardData.getData("text/plain");
+                    if (!/[\r\n]/.test(value)) return;
+                    e.preventDefault();
+                    const input = e.currentTarget;
+                    setIp(
+                      ip.slice(0, input.selectionStart ?? 0) +
+                        value.replace(/[\r\n]+/g, " ") +
+                        ip.slice(input.selectionEnd ?? ip.length),
+                    );
+                    setError("");
+                    setNotice("");
+                  }}
                   autoComplete="off"
                   spellCheck={false}
                 />
@@ -416,7 +469,8 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               </div>
             </form>
             <p className="hint">
-              支持可互通的不同网段。需要批量添加离线联系人时，请使用“通讯录”。
+              可粘贴多个地址，用空格、逗号或换行分隔。跨网段需双方可达，内网通原生发现和会话使用
+              UDP 9011、9012。
             </p>
             <div className="network-heading mt-4">
               <strong>已保存地址 · {prefs?.manual.length ?? 0}/32</strong>
@@ -437,13 +491,32 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
             )}
             {prefs?.manual.map((addr) => {
               const peer = discovered.find((p) => p.addr === addr + ":2425");
+              const old =
+                !peer &&
+                Object.values(peers).find(
+                  (p) =>
+                    !p.seat &&
+                    !p.online &&
+                    p.addr === addr + ":2425" &&
+                    p.nwt_uid,
+                );
+              const moved =
+                old && discovered.find((p) => p.nwt_uid === old.nwt_uid);
+              const hint = moved
+                ? "该设备现在位于 " + moved.addr.split(":")[0]
+                : subnetHint(addr, adapters, prefs.adapter);
               return (
                 <div className="network-row" key={addr}>
                   <i
                     data-active={!!peer && canText(peer)}
                     data-pending={!!peer && !canText(peer)}
                   />
-                  <span>{addr}</span>
+                  <span className="min-w-0">
+                    {addr}
+                    <small className="block truncate" title={hint}>
+                      {hint}
+                    </small>
+                  </span>
                   <small className="truncate">
                     {peer
                       ? peer.native_chat
@@ -451,7 +524,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                         : peer.discovery_only
                           ? peer.native_profile
                             ? displayName(peer) + " · 仅名片"
-                            : "仅发现"
+                            : "仅发现 · 等待原生名片"
                           : displayName(peer)
                       : mode === "lan" && !waiting
                         ? "未收到回应"

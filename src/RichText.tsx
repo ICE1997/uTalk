@@ -8,6 +8,7 @@ import {
 import { Editor, Node, type JSONContent } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
 import Text from "@tiptap/extension-text";
+import { closeHistory } from "@tiptap/pm/history";
 import { UndoRedo } from "@tiptap/extensions";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
@@ -101,7 +102,7 @@ const Attachment = Node.create({
               Fragment.fromArray(direction < 0 ? [node, other] : [other, node]),
             );
           }
-          editor.view.dispatch(tr.scrollIntoView());
+          editor.view.dispatch(closeHistory(tr).scrollIntoView());
           editor.view.focus();
         };
         actions.append(button);
@@ -110,8 +111,95 @@ const Attachment = Node.create({
       control("后移", "→", 1);
       control("移除", "×", 0);
       dom.append(actions);
+      // WebView2 forwards OS file drops to Tauri. Use pointer capture for
+      // internal moves so a reorder never reimports or duplicates a file.
+      let drag:
+        | {
+            id: number;
+            x: number;
+            y: number;
+            target?: number;
+            marker?: HTMLElement;
+          }
+        | undefined;
+      const reset = () => {
+        drag?.marker?.remove();
+        drag = undefined;
+        dom.classList.remove("moving");
+      };
+      dom.onpointerdown = (e) => {
+        if (
+          e.button !== 0 ||
+          !e.isPrimary ||
+          actions.contains(e.target as HTMLElement) ||
+          !editor.isEditable ||
+          editor.view.composing
+        )
+          return;
+        e.preventDefault();
+        dom.setPointerCapture(e.pointerId);
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      };
+      dom.onpointermove = (e) => {
+        if (
+          !drag ||
+          drag.id !== e.pointerId ||
+          (!drag.marker &&
+            Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5)
+        )
+          return;
+        const view = editor.view;
+        const rect = view.dom.getBoundingClientRect();
+        const left = e.clientX,
+          top = e.clientY;
+        const hit =
+          left >= rect.left &&
+          left <= rect.right &&
+          top >= rect.top &&
+          top <= rect.bottom
+            ? view.posAtCoords({ left, top })
+            : null;
+        drag.target = undefined;
+        if (!hit || !view.state.doc.resolve(hit.pos).parent.inlineContent) {
+          drag.marker?.remove();
+          return;
+        }
+        drag.target = hit.pos;
+        const caret = view.coordsAtPos(hit.pos);
+        const marker = (drag.marker ??= document.createElement("span"));
+        marker.className = "compose-drop-marker";
+        Object.assign(marker.style, {
+          left: caret.left + "px",
+          top: caret.top + "px",
+          height: Math.max(18, caret.bottom - caret.top) + "px",
+        });
+        document.body.append(marker);
+        dom.classList.add("moving");
+      };
+      dom.onlostpointercapture = dom.onpointercancel = reset;
+      dom.onpointerup = (e) => {
+        if (!drag || drag.id !== e.pointerId) return;
+        const target = drag.target,
+          pos = getPos();
+        reset();
+        if (
+          target === undefined ||
+          pos === undefined ||
+          target === pos ||
+          target === pos + 1 ||
+          !editor.isEditable ||
+          editor.view.composing
+        )
+          return;
+        const { tr } = editor.state;
+        tr.delete(pos, pos + 1);
+        tr.insert(tr.mapping.map(target), node);
+        editor.view.dispatch(closeHistory(tr));
+        editor.view.focus();
+      };
       return {
         dom,
+        destroy: reset,
         stopEvent: (e) => actions.contains(e.target as HTMLElement),
         ignoreMutation: () => true,
       };

@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   displayName,
+  inProgress,
   peerInfo,
   canText,
   canFiles,
@@ -41,6 +42,7 @@ import {
 
 export type Action =
   | "recall"
+  | "cancel"
   | "sticker"
   | "reply"
   | "copy"
@@ -160,6 +162,12 @@ export function Popup({
             )) &&
             !!m.status &&
             (!m.transfer ||
+              (!m.details &&
+                m.transfer.file.image &&
+                !m.transfer.folder &&
+                !!m.transfer.classic_document &&
+                m.device?.startsWith("nwt:") &&
+                m.device.split(":")[2] === m.transfer.classic_document) ||
               (nativeRoom &&
                 !!m.transfer.classic_document &&
                 m.transfer.classic_document ===
@@ -167,6 +175,15 @@ export function Popup({
             (m.device || m.details) &&
             Date.now() - m.at < 120000 &&
             entry("recall", "撤回", <Undo2 />)}
+          {m.transfer?.outgoing &&
+            !m.details &&
+            !m.transfer.file.image &&
+            inProgress(m.transfer) &&
+            entry(
+              "cancel",
+              m.transfer.folder ? "取消发送文件夹" : "取消发送文件",
+              <X />,
+            )}
           {entry("star", m.starred ? "取消收藏" : "收藏", <Star />)}
           {entry("select", "多选", <CheckSquare />)}
           <hr />
@@ -484,11 +501,13 @@ export function ConfirmAction({
           <DialogTitle>{titles[action]}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {action === "recall"
-              ? items[0]?.details?.document
-                ? "这段文字和图片属于同一条群图文，将一起撤回。已保存的文件和离线副本仍会保留。"
-                : items[0]?.transfer
-                  ? "将停止本次分享并向在线群成员发送撤回请求。对方已保存的文件和离线副本仍会保留。"
-                  : "将向在线设备发送撤回请求。对方可能已保存副本，离线设备和引用摘要不受影响。部分客户端无法确认撤回结果。"
+              ? items[0]?.device?.startsWith("nwt:") && !items[0]?.details
+                ? "这条单聊消息中的文字和图片将一起撤回。对方已保存的副本仍会保留。"
+                : items[0]?.details?.document
+                  ? "这段文字和图片属于同一条群图文，将一起撤回。已保存的文件和离线副本仍会保留。"
+                  : items[0]?.transfer
+                    ? "将停止本次分享并向在线群成员发送撤回请求。对方已保存的文件和离线副本仍会保留。"
+                    : "将向在线设备发送撤回请求。对方可能已保存副本，离线设备和引用摘要不受影响。部分客户端无法确认撤回结果。"
               : action === "clear"
                 ? "清空与 " +
                   name +

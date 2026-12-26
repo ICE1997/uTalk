@@ -236,7 +236,11 @@ export function FileCard({
   const preview =
     image && file.size <= 16 * 1024 * 1024 && stage === "completed";
   return (
-    <section className="file-card" data-stage={stage}>
+    <section
+      className="file-card"
+      data-stage={stage}
+      data-photo={preview && !compact}
+    >
       {preview && !compact && <ImagePreview item={item} />}
       <div className="file-top">
         {preview && compact ? (

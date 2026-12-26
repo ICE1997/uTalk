@@ -64,6 +64,7 @@ export const mention = (s: Seat, m: Member) =>
     ? "·" + m.id.slice(-5)
     : "");
 export function mentionsFor(seat: Seat, text: string) {
+  if (seat.native) text = text.replace(/^「[^\r\n]*：[^\r\n]*」\r?\n/u, "");
   const boundary = (ch?: string) =>
     !ch || /[\s，。！？、,!?：:；;（）()]/u.test(ch);
   const matches = (name: string) => {

@@ -1,3 +1,4 @@
+import { windowHistory } from "./HistoryWindow";
 import { DeviceBadge } from "./DeviceBadge";
 import { UsersRound, Pin } from "lucide-react";
 import { DeliveryInfo, RoomPanel } from "./RoomActions";
@@ -68,6 +69,7 @@ import {
   department,
   displayEndpoint,
   discoveryLabel,
+  directDocument,
   canText,
   canFiles,
   displayName,
@@ -225,7 +227,18 @@ const MessageRow = memo(function MessageRow({
           <FileCard thread={thread} item={latest ?? m.transfer} />
         )
       ) : (
-        <div className="bubble">
+        <div
+          className="bubble"
+          onDoubleClick={(e) => {
+            if (
+              selected === null &&
+              !(e.target as Element).closest("button,a")
+            ) {
+              window.getSelection()?.removeAllRanges();
+              act("copy", [m]);
+            }
+          }}
+        >
           {m.quote && (
             <button
               className="quoted"
@@ -362,10 +375,10 @@ export function Conversation({
   const text = draft?.text || "";
   const reply = draft?.reply;
   const [panel, setPanel] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState("");
   useEffect(() => {
     if (!saved) return;
-    const id = setTimeout(() => setSaved(false), 2200);
+    const id = setTimeout(() => setSaved(""), 2200);
     return () => clearTimeout(id);
   }, [saved]);
   const [outbox, setOutbox] = useState(false);
@@ -499,7 +512,7 @@ export function Conversation({
       }
       if (action === "sticker") {
         void favoriteImage(items[0].transfer!.uid)
-          .then(() => setSaved(true))
+          .then(() => setSaved("已添加到自定义表情"))
           .catch(fail);
         return;
       }
@@ -507,11 +520,16 @@ export function Conversation({
         setChecks([items[0].id]);
         return;
       }
+      if (action === "cancel") {
+        void invoke("cancel_file", { uid: items[0].transfer!.uid }).catch(fail);
+        return;
+      }
       if (action === "copy") {
         void navigator.clipboard
           .writeText(
             items.map((m) => m.transfer?.file.name || m.text).join("\n"),
           )
+          .then(() => setSaved("已复制"))
           .catch(fail);
         setChecks(null);
         return;
@@ -599,10 +617,13 @@ export function Conversation({
       const date = dateLabel(first.at);
       const unread = firstUnread === first.id && !query;
       const same = prev && !query && !unread && sameRun(prev, first);
+      const doc = directDocument(first);
       const shared =
         same &&
-        !!first.details?.document &&
-        first.details.document === prev.details?.document;
+        (doc
+          ? doc === directDocument(prev)
+          : !!first.details?.document &&
+            first.details.document === prev.details?.document);
       if (
         shared &&
         prev.recalled &&
@@ -612,16 +633,34 @@ export function Conversation({
       )
         continue;
       const run = [first];
-      if (photo(first)) {
+      if (doc && !first.recalled && !query) {
+        while (i + 1 < messages.length) {
+          const next = messages[i + 1];
+          if (
+            next.recalled ||
+            firstUnread === next.id ||
+            !sameRun(first, next) ||
+            directDocument(next) !== doc
+          )
+            break;
+          run.push(next);
+          i++;
+        }
+      } else if (photo(first)) {
         while (i + 1 < messages.length && run.length < 9) {
           const next = messages[i + 1];
-          if (!photo(next) || firstUnread === next.id || !sameRun(first, next))
+          if (
+            !photo(next) ||
+            directDocument(next) ||
+            firstUnread === next.id ||
+            !sameRun(first, next)
+          )
             break;
           run.push(next);
           i++;
         }
       }
-      const gallery = run.length > 1;
+      const gallery = run.length > 1 && run.length <= 9 && run.every(photo);
       const grouped =
         same &&
         !first.recalled &&
@@ -650,7 +689,15 @@ export function Conversation({
           )}
           {unread && <div className="unread-divider">以下为未读消息</div>}
           {gallery ? (
-            <div className="photo-series" data-mine={!!first.status}>
+            <div
+              className="photo-series"
+              data-count={run.length}
+              data-mine={!!first.status}
+            >
+              {items}
+            </div>
+          ) : run.length > 1 ? (
+            <div className="direct-document" data-mine={!!first.status}>
               {items}
             </div>
           ) : (
@@ -659,7 +706,7 @@ export function Conversation({
         </Fragment>,
       );
     }
-    return rows;
+    return anchor || checks || query ? rows : windowHistory(rows);
   }, [
     page.messages,
     query,
@@ -753,7 +800,15 @@ export function Conversation({
       if (oldHeight.current === null) el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    const loaded = (e: Event) => {
+      if (e.target instanceof HTMLImageElement && oldHeight.current === null)
+        el.scrollTop = el.scrollHeight;
+    };
+    el.addEventListener("load", loaded, true);
+    return () => {
+      observer.disconnect();
+      el.removeEventListener("load", loaded, true);
+    };
   }, [atBottom, anchor, loading, query]);
   useEffect(() => {
     if (
@@ -897,7 +952,7 @@ export function Conversation({
       </header>
       {saved && (
         <small className="saved-sticker" role="status">
-          已添加到自定义表情
+          {saved}
         </small>
       )}
       {panel && p.seat && (
