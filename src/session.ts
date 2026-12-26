@@ -126,6 +126,7 @@ export type Message = {
   id: number;
   packet: string;
   text: string;
+  original_text?: string;
   at: number;
   status: null | "pending" | "delivered" | "timeout";
 };

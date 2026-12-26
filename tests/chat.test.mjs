@@ -81,6 +81,11 @@ function desktop() {
   const handlers = {};
   let seat;
   const announce = (event) => handlers["utalk-event"](event);
+  window.receiveNwt = (raw) => {
+    const message = { ...msg(77, "1"), original_text: raw };
+    messages.b.push(message);
+    announce({ type: "message", key: "b", message });
+  };
   window.presence = (state) => {
     const addr = "192.0.2.13:2425";
     if (state !== "device")
@@ -476,7 +481,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v092-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v093-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -1022,4 +1027,43 @@ test("昵称默认跟随设备名称，保留自定义值，恢复默认后自�
   await page.setViewportSize({ width: 390, height: 680 });
   assert(await dialog.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
   await shot("nickname-small");
+});
+
+test("内网通推广默认折叠，原文可展开，复制、引用和最近会话只显示正文", async (t) => {
+  const { page, click, menu, entry, shot } = await screen(t);
+  const raw =
+    "1--我在用内网通，比飞鸽改进了很多，你看看。http://www.51nwt.com/feige.htm";
+  await page.getByText("陈松", { exact: true }).first().click();
+  await page.locator('.line[data-id="6"]').waitFor();
+  await page.evaluate((raw) => window.receiveNwt(raw), raw);
+  const row = page.locator('.line[data-id="77"]');
+  const bubble = row.locator(".bubble");
+  await row.getByRole("button", { name: "查看原文" }).waitFor();
+  assert.equal(await bubble.textContent(), "1");
+  assert.equal(await page.getByText(/51nwt/).count(), 0);
+  await shot("folded");
+  await click("查看原文");
+  assert.equal(await bubble.textContent(), raw);
+  await shot("original");
+  await click("收起原文");
+  assert.equal(await bubble.textContent(), "1");
+  await menu(77);
+  await entry("复制");
+  assert.equal(await page.evaluate(() => window.copied), "1");
+  await click("会话");
+  const recent = page.getByLabel("最近会话");
+  await recent.getByText("陈松").waitFor();
+  assert.equal(
+    await recent.locator(".person small").filter({ hasText: /^1$/ }).count(),
+    1,
+  );
+  assert.equal(await recent.getByText(/51nwt/).count(), 0);
+  await menu(77);
+  await entry("引用");
+  assert.match(await page.locator(".reply-draft").innerText(), /1/);
+  assert.doesNotMatch(await page.locator(".reply-draft").innerText(), /51nwt/);
+  await page.setViewportSize({ width: 390, height: 680 });
+  await click("查看原文");
+  assert(await row.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+  await shot("original-small");
 });

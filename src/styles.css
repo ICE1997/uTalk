@@ -371,6 +371,15 @@ h1 {
 .line small {
   font-size: 0.72rem;
 }
+.original-toggle {
+  margin-left: .2rem;
+  color: var(--color-primary);
+  border-radius: .2rem;
+}
+.original-toggle:hover, .original-toggle:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: .16rem;
+}
 .line small[data-status="timeout"] {
   color: var(--color-destructive);
 }

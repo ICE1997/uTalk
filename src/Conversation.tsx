@@ -103,6 +103,8 @@ const MessageRow = memo(function MessageRow({
       : null,
   );
   const me = useSession((s) => s.peers[thread]?.seat?.me);
+  const [expanded, setExpanded] = useState(false);
+  const body = expanded && m.original_text ? m.original_text : m.text;
   const index = query ? m.text.toLowerCase().indexOf(query.toLowerCase()) : -1;
   const Status =
     m.status === "timeout"
@@ -167,12 +169,12 @@ const MessageRow = memo(function MessageRow({
             </button>
           )}
           {index < 0 ? (
-            m.text
+            body
           ) : (
             <>
-              {m.text.slice(0, index)}
-              <mark>{m.text.slice(index, index + query.length)}</mark>
-              {m.text.slice(index + query.length)}
+              {body.slice(0, index)}
+              <mark>{body.slice(index, index + query.length)}</mark>
+              {body.slice(index + query.length)}
             </>
           )}
         </div>
@@ -183,6 +185,21 @@ const MessageRow = memo(function MessageRow({
       >
         {m.starred && <Star className="gold" aria-label="已收藏" />}
         {clock.format(m.at)}
+        {m.original_text && !m.recalled && selected === null && (
+          <button
+            type="button"
+            className="original-toggle"
+            aria-expanded={expanded}
+            title={
+              expanded
+                ? "收起内网通推广后缀"
+                : "已隐藏内网通推广后缀，查看完整消息"
+            }
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? "收起原文" : "查看原文"}
+          </button>
+        )}
         {selected === null && !m.recalled && (
           <span className="line-tools">
             <button

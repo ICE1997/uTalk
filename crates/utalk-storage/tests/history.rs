@@ -965,3 +965,135 @@ async fn older_chat_seeds_last_nwt_user_once_and_clear_keeps_history() {
     assert_eq!(db.threads().await.unwrap().len(), 2);
     db.close().await;
 }
+
+#[tokio::test]
+async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recoverable() {
+    use utalk_storage::Search;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("promo.db");
+    let db = History::open(&path).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(2425);
+    let key = online(&mut journal, a.clone()).await;
+    let raw = "1--我在用内网通，比飞鸽改进了很多，你看看。http://www.51nwt.com/feige.htm";
+    let incoming = |addr, id| Event::Incoming {
+        addr,
+        id,
+        text: raw.into(),
+    };
+    let Some(Notice::Message { message, .. }) = journal.push(incoming(a.addr, 5)).await.unwrap()
+    else {
+        panic!()
+    };
+    let id = message.id;
+    assert_eq!(message.text, "1");
+    assert_eq!(message.original_text.as_deref(), Some(raw));
+    assert_eq!(db.threads().await.unwrap()[0].last.text, "1");
+    assert_eq!(db.unread_total().await.unwrap(), 1);
+    let snapshot = db.backup().await.unwrap();
+    for query in ["飞鸽", "51nwt.com"] {
+        assert!(
+            db.page(&key, None, query)
+                .await
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        assert!(
+            db.search(Search {
+                query: query.into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .is_empty()
+        );
+    }
+    let exported = db.export_page(&key, 0, i64::MAX, 0, id).await.unwrap();
+    assert_eq!(exported[0].text, "1");
+    let Some(Notice::Message { message: reply, .. }) = journal
+        .push(Event::Reply {
+            addr: a.addr,
+            id: 6,
+            text: "知道了".into(),
+            outgoing: true,
+            quote: utalk_core::Quote {
+                packet: 5,
+                mine: false,
+                local: Some(id),
+                excerpt: "1".into(),
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(reply.quote.unwrap().target, Some(id));
+    journal
+        .push(Event::Incoming {
+            addr: a.addr,
+            id: 7,
+            text: format!("甲☎\n{raw}"),
+        })
+        .await
+        .unwrap();
+    let results = db
+        .search(Search {
+            query: "甲☎\n1".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].message.text, "甲☎\n1");
+    let mut b = peer(2426);
+    b.client = Client::IpMsg;
+    online(&mut journal, b.clone()).await;
+    for event in [
+        incoming(b.addr, 8),
+        Event::Outgoing {
+            addr: a.addr,
+            id: 9,
+            text: raw.into(),
+        },
+    ] {
+        let Some(Notice::Message { message, .. }) = journal.push(event).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(message.text, raw);
+        assert!(message.original_text.is_none());
+    }
+    journal.finish().await.unwrap();
+    db.restore(&snapshot).await.unwrap();
+    assert_eq!(db.get_message(&key, id).await.unwrap().text, "1");
+    assert_eq!(
+        db.around(&key, id).await.unwrap().messages[0]
+            .original_text
+            .as_deref(),
+        Some(raw)
+    );
+    db.close().await;
+
+    // Simulate a pre-filter database, with no derived metadata.
+    let old =
+        sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path))
+            .await
+            .unwrap();
+    let body: String = sqlx::query_scalar("SELECT body FROM messages WHERE id=?")
+        .bind(id)
+        .fetch_one(&old)
+        .await
+        .unwrap();
+    assert_eq!(body, raw);
+    sqlx::query("DROP TABLE nwt_promotion")
+        .execute(&old)
+        .await
+        .unwrap();
+    old.close().await;
+    let db = History::open(&path).await.unwrap();
+    let restored = db.get_message(&key, id).await.unwrap();
+    assert_eq!(restored.text, "1");
+    assert_eq!(restored.original_text.as_deref(), Some(raw));
+    db.close().await;
+}

@@ -25,6 +25,7 @@ mod rooms;
 pub use files::{FileFilter, FileStatus};
 pub mod journal;
 mod preferences;
+mod promotion;
 pub use preferences::Profile;
 pub const PAGE_SIZE: i64 = 50;
 
@@ -61,6 +62,8 @@ pub struct Message {
     pub id: i64,
     pub packet: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_text: Option<String>,
     pub starred: bool,
     pub quote: Option<ReplyRef>,
     pub at: i64,
@@ -105,6 +108,7 @@ fn message(row: &SqliteRow) -> Result<Message> {
         id: row.try_get("id")?,
         packet: row.try_get("packet")?,
         text: row.try_get("body")?,
+        original_text: row.try_get("original_text")?,
         starred: row.try_get("starred")?,
         quote: if let Some(excerpt) = row.try_get("excerpt")? {
             Some(ReplyRef {
@@ -142,9 +146,15 @@ impl History {
         )
         .fetch_one(&mut *tx)
         .await?;
+        let existing_promotions: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='nwt_promotion')"
+        ).fetch_one(&mut *tx).await?;
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&mut *tx)
             .await?;
+        if !existing_promotions {
+            promotion::rebuild(&mut tx).await?;
+        }
         if !existing_directory {
             directory::from_old_chats(&mut tx).await?;
         }
@@ -334,6 +344,20 @@ impl History {
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();
+        let visible = if !mine
+            && peer.client == utalk_core::Client::Nwt
+            && peer.node.is_none()
+            && transfer.is_none()
+            && details.is_none()
+        {
+            promotion::record(&mut tx, id, &text).await?
+        } else {
+            None
+        };
+        let (text, original_text) = match visible {
+            Some(body) => (body, Some(text)),
+            None => (text, None),
+        };
         if let Some(d) = &details {
             sqlx::query("INSERT INTO received_posts VALUES(?,?,?)")
                 .bind(key)
@@ -378,7 +402,7 @@ impl History {
                 excerpt: q.excerpt.clone(),
             })
         } else if let Some(q) = reference {
-            let target:Option<i64>=sqlx::query_scalar("SELECT id FROM messages WHERE thread=? AND packet=? AND (status IS NOT NULL)=? AND id<? AND (?5 IS NULL OR id=?5)
+            let target:Option<i64>=sqlx::query_scalar("SELECT id FROM message_details WHERE thread=? AND packet=? AND (status IS NOT NULL)=? AND id<? AND (?5 IS NULL OR id=?5)
                 AND substr(replace(replace(body,char(13),' '),char(10),' '),1,120)=?6 ORDER BY id DESC LIMIT 1")
                 .bind(key).bind(q.packet.to_string()).bind(q.mine).bind(id).bind(q.local).bind(&q.excerpt)
                 .fetch_optional(&mut *tx).await?;
@@ -407,6 +431,7 @@ impl History {
             id,
             packet,
             text,
+            original_text,
             at,
             status,
             transfer,

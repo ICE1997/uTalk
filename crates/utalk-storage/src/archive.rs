@@ -100,6 +100,7 @@ impl History {
             .execute(&mut *tx)
             .await?;
         }
+        promotion::rebuild(&mut tx).await?;
         if archive.version == 1 {
             directory::from_old_chats(&mut tx).await?;
         }

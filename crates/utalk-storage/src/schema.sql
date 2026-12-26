@@ -77,12 +77,22 @@ CREATE TABLE IF NOT EXISTS received_posts (
     thread TEXT NOT NULL, author TEXT NOT NULL, post TEXT NOT NULL,
     PRIMARY KEY(thread,author,post)
 );
+-- Derived only for known inbound NWT promotion suffixes. Backups retain the raw body.
+CREATE TABLE IF NOT EXISTS nwt_promotion (
+    id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    visible_chars INTEGER NOT NULL CHECK(visible_chars>0)
+);
 DROP VIEW IF EXISTS message_details;
 CREATE VIEW message_details AS
-SELECT m.*,a.data,b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt,x.device,x.details,coalesce(x.recalled,0) AS recalled
+SELECT m.id,m.thread,m.packet,
+    CASE WHEN p.id IS NULL THEN m.body ELSE substr(m.body,1,p.visible_chars) END AS body,
+    CASE WHEN p.id IS NOT NULL THEN m.body END AS original_text,
+    m.sent_at,m.status,a.data,b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt,
+    x.device,x.details,coalesce(x.recalled,0) AS recalled
 FROM messages m LEFT JOIN attachments a ON a.message_id=m.id
 LEFT JOIN bookmarks b ON b.id=m.id LEFT JOIN replies r ON r.id=m.id
-LEFT JOIN message_context x ON x.id=m.id;
+LEFT JOIN message_context x ON x.id=m.id
+LEFT JOIN nwt_promotion p ON p.id=m.id;
 
 CREATE TABLE IF NOT EXISTS nwt_contacts (
     addr TEXT PRIMARY KEY NOT NULL,

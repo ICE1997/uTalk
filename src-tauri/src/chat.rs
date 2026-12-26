@@ -360,6 +360,7 @@ mod tests {
             id: 3,
             packet: "1".into(),
             text: "<script>\n&".into(),
+            original_text: None,
             status: None,
             quote: None,
             transfer: None,
