@@ -402,7 +402,7 @@ async fn attachment_archive_paginates_without_crossing_threads_or_matching_wildc
     for i in 0..103 {
         let mut t:Transfer=serde_json::from_value(serde_json::json!({
             "uid":format!("batch{i}"),"packet":i,"addr":if i==0{second.addr}else{first.addr},
-            "file":{"id":i,"name":if i<3{"样本%_.PNG"}else{"报价单.xlsx"},"image":false,"modified":10,"size":23},
+            "file":{"id":i,"name":if i<3{"样本%_.PNG"}else if i==101{"较新.jpg"}else{"报价单.xlsx"},"image":false,"modified":10,"size":23},
             "stage":"waiting","outgoing":i%2==0,"done":0
         })).unwrap();
         j.push(Event::Transfer { item: t.clone() }).await.unwrap();
@@ -413,6 +413,9 @@ async fn attachment_archive_paginates_without_crossing_threads_or_matching_wildc
         };
         j.push(Event::Transfer { item: t }).await.unwrap();
     }
+    let [previous, next] = db.adjacent_images("batch1").await.unwrap();
+    assert!(previous.is_none());
+    assert_eq!(next.unwrap().uid, "batch101");
     let recent = db.recent_transfers().await.unwrap();
     assert_eq!(recent.len(), 100);
     let old = db

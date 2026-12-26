@@ -246,9 +246,11 @@ pub(crate) async fn recent_transfers(
 fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
     size <= IMAGE_LIMIT as u64
         && (clipboard
-            || std::path::Path::new(name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("png")))
+            || std::path::Path::new(name).extension().is_some_and(|ext| {
+                ["png", "jpg", "jpeg", "webp"]
+                    .iter()
+                    .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+            }))
 }
 
 // The renderer can only request paths from completed transfers by local UUID.
@@ -277,10 +279,41 @@ pub(crate) async fn preview(db: State<'_, History>, uid: String) -> Result<Strin
         .read_to_end(&mut data)
         .await
         .map_err(error)?;
-    if !valid_png(&data) {
-        return Err("图片不支持预览".into());
+    let mime = preview_type(&data).ok_or("图片格式或尺寸不支持预览")?;
+    Ok(format!(
+        "data:image/{mime};base64,{}",
+        STANDARD.encode(data)
+    ))
+}
+
+fn preview_type(data: &[u8]) -> Option<&'static str> {
+    use imagesize::ImageType;
+    if data.len() > IMAGE_LIMIT {
+        return None;
     }
-    Ok(format!("data:image/png;base64,{}", STANDARD.encode(data)))
+    let kind = imagesize::image_type(data).ok()?;
+    let size = imagesize::blob_size(data).ok()?;
+    if size.width == 0
+        || size.height == 0
+        || size.width > 16384
+        || size.height > 16384
+        || size.width * size.height > 32_000_000
+    {
+        return None;
+    }
+    match kind {
+        ImageType::Png if valid_png(data) => Some("png"),
+        ImageType::Jpeg => Some("jpeg"),
+        ImageType::Webp => Some("webp"),
+        _ => None,
+    }
+}
+#[tauri::command]
+pub(crate) async fn adjacent_images(
+    db: State<'_, History>,
+    uid: String,
+) -> Result<[Option<utalk_core::Transfer>; 2], String> {
+    db.adjacent_images(&uid).await.map_err(error)
 }
 #[tauri::command]
 pub(crate) async fn reveal(db: State<'_, History>, uid: String) -> Result<(), String> {
@@ -325,8 +358,10 @@ mod tests {
     fn png_bounds_and_private_selection() {
         let mut data = include_bytes!("../icons/icon.png").to_vec();
         assert!(valid_png(&data));
+        assert_eq!(preview_type(&data), Some("png"));
         data[16..20].copy_from_slice(&40000_u32.to_be_bytes());
         assert!(!valid_png(&data));
+        assert!(preview_type(&data).is_none());
         assert!(!valid_png(b"not a PNG"));
     }
 }

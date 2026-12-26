@@ -316,6 +316,7 @@ fn main() {
             files::cancel_file,
             files::recent_transfers,
             files::preview,
+            files::adjacent_images,
             files::reveal
         ])
         .build(tauri::generate_context!())

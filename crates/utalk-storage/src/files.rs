@@ -24,7 +24,28 @@ pub enum FileStatus {
     Rejected,
 }
 
+const IMAGE_SQL: &str = "(json_extract(data,'$.file.image') OR lower(substr(json_extract(data,'$.file.name'),-4)) IN ('.png','.jpg') OR lower(substr(json_extract(data,'$.file.name'),-5)) IN ('.jpeg','.webp'))";
+
 impl History {
+    // Bound the result even for a thread with years of pictures. Do not mix
+    // conversations when navigating from the global transfer center.
+    pub async fn adjacent_images(&self, uid: &str) -> Result<[Option<utalk_core::Transfer>; 2]> {
+        let mut pair = [None, None];
+        for (index, (op, order)) in [("<", "DESC"), (">", "ASC")].iter().enumerate() {
+            let sql=format!("SELECT data FROM attachments JOIN messages ON message_id=id
+                WHERE thread=(SELECT thread FROM messages JOIN attachments ON id=message_id WHERE uid=?1)
+                AND id {op} (SELECT message_id FROM attachments WHERE uid=?1)
+                AND json_extract(data,'$.stage')='completed' AND json_extract(data,'$.file.size')<=16777216
+                AND {IMAGE_SQL} ORDER BY id {order} LIMIT 1");
+            let json: Option<String> = sqlx::query_scalar(&sql)
+                .bind(uid)
+                .fetch_optional(&self.0)
+                .await?;
+            pair[index] = json.as_deref().map(serde_json::from_str).transpose()?;
+        }
+        Ok(pair)
+    }
+
     pub async fn file_page(&self, filter: FileFilter) -> Result<Vec<TransferRecord>> {
         // The message id is a stable pagination cursor even when a batch
         // contains many files sent in the same millisecond.
@@ -35,16 +56,24 @@ impl History {
             FileStatus::Cancelled => "cancelled",
             FileStatus::Rejected => "rejected",
         };
-        let rows=sqlx::query(
+        let sql=format!(
             "SELECT id,thread,sent_at,data FROM attachments JOIN messages ON message_id=id
              WHERE id < ?1 AND (?2 IS NULL OR thread=?2)
              AND (?3='' OR instr(lower(json_extract(data,'$.file.name')),lower(?3))>0)
              AND (?4 IS NULL OR (status IS NOT NULL)=?4)
-             AND (?5=0 OR json_extract(data,'$.file.image') OR lower(json_extract(data,'$.file.name')) LIKE '%.png')
+             AND (?5=0 OR {IMAGE_SQL})
              AND (?6='' OR json_extract(data,'$.stage')=?6 OR (?6='failed' AND json_extract(data,'$.stage')='expired'))
              ORDER BY message_id DESC LIMIT 100"
-        ).bind(filter.before.unwrap_or(i64::MAX)).bind(filter.key).bind(filter.query.trim()).bind(filter.outgoing).bind(filter.images).bind(status)
-        .fetch_all(&self.0).await?;
+        );
+        let rows = sqlx::query(&sql)
+            .bind(filter.before.unwrap_or(i64::MAX))
+            .bind(filter.key)
+            .bind(filter.query.trim())
+            .bind(filter.outgoing)
+            .bind(filter.images)
+            .bind(status)
+            .fetch_all(&self.0)
+            .await?;
         rows.iter()
             .map(|r| {
                 Ok(TransferRecord {

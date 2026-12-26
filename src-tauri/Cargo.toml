@@ -16,6 +16,7 @@ utalk-storage.workspace = true
 base64 = "0.22"
 tempfile = "3"
 uuid = {version = "1", features = ["v4"] }
+imagesize = { version = "0.14", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2"
