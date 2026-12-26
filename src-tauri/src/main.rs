@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat;
 mod dialogs;
 mod files;
 mod network;
@@ -62,6 +63,19 @@ async fn loopback()
         while let Some(event) = rx.recv().await {
             match event {
                 Event::Online { peer: p } if p.addr == allowed => peer = Some(p),
+                Event::Reply {
+                    addr,
+                    text,
+                    quote,
+                    outgoing: false,
+                    ..
+                } if addr == allowed => {
+                    if let Some(p) = &peer {
+                        let _ = handle
+                            .reply(addr, p.user.clone(), p.host.clone(), text, quote)
+                            .await;
+                    }
+                }
                 Event::Incoming { addr, text, .. } if addr == allowed => {
                     let _ = handle.send(addr, text).await;
                 }
@@ -119,8 +133,11 @@ async fn write_events(
             },
         };
         #[cfg(windows)]
-        if matches!(&notice, Notice::Message { message, .. } if message.status.is_none()) {
-            tray::refresh(&app, true).await;
+        if let Notice::Message { key, message } = &notice
+            && message.status.is_none()
+        {
+            let muted = app.state::<History>().is_muted(key).await.unwrap_or(true);
+            tray::refresh(&app, !muted).await;
         }
         let _ = app.emit("utalk-event", notice);
     }
@@ -299,6 +316,14 @@ fn main() {
             network::contact_profiles,
             network::save_profile,
             send_message,
+            chat::reply_message,
+            chat::search_messages,
+            chat::around_message,
+            chat::manage_messages,
+            chat::muted_threads,
+            chat::can_encode,
+            chat::forward_file,
+            chat::export_chat,
             threads,
             history,
             mark_read,

@@ -6,7 +6,7 @@ use utalk_core::{Event, Peer, Stage, Transfer};
 
 pub const ECHO_KEY: &str = "local:echo";
 
-pub(crate) fn peer_key(peer: &Peer) -> Result<String> {
+pub fn peer_key(peer: &Peer) -> Result<String> {
     Ok(serde_json::to_string(&(peer.addr, &peer.user, &peer.host))?)
 }
 

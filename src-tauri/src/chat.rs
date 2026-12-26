@@ -1,0 +1,290 @@
+use crate::{
+    Connection,
+    dialogs::{Picker, pick},
+    node,
+};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use tauri::{AppHandle, State, Window};
+use utalk_core::{Charset, Peer, Quote};
+use utalk_storage::{
+    Change, History, Hit, Message, Page, Search,
+    journal::{ECHO_KEY, peer_key},
+};
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[tauri::command]
+pub async fn search_messages(db: State<'_, History>, filter: Search) -> Result<Vec<Hit>, String> {
+    db.search(filter).await.map_err(err)
+}
+#[tauri::command]
+pub async fn around_message(db: State<'_, History>, key: String, id: i64) -> Result<Page, String> {
+    db.around(&key, id).await.map_err(err)
+}
+#[tauri::command]
+pub async fn muted_threads(db: State<'_, History>) -> Result<Vec<String>, String> {
+    db.muted().await.map_err(err)
+}
+#[tauri::command]
+pub async fn manage_messages(
+    _app: AppHandle,
+    db: State<'_, History>,
+    key: String,
+    change: Change,
+) -> Result<(), String> {
+    db.change(&key, change).await.map_err(err)?;
+    #[cfg(windows)]
+    crate::tray::refresh(&_app, false).await;
+    Ok(())
+}
+#[tauri::command]
+pub fn can_encode(text: String, charset: Charset) -> bool {
+    utalk_core::encodable(&text, charset)
+}
+
+#[tauri::command]
+pub async fn reply_message(
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    key: String,
+    peer: Peer,
+    id: i64,
+    text: String,
+) -> Result<(), String> {
+    let handle = {
+        let slot = state.lock().await;
+        let s = slot.session.as_ref().ok_or("已断开连接")?;
+        let expected = if let Some(bot) = &s.echo {
+            if peer.addr != bot.addr() {
+                return Err("联系人不匹配".into());
+            }
+            ECHO_KEY.to_owned()
+        } else {
+            peer_key(&peer).map_err(err)?
+        };
+        if expected != key {
+            return Err("引用与会话不匹配".into());
+        }
+        s.node.clone()
+    };
+    let original = db.get_message(&key, id).await.map_err(err)?;
+    let quote = Quote {
+        packet: original.packet.parse().map_err(err)?,
+        mine: original.status.is_some(),
+        excerpt: Quote::excerpt(&original.text),
+        local: Some(id),
+    };
+    handle
+        .reply(peer.addr, peer.user, peer.host, text, quote)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn forward_file(
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    key: String,
+    id: i64,
+    peer: Peer,
+) -> Result<(), String> {
+    let handle = node(&state).await?;
+    let item = db
+        .get_message(&key, id)
+        .await
+        .map_err(err)?
+        .transfer
+        .ok_or("没有可转发的文件")?;
+    let path = crate::files::saved(&db, &item.uid, false).await?;
+    if item.outgoing
+        && std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map_err(err)?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            != item.file.modified
+    {
+        return Err("原文件已变化，请重新选择".into());
+    }
+    handle
+        .offer(peer.addr, peer.user, peer.host, path, item.file.image)
+        .await
+        .map_err(err)
+}
+
+#[derive(Deserialize)]
+pub struct Export {
+    key: String,
+    name: String,
+    from: i64,
+    until: i64,
+    through: i64,
+    html: bool,
+    offset: i32,
+}
+#[derive(Serialize)]
+pub struct Exported {
+    path: PathBuf,
+    count: usize,
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+fn render(m: &Message, options: &Export) -> String {
+    let time = time::OffsetDateTime::from_unix_timestamp(
+        m.at.div_euclid(1000) + i64::from(options.offset) * 60,
+    )
+    .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let stamp = format!(
+        "{} {:02}:{:02}:{:02}",
+        time.date(),
+        time.hour(),
+        time.minute(),
+        time.second()
+    );
+    let author = if m.status.is_some() {
+        "我"
+    } else {
+        &options.name
+    };
+    let mut body = String::new();
+    if let Some(q) = &m.quote {
+        body.push_str(&format!("> {}\n", q.excerpt));
+    }
+    body.push_str(&m.text);
+    if options.html {
+        format!(
+            "<article><small>{stamp} · {}</small><p>{}</p></article>\n",
+            escape(author),
+            escape(&body)
+        )
+    } else {
+        format!(
+            "{stamp}  {author}\r\n{}\r\n\r\n",
+            body.replace("\r\n", "\n").replace('\n', "\r\n")
+        )
+    }
+}
+
+#[tauri::command]
+pub async fn export_chat(
+    window: Window,
+    db: State<'_, History>,
+    options: Export,
+) -> Result<Option<Exported>, String> {
+    if options.from >= options.until || options.offset.abs_diff(0) > 14 * 60 {
+        return Err("日期范围无效".into());
+    }
+    let ext = if options.html { "html" } else { "txt" };
+    let Some(path) = pick(&window, Picker::Save(format!("uTalk-聊天记录.{ext}")))
+        .await?
+        .pop()
+    else {
+        return Ok(None);
+    };
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+    {
+        return Err(format!("文件名应以 .{ext} 结尾"));
+    }
+    write_export(&db, &options, path).await.map(Some)
+}
+async fn write_export(db: &History, options: &Export, path: PathBuf) -> Result<Exported, String> {
+    use tokio::io::AsyncWriteExt;
+    let (file, tmp) = tempfile::NamedTempFile::new_in(path.parent().ok_or("目录无效")?)
+        .map_err(err)?
+        .into_parts();
+    let mut writer = tokio::io::BufWriter::new(tokio::fs::File::from_std(file));
+    let title = format!("与 {} 的聊天记录", options.name);
+    let header = if options.html {
+        format!(
+            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>uTalk</title><style>body{{font:16px/1.7 system-ui;max-width:46rem;margin:3rem auto;padding:1rem;overflow-wrap:anywhere}}small{{color:#136252}}article{{border-bottom:1px solid #ddd;margin:1rem 0}}p{{white-space:pre-wrap}}</style><h1>{}</h1>\n",
+            escape(&title)
+        )
+    } else {
+        format!("\u{feff}{title}\r\n\r\n")
+    };
+    writer.write_all(header.as_bytes()).await.map_err(err)?;
+    let (mut count, mut after) = (0, 0);
+    loop {
+        let rows = db
+            .export_page(
+                &options.key,
+                options.from,
+                options.until,
+                after,
+                options.through,
+            )
+            .await
+            .map_err(err)?;
+        if rows.is_empty() {
+            break;
+        }
+        for m in rows {
+            writer
+                .write_all(render(&m, options).as_bytes())
+                .await
+                .map_err(err)?;
+            after = m.id;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Err("所选时间范围没有消息".into());
+    }
+    if options.html {
+        writer.write_all(b"</html>").await.map_err(err)?;
+    }
+    writer.flush().await.map_err(err)?;
+    writer.get_ref().sync_all().await.map_err(err)?;
+    drop(writer);
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("文件名无效")?;
+    let path = utalk_core::publish_download(tmp, name).map_err(err)?;
+    Ok(Exported { path, count })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn html_does_not_execute_messages_or_peer_names() {
+        let opt = Export {
+            key: "k".into(),
+            name: "<img>".into(),
+            from: 0,
+            until: i64::MAX,
+            through: 10,
+            html: true,
+            offset: 480,
+        };
+        let m = Message {
+            id: 3,
+            packet: "1".into(),
+            text: "<script>\n&".into(),
+            status: None,
+            quote: None,
+            transfer: None,
+            at: 0,
+            starred: false,
+        };
+        let body = render(&m, &opt);
+        assert!(
+            body.contains("08:00:00")
+                && body.contains("&lt;img&gt;")
+                && body.contains("&lt;script&gt;\n&amp;")
+        );
+    }
+}

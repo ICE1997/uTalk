@@ -254,7 +254,7 @@ fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
 }
 
 // The renderer can only request paths from completed transfers by local UUID.
-async fn saved(db: &History, uid: &str, image: bool) -> Result<PathBuf, String> {
+pub(crate) async fn saved(db: &History, uid: &str, image: bool) -> Result<PathBuf, String> {
     let item = db.transfer(uid).await.map_err(error)?;
     if item.stage != Stage::Completed
         || (image && !previewable(&item.file.name, item.file.image, item.file.size))

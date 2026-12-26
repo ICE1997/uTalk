@@ -14,6 +14,7 @@ utalk-core.workspace = true
 serde.workspace = true
 utalk-storage.workspace = true
 base64 = "0.22"
+time = "0.3"
 tempfile = "3"
 uuid = {version = "1", features = ["v4"] }
 imagesize = { version = "0.14", default-features = false, features = ["png", "jpeg", "webp"] }
