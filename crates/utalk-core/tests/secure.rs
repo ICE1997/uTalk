@@ -212,6 +212,22 @@ async fn verified_key_can_move_but_replacement_and_plaintext_are_quarantined() {
     a.stop().await.unwrap();
 }
 
+// Windows can exclude different ephemeral ranges for TCP and UDP. Let
+// either stack suggest the port, keeping both sockets bound through the test.
+async fn loopback_pair() -> (UdpSocket, TcpListener) {
+    for _ in 0..16 {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        if let Ok(tcp) = TcpListener::bind(udp.local_addr().unwrap()).await {
+            return (udp, tcp);
+        }
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
+            return (udp, tcp);
+        }
+    }
+    panic!("no shared loopback UDP/TCP port available")
+}
+
 #[tokio::test]
 async fn failed_handshake_does_not_send_udp_content_or_accept_udp_ack() {
     let (a, mut ra) = launch(
@@ -221,8 +237,7 @@ async fn failed_handshake_does_not_send_udp_content_or_accept_udp_ack() {
         Policy::default(),
     )
     .await;
-    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let tcp = TcpListener::bind(udp.local_addr().unwrap()).await.unwrap();
+    let (udp, tcp) = loopback_pair().await;
     let codec = IpMsg::new("user", "other").unwrap().with_key([7; 32]);
     udp.send_to(&presence(&codec), a.addr()).await.unwrap();
     let p = peer(&mut ra).await;
