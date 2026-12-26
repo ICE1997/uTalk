@@ -1113,6 +1113,63 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
 }
 
 #[tokio::test]
+async fn large_native_directory_survives_restarts_without_duplicating_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.db");
+    let db = History::open(&path).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    for n in 1..=2048u32 {
+        let addr = SocketAddrV4::new(
+            Ipv4Addr::new(10, 0, (n / 250) as u8, (n % 250 + 1) as u8),
+            2425,
+        );
+        let mut p = Peer::nwt_device(addr);
+        p.nwt_uid = Some(format!("{n:032x}"));
+        p.native_profile = true;
+        p.native_chat = true;
+        p.native_file_port = Some(49152);
+        p.group = format!("总部/研发/{}组", n % 12);
+        p.nick = format!("测试成员{n:04}");
+        online(&mut journal, p).await;
+    }
+    journal.finish().await.unwrap();
+    db.close().await;
+    for _ in 0..3 {
+        let db = History::open(&path).await.unwrap();
+        let all = db.nwt_contacts().await.unwrap();
+        assert_eq!(all.len(), 2048);
+        assert_eq!(
+            all.iter()
+                .map(|c| &c.key)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            2048
+        );
+        assert!(all.iter().all(|c| c.last_seen.is_some()
+            && !c.peer.native_chat
+            && c.peer.native_file_port.is_none()));
+        assert!(db.threads().await.unwrap().is_empty());
+        db.close().await;
+    }
+}
+
+#[tokio::test]
+async fn existing_ipmsg_thread_survives_alternating_uid_and_plain_announcements() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("legacy.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let mut p = peer(2425);
+    let key = online(&mut journal, p.clone()).await;
+    for _ in 0..2 {
+        p.nwt_uid = Some("f".repeat(32));
+        assert_eq!(online(&mut journal, p.clone()).await, key);
+        p.nwt_uid = None;
+        assert_eq!(online(&mut journal, p.clone()).await, key);
+    }
+    db.close().await;
+}
+
+#[tokio::test]
 async fn last_observation_and_thread_follow_the_right_card_on_ip_reuse() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("last.db");

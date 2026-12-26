@@ -136,7 +136,7 @@ impl History {
                 old.addr == peer.addr && old.user == peer.user && old.host == peer.host;
             legacy_thread = old.addr == peer.addr
                 && !old.nwt_thread
-                && (same_device || old.nwt_uid.is_none())
+                && (same_device || old.nwt_uid.is_none() || peer.nwt_uid.is_none())
                 && (!old.user.is_empty() || !old.host.is_empty())
                 && (same_login || (same_device && peer.discovery_only));
             saved.nwt_thread = same_device
