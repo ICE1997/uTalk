@@ -647,3 +647,63 @@ async fn a_slow_recipient_does_not_block_another_contact() {
     b.stop().await.unwrap();
     c.stop().await.unwrap();
 }
+
+/// Exercise real loopback UDP/TCP sockets across repeated session lifetimes.
+/// scripts/test-stability.ps1 extends this test and samples the test process.
+#[tokio::test]
+async fn reconnect_and_verify_loopback_files() {
+    let seconds = std::env::var("UTALK_STRESS_SECONDS")
+        .map(|v| v.parse::<u64>().expect("invalid UTALK_STRESS_SECONDS"))
+        .unwrap_or(0);
+    assert!(seconds <= 8 * 3600);
+    let start = std::time::Instant::now();
+    let mut rounds = 0u64;
+    let mut total = 0u64;
+    loop {
+        let (a, mut ra, b, mut rb, p) = pair().await;
+        let content = format!("往返确认 {rounds}");
+        b.send(a.addr(), content.clone()).await.unwrap();
+        let Event::Outgoing { id, .. } = event(&mut rb).await else {
+            panic!("missing send")
+        };
+        assert!(
+            matches!(event(&mut ra).await,Event::Incoming{id:i,text,..} if text==content && i==id)
+        );
+        assert!(matches!(event(&mut rb).await,Event::Delivered{id:i,..} if i==id));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("回环.bin");
+        let size = if rounds == 0 {
+            8 * 1024 * 1024 + 17
+        } else {
+            256 * 1024 + 1
+        };
+        let mut data = vec![rounds as u8; size];
+        data[..8].copy_from_slice(&rounds.to_le_bytes());
+        fs::write(&path, &data).unwrap();
+        a.offer(p.addr, p.user, p.host, path, false).await.unwrap();
+        let sent = stage(&mut ra, Stage::Waiting).await;
+        let recv = stage(&mut rb, Stage::Waiting).await;
+        b.accept(recv.uid.clone(), dir.path().into()).await.unwrap();
+        let received = stage(&mut rb, Stage::Completed).await;
+        let uploaded = stage(&mut ra, Stage::Completed).await;
+        assert_eq!(received.uid, recv.uid);
+        assert_eq!(uploaded.uid, sent.uid);
+        assert_eq!(received.done, size as u64);
+        assert_eq!(uploaded.done, received.done);
+        assert!(fs::read(received.path.unwrap()).unwrap() == data);
+        a.stop().await.unwrap();
+        b.stop().await.unwrap();
+        drop(dir);
+        total += size as u64;
+        rounds += 1;
+        if start.elapsed().as_secs() >= seconds {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(950)).await;
+    }
+    println!(
+        "rounds={rounds} verified_bytes={total} elapsed={:?}",
+        start.elapsed()
+    );
+}
