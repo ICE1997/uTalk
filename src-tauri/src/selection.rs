@@ -163,6 +163,92 @@ pub async fn send_files(
     Ok(failures)
 }
 
+#[cfg(all(windows, test))]
+pub(crate) async fn verify_batch(
+    app: &tauri::AppHandle,
+    peer: utalk_core::Peer,
+) -> Result<(), String> {
+    use utalk_core::Stage;
+    use utalk_storage::History;
+    let win = app
+        .get_webview_window("main")
+        .ok_or("missing main")?
+        .as_ref()
+        .window();
+    let db = app.state::<History>();
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let target = dir.path().join("自定义目录");
+    db.set_download_dir(target.to_str())
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut paths = vec![];
+    for i in 0..7 {
+        let path = dir.path().join(format!("第 {i} 份测试.bin"));
+        std::fs::write(&path, vec![i; 262144]).map_err(|e| e.to_string())?;
+        paths.push(path);
+    }
+    drag(
+        &win,
+        &WindowEvent::DragDrop(DragDropEvent::Drop {
+            paths,
+            position: tauri::PhysicalPosition::new(120., 120.),
+        }),
+    );
+    let id = app
+        .state::<DropSlot>()
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .0
+        .clone();
+    let selected = choose_files(win.clone(), app.state(), Some(id.clone())).await?;
+    if choose_files(win.clone(), app.state(), Some(id))
+        .await
+        .is_ok()
+    {
+        return Err("drop token replay".into());
+    }
+    let selected = selected.into_iter().skip(1).map(|p| p.token).collect();
+    if !send_files(app.state(), peer.addr, peer.user, peer.host, selected)
+        .await?
+        .is_empty()
+    {
+        return Err("batch failed".into());
+    }
+    let mut accepted = std::collections::HashSet::new();
+    loop {
+        let items = db.recent_transfers().await.map_err(|e| e.to_string())?;
+        for row in &items {
+            let t = &row.item;
+            if !t.outgoing && t.stage == Stage::Waiting && accepted.insert(t.uid.clone()) {
+                crate::files::accept_file(
+                    win.clone(),
+                    db.clone(),
+                    app.state(),
+                    t.uid.clone(),
+                    None,
+                )
+                .await?;
+            }
+        }
+        if items.len() == 12 && items.iter().all(|r| r.item.stage == Stage::Completed) {
+            if accepted.len() != 6 || target.join("第 0 份测试.bin").exists() {
+                return Err("unexpected batch content".into());
+            }
+            for i in 1..=6 {
+                let path = target.join(format!("第 {i} 份测试.bin"));
+                if std::fs::read(path).map_err(|e| e.to_string())? != vec![i; 262144] {
+                    return Err("wrong file bytes".into());
+                }
+            }
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

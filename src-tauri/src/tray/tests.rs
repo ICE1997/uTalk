@@ -105,6 +105,12 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
     {
         return Err("hidden chat lost its unread marker".into());
     }
+    tokio::time::timeout(
+        Duration::from_secs(12),
+        crate::selection::verify_batch(app, thread.peer),
+    )
+    .await
+    .map_err(|_| "batch echo timed out")??;
     crate::shutdown(&app.state::<Connection>()).await?;
     crate::network::verify_recovery(app).await
 }
@@ -133,6 +139,7 @@ fn shell_icon_and_close_to_tray() {
         }))
         .manage(Tray::default())
         .manage(crate::Connection::default())
+        .manage(crate::selection::DropSlot::default())
         .setup(move |app| {
             if child {
                 return Err("single instance did not intercept child".into());
@@ -183,7 +190,8 @@ fn shell_icon_and_close_to_tray() {
     assert_eq!(code, 31);
     tauri::async_runtime::block_on(async {
         let db = History::open(&db_path).await.unwrap();
-        assert_eq!(db.unread_total().await.unwrap(), 1);
+        // One text and six returned files were received while hidden.
+        assert_eq!(db.unread_total().await.unwrap(), 7);
         db.close().await;
     });
 }
