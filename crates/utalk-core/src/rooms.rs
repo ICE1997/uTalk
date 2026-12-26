@@ -212,6 +212,9 @@ pub enum Edit {
 #[derive(Clone)]
 pub enum Attachment {
     File(PathBuf),
+    /// Report delivery in this room, but send one resumable 1009 per member.
+    /// This must be the sole part, with no accompanying group document.
+    MemberFile(PathBuf),
     Image(PathBuf),
     Folder(Folder),
 }
@@ -301,6 +304,14 @@ impl Handle {
                     <= 16,
         )?;
         for file in &files {
+            if matches!(file, Attachment::MemberFile(_)) {
+                check(
+                    files.len() == 1
+                        && post.text.is_empty()
+                        && post.reply.is_none()
+                        && post.mentions.is_empty(),
+                )?;
+            }
             if let Attachment::Folder(tree) = file {
                 tree.verify().await?;
             }

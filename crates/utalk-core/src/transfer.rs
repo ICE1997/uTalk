@@ -38,7 +38,8 @@ pub struct GroupShare {
     pub repeated: bool,
     pub room: String,
     pub member: String,
-    pub ticket: String,
+    /// Classic 3011 share ID. A locally grouped 1009 invitation has no share ticket.
+    pub ticket: Option<String>,
     pub post: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

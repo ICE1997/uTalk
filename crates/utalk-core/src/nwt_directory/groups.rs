@@ -254,6 +254,129 @@ async fn directory_loopback_independent_group_recipients() {
             offered.group_share.unwrap().ticket,
             cards[1].group_share.as_ref().unwrap().ticket
         );
+        // Use the same room for the explicit member-delivery mode. Both
+        // recipients must see a direct offer, never a second group document.
+        async fn direct(rx: &mut Rx<Event>) -> Transfer {
+            loop {
+                match rx.recv().await.unwrap() {
+                    Event::Transfer { item } if !item.outgoing && item.stage == Stage::Waiting => {
+                        assert!(item.group_share.is_none() && item.classic_document.is_none());
+                        return item;
+                    }
+                    Event::Space(u) if matches!(*u, Update::Message { .. }) => {
+                        panic!("unexpected group card")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let src = dir.path().join("逐人.bin");
+        let data = vec![59u8; 80_000];
+        std::fs::write(&src, &data).unwrap();
+        let part = rooms::Attachment::MemberFile(src);
+        assert!(
+            owner
+                .post_bundle(post(&seat, "混合"), vec![part.clone()])
+                .await
+                .is_err()
+        );
+        assert!(
+            owner
+                .post_bundle(post(&seat, ""), vec![part.clone(), part.clone()])
+                .await
+                .is_err()
+        );
+        owner
+            .post_bundle(post(&seat, ""), vec![part])
+            .await
+            .unwrap();
+        let Update::Message {
+            details,
+            file: Some(sent),
+            ..
+        } = next_room(&mut tx).await
+        else {
+            panic!()
+        };
+        assert!(sent.classic_document.is_none());
+        assert!(sent.group_share.as_ref().unwrap().ticket.is_none());
+        let modified = sent.file.modified;
+        let mut retry = *sent;
+        let uid = |id: &str| {
+            details
+                .deliveries
+                .iter()
+                .find(|d| d.member.id == id)
+                .unwrap()
+                .uid
+                .clone()
+                .unwrap()
+        };
+        assert_ne!(uid(&y), uid(&z));
+        let other = direct(&mut first).await;
+        let original = direct(&mut second).await;
+        one.cancel(other.uid).await.unwrap();
+        let out = tempfile::tempdir().unwrap();
+        two.accept(original.uid, out.path().into()).await.unwrap();
+        let mut pending = std::collections::HashSet::from([uid(&y), uid(&z)]);
+        while !pending.is_empty() {
+            if let Event::Transfer { item } = tx.recv().await.unwrap()
+                && matches!(item.stage, Stage::Rejected | Stage::Completed)
+                && pending.remove(&item.uid)
+            {
+                assert_eq!(item.stage == Stage::Rejected, item.uid == uid(&y));
+            }
+        }
+        retry.uid = uid(&y);
+        assert!(owner.retry_group(retry.clone()).await.is_err());
+        retry.uid = uid(&z);
+        retry.group_share.as_mut().unwrap().post = new_id();
+        assert!(owner.retry_group(retry.clone()).await.is_err());
+        retry.group_share.as_mut().unwrap().post = details.id.clone();
+        // Neither the primary member nor any ticket from history routes the retry.
+        retry.group_share.as_mut().unwrap().member = y;
+        retry.group_share.as_mut().unwrap().ticket = Some(new_id());
+        owner.retry_group(retry.clone()).await.unwrap();
+        assert!(owner.retry_group(retry).await.is_err());
+        let repeated = direct(&mut second).await;
+        assert_ne!(original.packet, repeated.packet);
+        let out = tempfile::tempdir().unwrap();
+        checkpoint(
+            out.path(),
+            format!("file/{}/{}\0逐人.bin", a.ip(), seat.me),
+            "",
+            modified,
+            &data,
+        )
+        .await;
+        two.accept(repeated.uid.clone(), out.path().into())
+            .await
+            .unwrap();
+        for rx in [&mut tx, &mut second] {
+            loop {
+                match rx.recv().await.unwrap() {
+                    Event::Transfer { item }
+                        if item.stage == Stage::Completed
+                            && (item.uid == uid(&z) || item.uid == repeated.uid) =>
+                    {
+                        assert_eq!(item.resumed, 32768 - 4096);
+                        if item.outgoing {
+                            assert!(item.group_share.unwrap().repeated);
+                        } else {
+                            assert_eq!(std::fs::read(item.path.unwrap()).unwrap(), data);
+                        }
+                        break;
+                    }
+                    Event::Space(u) if matches!(*u, Update::Message { .. }) => {
+                        panic!("duplicate group post")
+                    }
+                    _ => (),
+                }
+            }
+        }
+        while let Ok(e) = first.try_recv() {
+            assert!(!matches!(e,Event::Transfer { item } if item.stage == Stage::Waiting));
+        }
         for h in [&one, &two, &owner] {
             h.stop().await.unwrap();
         }

@@ -294,7 +294,7 @@ impl Engine {
         let digest = tcp::image_digest(&mut source.file, source.meta.size).await?;
         self.queue_native(addr, device, source, Some(digest), Some(parts), None)
     }
-    fn queue_native(
+    pub(super) fn queue_native(
         &mut self,
         addr: Addr,
         device: String,

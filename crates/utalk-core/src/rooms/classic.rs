@@ -839,6 +839,7 @@ impl Engine {
         for f in &files {
             let (kind, path) = match f {
                 Attachment::File(path) => ("文件", path),
+                Attachment::MemberFile(path) => ("逐人发送", path),
                 Attachment::Image(path) => ("图片", path),
                 Attachment::Folder(tree) => ("文件夹", &tree.root),
             };
@@ -881,6 +882,16 @@ impl Engine {
                     if !self.pool.has_capacity(files.len()) {
                         return Err(Error::Capacity);
                     }
+                    // MemberFile is validated as a standalone post. A successful
+                    // 1009 is already on the wire. Never also enqueue a 3011 or
+                    // bind a recallable group document to a direct invitation.
+                    if let [Attachment::MemberFile(path)] = files.as_slice() {
+                        items.push(
+                            self.member_file(addr, m.id.clone(), path.clone(), &post)
+                                .await?,
+                        );
+                        return Ok(());
+                    }
                     for (i, f) in files.iter().enumerate() {
                         let p = &rows[offset + i].0;
                         let mut t = match f {
@@ -888,6 +899,7 @@ impl Engine {
                                 self.group_image(addr, m.id.clone(), path.clone(), &mut parts)
                                     .await?
                             }
+                            Attachment::MemberFile(_) => return Err(Error::File),
                             Attachment::File(path) => {
                                 self.group_share(
                                     addr,

@@ -55,8 +55,42 @@ impl Engine {
         {
             return Err(Error::Inactive);
         }
+        // A repeated direct invitation must get a fresh task and FID so a
+        // delayed 1011 for the interrupted task cannot reject the new one.
+        let task = if link.ticket.is_none() {
+            let id = ticket();
+            if id == a.item.packet
+                || self.pool.active.values().any(|other| {
+                    other.item.addr == addr
+                        && (other.item.packet == id
+                            || other.native.as_ref().is_some_and(|n| n.fid == id))
+                })
+            {
+                return Err(Error::Capacity);
+            }
+            let offer = crate::nwt_codec::Offer {
+                task: id,
+                fid: id,
+                name: a.item.file.name.clone(),
+                size: a.item.file.size,
+                digest: None,
+            };
+            service.file(
+                *addr.ip(),
+                &link.member,
+                Some(id),
+                crate::nwt_codec::offer(&offer, a.item.file.modified),
+            )?;
+            Some(id)
+        } else {
+            None
+        };
         service.hold(*addr.ip(), true);
         let mut a = self.pool.replay.remove(index).unwrap();
+        if let Some(task) = task {
+            a.item.packet = task;
+            a.native.as_mut().unwrap().fid = task;
+        }
         a.since = Instant::now();
         let item = a.item.clone();
         let link = item.group_share.as_ref().unwrap();
@@ -88,8 +122,11 @@ impl Engine {
                 .ok_or(Error::Room("原附件已失效，请重新选择发送"))?;
             let item = self.rearm(index)?;
             let actual = item.group_share.as_ref().unwrap();
+            let Some(id) = &actual.ticket else {
+                return Ok(());
+            };
             let offer = Attachment {
-                id: actual.ticket.clone(),
+                id: id.clone(),
                 name: item.file.name.clone(),
                 size: item.file.size,
                 folder: item.folder,
@@ -110,7 +147,8 @@ impl Engine {
             return Ok(());
         }
         let addr = self.share_peer(&link.room, &link.member)?;
-        let id = utalk_protocol::nwt::device_id(link.ticket.as_bytes()).ok_or(Error::Inactive)?;
+        let ticket = link.ticket.as_ref().ok_or(Error::Inactive)?;
+        let id = utalk_protocol::nwt::device_id(ticket.as_bytes()).ok_or(Error::Inactive)?;
         old.file.validate()?;
         let offer = Attachment {
             id,
@@ -159,7 +197,7 @@ impl Engine {
         }
         item.group_share = Some(Box::new(GroupShare {
             repeated: false,
-            ticket: id.clone(),
+            ticket: Some(id.clone()),
             room: room.into(),
             post: post.into(),
             member: device.clone(),
@@ -174,6 +212,25 @@ impl Engine {
             fid: 0,
             folder: (item.folder && !item.outgoing).then(|| Uuid::new_v4().simple().to_string()),
         });
+    }
+    pub(crate) async fn member_file(
+        &mut self,
+        addr: Addr,
+        device: String,
+        path: PathBuf,
+        post: &rooms::Post,
+    ) -> Result<Transfer> {
+        let source = Source::open(path, false).await?;
+        let mut item = self.queue_native(addr, device.clone(), source, None, None, None)?;
+        item.group_share = Some(Box::new(GroupShare {
+            repeated: false,
+            ticket: None,
+            room: post.room.clone(),
+            post: post.id.clone(),
+            member: device,
+        }));
+        self.pool.active.get_mut(&item.uid).unwrap().item = item.clone();
+        Ok(item)
     }
     pub(crate) async fn group_share(
         &mut self,
@@ -278,7 +335,7 @@ impl Engine {
                     && a.item
                         .group_share
                         .as_ref()
-                        .is_some_and(|s| s.member == device && &s.ticket == id)
+                        .is_some_and(|s| s.member == device && s.ticket.as_ref() == Some(id))
             })
             && self.rearm(index).is_err()
         {
