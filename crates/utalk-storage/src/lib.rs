@@ -97,14 +97,23 @@ pub struct Page {
 #[derive(Clone)]
 pub struct History(SqlitePool, bool);
 
+fn native_sent(details: Option<&utalk_core::rooms::Details>) -> bool {
+    details.is_some_and(|d| d.deliveries.iter().any(|r| r.status == "sent"))
+}
 fn message(row: &SqliteRow) -> Result<Message> {
+    let details = row
+        .try_get::<Option<&str>, _>("details")?
+        .map(serde_json::from_str)
+        .transpose()?;
+    let status = if native_sent(details.as_deref()) {
+        Some("sent".into())
+    } else {
+        row.try_get("status")?
+    };
     Ok(Message {
         device: row.try_get("device")?,
         recalled: row.try_get("recalled")?,
-        details: row
-            .try_get::<Option<&str>, _>("details")?
-            .map(serde_json::from_str)
-            .transpose()?,
+        details,
         id: row.try_get("id")?,
         packet: row.try_get("packet")?,
         text: row.try_get("body")?,
@@ -120,7 +129,7 @@ fn message(row: &SqliteRow) -> Result<Message> {
             None
         },
         at: row.try_get("sent_at")?,
-        status: row.try_get("status")?,
+        status,
         transfer: row
             .try_get::<Option<&str>, _>("data")?
             .map(serde_json::from_str)
@@ -314,7 +323,10 @@ impl History {
             .unwrap_or_default()
             .as_millis() as i64;
         let packet = packet.to_string();
-        let status = mine.then_some("pending".to_owned());
+        // Keep the legacy SQLite direction/terminal-state constraint. The public
+        // status is always derived from the per-recipient data for Classic text.
+        let sent = native_sent(details.as_deref());
+        let status = mine.then_some(if sent { "sent" } else { "pending" }.to_owned());
         let mut tx = self.0.begin().await?;
         sqlx::query(
             "INSERT INTO conversations(thread,peer_json) VALUES(?1,?2)
@@ -340,7 +352,11 @@ impl History {
         .bind(&packet)
         .bind(&text)
         .bind(at)
-        .bind(&status)
+        .bind(if sent {
+            Some("delivered")
+        } else {
+            status.as_deref()
+        })
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();

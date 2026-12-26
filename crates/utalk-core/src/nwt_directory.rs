@@ -126,7 +126,7 @@ impl Worker {
     pub fn observe(&self, ip: Ipv4Addr, uid: &str, subnet: Ipv4Addr) {
         let _ = self.queue(Command::Observe(ip, uid.into(), subnet));
     }
-    fn send(
+    pub(crate) fn send(
         &self,
         ip: Ipv4Addr,
         uid: &str,
@@ -501,5 +501,7 @@ impl Directory {
         }
     }
 }
+#[cfg(test)]
+mod groups;
 #[cfg(test)]
 mod tests;

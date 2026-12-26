@@ -73,6 +73,7 @@ type Result<T> = std::result::Result<T, Error>;
 #[serde(default)]
 pub struct NativeInfo {
     pub signature: String,
+    pub groups: bool,
     pub status: Option<NativeStatus>,
     pub custom_avatar: bool,
     #[serde(skip)]
@@ -585,7 +586,7 @@ async fn launch(
         policy,
         port: addr.port(),
         secure_jobs: Default::default(),
-        rooms: seed.unwrap_or_default(),
+        rooms: seed.unwrap_or_default().reset_native(),
         posts: HashMap::new(),
         room_files: HashMap::new(),
         faulty: faulty.clone(),
@@ -821,6 +822,7 @@ impl Engine {
         }
     }
     fn offline(&mut self, addr: Addr) {
+        self.classic_lost(Some(addr));
         self.stop_native_files(Some(addr));
         self.peer_left(addr);
         if let Some((_, last)) = self.peers.remove(&addr) {
@@ -1159,7 +1161,6 @@ impl Engine {
                         },
                         Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
                         Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
-                        Action::Space(_) if self.socket.is_none()=>Err(Error::Room("仅内网通原生模式不支持群聊")),
                         Action::Space(cmd)=>self.room_command(*cmd).await,
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),

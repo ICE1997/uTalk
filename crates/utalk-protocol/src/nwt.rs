@@ -51,14 +51,23 @@ pub struct Announcement {
     pub transport: u16,
 }
 
+// Keep the original suffix for older versions. Standalone instances have
+// no IPMsg endpoint and can discover one another on the native transport.
+const STANDALONE: &[u8] = b"NWT/uTalk/1";
+pub fn mark_standalone(bytes: &mut [u8; SIZE]) {
+    bytes[SIZE - STANDALONE.len()..].copy_from_slice(STANDALONE)
+}
 pub fn parse(bytes: &[u8]) -> Option<Announcement> {
+    parse_for(bytes, false)
+}
+pub fn parse_for(bytes: &[u8], standalone: bool) -> Option<Announcement> {
     if bytes.len() != SIZE
         || bytes[..4] != (SIZE as u32).to_be_bytes()
         || bytes[24..26] != PORT.to_be_bytes()
         || bytes[8..12] != 1u32.to_be_bytes()
         || bytes[12..16] != 0x5fc1d8ecu32.to_be_bytes()
         || bytes[62] != 0
-        || bytes.ends_with(MARKER)
+        || (bytes.ends_with(MARKER) && !(standalone && bytes.ends_with(STANDALONE)))
     {
         return None;
     }
@@ -89,6 +98,10 @@ mod tests {
         assert_eq!(&data[164..168], &[0, 0xc0, 7, 0]);
         assert_eq!(&data[..12], &[0, 0, 1, 48, 0, 0, 0, 1, 0, 0, 0, 1]);
         assert!(parse(&data).is_none());
+        assert!(parse_for(&data, true).is_none());
+        mark_standalone(&mut data);
+        assert!(parse(&data).is_none());
+        assert!(parse_for(&data, true).is_some());
         data[280..].fill(0);
         assert_eq!(parse(&data).map(|p| p.presence), Some(Presence::Entry));
         data[7] = 2;

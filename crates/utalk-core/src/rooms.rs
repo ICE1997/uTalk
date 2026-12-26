@@ -1,6 +1,8 @@
 //! Direct unicast rooms. A single owner versions the roster, including invitations.
 //! Installation IDs distinguish endpoints but are not authenticated identities.
+mod classic;
 use super::*;
+pub use classic::Classic;
 use serde::Deserialize;
 use std::path::PathBuf;
 use utalk_protocol::{FileMeta, valid_id};
@@ -68,6 +70,8 @@ pub enum State {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Seat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Classic>,
     pub room: Room,
     pub me: String,
     pub state: State,
@@ -265,7 +269,10 @@ impl Engine {
         // Revoke queued file invitations, active jobs and UDP retries for
         // this room only. Other conversations may use the very same address.
         let revoked = |(room, node): &(String, String)| {
-            room == &seat.room.id && (seat.state != State::Active || !seat.room.joined(node))
+            room == &seat.room.id
+                && (seat.state != State::Active
+                    || seat.native.as_ref().is_some_and(|n| !n.synced)
+                    || !seat.room.joined(node))
         };
         let cancel: HashSet<_> = self
             .room_files
@@ -347,7 +354,7 @@ impl Engine {
             return;
         };
         let mut jobs = vec![];
-        for s in self.rooms.seats.values() {
+        for s in self.rooms.seats.values().filter(|s| s.native.is_none()) {
             if s.me == s.room.owner && s.state == State::Active && s.room.member(&id).is_some() {
                 jobs.push(Wire::Roster(s.room.clone()));
             } else if s.room.owner == id {
@@ -363,6 +370,7 @@ impl Engine {
         }
     }
     fn seat(&self, id: &str) -> Result<Seat> {
+        check(valid_id(id))?;
         self.rooms
             .seats
             .get(id)
@@ -372,6 +380,12 @@ impl Engine {
     pub(super) async fn room_command(&mut self, cmd: Command) -> Result<()> {
         let me = self.rooms.me.clone();
         check(valid_id(&me))?;
+        if cmd.classic() {
+            return self.classic_command(cmd).await;
+        }
+        if self.socket.is_none() {
+            return Err(Error::Room("仅内网通原生模式不支持 uTalk 群聊"));
+        }
         match cmd {
             Command::Edit(Edit::Save {
                 id,
@@ -420,6 +434,7 @@ impl Engine {
                 };
                 self.share(
                     Seat {
+                        native: None,
                         room,
                         me,
                         state: State::Active,
@@ -595,6 +610,7 @@ impl Engine {
             State::Invited
         };
         self.remember(Seat {
+            native: None,
             room,
             me: me.clone(),
             state,

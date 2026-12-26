@@ -108,6 +108,13 @@ impl Journal {
                 } => {
                     let key = seat.key();
                     let outgoing = details.author.id == seat.me;
+                    // A retransmission can arrive after the in-memory window expires
+                    // or after reopening the app. Never count it as unread twice.
+                    if seat.native.is_some() && !outgoing && sqlx::query_scalar::<_,bool>(
+                        "SELECT EXISTS(SELECT 1 FROM received_posts WHERE thread=? AND author=? AND post=?)"
+                    ).bind(&key).bind(&details.author.id).bind(&details.id).fetch_one(&self.db.0).await?{
+                        return Ok(None)
+                    }
                     let message = self
                         .db
                         .append(

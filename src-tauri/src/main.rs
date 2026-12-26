@@ -267,7 +267,7 @@ async fn start_session(
         .await
         .map_err(|e| e.to_string())?;
     book.seats
-        .retain(|_, s| s.room.member(rooms::BOT).is_some() == local);
+        .retain(|_, s| (s.native.is_none() && s.room.member(rooms::BOT).is_some()) == local);
     let vault = app.state::<security::Vault>();
     let (echo, origin) = if local {
         let (bot, origin) = loopback(&book, vault.bot.clone())

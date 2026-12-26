@@ -1,0 +1,658 @@
+//! Classic groups have an authoritative owner and two independent wire versions.
+//! Room.version is a local revision for stale UI commands, never a wire version.
+use super::*;
+use crate::nwt_codec::{
+    Part,
+    group::{self, Body, Frame, Info},
+};
+use crate::nwt_text::valid_text;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Classic {
+    pub info_version: u32,
+    pub user_version: u32,
+    pub explicit: bool,
+    pub synced: bool,
+    #[serde(default)]
+    pub confirmed: bool,
+    #[serde(skip)]
+    requested: bool,
+}
+impl Book {
+    pub(crate) fn reset_native(mut self) -> Self {
+        for seat in self.seats.values_mut() {
+            if let Some(n) = seat.native.as_mut() {
+                n.synced = seat.me == seat.room.owner && seat.state == State::Active;
+                n.requested = false;
+            }
+        }
+        self
+    }
+    fn has_space(&self) -> bool {
+        self.seats
+            .values()
+            .filter(|s| s.native.is_some() && matches!(s.state, State::Invited | State::Active))
+            .count()
+            < 128
+    }
+}
+impl Command {
+    pub(super) fn classic(&self) -> bool {
+        let id = match self {
+            Self::Edit(Edit::Save { id, .. } | Edit::Join { id } | Edit::Leave { id }) => id,
+            Self::Send(post, _) => &post.room,
+            Self::Recall { room, .. } => {
+                return room.as_ref().is_some_and(|id| id.starts_with("nwt:"));
+            }
+        };
+        id.starts_with("nwt:")
+    }
+}
+
+fn current(s: &Seat) -> bool {
+    s.state == State::Active && s.native.as_ref().is_some_and(|n| n.synced) && s.room.joined(&s.me)
+}
+fn revise(s: &mut Seat) {
+    s.room.version = s.room.version.saturating_add(1);
+}
+fn change_members(s: &mut Seat) {
+    let versions = s.native.as_mut().unwrap();
+    versions.info_version = versions.info_version.saturating_add(1);
+    versions.user_version = versions.user_version.saturating_add(1);
+}
+fn update_members(seat: &mut Seat, info: Info, code: u32) -> Option<()> {
+    let state = seat.native.as_mut()?;
+    if seat.room.owner != info.owner || seat.me == info.owner {
+        return None;
+    }
+    if info.info_version > state.info_version || seat.room.version == 0 {
+        seat.room.name = info.name;
+        seat.room.announcement = info.announcement;
+        state.info_version = info.info_version;
+    }
+    if let Some(mut members) = info.users {
+        if state.confirmed && info.user_version < state.user_version {
+            return None;
+        }
+        members.sort_by(|a, b| a.id.cmp(&b.id));
+        if state.confirmed
+            && info.user_version == state.user_version
+            && members != seat.room.members
+        {
+            return None;
+        }
+        if !members.iter().any(|m| m.id == seat.me) {
+            if seat.state != State::Active || !state.confirmed {
+                return None;
+            }
+            seat.state = State::Removed;
+            members.clear();
+        }
+        seat.room.members = members;
+        state.confirmed = true;
+        state.user_version = info.user_version;
+        state.requested = false;
+        state.synced = seat.state == State::Active;
+    } else if code == 3000 {
+        state.explicit = true;
+    } else if info.user_version > state.user_version {
+        state.synced = false;
+    }
+    Some(())
+}
+
+impl Engine {
+    fn group_peer(&self, uid: &str) -> Option<&Peer> {
+        if self.policy.require_secure || uid == self.rooms.me {
+            return None;
+        }
+        let mut peers =
+            self.peers.values().map(|(p, _)| p).filter(|p| {
+                p.nwt_uid.as_deref() == Some(uid) && p.native_chat && p.native_info.groups
+            });
+        let peer = peers.next()?;
+        if peers.next().is_some()
+            || peer.client != Client::Nwt
+            || peer.changed
+            || peer.fingerprint.is_some()
+            || self.policy.blocked(peer)
+            || self.policy.changed(peer)
+        {
+            return None;
+        }
+        self.native.as_ref()?.service(*peer.addr.ip(), uid)?;
+        Some(peer)
+    }
+
+    fn group_send(&self, uid: &str, data: Vec<u8>) -> Result<()> {
+        let peer = self.group_peer(uid).ok_or(Error::Offline)?;
+        let ip = *peer.addr.ip();
+        self.native
+            .as_ref()
+            .and_then(|n| n.service(ip, uid))
+            .ok_or(Error::Offline)?
+            .send(ip, uid, None, false, data)
+    }
+    fn push_group(&self, seat: &Seat) {
+        let roster = group::roster(3003, seat);
+        let invite = group::roster(3000, seat);
+        for m in seat.room.members.iter().filter(|m| m.id != seat.me) {
+            let _ = self.group_send(
+                &m.id,
+                if m.joined {
+                    roster.clone()
+                } else {
+                    invite.clone()
+                },
+            );
+        }
+    }
+    fn query_group(&self, s: &mut Seat) {
+        let n = s.native.as_mut().unwrap();
+        n.requested = self
+            .group_send(&s.room.owner, group::signal(3006, &s.room.id))
+            .is_ok();
+    }
+    pub(crate) fn classic_connected(&mut self, uid: &str) {
+        let seats: Vec<_> = self
+            .rooms
+            .seats
+            .values()
+            .filter(|s| {
+                s.native.is_some()
+                    && (s.room.owner == uid || s.room.owner == s.me && s.room.member(uid).is_some())
+            })
+            .cloned()
+            .collect();
+        for mut s in seats {
+            if s.room.owner == s.me {
+                let data = match s.state {
+                    State::Active => {
+                        group::roster(if s.room.joined(uid) { 3003 } else { 3000 }, &s)
+                    }
+                    State::Closed => group::signal(3008, &s.room.id),
+                    _ => continue,
+                };
+                let _ = self.group_send(uid, data);
+            } else if s.state == State::Active {
+                let n = s.native.as_ref().unwrap();
+                if n.explicit && !n.confirmed {
+                    let _ = self.group_send(uid, group::response(&s.room.id, &self.cfg.nick, true));
+                }
+                self.query_group(&mut s);
+                self.remember(s);
+            } else if s.state == State::Left {
+                let _ = self.group_send(uid, group::signal(3009, &s.room.id));
+            }
+        }
+    }
+    pub(crate) fn classic_lost(&mut self, addr: Option<Addr>) {
+        let uid = addr.and_then(|a| self.peers.get(&a)?.0.nwt_uid.clone());
+        let mut updates = Vec::new();
+        for s in self.rooms.seats.values_mut() {
+            if s.room.owner != s.me
+                && (addr.is_none() || uid.as_ref() == Some(&s.room.owner))
+                && let Some(n) = s.native.as_mut()
+                && (n.synced || n.requested)
+            {
+                n.synced = false;
+                n.requested = false;
+                revise(s);
+                updates.push(s.clone());
+            }
+        }
+        for s in updates {
+            self.remember(s)
+        }
+    }
+
+    pub(super) async fn classic_command(&mut self, cmd: Command) -> Result<()> {
+        if self.native.is_none() || self.policy.require_secure {
+            return Err(Error::Room("内网通原生服务不可用"));
+        }
+        let me = self.rooms.me.clone();
+        match cmd {
+            Command::Edit(Edit::Save {
+                id,
+                version,
+                name,
+                members,
+                announcement,
+            }) => {
+                check(
+                    id.strip_prefix("nwt:")
+                        .is_some_and(|v| valid_id(v) && v != "0".repeat(32))
+                        && label(name.trim(), 32)
+                        && announcement.chars().count() <= 240
+                        && !announcement.contains('\0'),
+                )?;
+                if members.len() > 31 {
+                    return Err(Error::Room("每群最多 32 人，包含群主"));
+                }
+                let mut s = if version == 0 {
+                    check(
+                        !members.is_empty()
+                            && !self.rooms.seats.contains_key(&id)
+                            && self.rooms.has_space(),
+                    )?;
+                    Seat {
+                        me: me.clone(),
+                        state: State::Active,
+                        native: Some(Classic {
+                            confirmed: true,
+                            synced: true,
+                            ..Default::default()
+                        }),
+                        room: Room {
+                            id: id.clone(),
+                            owner: me.clone(),
+                            version,
+                            name: String::new(),
+                            announcement: String::new(),
+                            members: vec![],
+                        },
+                    }
+                } else {
+                    let s = self.classic_seat(&id)?;
+                    check(current(&s) && s.room.owner == me && s.room.version == version)?;
+                    s
+                };
+                let mut next = vec![Member {
+                    id: me.clone(),
+                    nick: self.cfg.nick.clone(),
+                    joined: true,
+                }];
+                for uid in members {
+                    check(valid_id(&uid) && !next.iter().any(|m| m.id == uid))?;
+                    next.push(if let Some(old) = s.room.member(&uid) {
+                        old.clone()
+                    } else {
+                        let peer = self
+                            .group_peer(&uid)
+                            .ok_or(Error::Room("成员已离线或未声明原生群聊能力"))?;
+                        Member {
+                            nick: peer.nick.clone(),
+                            id: uid,
+                            joined: false,
+                        }
+                    });
+                }
+                for old in s
+                    .room
+                    .members
+                    .iter()
+                    .filter(|m| !next.iter().any(|v| m.id == v.id))
+                {
+                    let _ = self.group_send(&old.id, group::signal(3010, &id));
+                }
+                let membership_changed = s.room.members != next;
+                s.room.members = next;
+                s.room.name = name.trim().into();
+                s.room.announcement = announcement;
+                revise(&mut s);
+                if membership_changed {
+                    change_members(&mut s)
+                } else {
+                    let n = s.native.as_mut().unwrap();
+                    n.info_version = n.info_version.saturating_add(1)
+                }
+                self.push_group(&s);
+                self.remember(s);
+            }
+            Command::Edit(Edit::Join { id }) => {
+                let mut s = self.classic_seat(&id)?;
+                check(
+                    s.state == State::Invited
+                        || s.state == State::Active && !current(&s) && s.room.owner != s.me,
+                )?;
+                let n = s.native.as_ref().unwrap();
+                if n.explicit && !n.confirmed {
+                    self.group_send(&s.room.owner, group::response(&id, &self.cfg.nick, true))?
+                }
+                self.query_group(&mut s);
+                check(s.native.as_ref().unwrap().requested)?;
+                s.state = State::Active;
+                revise(&mut s);
+                self.remember(s);
+            }
+            Command::Edit(Edit::Leave { id }) => {
+                let mut s = self.classic_seat(&id)?;
+                check(matches!(s.state, State::Invited | State::Active))?;
+                if s.room.owner == me {
+                    for m in &s.room.members {
+                        let _ = self.group_send(&m.id, group::signal(3008, &id));
+                    }
+                    s.state = State::Closed;
+                } else {
+                    let n = s.native.as_ref().unwrap();
+                    let data = if s.state == State::Invited && n.explicit && !n.confirmed {
+                        group::response(&id, &self.cfg.nick, false)
+                    } else {
+                        group::signal(3009, &id)
+                    };
+                    let _ = self.group_send(&s.room.owner, data);
+                    s.state = State::Left;
+                    s.room.members.clear();
+                }
+                s.native.as_mut().unwrap().synced = false;
+                revise(&mut s);
+                self.remember(s);
+            }
+            Command::Send(post, file) => return self.publish_classic(post, file).await,
+            Command::Recall { .. } => return Err(Error::Room("内网通原生群不支持撤回")),
+        }
+        Ok(())
+    }
+    fn classic_seat(&self, id: &str) -> Result<Seat> {
+        self.rooms
+            .seats
+            .get(id)
+            .filter(|s| s.native.is_some() && s.me == self.rooms.me)
+            .cloned()
+            .ok_or(Error::Room("原生群不存在"))
+    }
+
+    pub(crate) fn classic_receive(&mut self, uid: &str, frame: Frame) {
+        let Some(peer) = self.group_peer(uid).cloned() else {
+            return;
+        };
+        let Frame { id, code, body } = frame;
+        let old = self.classic_seat(&id).ok();
+        let me = self.rooms.me.clone();
+        if !valid_id(&me) {
+            return;
+        }
+        let mut s = match body {
+            Body::Update(info) => {
+                if info.owner != uid {
+                    return;
+                }
+                let mut seat = if let Some(s) = old
+                    .as_ref()
+                    .filter(|s| matches!(s.state, State::Invited | State::Active))
+                {
+                    if s.room.owner != uid
+                        || (code == 3007 && !s.native.as_ref().unwrap().requested)
+                    {
+                        return;
+                    }
+                    s.clone()
+                } else {
+                    if !matches!(code, 3000 | 3003)
+                        || !self.rooms.has_space()
+                        || old.as_ref().is_some_and(|s| {
+                            s.room.owner != uid
+                                || s.state == State::Closed
+                                || code == 3003
+                                    && info.user_version <= s.native.as_ref().unwrap().user_version
+                        })
+                    {
+                        return;
+                    }
+                    Seat {
+                        me: me.clone(),
+                        state: State::Invited,
+                        native: Some(Classic::default()),
+                        room: Room {
+                            id: id.clone(),
+                            owner: uid.into(),
+                            version: 0,
+                            name: String::new(),
+                            announcement: String::new(),
+                            members: vec![Member {
+                                id: uid.into(),
+                                nick: peer.nick.clone(),
+                                joined: true,
+                            }],
+                        },
+                    }
+                };
+                if update_members(&mut seat, info, code).is_none() {
+                    return;
+                }
+                if seat.state == State::Active && !current(&seat) {
+                    if code == 3000 {
+                        let _ = self.group_send(uid, group::response(&id, &self.cfg.nick, true));
+                    }
+                    self.query_group(&mut seat);
+                }
+                if let Some(prev) = old.as_ref() {
+                    if seat.room == prev.room
+                        && seat.state == prev.state
+                        && seat.native == prev.native
+                    {
+                        return;
+                    }
+                    seat.room.version = prev.room.version;
+                }
+                seat
+            }
+            Body::Request => {
+                if let Some(s) = old
+                    && s.room.owner == me
+                {
+                    if current(&s) && s.room.joined(uid) {
+                        let _ = self.group_send(uid, group::roster(code + 1, &s));
+                    } else if s.state == State::Closed || s.room.member(uid).is_none() {
+                        let _ = self.group_send(uid, group::removed(&id, code + 1));
+                    }
+                }
+                return;
+            }
+            Body::Response(_) | Body::Exit => {
+                let Some(mut s) = old.filter(|s| s.room.owner == me && current(s)) else {
+                    return;
+                };
+                let Some(member) = s.room.member(uid) else {
+                    return;
+                };
+                if matches!(body, Body::Response(_)) && member.joined {
+                    return;
+                }
+                if body == Body::Response(true) {
+                    let m = s.room.members.iter_mut().find(|m| m.id == uid).unwrap();
+                    m.joined = true;
+                    m.nick = peer.nick;
+                } else {
+                    s.room.members.retain(|m| m.id != uid);
+                }
+                change_members(&mut s);
+                self.push_group(&s);
+                s
+            }
+            Body::Dismiss | Body::Removed => {
+                let Some(mut s) = old.filter(|s| {
+                    s.room.owner == uid && matches!(s.state, State::Invited | State::Active)
+                }) else {
+                    return;
+                };
+                let n = s.native.as_mut().unwrap();
+                if code == 3007 && !n.requested {
+                    return;
+                }
+                n.synced = false;
+                n.requested = false;
+                s.state = if body == Body::Dismiss {
+                    State::Closed
+                } else {
+                    State::Removed
+                };
+                s.room.members.clear();
+                s
+            }
+            Body::Message(packet, mid, parts) => {
+                if let Some(s) = old.filter(|s| current(s) && s.room.joined(uid)) {
+                    self.classic_message(s, peer, packet, mid, parts)
+                }
+                return;
+            }
+        };
+        revise(&mut s);
+        self.remember(s);
+    }
+
+    fn classic_message(
+        &mut self,
+        s: Seat,
+        peer: Peer,
+        packet: u64,
+        mid: Option<String>,
+        parts: Vec<Part>,
+    ) {
+        use md5::{Digest, Md5};
+        let uid = peer.nwt_uid.unwrap();
+        let mut author = s.room.member(&uid).unwrap().clone();
+        author.nick = peer.nick;
+        let addr = peer.addr;
+        let images: Vec<_> = parts
+            .iter()
+            .filter_map(|p| {
+                if let Part::Image(o) = p {
+                    Some(o)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let port = self.native_route(addr, &uid).ok().map(|(_, p)| p);
+        let admit = images.is_empty()
+            || (port.is_some()
+                && self.pool.has_capacity(images.len())
+                && images.iter().all(|o| !self.active_native_id(addr, o)));
+        // Classic counters can restart. Use the document UUID if present,
+        // otherwise distinguish documents by body. This is a storage key only.
+        let identity = mid.unwrap_or_else(|| format!("{parts:?}"));
+        let scope = format!("{}:{uid}", s.room.id);
+        match self
+            .native
+            .as_mut()
+            .unwrap()
+            .recent
+            .accept(&scope, packet, &identity, admit)
+        {
+            Some(true) => (),
+            Some(false) => {
+                self.diagnostics.record(Signal::DuplicateMessage);
+                return;
+            }
+            None => {
+                self.diagnostics.record(Signal::MessageDeferred);
+                return;
+            }
+        }
+        for (index, part) in parts.into_iter().enumerate() {
+            let id = hex::encode(Md5::digest(format!("{scope}:{packet}:{index}:{identity}")));
+            let (text, file) = match part {
+                Part::Text(text) => (text, None),
+                Part::Image(offer) => {
+                    let item = self.native_item(addr, uid.clone(), port.unwrap(), offer);
+                    self.room_files
+                        .insert(item.uid.clone(), (s.room.id.clone(), uid.clone()));
+                    (format!("[图片] {}", item.file.name), Some(Box::new(item)))
+                }
+            };
+            self.room_event(Update::Message {
+                seat: s.clone(),
+                text,
+                file,
+                packet,
+                details: Box::new(Details {
+                    id,
+                    author: author.clone(),
+                    mentions: vec![],
+                    reply: None,
+                    deliveries: vec![],
+                }),
+            });
+        }
+    }
+    async fn publish_classic(
+        &mut self,
+        mut post: Post,
+        file: Option<(PathBuf, bool)>,
+    ) -> Result<()> {
+        let seat = self.classic_seat(&post.room)?;
+        check(current(&seat))?;
+        if let Some((path, image)) = &file {
+            if !image {
+                return Err(Error::Room("经典版未声明群文件能力，请向成员分别发送文件"));
+            }
+            post.text = format!(
+                "[图片] {}",
+                path.file_name()
+                    .and_then(|v| v.to_str())
+                    .ok_or(Error::File)?
+            );
+        }
+        check(post.valid(&seat.room))?;
+        let mut author = seat.room.member(&seat.me).unwrap().clone();
+        author.nick = self.cfg.nick.clone();
+        let text = if let Some(q) = &post.reply {
+            format!("「{}：{}」\n{}", q.name, q.excerpt, post.text)
+        } else {
+            post.text.clone()
+        };
+        if !valid_text(&text) {
+            return Err(Error::Room("原生群文字须为 1 至 4096 字，包含引用"));
+        }
+        let packet = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
+        let bytes = group::message(
+            &post.room,
+            packet,
+            serde_json::json!({"txt":{"t":"normal","v":text}}),
+        );
+        let mut deliveries = Vec::new();
+        let mut first = None;
+        let mut sent = false;
+        for m in seat
+            .room
+            .members
+            .iter()
+            .filter(|m| m.id != seat.me && m.joined)
+        {
+            let mut d = Delivery {
+                member: m.clone(),
+                status: "offline".into(),
+                uid: None,
+                route: None,
+            };
+            if let Some(addr) = self.group_peer(&m.id).map(|p| p.addr) {
+                d.status = "failed".into();
+                if let Some((path, _)) = &file {
+                    if let Ok(item) = self
+                        .group_image(addr, m.id.clone(), path.clone(), &post.room)
+                        .await
+                    {
+                        d.uid = Some(item.uid.clone());
+                        self.room_files
+                            .insert(item.uid.clone(), (post.room.clone(), m.id.clone()));
+                        first.get_or_insert_with(|| Box::new(item));
+                        d.status = "pending".into();
+                        sent = true;
+                    }
+                } else if self.group_send(&m.id, bytes.clone()).is_ok() {
+                    d.status = "sent".into();
+                    sent = true;
+                }
+            }
+            deliveries.push(d);
+        }
+        if !sent {
+            return Err(Error::Room("没有可接收的在线群成员，或发送队列已满"));
+        }
+        self.room_event(Update::Message {
+            seat,
+            packet,
+            text: post.text,
+            details: Box::new(Details {
+                id: post.id,
+                author,
+                mentions: post.mentions,
+                reply: post.reply,
+                deliveries,
+            }),
+            file: first,
+        });
+        Ok(())
+    }
+}

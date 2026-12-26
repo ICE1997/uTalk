@@ -94,6 +94,29 @@ impl Engine {
         source: Source,
         digest: Option<[u8; 16]>,
     ) -> Result<()> {
+        let item = self.queue_native(addr, device, source, digest, None)?;
+        (self.emit)(Event::Transfer { item });
+        Ok(())
+    }
+    pub(crate) async fn group_image(
+        &mut self,
+        addr: Addr,
+        device: String,
+        path: PathBuf,
+        room: &str,
+    ) -> Result<Transfer> {
+        let mut source = Source::open(path, true).await?;
+        let digest = tcp::image_digest(&mut source.file, source.meta.size).await?;
+        self.queue_native(addr, device, source, Some(digest), Some(room))
+    }
+    fn queue_native(
+        &mut self,
+        addr: Addr,
+        device: String,
+        source: Source,
+        digest: Option<[u8; 16]>,
+        room: Option<&str>,
+    ) -> Result<Transfer> {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
         }
@@ -125,7 +148,9 @@ impl Engine {
             *addr.ip(),
             &device,
             Some(task),
-            codec::offer(&offer, source.meta.modified),
+            if let (Some(room),Some(digest))=(room,digest) {
+            codec::group::message(room,task,serde_json::json!({"img":{"t":"feihu","v":format!("{}|{}",fid,hex::encode(digest))}}))
+        }else{codec::offer(&offer, source.meta.modified)},
         )?;
         let item = self.invite(
             addr,
@@ -147,10 +172,9 @@ impl Engine {
             fid,
             digest,
         });
-        (self.emit)(Event::Transfer { item });
-        Ok(())
+        Ok(item)
     }
-    fn active_native_id(&self, addr: Addr, offer: &codec::Offer) -> bool {
+    pub(crate) fn active_native_id(&self, addr: Addr, offer: &codec::Offer) -> bool {
         self.pool.active.values().any(|a| {
             !a.item.outgoing
                 && a.item.addr == addr
@@ -242,6 +266,16 @@ impl Engine {
     }
 
     fn enqueue_offer(&mut self, addr: Addr, device: String, port: u16, offer: codec::Offer) {
+        let item = self.native_item(addr, device, port, offer);
+        (self.emit)(Event::Transfer { item });
+    }
+    pub(crate) fn native_item(
+        &mut self,
+        addr: Addr,
+        device: String,
+        port: u16,
+        offer: codec::Offer,
+    ) -> Transfer {
         let file = offer.meta();
         let codec::Offer {
             task, fid, digest, ..
@@ -260,7 +294,7 @@ impl Engine {
             fid,
             digest,
         });
-        (self.emit)(Event::Transfer { item });
+        item
     }
 
     pub(super) fn accept_native(

@@ -121,6 +121,7 @@ impl Engine {
     }
 
     pub(super) fn disable_native_chat(&mut self, target: Option<Addr>) {
+        self.classic_lost(target);
         self.stop_native_files(target);
         for (peer, _) in self.peers.values_mut() {
             if (peer.native_chat

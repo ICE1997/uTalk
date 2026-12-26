@@ -163,7 +163,7 @@ impl Pool {
     pub fn can_add(&self, n: usize) -> bool {
         self.listener.is_some() && self.has_capacity(n)
     }
-    fn has_capacity(&self, n: usize) -> bool {
+    pub(crate) fn has_capacity(&self, n: usize) -> bool {
         self.active.len() + n <= MAX_OFFERS
     }
     pub fn listen(&self) -> bool {

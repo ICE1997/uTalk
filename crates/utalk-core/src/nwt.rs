@@ -39,6 +39,7 @@ struct Observation {
 
 pub(super) struct Discovery {
     pub socket: UdpSocket,
+    standalone: bool,
     device: [u8; 32],
     session: [u8; 16],
     worker: Option<Worker>,
@@ -51,7 +52,12 @@ pub(super) struct Discovery {
     pub offers: RecentMessages,
 }
 impl Discovery {
-    pub async fn bind(ip: Ipv4Addr, port: u16, node: Option<&str>) -> io::Result<Self> {
+    pub async fn bind(
+        ip: Ipv4Addr,
+        port: u16,
+        node: Option<&str>,
+        standalone: bool,
+    ) -> io::Result<Self> {
         let socket = UdpSocket::bind(Addr::new(ip, port)).await?;
         socket.set_broadcast(true)?;
         let networks = network::interfaces()?
@@ -69,6 +75,7 @@ impl Discovery {
         session.copy_from_slice(&Uuid::new_v4().simple().to_string().as_bytes()[..16]);
         Ok(Self {
             socket,
+            standalone,
             device,
             session,
             worker: None,
@@ -146,7 +153,10 @@ impl Discovery {
             .unwrap_or(Ipv4Addr::BROADCAST)
     }
     async fn send(&self, ip: Ipv4Addr, kind: Beacon) -> io::Result<()> {
-        let packet = wire::encode(kind, self.network(ip), &self.device, &self.session);
+        let mut packet = wire::encode(kind, self.network(ip), &self.device, &self.session);
+        if self.standalone {
+            wire::mark_standalone(&mut packet)
+        }
         self.socket
             .send_to(&packet, Addr::new(ip, wire::PORT))
             .await?;
@@ -252,6 +262,7 @@ impl Engine {
                 *self.cfg.bind.ip(),
                 wire::PORT,
                 self.recovery.node.as_deref(),
+                self.socket.is_none(),
             )
             .await
             {
@@ -513,6 +524,8 @@ impl Engine {
                 // A new endpoint invalidates any requests bound to the old one.
                 let port =
                     port.filter(|_| self.native.as_ref().is_some_and(|n| n.listener.is_some()));
+                let group_change =
+                    (info.groups && chat) != (peer.native_info.groups && peer.native_chat);
                 let changed_port = peer.native_file_port.is_some() && peer.native_file_port != port;
                 if !peer.native_profile
                     || peer.nick != name
@@ -536,9 +549,19 @@ impl Engine {
                     peer.native_file_port = port;
                     (self.emit)(Event::Online { peer: peer.clone() });
                 }
+                if group_change {
+                    if chat && peer.native_info.groups {
+                        self.classic_connected(&uid)
+                    } else {
+                        self.classic_lost(Some(addr))
+                    }
+                }
                 if changed_port {
                     self.stop_native_files(Some(addr))
                 }
+            }
+            Payload::Group(frame) if peer.native_chat && peer.native_info.groups => {
+                self.classic_receive(&uid, *frame)
             }
             Payload::Message { message, parts } if peer.native_chat => {
                 self.receive_native(addr, &uid, message, parts)
@@ -573,7 +596,7 @@ impl Engine {
         }
         let ip = *from.ip();
         let addr = Addr::new(ip, self.port);
-        let Some(beacon) = wire::parse(data) else {
+        let Some(beacon) = wire::parse_for(data, self.socket.is_none()) else {
             return;
         };
         if from.port() != wire::PORT

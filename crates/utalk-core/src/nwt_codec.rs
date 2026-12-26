@@ -10,10 +10,13 @@ use xtea::{
     cipher::{Block, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
 };
 
+pub(crate) mod group;
+
 pub(super) const LIMIT: usize = 65536;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Payload {
+    Group(Box<group::Frame>),
     Profile {
         name: String,
         department: String,
@@ -90,6 +93,7 @@ fn tag(code: u32) -> Option<&'static str> {
         1012 => "X_PROGRESS_RECV_FILE",
         1017 => "X_QUIT",
         1018 => "X_READY",
+        3000..=3011 => group::TAGS[(code - 3000) as usize],
         _ => return None,
     })
 }
@@ -127,7 +131,7 @@ pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<
                 "<FEATURE><MAJOR>3</MAJOR><MINOR>4</MINOR><BUILD>3055</BUILD><APP>1</APP>\
                  <MSG>2:1</MSG><FILE_TRAN>{files}</FILE_TRAN><FOLDER_TRAN></FOLDER_TRAN>\
                  <REMOTE_ASSISTANCE></REMOTE_ASSISTANCE><FILE_SHARE></FILE_SHARE>\
-                 <QGROUP></QGROUP><QGROUP_MSG></QGROUP_MSG><QGROUP_FILE></QGROUP_FILE>\
+                 <QGROUP>2:1</QGROUP><QGROUP_MSG>2:1</QGROUP_MSG><QGROUP_FILE></QGROUP_FILE>\
                  <QGROUP_FOLDER></QGROUP_FOLDER><OFFLINE_MSG></OFFLINE_MSG><OFFLINE_FILE></OFFLINE_FILE>\
                  <LAN_UPDATE></LAN_UPDATE><HIDE_RECORD></HIDE_RECORD></FEATURE>\
                  <INFO><CORP_ID>{uid}</CORP_ID><CORP_TIME>{now}</CORP_TIME><NAME>{name}</NAME>\
@@ -147,9 +151,12 @@ pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<
     ]
 }
 
-pub(super) fn message(id: u64, part: Value) -> Vec<u8> {
+fn rich_text(part: Value) -> String {
     let content = json!({"app":"shiyeline","type":"0","ver":"6.0","id":Uuid::new_v4().simple().to_string(),"dt":[part],"ft":{"n":"微软雅黑","s":"9","c":"0x000000","b":"0","i":"0","u":"0"}});
-    let body = escape(&content.to_string()).replace(' ', "&nbsp;");
+    escape(&content.to_string()).replace(' ', "&nbsp;")
+}
+pub(super) fn message(id: u64, part: Value) -> Vec<u8> {
+    let body = rich_text(part);
     encode(
         1004,
         format!(
@@ -408,6 +415,12 @@ impl Session {
             .map_err(|_| ())?
             .trim_end_matches('\0')
             .replace("&nbsp;", " ");
+        // Classic clients use an inconsistent closing tag in group metadata.
+        let xml = if (3000..=3011).contains(&code) {
+            xml.replace("</GROUP_INFO_VER>", "</QGROUP_INFO_VER>")
+        } else {
+            xml
+        };
         if xml.contains("<!") {
             return Err(());
         }
@@ -485,6 +498,7 @@ impl Session {
                             .is_some_and(|s| !matches!(s.trim(), "" | "0"))
                     };
                     self.chat = supported("MSG");
+                    self.info.groups = supported("QGROUP") && supported("QGROUP_MSG");
                     self.port = child(root, "NET")
                         .and_then(|n| field(n, "FILE_TRAN_TCP_PORT"))
                         .and_then(|s| s.parse::<u16>().ok())
@@ -494,6 +508,13 @@ impl Session {
             }
             _ if !self.sent => return Ok(vec![]),
             1017 => return Ok(vec![Payload::Quit]),
+            3000..=3011 if self.chat && self.info.groups => {
+                return Ok(group::parse(code, root)
+                    .map(Box::new)
+                    .map(Payload::Group)
+                    .into_iter()
+                    .collect());
+            }
             1004 | 1005 if self.chat => {
                 let Some(id) = field(root, "MSG_ID").and_then(number) else {
                     return Ok(vec![]);

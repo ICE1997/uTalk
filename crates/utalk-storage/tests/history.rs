@@ -671,6 +671,94 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
 }
 
 #[tokio::test]
+async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
+    use utalk_core::rooms::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("classic.db");
+    let db = History::open(&path).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let me = Member {
+        id: db.book().await.unwrap().me,
+        nick: "甲".into(),
+        joined: true,
+    };
+    let remote = Member {
+        id: new_id(),
+        nick: "乙".into(),
+        joined: true,
+    };
+    let seat = Seat {
+        me: me.id.clone(),
+        state: State::Active,
+        native: Some(Classic::default()),
+        room: Room {
+            id: format!("nwt:{}", new_id()),
+            owner: remote.id.clone(),
+            name: "研发".into(),
+            announcement: "会议".into(),
+            version: 4,
+            members: vec![me.clone(), remote.clone()],
+        },
+    };
+    let key = seat.key();
+    let id = new_id();
+    let post = |sender: &Member| {
+        Event::Space(Box::new(Update::Message {
+            seat: seat.clone(),
+            packet: 5,
+            text: "原生群聊".into(),
+            file: None,
+            details: Box::new(Details {
+                id: id.clone(),
+                author: sender.clone(),
+                reply: None,
+                mentions: vec![],
+                deliveries: if sender == &me {
+                    vec![Delivery {
+                        member: remote.clone(),
+                        status: "sent".into(),
+                        uid: None,
+                        route: None,
+                    }]
+                } else {
+                    vec![]
+                },
+            }),
+        }))
+    };
+    journal
+        .push(Event::Space(Box::new(Update::Roster(seat.clone()))))
+        .await
+        .unwrap();
+    journal.push(post(&remote)).await.unwrap();
+    journal.push(post(&me)).await.unwrap();
+    drop(journal);
+    drop(db);
+    let db = History::open(&path).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    assert!(journal.push(post(&remote)).await.unwrap().is_none());
+    assert_eq!(
+        db.get_message(&key, 1)
+            .await
+            .unwrap()
+            .details
+            .unwrap()
+            .author,
+        remote
+    );
+    assert_eq!(
+        db.get_message(&key, 2).await.unwrap().status.as_deref(),
+        Some("sent")
+    );
+    assert!(
+        db.book().await.unwrap().seats[&seat.room.id]
+            .native
+            .is_some()
+    );
+    assert_eq!(db.threads().await.unwrap()[0].unread, 1);
+}
+
+#[tokio::test]
 async fn room_thread_reopens_with_attribution_receipts_search_mute_and_scoped_recall() {
     use utalk_core::rooms::*;
     use utalk_storage::{Change, Search};
@@ -697,6 +785,7 @@ async fn room_thread_reopens_with_attribution_receipts_search_mute_and_scoped_re
         announcement: "会议".into(),
     };
     let seat = Seat {
+        native: None,
         me: a.id.clone(),
         room,
         state: State::Active,
