@@ -103,7 +103,7 @@ export function Contacts({
                 </span>
                 <small className="truncate">
                   {recent && p.last
-                    ? (p.last.status === "timeout"
+                    ? (!p.last.transfer && p.last.status === "timeout"
                         ? "[未确认] "
                         : p.last.status
                           ? "我："

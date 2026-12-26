@@ -13,7 +13,27 @@ export type Peer = {
   client: "内网通" | "IPMsg";
   charset: "Gbk" | "Utf8";
 };
+export type Transfer = {
+  uid: string;
+  file: { name: string; size: number; image: boolean };
+  stage:
+    | "waiting"
+    | "transferring"
+    | "completed"
+    | "rejected"
+    | "cancelled"
+    | "expired"
+    | "failed";
+  outgoing: boolean;
+  done: number;
+  path: string | null;
+  detail: string | null;
+};
+export type TransferRecord = { key: string; item: Transfer; at: number };
+export const inProgress = (item: Transfer) =>
+  item.stage === "waiting" || item.stage === "transferring";
 export type Message = {
+  transfer?: Transfer | null;
   id: number;
   packet: string;
   text: string;
@@ -33,6 +53,7 @@ type Notice =
   | { type: "offline"; key: string }
   | { type: "warning"; detail: string }
   | { type: "message"; key: string; message: Message }
+  | { type: "transfer"; key: string; item: Transfer }
   | { type: "receipt"; key: string; id: number; delivered: boolean };
 
 type Session = {
@@ -44,6 +65,7 @@ type Session = {
   selected: string;
   tab: Tab;
   peers: Record<string, Contact>;
+  transfers: TransferRecord[];
   log: string[];
   page: Page;
   loading: boolean;
@@ -65,7 +87,7 @@ const now = () => new Date().toLocaleTimeString("zh-CN", { hour12: false });
 const addLog = (log: string[], info: string) =>
   [now() + "  " + info, ...log].slice(0, 100);
 const emptyPage: Page = { messages: [], more: false };
-const preview = "请打开 uTalk 桌面程序使用 UDP 通信。浏览器仅支持界面预览。";
+const preview = "请打开 uTalk 桌面程序使用局域网通信。浏览器仅支持界面预览。";
 let ready: Promise<void> | undefined;
 let request = 0;
 
@@ -103,6 +125,7 @@ export const useSession = create<Session>((set, get) => ({
   selected: "",
   tab: "contacts",
   peers: {},
+  transfers: [],
   log: [],
   page: emptyPage,
   loading: false,
@@ -286,8 +309,37 @@ export const useSession = create<Session>((set, get) => ({
             { last: m, unread: current.unread + Number(incoming) },
             (incoming ? "收到" : "发出") + " #" + m.packet,
           ),
+          ...(m.transfer
+            ? {
+                transfers: [
+                  { key, item: m.transfer, at: m.at },
+                  ...s.transfers,
+                ].filter((r, i) => i < 100 || inProgress(r.item)),
+              }
+            : {}),
           ...(active && matches(m.text, s.query)
             ? { page: { ...s.page, messages: merge(s.page.messages, [m]) } }
+            : {}),
+        };
+      }
+      if (event.type === "transfer") {
+        const item = event.item;
+        const apply = (m: Message): Message =>
+          m.transfer?.uid === item.uid ? { ...m, transfer: item } : m;
+        return {
+          transfers: s.transfers.map((r) =>
+            r.item.uid === item.uid ? { ...r, item } : r,
+          ),
+          ...(active
+            ? { page: { ...s.page, messages: s.page.messages.map(apply) } }
+            : {}),
+          ...(current.last?.transfer?.uid === item.uid
+            ? {
+                peers: {
+                  ...s.peers,
+                  [key]: { ...current, last: apply(current.last) },
+                },
+              }
             : {}),
         };
       }
@@ -320,8 +372,12 @@ function restore(threads: Thread[]): Record<string, Contact> {
 async function initialize() {
   // A manual WebView reload invalidates its previous event subscription.
   await invoke("disconnect");
-  const threads = await invoke<Thread[]>("threads");
+  const [threads, transfers] = await Promise.all([
+    invoke<Thread[]>("threads"),
+    invoke<TransferRecord[]>("recent_transfers"),
+  ]);
   useSession.setState({
+    transfers,
     peers: restore(threads),
     tab: threads.length ? "recent" : "contacts",
   });

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   Activity,
+  ArrowDownUp,
   MessageCircleMore,
   MessagesSquare,
   Radio,
@@ -30,7 +31,8 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Contacts } from "./Contacts";
 import { Conversation } from "./Conversation";
-import { useSession } from "./session";
+import { Transfers } from "./Transfers";
+import { useSession, inProgress } from "./session";
 import bubbles from "./bubbles.svg";
 
 function Welcome() {
@@ -50,7 +52,7 @@ function Welcome() {
           {!mode
             ? "发现在线联系人，开始内网聊天。"
             : mode === "local"
-              ? "选择回声助手，测试消息收发。"
+              ? "选择回声助手，测试文字和文件收发。"
               : "选择在线联系人，开始内网聊天。"}
         </EmptyDescription>
       </EmptyHeader>
@@ -144,10 +146,15 @@ function Preferences({ close }: { close: () => void }) {
 }
 
 export function App() {
-  const [modal, setModal] = useState<"settings" | "logs" | null>(null);
+  const [modal, setModal] = useState<"settings" | "logs" | "transfers" | null>(
+    null,
+  );
   const [drawer, setDrawer] = useState(false);
   const { peers, selected, log, select, error, tab } = useSession();
   const contact = peers[selected];
+  const tasks = useSession(
+    (s) => s.transfers.filter((r) => inProgress(r.item)).length,
+  );
   const unread = Object.values(peers).reduce((n, p) => n + p.unread, 0);
   function show(next: "recent" | "contacts") {
     useSession.setState({ tab: next });
@@ -188,6 +195,17 @@ export function App() {
           onClick={() => show("contacts")}
         >
           <Users />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="文件传输"
+          title="文件传输"
+          aria-pressed={modal === "transfers"}
+          onClick={() => setModal("transfers")}
+        >
+          <ArrowDownUp />
+          {tasks > 0 && <span className="nav-count">{tasks}</span>}
         </Button>
         <Button
           size="icon"
@@ -257,8 +275,12 @@ export function App() {
           if (!v) setModal(null);
         }}
       >
-        <DialogContent>
-          {modal === "settings" ? (
+        <DialogContent
+          className={modal === "transfers" ? "transfer-dialog" : ""}
+        >
+          {modal === "transfers" ? (
+            <Transfers />
+          ) : modal === "settings" ? (
             <Preferences close={() => setModal(null)} />
           ) : (
             <>

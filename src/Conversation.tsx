@@ -15,6 +15,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { useSession, charset, type Contact, type Message } from "./session";
 
+import { Composer } from "./Attachments";
+import { FileCard } from "./Transfers";
+
 const status = { pending: "待确认", delivered: "已送达", timeout: "未确认" };
 const clock = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
@@ -29,6 +32,11 @@ function dateLabel(at: number) {
 }
 
 function MessageRow({ m, query }: { m: Message; query: string }) {
+  const latest = useSession((s) =>
+    m.transfer
+      ? s.transfers.find((r) => r.item.uid === m.transfer?.uid)?.item
+      : null,
+  );
   const index = query ? m.text.toLowerCase().indexOf(query.toLowerCase()) : -1;
   const Status =
     m.status === "timeout"
@@ -38,20 +46,27 @@ function MessageRow({ m, query }: { m: Message; query: string }) {
         : CheckCheck;
   return (
     <div className="line" data-mine={m.status !== null}>
-      <div className="bubble">
-        {index < 0 ? (
-          m.text
-        ) : (
-          <>
-            {m.text.slice(0, index)}
-            <mark>{m.text.slice(index, index + query.length)}</mark>
-            {m.text.slice(index + query.length)}
-          </>
-        )}
-      </div>
-      <small data-status={m.status} title={new Date(m.at).toLocaleString()}>
+      {m.transfer ? (
+        <FileCard item={latest ?? m.transfer} />
+      ) : (
+        <div className="bubble">
+          {index < 0 ? (
+            m.text
+          ) : (
+            <>
+              {m.text.slice(0, index)}
+              <mark>{m.text.slice(index, index + query.length)}</mark>
+              {m.text.slice(index + query.length)}
+            </>
+          )}
+        </div>
+      )}
+      <small
+        data-status={m.transfer ? null : m.status}
+        title={new Date(m.at).toLocaleString()}
+      >
         {clock.format(m.at)}
-        {m.status && (
+        {m.status && !m.transfer && (
           <>
             <Status />
             {status[m.status]}
@@ -81,6 +96,7 @@ export function Conversation({
   const { send, page, loading, load, query, read, mode, busy, connect } =
     useSession();
   const last = page.messages.at(-1)?.id;
+  const lastStage = page.messages.at(-1)?.transfer?.stage;
   const canSend = !!text.trim() && p.online && !sending && !busy;
   async function submit() {
     if (!canSend) return;
@@ -120,7 +136,7 @@ export function Conversation({
     } else if (atBottom) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [last, loading, atBottom]);
+  }, [last, lastStage, loading, atBottom]);
   useEffect(() => {
     if (
       !last ||
@@ -250,7 +266,16 @@ export function Conversation({
       )}
       {!searching &&
         (p.online ? (
-          <footer>
+          <Composer
+            contact={p}
+            jump={jump}
+            sendButton={
+              <Button disabled={!canSend} onClick={submit}>
+                <Send data-icon="inline-start" />
+                发送
+              </Button>
+            }
+          >
             <Textarea
               placeholder="输入消息…"
               aria-label="输入消息"
@@ -269,14 +294,7 @@ export function Conversation({
                 }
               }}
             />
-            <div>
-              <small>Enter 发送 · Shift + Enter 换行</small>
-              <Button disabled={!canSend} onClick={submit}>
-                <Send data-icon="inline-start" />
-                发送
-              </Button>
-            </div>
-          </footer>
+          </Composer>
         ) : (
           <div className="offline-panel">
             <small>{mode ? "联系人已离线" : "正在查看本地聊天记录"}</small>
