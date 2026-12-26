@@ -187,6 +187,24 @@ async fn chunk(tcp: &mut TcpStream, fid: u64, size: u64, offset: u64) -> io::Res
     Ok(b)
 }
 
+pub(super) async fn send_avatar(mut tcp: TcpStream, fid: u64, data: &[u8]) -> io::Result<()> {
+    let size = data.len() as u64;
+    timeout(Duration::from_secs(6), async {
+        send(&mut tcp, &header(2, 108, &[fid, size, 0])).await?;
+        let req = receive(&mut tcp, 3, 108).await?;
+        if field(&req, 52) != fid || field(&req, 60) != 0 {
+            return Err(invalid());
+        }
+        for (index, bytes) in data.chunks(CHUNK).enumerate() {
+            let mut frame = header(4, DATA + bytes.len(), &[fid, size, (index * CHUNK) as u64]);
+            frame[76..80].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+            frame[DATA..].copy_from_slice(bytes);
+            send(&mut tcp, &frame).await?;
+        }
+        tcp.shutdown().await
+    })
+    .await?
+}
 pub(super) async fn avatar(
     bind: Ipv4Addr,
     addr: Addr,

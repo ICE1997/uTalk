@@ -311,6 +311,9 @@ async fn start_session(
             return Err(e.to_string());
         }
     };
+    if !local && let Ok((status, sign, photo)) = app.state::<History>().own_card().await {
+        let _ = node.update_card(status, sign, photo).await;
+    }
     let addr = node.addr();
     if let Some(origin) = origin {
         let _ = origin.send(addr);
@@ -482,6 +485,7 @@ fn main() {
             files::send_image,
             files::screen_clip,
             files::accept_file,
+            files::own_card,
             files::image_policy,
             files::pause_file,
             files::cancel_file,

@@ -378,6 +378,57 @@ pub(crate) async fn saved(db: &History, uid: &str, image: bool) -> Result<PathBu
     }
     Ok(path)
 }
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Card {
+    status: u8,
+    signature: String,
+    avatar: Option<String>,
+}
+#[tauri::command]
+pub(crate) async fn own_card(
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    card: Option<Card>,
+) -> Result<Card, String> {
+    if let Some(card) = card {
+        if card.status > 3
+            || card.signature.chars().count() > 128
+            || card.signature.chars().any(char::is_control)
+        {
+            return Err("名片内容无效".into());
+        }
+        let png = card
+            .avatar
+            .as_deref()
+            .map(|s| -> Result<_, String> {
+                if s.len() > 512 * 1024 {
+                    return Err("头像过大".into());
+                }
+                let bytes = STANDARD.decode(s).map_err(error)?;
+                let size = imagesize::blob_size(&bytes).map_err(error)?;
+                if size.width > 256 || size.height > 256 || preview_type(&bytes) != Some("png") {
+                    return Err("请选择有效头像".into());
+                }
+                Ok(bytes)
+            })
+            .transpose()?;
+        db.store_card(card.status, &card.signature, png.as_deref())
+            .await
+            .map_err(error)?;
+        if let Ok(h) = node(&state).await {
+            h.update_card(card.status, card.signature.clone(), png)
+                .await
+                .map_err(error)?;
+        }
+        return Ok(card);
+    }
+    let (status, signature, png) = db.own_card().await.map_err(error)?;
+    Ok(Card {
+        status,
+        signature,
+        avatar: png.map(|p| STANDARD.encode(p)),
+    })
+}
 #[tauri::command]
 pub(crate) async fn native_avatar(
     state: State<'_, Connection>,

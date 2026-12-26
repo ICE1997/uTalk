@@ -102,3 +102,7 @@ CREATE INDEX IF NOT EXISTS nwt_device_id ON nwt_contacts(json_extract(peer_json,
 CREATE TABLE IF NOT EXISTS image_rules (
     thread TEXT PRIMARY KEY, scope TEXT NOT NULL, mib INTEGER NOT NULL CHECK(mib BETWEEN 1 AND 16)
 );
+CREATE TABLE IF NOT EXISTS own_card (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), status INTEGER NOT NULL,
+    signature TEXT NOT NULL, png BLOB
+);

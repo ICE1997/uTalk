@@ -203,6 +203,7 @@ struct Active {
 }
 
 pub(super) enum Job {
+    Avatar,
     NativeHeader(io::Result<(TcpStream, nwt_streams::Request)>),
     FolderDownload(String, io::Result<nwt_folders::Download>),
     CachedImage(String, PathBuf, u64),
@@ -608,7 +609,7 @@ impl Engine {
                     self.serve(secure::Link::Legacy(stream), packet)
                 }
             }
-            Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
+            Job::Avatar | Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
             Job::NativeHeader(Ok((stream, nwt_streams::Request::File(fid)))) => {
                 self.serve_native(stream, fid).await
             }

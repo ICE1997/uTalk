@@ -315,6 +315,9 @@ function desktop() {
           };
         case "export_diagnostics":
           return !window.cancelSave;
+        case "own_card":
+          if (args?.card) window.ownCard = args.card;
+          return window.ownCard ?? { signature: "", avatar: null, status: 0 };
         case "network_info":
           return {
             status: idle,
@@ -1806,12 +1809,20 @@ test("网络偏好在断开后可以切换设备发现和部门，保留现有�
   const modal = page.getByRole("dialog");
   await click("连接日志");
   await click("连接方式");
+  await modal.getByText("我的内网通名片").click();
+  await modal.getByLabel("个性签名").fill("正在测试名片");
+  await modal.getByLabel("我的在线状态").selectOption("2");
+  await click("保存名片");
+  await modal.getByText("名片已保存").waitFor();
+  assert.equal(await page.evaluate(() => window.ownCard.status), 2);
+  await shot("native-card");
+  await modal.getByText("我的内网通名片").click();
   const dept = modal.getByLabel("我的部门");
   assert(await dept.isDisabled());
   await modal.getByRole("button", { name: "断开连接" }).click();
   await dept.fill("总部 / 研发 / 平台");
   await modal.getByRole("button", { name: "保存", exact: true }).click();
-  await modal.getByText("已保存我的部门").waitFor();
+  await modal.getByText("已保存我的部门", { exact: true }).waitFor();
   assert.equal(await dept.inputValue(), "总部/研发/平台");
   await modal.getByRole("switch", { name: "内网通设备发现" }).click();
   await modal.getByText("已保存", { exact: true }).waitFor();

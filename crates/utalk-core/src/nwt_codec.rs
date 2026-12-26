@@ -204,7 +204,35 @@ fn encode(code: u32, body: String) -> Vec<u8> {
 // Classic 3.4.3055 disconnects after the compact handshake. Retain the
 // complete field set, including empty entries for unsupported features.
 pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<u8>; 2] {
-    let (name, department) = (escape(name), escape(department));
+    hello_card(uid, name, department, port, &super::OwnCard::default())
+}
+fn card_fields(name: &str, department: &str, card: &super::OwnCard) -> String {
+    let (name, department, sign) = (escape(name), escape(department), escape(&card.signature));
+    let (id, hash) = card
+        .image
+        .as_ref()
+        .map(|(id, hash, _)| (*id, hex::encode(hash)))
+        .unwrap_or_default();
+    let status = card.status;
+    format!(
+        "<NAME>{name}</NAME><GROUP>Default</GROUP><CORPORATION></CORPORATION><DEPARTMENT>{department}</DEPARTMENT>\
+        <SEX>0</SEX><POST></POST><TEL></TEL><MOBILE></MOBILE><EMAIL></EMAIL>\
+        <SIGN>{sign}</SIGN><SYS_FACE>0</SYS_FACE><USER_FACE id=\"{id}\">{hash}</USER_FACE>\
+        <STATUS>{status}</STATUS><ACTIVE_SEND>0</ACTIVE_SEND><ONLINE_POPUP>0</ONLINE_POPUP>\
+        <HIDE_IP>0</HIDE_IP><COLOR_NAME>0</COLOR_NAME><SORT_NAME>0</SORT_NAME><DECORATE_NAME>0</DECORATE_NAME>"
+    )
+}
+pub(super) fn changed_card(name: &str, department: &str, card: &super::OwnCard) -> Vec<u8> {
+    encode(1003, card_fields(name, department, card))
+}
+pub(super) fn hello_card(
+    uid: &str,
+    name: &str,
+    department: &str,
+    port: u16,
+    card: &super::OwnCard,
+) -> [Vec<u8>; 2] {
+    let fields = card_fields(name, department, card);
     let now = super::SystemTime::now()
         .duration_since(super::UNIX_EPOCH)
         .unwrap_or_default()
@@ -222,12 +250,7 @@ pub(super) fn hello(uid: &str, name: &str, department: &str, port: u16) -> [Vec<
                  <QGROUP>2:1</QGROUP><QGROUP_MSG>2:1</QGROUP_MSG><QGROUP_FILE></QGROUP_FILE>\
                  <QGROUP_FOLDER></QGROUP_FOLDER><OFFLINE_MSG></OFFLINE_MSG><OFFLINE_FILE></OFFLINE_FILE>\
                  <LAN_UPDATE></LAN_UPDATE><HIDE_RECORD></HIDE_RECORD></FEATURE>\
-                 <INFO><CORP_ID>{uid}</CORP_ID><CORP_TIME>{now}</CORP_TIME><NAME>{name}</NAME>\
-                 <GROUP>Default</GROUP><CORPORATION></CORPORATION><DEPARTMENT>{department}</DEPARTMENT>\
-                 <SEX>0</SEX><POST></POST><TEL></TEL><MOBILE></MOBILE><EMAIL></EMAIL>\
-                 <SIGN></SIGN><SYS_FACE>0</SYS_FACE><USER_FACE id=\"0\"></USER_FACE>\
-                 <STATUS>0</STATUS><ACTIVE_SEND>0</ACTIVE_SEND><ONLINE_POPUP>0</ONLINE_POPUP>\
-                 <HIDE_IP>0</HIDE_IP><COLOR_NAME>0</COLOR_NAME><SORT_NAME>0</SORT_NAME><DECORATE_NAME>0</DECORATE_NAME></INFO>\
+                 <INFO><CORP_ID>{uid}</CORP_ID><CORP_TIME>{now}</CORP_TIME>{fields}</INFO>\
                  <NET><FILE_TRAN_TCP_PORT>{port}</FILE_TRAN_TCP_PORT><FILE_TRAN_ENET_PORT>0</FILE_TRAN_ENET_PORT>\
                  <FOLDER_TRAN_TCP_PORT>{port}</FOLDER_TRAN_TCP_PORT><FOLDER_TRAN_ENET_PORT>0</FOLDER_TRAN_ENET_PORT>\
                  <FILE_TRAN_TCP_REVERSE_PORT>0</FILE_TRAN_TCP_REVERSE_PORT><FILE_TRAN_ENET_REVERSE_PORT>0</FILE_TRAN_ENET_REVERSE_PORT>\

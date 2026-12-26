@@ -28,6 +28,23 @@ pub enum FileStatus {
 const IMAGE_SQL: &str = "(NOT coalesce(json_extract(data,'$.folder'),0) AND (json_extract(data,'$.file.image') OR lower(substr(json_extract(data,'$.file.name'),-4)) IN ('.png','.jpg') OR lower(substr(json_extract(data,'$.file.name'),-5)) IN ('.jpeg','.webp')))";
 
 impl History {
+    pub async fn own_card(&self) -> Result<(u8, String, Option<Vec<u8>>)> {
+        Ok(
+            sqlx::query_as("SELECT status,signature,png FROM own_card WHERE singleton=1")
+                .fetch_optional(&self.0)
+                .await?
+                .unwrap_or_default(),
+        )
+    }
+    pub async fn store_card(&self, status: u8, signature: &str, png: Option<&[u8]>) -> Result<()> {
+        sqlx::query("INSERT OR REPLACE INTO own_card VALUES(1,?,?,?)")
+            .bind(status)
+            .bind(signature)
+            .bind(png)
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
     pub async fn set_image_rule(&self, key: &str, scope: &str, mib: u8) -> Result<()> {
         if mib == 0 {
             sqlx::query("DELETE FROM image_rules WHERE thread=?")

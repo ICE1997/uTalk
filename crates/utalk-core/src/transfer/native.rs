@@ -62,12 +62,14 @@ impl Handle {
     }
 }
 impl Pool {
-    pub(crate) fn native_header(&mut self, stream: TcpStream, ip: Ipv4Addr) {
-        if self.active.values().any(|a| {
-            a.native.is_some()
-                && (a.source.is_some() || a.waiting_folder.is_some())
-                && *a.item.addr.ip() == ip
-        }) {
+    pub(crate) fn native_header(&mut self, stream: TcpStream, ip: Ipv4Addr, avatar: bool) {
+        if avatar
+            || self.active.values().any(|a| {
+                a.native.is_some()
+                    && (a.source.is_some() || a.waiting_folder.is_some())
+                    && *a.item.addr.ip() == ip
+            })
+        {
             self.jobs
                 .spawn(async move { Job::NativeHeader(tcp::incoming(stream).await) });
         }
@@ -457,6 +459,20 @@ impl Engine {
         let Ok(SocketAddr::V4(remote)) = stream.peer_addr() else {
             return;
         };
+        if let Some((id, _, bytes)) = &self.card.image
+            && *id == fid
+            && self
+                .peers
+                .values()
+                .any(|(p, _)| p.native_chat && !p.changed && p.addr.ip() == remote.ip())
+        {
+            let bytes = bytes.clone();
+            self.pool.jobs.spawn(async move {
+                let _ = tcp::send_avatar(stream, fid, &bytes).await;
+                Job::Avatar
+            });
+            return;
+        }
         let Some(a) = self.pool.active.values().find(|a| {
             a.item.outgoing
                 && !a.item.folder

@@ -190,7 +190,14 @@ pub enum Event {
     },
 }
 
+#[derive(Clone, Default)]
+struct OwnCard {
+    signature: String,
+    status: u8,
+    image: Option<(u64, [u8; 16], Arc<Vec<u8>>)>,
+}
 enum Action {
+    Profile(OwnCard),
     Trace(bool),
     Inspect(oneshot::Sender<diagnostics::Snapshot>),
     NativeAvatar(Addr, String, oneshot::Sender<nwt::AvatarSource>),
@@ -367,6 +374,7 @@ impl Config {
 }
 
 struct Engine {
+    card: OwnCard,
     recovery: nwt::Recovery,
     diagnostics: diagnostics::History,
     next_cleanup: Instant,
@@ -605,6 +613,7 @@ async fn launch(
     let nwt = recovery.enabled.clone();
     let profiles = recovery.active.clone();
     let mut engine = Engine {
+        card: OwnCard::default(),
         native: None,
         recovery,
         diagnostics: Default::default(),
@@ -1184,6 +1193,7 @@ impl Engine {
                         let _=reply.send(Err(Error::Identity));continue;
                     }
                     let result=match action {
+                        Action::Profile(card)=>self.set_card(card),
                         Action::NativeAvatar(addr,uid,tx)=>self.avatar_source(addr,&uid).map(|source|{let _=tx.send(source);}),
                         Action::Trace(enabled)=>{self.diagnostics.trace(enabled);Ok(())},
                         Action::Inspect(tx)=>{let _=tx.send(self.snapshot());Ok(())},
@@ -1218,7 +1228,8 @@ impl Engine {
                     let _=reply.send(result);
                 }
                 Ok((stream,SocketAddr::V4(remote)))=async { self.native.as_ref().unwrap().listener.as_ref().unwrap().accept().await }, if self.pool.listen()&&self.native.as_ref().is_some_and(|n|n.listener.is_some())=>{
-                    self.pool.native_header(stream,*remote.ip())
+                    let avatar=self.card.image.is_some() && self.peers.values().any(|(p,_)|p.native_chat && !p.changed && p.addr.ip()==remote.ip());
+                    self.pool.native_header(stream,*remote.ip(),avatar)
                 }
                 Ok((stream,_))=async { self.pool.listener.as_ref().unwrap().accept().await }, if self.pool.listener.is_some() && self.pool.listen() && self.secure_jobs.len()<128=>{
                     self.accept(stream)

@@ -24,6 +24,7 @@ pub(super) struct NativeEvent {
     pub payload: Payload,
 }
 enum Command {
+    Profile(OwnCard),
     Group(Ipv4Addr, String, Vec<(Option<u64>, Vec<u8>)>),
     Observe(Ipv4Addr, String, Ipv4Addr),
     Send {
@@ -117,6 +118,9 @@ impl Worker {
             thread.thread().unpark()
         }
         Ok(())
+    }
+    pub fn profile(&self, card: OwnCard) -> Result<()> {
+        self.queue(Command::Profile(card))
     }
     pub fn forget(&self, ip: Ipv4Addr) {
         let _ = self.queue(Command::Forget(ip));
@@ -240,6 +244,22 @@ impl Directory {
     }
     fn process(&mut self, command: Command) {
         match command {
+            Command::Profile(card) => {
+                let cfg = &self.settings;
+                self.hello =
+                    codec::hello_card(&self.uid, &cfg.name, &cfg.department, cfg.port, &card);
+                let bytes = codec::changed_card(&cfg.name, &cfg.department, &card);
+                for conn in self.sessions.values().filter(|c| c.state.sent) {
+                    if self
+                        .host
+                        .peer_mut(conn.peer)
+                        .send(0, &Frame::reliable(bytes.clone()))
+                        .is_ok()
+                    {
+                        cfg.diagnostics.observe(true, Some(1003));
+                    }
+                }
+            }
             Command::Forget(ip) => {
                 self.close(ip, false);
                 self.contacts.remove(&ip);

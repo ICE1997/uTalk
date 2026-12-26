@@ -262,6 +262,50 @@ async fn directory_loopback_independent_group_recipients() {
     .unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires two loopback addresses with UDP 9011/9012"]
+async fn directory_loopback_live_card_and_photo() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
+        let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);
+        let x = new_id();
+        let (owner, mut left) = node(a, b, x.clone()).await;
+        let (user, mut right) = node(b, a, new_id()).await;
+        owner.discover().await.unwrap();
+        user.discover().await.unwrap();
+        live(&mut left).await;
+        live(&mut right).await;
+        let bytes = include_bytes!("../../../../src-tauri/icons/icon.png");
+        owner
+            .update_card(1, "研发 & 测试".into(), Some(bytes.to_vec()))
+            .await
+            .unwrap();
+        loop {
+            if let Event::Online { peer } = right.recv().await.unwrap()
+                && peer.native_info.custom_avatar
+            {
+                assert_eq!(peer.native_info.signature, "研发 & 测试");
+                assert_eq!(peer.native_info.status, Some(NativeStatus::Busy));
+                assert_eq!(user.native_avatar(peer.addr, &x).await.unwrap(), bytes);
+                break;
+            }
+        }
+        owner.update_card(3, String::new(), None).await.unwrap();
+        loop {
+            if let Event::Online { peer } = right.recv().await.unwrap()
+                && peer.native_info.status == Some(NativeStatus::Away)
+            {
+                assert!(!peer.native_info.custom_avatar && peer.native_info.signature.is_empty());
+                assert!(user.native_avatar(peer.addr, &x).await.is_err());
+                break;
+            }
+        }
+        user.stop().await.unwrap();
+        owner.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
 async fn roundtrip() {
     let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
     let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);

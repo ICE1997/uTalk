@@ -102,6 +102,7 @@ impl Discovery {
         files: bool,
         active: Arc<AtomicBool>,
         diagnostics: diagnostics::History,
+        card: &OwnCard,
     ) -> io::Result<()> {
         let listener = if files {
             Some(TcpListener::bind(Addr::new(*cfg.bind.ip(), 0)).await?)
@@ -124,6 +125,7 @@ impl Discovery {
             port,
         })
         .await?;
+        worker.profile(card.clone()).map_err(io::Error::other)?;
         self.listener = listener;
         worker.active = active.clone();
         for (&ip, seen) in &self.seen {
@@ -214,6 +216,33 @@ pub(super) struct AvatarSource {
 
 impl Handle {
     /// Only the live session supplies the image ID, digest and TCP port.
+    pub async fn update_card(
+        &self,
+        status: u8,
+        signature: String,
+        png: Option<Vec<u8>>,
+    ) -> Result<()> {
+        use md5::{Digest, Md5};
+        if status > 3 || signature.chars().count() > 128 || signature.chars().any(char::is_control)
+        {
+            return Err(Error::File);
+        }
+        let image = if let Some(bytes) = png {
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() > 512 * 1024 {
+                return Err(Error::File);
+            }
+            let fid = ((Uuid::new_v4().as_u128() as u64) & ((1 << 60) - 1)) | (1 << 60);
+            Some((fid, Md5::digest(&bytes).into(), Arc::new(bytes)))
+        } else {
+            None
+        };
+        self.request(Action::Profile(OwnCard {
+            signature,
+            status,
+            image,
+        }))
+        .await
+    }
     pub async fn native_avatar(&self, addr: Addr, device: &str) -> Result<Vec<u8>> {
         let resolve = || async {
             let (tx, rx) = oneshot::channel();
@@ -231,6 +260,13 @@ impl Handle {
     }
 }
 impl Engine {
+    pub(super) fn set_card(&mut self, card: OwnCard) -> Result<()> {
+        if let Some(worker) = self.native.as_ref().and_then(|n| n.worker.as_ref()) {
+            worker.profile(card.clone())?;
+        }
+        self.card = card;
+        Ok(())
+    }
     pub(super) fn avatar_source(&self, addr: Addr, device: &str) -> Result<AvatarSource> {
         let (_, port) = self.native_route(addr, device)?;
         let (fid, digest) = self.peers[&addr]
@@ -293,6 +329,7 @@ impl Engine {
                     self.pool.listener.is_some() || self.socket.is_none(),
                     self.recovery.active.clone(),
                     self.diagnostics.clone(),
+                    &self.card,
                 )
                 .await
             {

@@ -1,3 +1,4 @@
+import { OwnCard } from "./OwnCard";
 import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
@@ -327,6 +328,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                 <Switch.Thumb />
               </Switch.Root>
             </div>
+            <OwnCard />
             <form
               className="mt-4"
               onSubmit={async (e) => {
