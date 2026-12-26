@@ -12,6 +12,8 @@ mod dialogs;
 mod files;
 mod network;
 mod outbox;
+#[cfg(windows)]
+mod placement;
 mod selection;
 mod settings;
 #[cfg(windows)]
@@ -458,7 +460,15 @@ fn main() {
     builder
         .manage(Connection::default())
         .manage(selection::DropSlot::default())
-        .on_window_event(selection::drag)
+        .on_window_event(|window, event| {
+            selection::drag(window, event);
+            #[cfg(windows)]
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                placement::save(window.app_handle());
+            }
+        })
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -472,6 +482,7 @@ fn main() {
             {
                 let (close, notify) = settings::preferences().unwrap_or((true, false));
                 app.state::<tray::Tray>().configure(close, notify);
+                placement::restore(app.handle());
                 tray::install(app.handle())?;
                 tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
             }
@@ -551,6 +562,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("uTalk 启动失败")
         .run(|app, event| {
+            #[cfg(windows)]
+            if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+                placement::save(app);
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(windows)]
                 tray::remove(app);
