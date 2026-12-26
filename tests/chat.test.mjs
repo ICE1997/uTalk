@@ -28,6 +28,7 @@ function desktop() {
   window.isTauri = true;
   const peers = {
     a: {
+      node: "a".repeat(32),
       nick: "林清",
       addr: "192.0.2.11:2425",
       user: "qing",
@@ -76,6 +77,43 @@ function desktop() {
     b: [msg(5, "今天先确定评审时间。"), msg(6, "收到", true)],
   };
   const handlers = {};
+  let seat;
+  const announce = (event) => handlers["utalk-event"](event);
+  const me = { id: "d".repeat(32), nick: "uTalk", joined: true };
+  const lin = { id: peers.a.node, nick: "林清", joined: true };
+  const details = (id, author, deliveries = []) => ({
+    id,
+    author,
+    mentions: [],
+    deliveries,
+  });
+  window.invite = () => {
+    const id = "f".repeat(32);
+    seat = {
+      state: "invited",
+      me: me.id,
+      room: {
+        id,
+        name: "绘图小组",
+        owner: lin.id,
+        version: 1,
+        members: [lin, { ...me, joined: false }],
+        announcement: "周一同步",
+      },
+    };
+    messages["room:" + id] = [];
+    announce({ type: "room", seat });
+  };
+  window.imagePost = () => {
+    const image = {
+      ...doc,
+      uid: "image",
+      file: { name: "样图.png", size: 80, image: true },
+    };
+    const message = { ...msg(36, "[图片] 样图.png"), transfer: image };
+    messages.a.push(message);
+    announce({ type: "message", key: "a", message });
+  };
   const muted = new Set(),
     hidden = new Set();
   const idle = { waiting: "", bound: "", tcp: false };
@@ -113,6 +151,110 @@ function desktop() {
           };
         case "muted_threads":
           return [...muted];
+        case "room_list":
+          return [];
+        case "preview":
+          return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+        case "edit_room": {
+          const edit = args.edit;
+          const key = "room:" + edit.id;
+          if (edit.action === "save") {
+            seat = {
+              state: "active",
+              me: me.id,
+              room: {
+                id: edit.id,
+                version: edit.version + 1,
+                name: edit.name,
+                announcement: edit.announcement,
+                owner: me.id,
+                members: [me, ...(edit.members.includes(lin.id) ? [lin] : [])],
+              },
+            };
+            messages[key] ??= [
+              {
+                ...msg(10, "@uTalk 下午把终稿发到群里吧。"),
+                details: { ...details("one", lin), mentions: [me.id] },
+              },
+            ];
+          } else if (edit.action === "leave") {
+            seat = { ...seat, state: "left" };
+          } else
+            seat = {
+              ...seat,
+              state: "active",
+              room: { ...seat.room, members: [lin, me] },
+            };
+          announce({ type: "room", seat });
+          return;
+        }
+        case "post_room": {
+          const key = "room:" + args.room.id;
+          const message = {
+            ...msg(11, text, true),
+            at: Date.now(),
+            details: {
+              ...details("two", me, [{ member: lin, status: "delivered" }]),
+              reply: args.reply
+                ? {
+                    name: lin.nick,
+                    author: lin.id,
+                    id: "one",
+                    excerpt: messages[key][0].text,
+                  }
+                : null,
+              mentions: args.mentions,
+            },
+            quote: args.reply
+              ? { target: 10, excerpt: messages[key][0].text, mine: false }
+              : null,
+          };
+          messages[key].push(message);
+          announce({ type: "message", key, message });
+          return;
+        }
+        case "recall_message": {
+          const m = messages[key].find((m) => m.id === args.id);
+          announce({
+            type: "revised",
+            key,
+            message: { ...m, text: "消息已撤回", recalled: true, quote: null },
+          });
+          return;
+        }
+        case "choose_files":
+          return [{ token: "picked", name: "排期.xlsx", size: 20387 }];
+        case "send_batch":
+          return args.peers.map((p, i) => {
+            const key = Object.keys(peers).find(
+              (k) => peers[k].addr === p.addr,
+            );
+            const id = 50 + i * 2;
+            const m = { ...msg(id, text, true), status: "pending" };
+            const f = {
+              ...doc,
+              uid: "batch" + id,
+              outgoing: true,
+              stage: "waiting",
+            };
+            announce({ type: "message", key, message: m });
+            announce({
+              type: "message",
+              key,
+              message: {
+                ...msg(id + 1, "[文件] 排期.xlsx", true),
+                transfer: f,
+              },
+            });
+            // Receipt arrives after the attachment is already the latest message.
+            announce({ type: "receipt", key, id, delivered: true });
+            announce({
+              type: "transfer",
+              key,
+              item: { ...f, stage: i ? "completed" : "rejected" },
+            });
+            return { sent: 2, failures: [] };
+          });
         case "contact_profiles":
         case "recent_transfers":
           return [];
@@ -215,7 +357,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v07-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v08-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -375,4 +517,134 @@ test("小窗口不溢出", async (t) => {
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
   }
+});
+
+test("创建群聊、隔离旧端、提及、引用、回执、撤回和更名", async (t) => {
+  const { page, click, entry, menu, shot, edit } = await screen(t);
+  await click("群聊");
+  await click("创建群聊");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("群名称").fill("设计评审");
+  assert.equal(await dialog.getByText("陈松").count(), 0);
+  await dialog.getByText("林清").click();
+  await dialog.getByLabel("群公告").fill("周五 15:00 评审，请提前上传终稿。");
+  await shot("create");
+  await click("下一步");
+  await click("创建并邀请");
+  await page.getByText("@我", { exact: true }).waitFor();
+  await menu(10);
+  await entry("引用");
+  await click("提及成员");
+  await dialog.getByText("@林清").click();
+  await edit.press("End");
+  await edit.pressSequentially("好的，三点前发。");
+  await click("发送");
+  await page.getByText("已送达 1/1").waitFor();
+  const post = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "post_room").args,
+  );
+  assert.deepEqual(post.mentions, ["a".repeat(32)]);
+  assert.equal(post.reply, 10);
+  await shot("room");
+  await page.getByText("已送达 1/1").click();
+  await dialog.getByText("成员送达情况").waitFor();
+  await page.keyboard.press("Escape");
+  await menu(11);
+  await entry("撤回");
+  await click("确认撤回");
+  await page.locator(".recalled").waitFor();
+  await click("群成员与管理");
+  await dialog.getByText("管理群聊与邀请成员").waitFor();
+  await shot("panel");
+  await click("管理群聊与邀请成员");
+  await dialog.getByLabel("群名称").fill("设计小组");
+  await click("下一步");
+  await click("保存更改");
+  await page.locator(".conversation h2").getByText("设计小组").waitFor();
+});
+
+test("分组群发先确认，发送给内网通和 uTalk 的文件使用选择凭据", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await click("群聊");
+  await click("群发消息");
+  const dialog = page.getByRole("dialog");
+  const filter = dialog.getByLabel("按分组选择");
+  await filter.selectOption({ label: "研发" });
+  await click("全选");
+  await filter.selectOption({ label: "全部分组" });
+  await click("全选");
+  await dialog.getByLabel("群发文字").fill("请确认本周排期。");
+  await click("选择群发文件");
+  await click("下一步");
+  await shot("batch");
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "send_batch").length,
+    ),
+    0,
+  );
+  await click("确认群发");
+  await dialog.getByText("群发结果").waitFor();
+  await dialog.getByText(/已送达 2 \/ 2/).waitFor();
+  await dialog.getByText(/失败或未确认 1/).waitFor();
+  const args = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "send_batch").args,
+  );
+  assert.deepEqual(
+    args.peers.map((p) => p.client),
+    ["内网通", "IPMsg"],
+  );
+  assert.deepEqual(args.tokens, ["picked"]);
+  await click("完成");
+});
+test("被邀请人确认加入和退出群聊", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => window.invite());
+  await click("群聊");
+  await page.getByText("绘图小组").click();
+  await click("查看邀请");
+  await click("接受邀请");
+  await page.getByLabel("输入消息").waitFor();
+  await click("群成员与管理");
+  await click("退出群聊");
+  await click("确认退出群聊");
+  await page.locator(".offline-panel").getByText("已退出").waitFor();
+});
+test("收藏图片表情、预览后取消、删除表情", async (t) => {
+  const { page, click, menu, entry } = await screen(t);
+  await page.evaluate(() => window.imagePost());
+  await menu(36);
+  await entry("收藏为表情");
+  await page.getByText("已添加到自定义表情").waitFor();
+  await click("表情");
+  await click("发送自定义表情 1");
+  await page.getByAltText("待发送图片").waitFor();
+  await click("取消");
+  await click("表情");
+  await click("移除自定义表情 1");
+  assert.equal(await page.getByText("自定义表情", { exact: true }).count(), 0);
+  assert.equal(
+    await page.evaluate(() => window.calls.some((c) => c.cmd === "send_image")),
+    false,
+  );
+});
+
+test("小窗口可选择成员并取消创建，未发出邀请", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.setViewportSize({ width: 760, height: 510 });
+  await click("群聊");
+  await click("创建群聊");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("群名称").fill("新项目");
+  await dialog.getByText("林清").click();
+  await shot("small-room");
+  assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await click("下一步");
+  await click("上一步");
+  await click("取消");
+  assert(
+    !(await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "edit_room"),
+    )),
+  );
 });
