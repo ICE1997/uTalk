@@ -161,13 +161,18 @@ export function FileCard({
   const percent = file.size
     ? " " + Math.min(99, Math.floor((100 * done) / file.size)) + "%"
     : "";
+  const imageConfirmed = outgoing && file.image && item.image_acknowledged;
   const label = {
     queued: "排队中",
-    waiting: outgoing ? "等待对方接收" : "等待接收",
+    waiting: imageConfirmed
+      ? "图片消息已送达"
+      : outgoing
+        ? "等待对方接收"
+        : "等待接收",
     transferring: (outgoing ? "发送中" : "接收中") + percent,
     completed: outgoing ? "已发送" : "已保存",
     rejected: outgoing ? "对方已拒绝" : "已拒绝",
-    expired: "已过期",
+    expired: imageConfirmed ? "图片消息已送达" : "已过期",
     cancelled: "已取消",
     failed: "传输失败",
   }[stage];
@@ -315,6 +320,13 @@ export function FileCard({
             接收
           </Button>
         </div>
+      )}
+      {imageConfirmed && (stage === "waiting" || stage === "expired") && (
+        <p className="hint mt-1">
+          {stage === "waiting"
+            ? "对方尚未请求原图，可能已有缓存。"
+            : "对方未请求原图，下载邀请已过期。"}
+        </p>
       )}
       {(error || item.detail) && (
         <p className="file-error" role="status">

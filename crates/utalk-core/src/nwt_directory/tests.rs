@@ -471,7 +471,10 @@ async fn native_files() {
         assert_eq!(invitation.digest, digest);
         assert_eq!(sent.packet, invitation.task);
         if image {
-            other.ack(a, &uid, invitation.task)
+            other.ack(a, &uid, invitation.task);
+            other.ack(a, &uid, invitation.task);
+            let acked = transfer_event(&mut events, Stage::Waiting).await;
+            assert!(acked.image_acknowledged && acked.uid == sent.uid && acked.done == 0);
         }
         // A mismatched file number must not consume the invitation.
         let dest = Addr::new(a, port);

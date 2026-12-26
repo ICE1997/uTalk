@@ -88,7 +88,10 @@ function desktop() {
   };
   window.receiveNative = (text, transfer) => {
     const key = "192.0.2.13:2425";
-    const message = { ...msg(90, text), transfer };
+    const message = {
+      ...msg(90 + (messages[key]?.length ?? 0), text),
+      transfer,
+    };
     (messages[key] ??= []).push(message);
     announce({ type: "message", key, message });
   };
@@ -1047,6 +1050,19 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
     ),
     false,
   );
+  await page.evaluate(() =>
+    window.receiveNative("[图片] 已缓存.png", {
+      uid: "cached",
+      file: { name: "已缓存.png", size: 68, image: true },
+      stage: "waiting",
+      done: 0,
+      outgoing: true,
+      path: null,
+      image_acknowledged: true,
+    }),
+  );
+  await page.getByText("图片消息已送达").waitFor();
+  await page.getByText(/可能已有缓存/).waitFor();
   await shot("native-files");
   await click("接收");
   await page.waitForFunction(() =>

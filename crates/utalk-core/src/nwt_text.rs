@@ -115,6 +115,8 @@ impl Engine {
             } else {
                 Event::Timeout { addr, id }
             });
+        } else if delivered {
+            self.acknowledge_native_image(addr, id);
         }
     }
 

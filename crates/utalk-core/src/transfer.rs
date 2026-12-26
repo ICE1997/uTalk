@@ -34,6 +34,9 @@ pub struct Transfer {
     pub packet: u64,
     pub file: FileMeta,
     pub outgoing: bool,
+    /// 1005 confirms the inline message. A cached image may never be pulled.
+    #[serde(default)]
+    pub image_acknowledged: bool,
     pub done: u64,
     #[serde(default)]
     pub bps: u64,
@@ -239,6 +242,7 @@ impl Engine {
             packet,
             file,
             outgoing: source.is_some(),
+            image_acknowledged: false,
             done: 0,
             bps: 0,
             stage: if deferred.is_some() {

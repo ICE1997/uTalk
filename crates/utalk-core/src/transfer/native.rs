@@ -332,6 +332,25 @@ impl Engine {
         });
     }
 
+    pub(crate) fn acknowledge_native_image(&mut self, addr: Addr, id: u64) {
+        let Some(active) = self.pool.active.values_mut().find(|a| {
+            a.item.outgoing
+                && a.item.addr == addr
+                && a.item.packet == id
+                && a.native.as_ref().is_some_and(|n| n.digest.is_some())
+        }) else {
+            return;
+        };
+        if !active.item.image_acknowledged {
+            active.item.image_acknowledged = true;
+            if active.item.stage == Stage::Waiting {
+                (self.emit)(Event::Transfer {
+                    item: active.item.clone(),
+                });
+            }
+        }
+    }
+
     pub(crate) fn native_operation(&mut self, addr: Addr, task: u64, outgoing: bool, stage: Stage) {
         if let Some(uid) = self
             .pool

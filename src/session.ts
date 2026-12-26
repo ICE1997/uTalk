@@ -130,6 +130,7 @@ export type Transfer = {
     | "expired"
     | "failed";
   outgoing: boolean;
+  image_acknowledged?: boolean;
   done: number;
   bps?: number;
   path: string | null;
