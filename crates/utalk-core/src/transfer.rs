@@ -327,6 +327,7 @@ impl Engine {
     pub(super) async fn cancel_file(&mut self, uid: &str) -> Result<()> {
         let a = self.pool.active.get(uid).ok_or(Error::Inactive)?;
         let (addr, packet, outgoing) = (a.item.addr, a.item.packet, a.item.outgoing);
+        let file = a.item.file.id;
         let rejecting = !outgoing && a.task.is_none();
         self.end(
             uid,
@@ -337,6 +338,16 @@ impl Engine {
             },
             None,
         );
+        if rejecting
+            && self
+                .peers
+                .get(&addr)
+                .is_some_and(|(peer, _)| peer.client == Client::Nwt)
+        {
+            let (_, bytes) = self.packet(&Body::RejectFile { packet, file }, Charset::Gbk)?;
+            self.socket.send_to(&bytes, addr).await?;
+            return Ok(());
+        }
         // RELEASEFILES affects the whole packet. Other entries may still be wanted.
         if !outgoing
             && !self

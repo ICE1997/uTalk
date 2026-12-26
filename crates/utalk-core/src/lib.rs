@@ -402,6 +402,16 @@ impl Engine {
                 }
             }
             Body::GetFile { .. } => {}
+            Body::RejectFile { packet, file } => {
+                if self.peers.get(&addr).is_some_and(|(peer, _)| {
+                    peer.client == Client::Nwt && peer.user == p.user && peer.host == p.host
+                }) {
+                    self.terminate(
+                        |t| t.outgoing && t.addr == addr && t.packet == packet && t.file.id == file,
+                        Stage::Rejected,
+                    );
+                }
+            }
             Body::Release(packet) => {
                 if self
                     .peers

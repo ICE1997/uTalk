@@ -74,6 +74,10 @@ pub enum Body {
         file: u32,
         offset: u64,
     },
+    RejectFile {
+        packet: u64,
+        file: u32,
+    },
     Release(u64),
     Ack(u64),
 }
@@ -249,6 +253,10 @@ impl Codec for IpMsg {
                 }
             }
             97 => Body::Release(number(first)?),
+            230 if cmd == 230 && client == Client::IpMsg => {
+                let (packet, file) = files::rejection(data)?;
+                Body::RejectFile { packet, file }
+            }
             33 => Body::Ack(number(first)?),
             _ => return Err(Error::Unsupported),
         };
@@ -332,6 +340,9 @@ impl Codec for IpMsg {
                 96 | if charset == Charset::Utf8 { UTF8 } else { 0 },
                 format!("{packet:x}:{file:x}:{offset:x}:").into_bytes(),
             ),
+            Body::RejectFile { packet, file } => {
+                (230, format!("{packet:x}\0{file:x}").into_bytes())
+            }
             Body::Release(packet) => (97, packet.to_string().into_bytes()),
             Body::Exit => (2, vec![]),
             Body::Ack(seq) => (33, seq.to_string().into_bytes()),

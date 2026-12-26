@@ -109,3 +109,24 @@ fn rejects_unsafe_names_unsupported_types_and_ambiguous_offers() {
         );
     }
 }
+
+#[test]
+fn nwt_per_file_rejection_has_two_hex_fields() {
+    let codec = codec();
+    let frame = b"1:8:a:b:230:10ab\0\x31f\0";
+    let body = Body::RejectFile {
+        packet: 0x10ab,
+        file: 31,
+    };
+    assert_eq!(codec.decode(frame).unwrap().body, body);
+    assert_eq!(codec.encode(8, &body, Charset::Gbk).unwrap(), frame);
+    for invalid in [
+        b"1@shiyeline:8:a:b:230:426731:\0".as_slice(),
+        b"1:8:a:b:230:10ab\0\0",
+        b"1:8:a:b:230:10ab\0fffffffff\0",
+        b"1:8:a:b:230:10ab\0z\0",
+        b"1:8:a:b:230:10ab\0f\0tail",
+    ] {
+        assert!(codec.decode(invalid).is_err())
+    }
+}

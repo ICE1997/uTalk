@@ -4,7 +4,7 @@ use tokio::{sync::mpsc, time::sleep};
 use utalk_core::{Config, Event, Handle, Peer, Stage};
 
 #[derive(Parser, Debug)]
-#[command(version, about = "uTalk IPMsg 文字和附件互通验证工具（明文）",group(ArgGroup::new("mode").args(["probe","send","file","image","receive_dir"])))]
+#[command(version, about = "uTalk IPMsg 文字和附件互通验证工具（明文）",group(ArgGroup::new("mode").args(["probe","send","file","image","receive_dir","reject_file"])))]
 struct Options {
     /// 本机监听地址
     #[arg(long, default_value = "0.0.0.0:2425")]
@@ -29,6 +29,9 @@ struct Options {
     /// 自动接收指定对端的第一个非空附件到此目录，仅用于可信的测试环境
     #[arg(long, requires = "peer")]
     receive_dir: Option<PathBuf>,
+    /// 拒绝指定对端的首个文件邀请，验证拒绝通知
+    #[arg(long, requires = "peer")]
+    reject_file: bool,
     /// 单次验证超时秒数（默认文字 6 秒、附件 120 秒）
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..=600))]
     wait: Option<u64>,
@@ -36,7 +39,10 @@ struct Options {
 
 impl Options {
     fn files(&self) -> bool {
-        self.file.is_some() || self.image.is_some() || self.receive_dir.is_some()
+        self.file.is_some()
+            || self.image.is_some()
+            || self.receive_dir.is_some()
+            || self.reject_file
     }
 }
 fn report(event: &Event) {
@@ -112,6 +118,13 @@ async fn transfer(
             }
             Event::Transfer { item } if item.addr == addr && item.outgoing == outgoing => {
                 if chosen.is_none() && item.stage == Stage::Waiting {
+                    if opts.reject_file {
+                        node.cancel(item.uid.clone())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        println!("FILE Rejected");
+                        return Ok(());
+                    }
                     if let Some(dir) = receive.take() {
                         node.accept(item.uid.clone(), dir)
                             .await
@@ -266,6 +279,12 @@ mod tests {
                     .files()
             );
         }
+        assert!(Options::try_parse_from(["cli", "--reject-file"]).is_err());
+        assert!(
+            Options::try_parse_from(["cli", "--peer", "127.0.0.1:2425", "--reject-file"])
+                .unwrap()
+                .files()
+        );
         assert!(!Options::try_parse_from(["cli"]).unwrap().files());
     }
 }

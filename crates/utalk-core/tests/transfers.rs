@@ -248,5 +248,89 @@ async fn shiyeline_file_offer_zero_id_and_padded_size() {
     assert_eq!((t.file.id, t.file.size), (0, 4150));
     a.cancel(t.uid).await.unwrap();
     stage(&mut rx, Stage::Rejected).await;
+    let mut buf = [0; 256];
+    let n = timeout(Duration::from_secs(2), sock.recv(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(buf[..n].ends_with(b":230:4d\0\x30\0"));
     a.stop().await.unwrap()
+}
+
+#[tokio::test]
+async fn nwt_rejection_checks_peer_packet_and_file_before_closing() {
+    let (a, mut rx) = launch(Config::local("QA".into())).await;
+    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    sock.send_to(b"1@shiyeline:88:u:h:3:tester\0G\0", a.addr())
+        .await
+        .unwrap();
+    let p = peer(&mut rx).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    fs::write(&path, b"abc").unwrap();
+    a.offer(p.addr, p.user, p.host, path, false).await.unwrap();
+    let offer = stage(&mut rx, Stage::Waiting).await;
+    let (packet, file) = (offer.packet, offer.file.id);
+    let reject = |u: &str, p: u64, f: u32| format!("1:77:{u}:h:230:{p:x}\0{f:x}\0");
+    for wrong in [
+        reject("other", packet, file),
+        reject("u", packet + 1, file),
+        reject("u", packet, file + 1),
+        format!("1@shiyeline:77:u:h:230:{packet}{file}:\0"),
+    ] {
+        sock.send_to(wrong.as_bytes(), a.addr()).await.unwrap();
+    }
+    assert!(timeout(Duration::from_millis(80), rx.recv()).await.is_err());
+    sock.send_to(reject("u", packet, file).as_bytes(), a.addr())
+        .await
+        .unwrap();
+    assert_eq!(stage(&mut rx, Stage::Rejected).await.uid, offer.uid);
+    a.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_in_flight_removes_partial_download_and_keeps_existing_file() {
+    let (a, mut rx) = launch(Config::local("QA".into())).await;
+    let (listener, sock) = loop {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
+            break (tcp, udp);
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("note.bin");
+    fs::write(&old, b"original").unwrap();
+    sock.send_to(
+        b"1:44:u:h:2097440:\0\x31:note.bin:100000:0:1:\x07\0",
+        a.addr(),
+    )
+    .await
+    .unwrap();
+    peer(&mut rx).await;
+    let invite = stage(&mut rx, Stage::Waiting).await;
+    a.accept(invite.uid.clone(), dir.path().into())
+        .await
+        .unwrap();
+    let (mut stream, _) = timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    while stream.read_u8().await.unwrap() != 0 {}
+    stream.write_all(&[7u8; 8192]).await.unwrap();
+    loop {
+        let t = stage(&mut rx, Stage::Transferring).await;
+        if t.done == 8192 {
+            break;
+        }
+    }
+    a.cancel(invite.uid).await.unwrap();
+    assert_eq!(stage(&mut rx, Stage::Cancelled).await.done, 8192);
+    let mut byte = [0u8; 1];
+    let closed = timeout(Duration::from_secs(2), stream.read(&mut byte))
+        .await
+        .unwrap();
+    assert!(!matches!(closed, Ok(1)));
+    a.stop().await.unwrap();
+    assert_eq!(fs::read(old).unwrap(), b"original");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

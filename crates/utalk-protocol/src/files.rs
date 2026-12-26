@@ -18,6 +18,20 @@ fn hex(s: &str) -> Result<u64, Error> {
     u64::from_str_radix(s, 16).map_err(|_| Error::Invalid)
 }
 
+pub(crate) fn rejection(data: &[u8]) -> Result<(u64, u32), Error> {
+    // ShiYeLine sends two notifications. Only use the unambiguous version 1
+    // frame (hex packet, NUL, hex file, NUL), never split concatenated decimals.
+    let raw = std::str::from_utf8(data).map_err(|_| Error::Invalid)?;
+    let (packet, file) = raw
+        .strip_suffix('\0')
+        .and_then(|s| s.split_once('\0'))
+        .ok_or(Error::Invalid)?;
+    Ok((
+        hex(packet)?,
+        hex(file)?.try_into().map_err(|_| Error::Invalid)?,
+    ))
+}
+
 pub(crate) fn request(data: &[u8]) -> Result<(u64, u32, u64), Error> {
     let raw = std::str::from_utf8(data).map_err(|_| Error::Invalid)?;
     let mut it = raw.split(':');
