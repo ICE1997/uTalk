@@ -876,16 +876,18 @@ export function DeliveryInfo({ m }: { m: Message }) {
                     {current &&
                     d.status === "pending" &&
                     current.stage === "transferring"
-                      ? Math.min(
-                          99,
-                          Math.floor(
-                            (current.done * 100) /
-                              Math.max(1, current.file.size),
-                          ),
-                        ) +
-                        "% · " +
-                        formatSize(current.bps ?? 0) +
-                        "/s"
+                      ? current.paused
+                        ? "已暂停"
+                        : Math.min(
+                            99,
+                            Math.floor(
+                              (current.done * 100) /
+                                Math.max(1, current.file.size),
+                            ),
+                          ) +
+                          "% · " +
+                          formatSize(current.bps ?? 0) +
+                          "/s"
                       : d.uid && d.status === "delivered"
                         ? "已发送"
                         : (labels[d.status] ?? d.status)}
@@ -905,6 +907,22 @@ export function DeliveryInfo({ m }: { m: Message }) {
                         }}
                       >
                         {d.status === "failed" ? "重试" : "再发一次"}
+                      </Button>
+                    )}
+                  {d.uid &&
+                    d.status === "pending" &&
+                    current?.stage === "transferring" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          invoke("pause_file", {
+                            uid: d.uid,
+                            paused: !current.paused,
+                          }).catch((e) => setError(String(e)))
+                        }
+                      >
+                        {current.paused ? "继续" : "暂停"}
                       </Button>
                     )}
                   {d.uid && d.status === "pending" && (

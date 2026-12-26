@@ -29,6 +29,9 @@ pub(crate) struct Counter {
 }
 #[derive(Default)]
 struct Totals {
+    pause: std::sync::OnceLock<tokio::sync::watch::Sender<bool>>,
+    items: AtomicU64,
+    items_done: AtomicU64,
     transferred: AtomicU64,
     resumed: AtomicU64,
     retained: AtomicU64,
@@ -40,6 +43,33 @@ impl Counter {
             source: Some(source),
             ..self.clone()
         }
+    }
+    pub fn pause(&self, paused: bool) {
+        self.totals
+            .pause
+            .get_or_init(|| tokio::sync::watch::channel(false).0)
+            .send_replace(paused);
+    }
+    // Block before the next IO operation. Dropping the job also releases the wait.
+    pub async fn ready(&self) {
+        if let Some(gate) = self.totals.pause.get()
+            && *gate.borrow()
+        {
+            let mut rx = gate.subscribe();
+            let _ = rx.wait_for(|paused| !*paused).await;
+        }
+    }
+    pub fn set_items(&self, n: usize) {
+        self.totals.items.store(n as u64, Ordering::Relaxed);
+    }
+    pub fn finish_item(&self) {
+        self.totals.items_done.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn items(&self) -> (u64, u64) {
+        (
+            self.totals.items.load(Ordering::Relaxed),
+            self.totals.items_done.load(Ordering::Relaxed),
+        )
     }
     pub fn advance(&self, n: u64) {
         self.totals.transferred.fetch_add(n, Ordering::Relaxed);
@@ -101,6 +131,7 @@ async fn copy(
 ) -> io::Result<()> {
     let mut buf = vec![0; 64 * 1024];
     while left > 0 {
+        count.ready().await;
         let limit = left.min(buf.len() as u64) as usize;
         let len = timeout(IDLE, reader.read(&mut buf[..limit])).await??;
         if len == 0 {
@@ -131,6 +162,7 @@ pub async fn upload(
         Link::Secure(mut ch) => {
             let mut buf = vec![0; CHUNK];
             while left > 0 {
+                count.ready().await;
                 let n = left.min(CHUNK as u64) as usize;
                 timeout(IDLE, file.read_exact(&mut buf[..n])).await??;
                 timeout(IDLE, ch.send(&buf[..n])).await??;
@@ -170,6 +202,7 @@ pub async fn download(
             count.reused(offset);
             let mut left = size - offset;
             while left > 0 {
+                count.ready().await;
                 let n = left.min(CHUNK as u64) as usize;
                 let block = timeout(IDLE, ch.read(n)).await??;
                 if block.len() != n {
@@ -213,4 +246,29 @@ pub fn publish(mut tmp: TempPath, name: &str) -> io::Result<PathBuf> {
         }
     }
     Err(io::Error::other("重名文件过多"))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn paused_copy_wakes_without_losing_or_repeating_bytes() {
+        let count = Counter::default();
+        let bytes = vec![42u8; 128 * 1024];
+        let mut out = Vec::new();
+        count.pause(true);
+        {
+            let mut job = Box::pin(copy(
+                bytes.as_slice(),
+                &mut out,
+                bytes.len() as u64,
+                count.clone(),
+            ));
+            assert!(timeout(Duration::from_millis(20), &mut job).await.is_err());
+            assert_eq!(count.done(), 0);
+            count.pause(false);
+            timeout(Duration::from_secs(1), job).await.unwrap().unwrap();
+        }
+        assert_eq!(bytes, out);
+        assert_eq!(count.done(), bytes.len() as u64);
+    }
 }

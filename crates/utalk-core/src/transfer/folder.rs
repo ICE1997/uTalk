@@ -26,6 +26,8 @@ impl Engine {
         item.folder = true;
         if let Some(tree) = folder {
             item.path = Some(tree.root.clone());
+            item.items = tree.items() as u64;
+            a.count.set_items(tree.items());
             item.outgoing = true;
             a.tree = Some(tree);
         }

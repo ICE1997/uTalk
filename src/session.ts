@@ -143,6 +143,9 @@ export type Transfer = {
   resumed?: number;
   retained?: number;
   bps?: number;
+  paused?: boolean;
+  items?: number;
+  items_done?: number;
   path: string | null;
   detail: string | null;
 };

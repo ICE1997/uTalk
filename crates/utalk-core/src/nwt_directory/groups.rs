@@ -350,6 +350,9 @@ async fn roundtrip() {
                     "{item:?}"
                 );
                 if item.stage == Stage::Completed {
+                    if item.folder {
+                        assert_eq!((item.items, item.items_done), (2, 2));
+                    }
                     assert_eq!(item.file.size, 70_000);
                     assert_eq!(item.resumed, 32_768 - 4_096);
                     pending.remove(&item.uid);

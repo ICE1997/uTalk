@@ -140,6 +140,7 @@ pub(crate) async fn upload(
     folder: Folder,
     count: Counter,
 ) -> io::Result<()> {
+    count.set_items(folder.items());
     let mut hello = frame(1, 684);
     wide(&mut hello[32..], &task);
     put(&mut hello, 632, folder.items() as u32);
@@ -175,6 +176,7 @@ pub(crate) async fn upload(
             return Err(invalid());
         }
         for (e, row) in batch.iter().zip(reply[LIST..].as_chunks::<REQUEST>().0) {
+            count.ready().await;
             let offset = size(row, 4);
             let skip = word(row, 12);
             let secure = matches!(&link, Link::Secure(_));
@@ -194,6 +196,7 @@ pub(crate) async fn upload(
                     send(&mut link, &data(index, 2, 1)).await?;
                     let mut left = e.size - offset;
                     while left > 0 {
+                        count.ready().await;
                         let n = left.min(BLOCK as u64) as usize;
                         let mut b = data(index, 0, n);
                         timeout(IDLE, file.read_exact(&mut b[54..])).await??;
@@ -221,6 +224,7 @@ pub(crate) async fn upload(
                 }
                 previous = done;
             }
+            count.finish_item();
             index += 1;
         }
     }
@@ -257,6 +261,7 @@ async fn receive_entry(
         let mut left = bytes - offset;
         let receive = async {
             while left > 0 {
+                count.ready().await;
                 let data = read(link, 5, 55, 54 + BLOCK).await?;
                 let n = word(&data, 36) as u64;
                 if word(&data, 32) != index
@@ -305,6 +310,7 @@ pub(crate) async fn download(
     let mut response = frame(2, 672);
     wide(&mut response[32..], task);
     send(&mut link, &response).await?;
+    count.set_items(hello.entries);
     let mut cache = resume::Cache::new(dir, count.clone()).await;
     let result = async {
         let mut names = Names::default();
@@ -356,7 +362,9 @@ pub(crate) async fn download(
             send(&mut link, &request).await?;
             for (target, id, bytes) in batch {
                 let target = target.map(|(file, i)| (file, cache.part(i)));
+                count.ready().await;
                 receive_entry(&mut link, target, id, bytes, &count).await?;
+                count.finish_item();
             }
             index += n;
         }

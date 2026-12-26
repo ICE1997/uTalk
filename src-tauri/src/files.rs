@@ -268,6 +268,15 @@ pub(crate) async fn retry_group_file(
 }
 
 #[tauri::command]
+pub(crate) async fn pause_file(
+    state: State<'_, Connection>,
+    uid: String,
+    paused: bool,
+) -> Result<(), String> {
+    node(&state).await?.pause(uid, paused).await.map_err(error)
+}
+
+#[tauri::command]
 pub(crate) async fn cancel_file(state: State<'_, Connection>, uid: String) -> Result<(), String> {
     node(&state).await?.cancel(uid).await.map_err(error)
 }

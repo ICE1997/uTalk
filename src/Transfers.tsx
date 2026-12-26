@@ -172,7 +172,8 @@ export function FileCard({
       : outgoing
         ? "等待对方接收"
         : "等待接收",
-    transferring: (outgoing ? "发送中" : "接收中") + percent,
+    transferring:
+      (item.paused ? "已暂停" : outgoing ? "发送中" : "接收中") + percent,
     completed: outgoing ? "已发送" : "已保存",
     rejected: outgoing ? "对方已拒绝" : "已拒绝",
     expired: imageConfirmed ? "图片消息已送达" : "已过期",
@@ -192,6 +193,7 @@ export function FileCard({
   async function run(
     cmd:
       | "accept_file"
+      | "pause_file"
       | "cancel_file"
       | "reveal"
       | "save_copy"
@@ -205,6 +207,7 @@ export function FileCard({
     try {
       const path = await invoke<string | null>(cmd, {
         uid: item.uid,
+        ...(cmd === "pause_file" ? { paused: !item.paused } : {}),
         ...(saveAs ? { saveAs } : {}),
       });
       if (cmd === "save_copy" && path) setSaved(path);
@@ -244,6 +247,10 @@ export function FileCard({
           </strong>
           <div className="file-meta">
             {item.folder && "文件夹 · "}
+            {item.folder &&
+              !!item.items &&
+              !groupUpload &&
+              `${item.items_done ?? 0}/${item.items} 项 · `}
             {!groupUpload &&
               stage === "transferring" &&
               formatSize(done) + " / "}
@@ -254,6 +261,16 @@ export function FileCard({
             </span>
           </div>
         </div>
+        {stage === "transferring" && !groupUpload && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => run("pause_file")}
+          >
+            {item.paused ? "继续" : "暂停"}
+          </Button>
+        )}
         {active && !ask && !groupUpload && (
           <Button
             variant="ghost"
@@ -314,9 +331,11 @@ export function FileCard({
             aria-label={label}
           />
           <div className="file-speed">
-            {file.size
-              ? estimate(file.size - done, item.bps ?? 0)
-              : "正在校验图片"}
+            {item.paused
+              ? "已暂停读写，长时间暂停可能导致对方超时"
+              : file.size
+                ? estimate(file.size - done, item.bps ?? 0)
+                : "正在校验图片"}
           </div>
         </>
       )}

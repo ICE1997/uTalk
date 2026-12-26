@@ -1104,6 +1104,21 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
         c.args.uid === "dir-1",
     ),
   );
+  await page.evaluate(() =>
+    window.receiveNative("[文件夹] 进行中", {
+      uid: "folder-copy",
+      folder: true,
+      file: { name: "进行中", image: false, size: 1540096 },
+      stage: "transferring",
+      done: 1024, items_done: 3, items: 9,
+      outgoing: false, path: null,
+    }),
+  );
+  await page.getByText(/3\/9 项/).waitFor();
+  await click("暂停");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "pause_file" && c.args.uid === "folder-copy" && c.args.paused),
+  );
   await page.evaluate(() => window.presence("media"));
   await button.waitFor({ state: "detached" });
   await page.evaluate(() =>

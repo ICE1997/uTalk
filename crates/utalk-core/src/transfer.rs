@@ -58,6 +58,12 @@ pub struct Transfer {
     pub retained: u64,
     #[serde(default)]
     pub bps: u64,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub items: u64,
+    #[serde(default)]
+    pub items_done: u64,
     pub stage: Stage,
     pub detail: Option<String>,
     pub path: Option<PathBuf>,
@@ -128,6 +134,9 @@ impl Handle {
             return Err(Error::File);
         }
         self.request(Action::Accept(uid, dir, Some(name))).await
+    }
+    pub async fn pause(&self, uid: String, paused: bool) -> Result<()> {
+        self.request(Action::Pause(uid, paused)).await
     }
     pub async fn cancel(&self, uid: String) -> Result<()> {
         self.request(Action::Cancel(uid)).await
@@ -275,6 +284,9 @@ impl Engine {
             resumed: 0,
             retained: 0,
             bps: 0,
+            paused: false,
+            items: 0,
+            items_done: 0,
             stage: if deferred.is_some() {
                 Stage::Queued
             } else {
@@ -387,6 +399,22 @@ impl Engine {
             });
             running += 1;
         }
+    }
+    pub(super) fn pause_file(&mut self, uid: &str, paused: bool) -> Result<()> {
+        let a = self.pool.active.get_mut(uid).ok_or(Error::Inactive)?;
+        if a.item.stage != Stage::Transferring || a.task.is_none() {
+            return Err(Error::Inactive);
+        }
+        a.count.pause(paused);
+        a.item.paused = paused;
+        a.item.bps = 0;
+        a.item.done = a.count.done();
+        a.sample = a.item.done.saturating_sub(a.count.resumed());
+        a.since = Instant::now();
+        (self.emit)(Event::Transfer {
+            item: a.item.clone(),
+        });
+        Ok(())
     }
     pub(super) fn accept_file(
         &mut self,
@@ -613,6 +641,8 @@ impl Engine {
         item.done = a.count.done();
         item.resumed = a.count.resumed();
         item.retained = a.count.retained();
+        item.paused = false;
+        (item.items, item.items_done) = a.count.items();
         item.bps = 0;
         item.stage = stage;
         item.detail = detail;
@@ -739,12 +769,17 @@ impl Engine {
             let sent = done - a.item.resumed;
             let previous = a.item.bps;
             let elapsed = a.since.elapsed();
-            if a.task.is_some() && elapsed >= Duration::from_millis(500) {
+            if !a.item.paused && a.task.is_some() && elapsed >= Duration::from_millis(500) {
                 a.item.bps = (sent.saturating_sub(a.sample) as f64 / elapsed.as_secs_f64()) as u64;
                 a.sample = sent;
                 a.since = Instant::now();
             }
-            if a.item.done != done || previous != a.item.bps {
+            let items = a.count.items();
+            if a.item.done != done
+                || previous != a.item.bps
+                || items != (a.item.items, a.item.items_done)
+            {
+                (a.item.items, a.item.items_done) = items;
                 a.item.done = done;
                 (self.emit)(Event::Transfer {
                     item: a.item.clone(),

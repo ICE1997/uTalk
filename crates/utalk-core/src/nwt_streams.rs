@@ -118,6 +118,7 @@ pub(super) async fn upload(
     file.seek(io::SeekFrom::Start(offset)).await?;
     count.reused(offset);
     while offset < size {
+        count.ready().await;
         let n = (size - offset).min(CHUNK as u64) as usize;
         let mut b = header(4, DATA + n, &[fid, size, offset]);
         b[76..80].copy_from_slice(&(n as u32).to_be_bytes());
@@ -242,6 +243,7 @@ pub(super) async fn download(
         let mut hash = Md5::new();
         let mut signature = Vec::with_capacity(12);
         while offset < size {
+            count.ready().await;
             let b = chunk(&mut tcp, fid, size, offset).await?;
             let part = &b[DATA..];
             let n = part.len();

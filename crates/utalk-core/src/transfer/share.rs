@@ -23,8 +23,11 @@ impl Pool {
         a.item.stage = Stage::Waiting;
         a.item.done = 0;
         a.item.bps = 0;
+        a.item.paused = false;
+        a.item.items_done = 0;
         a.item.resumed = 0;
         a.count = Default::default();
+        a.count.set_items(a.item.items as usize);
         a.since = Instant::now();
         a.native.as_mut().unwrap().fid = 0;
         self.replay.push_back(a);

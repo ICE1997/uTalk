@@ -473,6 +473,7 @@ fn main() {
             files::send_image,
             files::screen_clip,
             files::accept_file,
+            files::pause_file,
             files::cancel_file,
             files::recent_transfers,
             files::preview,
