@@ -62,6 +62,7 @@ pub(crate) enum Control {
     Request {
         request: u64,
         id: String,
+        resume: bool,
         channel: Option<String>,
     },
     File {
@@ -112,11 +113,17 @@ pub(super) fn parse(code: u32, root: Node) -> Option<Control> {
                     return None;
                 }
             }
-            if field(root, "CHECK_PWD")? != "0" || !matches!(field(root, "GO_ON")?, "0" | "1") {
+            let resume = match field(root, "GO_ON")? {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            };
+            if field(root, "CHECK_PWD")? != "0" {
                 return None;
             }
             Control::Request {
                 request,
+                resume,
                 id: wire::device_id(field(root, "SHARE_ID")?.as_bytes())?,
                 channel: if code == 5006 { Some(channel()?) } else { None },
             }
@@ -254,6 +261,7 @@ mod tests {
             read(req("", "")),
             [Payload::Share(Control::Request {
                 request: 2,
+                resume: false,
                 id: ID.into(),
                 channel: None
             })]
@@ -271,6 +279,7 @@ mod tests {
             read(retry("1")),
             [Payload::Share(Control::Request {
                 request: 3,
+                resume: true,
                 id: ID.into(),
                 channel: None
             })]

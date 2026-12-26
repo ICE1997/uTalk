@@ -360,7 +360,16 @@ impl History {
                 details = Some(data);
                 (file, None)
             }
-            Some(Extra::File(file)) => (Some(file), None),
+            Some(Extra::File(file)) => {
+                if file.file.image
+                    && peer.native_chat
+                    && peer.fingerprint.is_none()
+                    && let (Some(uid), Some(doc)) = (&peer.nwt_uid, &file.classic_document)
+                {
+                    device = Some(format!("nwt:{uid}:{doc}"));
+                }
+                (Some(file), None)
+            }
             Some(Extra::Classic(scope, quote)) => {
                 device = Some(scope);
                 (None, quote)

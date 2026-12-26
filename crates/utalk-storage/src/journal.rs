@@ -67,7 +67,7 @@ pub struct Journal {
     db: History,
     echo: Option<SocketAddrV4>,
     live: HashMap<SocketAddrV4, (String, Peer)>,
-    pending: HashMap<(SocketAddrV4, u64), (String, i64)>,
+    pending: HashMap<(SocketAddrV4, u64), (String, Vec<i64>)>,
     // A download can outlive the live peer or its address assignment.
     transfers: HashMap<String, String>,
     receipts: HashMap<(SocketAddrV4, u64), (String, i64, usize)>,
@@ -88,6 +88,10 @@ impl Journal {
     }
 
     pub async fn push(&mut self, event: Event) -> Result<Option<Notice>> {
+        let segment = match &event {
+            Event::Incoming { segment, .. } => *segment,
+            _ => 0,
+        };
         let outgoing = matches!(
             event,
             Event::Outgoing { .. } | Event::Reply { outgoing: true, .. }
@@ -234,6 +238,7 @@ impl Journal {
                 document,
             }
             | Event::Incoming {
+                segment: _,
                 addr,
                 id,
                 text,
@@ -249,7 +254,10 @@ impl Journal {
                     && let Some(uid) = peer.nwt_uid.as_deref()
                     && peer.native_chat
                 {
-                    let scope = format!("nwt:{uid}:{doc}");
+                    let mut scope = format!("nwt:{uid}:{doc}");
+                    if segment > 0 {
+                        scope.push_str(&format!(":t{segment}"));
+                    }
                     if !outgoing && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM message_context c JOIN messages m ON m.id=c.id WHERE c.device=? AND m.thread=? AND m.status IS NULL)").bind(&scope).bind(key).fetch_one(&self.db.0).await?{
                         return Ok(None);
                     }
@@ -263,7 +271,11 @@ impl Journal {
                 }
                 let message = self.db.append(key, peer, id, text, outgoing, extra).await?;
                 if outgoing {
-                    self.pending.insert((addr, id), (key.clone(), message.id));
+                    self.pending
+                        .entry((addr, id))
+                        .or_insert_with(|| (key.clone(), Vec::new()))
+                        .1
+                        .push(message.id);
                 }
                 Notice::Message {
                     key: key.clone(),
@@ -284,10 +296,20 @@ impl Journal {
                         .await?;
                     return Ok(Some(Notice::Revised { key, message }));
                 }
-                let Some((key, row)) = self.pending.remove(&(addr, id)) else {
+                let Some((key, rows)) = self.pending.remove(&(addr, id)) else {
                     return Ok(None);
                 };
-                self.db.finish(row, delivered).await?;
+                for &row in &rows {
+                    self.db.finish(row, delivered).await?;
+                }
+                if rows.len() > 1 {
+                    let mut messages = Vec::with_capacity(rows.len());
+                    for id in rows {
+                        messages.push(self.db.get_message(&key, id).await?);
+                    }
+                    return Ok(Some(Notice::Revisions { key, messages }));
+                }
+                let row = rows[0];
                 Notice::Receipt {
                     key,
                     id: row,
@@ -412,8 +434,10 @@ impl Journal {
                 .delivered_to(&key, id, index, "failed", None)
                 .await?;
         }
-        for (_, id) in self.pending.into_values() {
-            self.db.finish(id, false).await?
+        for (_, rows) in self.pending.into_values() {
+            for id in rows {
+                self.db.finish(id, false).await?
+            }
         }
         Ok(())
     }

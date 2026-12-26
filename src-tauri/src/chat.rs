@@ -312,6 +312,7 @@ mod tests {
         for id in 1..=through as u64 + 1 {
             journal
                 .push(Event::Incoming {
+                    segment: 0,
                     document: None,
                     addr,
                     id,

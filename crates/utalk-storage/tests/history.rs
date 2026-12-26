@@ -100,6 +100,7 @@ async fn unread_and_native_quotes_survive_reload_without_matching_ambiguous_text
         (4, "> 原文\n歧义"),
     ] {
         j.push(Event::Incoming {
+            segment: 0,
             document: None,
             addr: p.addr,
             id,
@@ -146,6 +147,7 @@ async fn reopen_preserves_unread_order_and_ack_without_packet_collision() {
     .await
     .unwrap();
     j.push(Event::Incoming {
+        segment: 0,
         document: None,
         addr: a.addr,
         id: u64::MAX,
@@ -185,6 +187,7 @@ async fn pages_with_literal_search_and_changing_user() {
     let key = online(&mut j, a.clone()).await;
     for i in 0..=PAGE_SIZE {
         j.push(Event::Incoming {
+            segment: 0,
             document: None,
             addr: a.addr,
             id: i as u64,
@@ -436,6 +439,7 @@ async fn overlapping_markers_only_remove_rendered_incoming_rows() {
     for (i, addr) in [a.addr, a.addr, b.addr, a.addr].into_iter().enumerate() {
         journal
             .push(Event::Incoming {
+                segment: 0,
                 document: None,
                 addr,
                 id: i as u64,
@@ -568,6 +572,7 @@ async fn migration_06_search_context_bookmarks_and_deletion_are_thread_safe() {
     let other = online(&mut j, peer(9000)).await;
     for id in 1..=120 {
         j.push(Event::Incoming {
+            segment: 0,
             document: None,
             addr: p.addr,
             id,
@@ -640,6 +645,7 @@ async fn migration_06_search_context_bookmarks_and_deletion_are_thread_safe() {
         .is_empty()
     );
     j.push(Event::Incoming {
+        segment: 0,
         document: None,
         addr: p.addr,
         id: 600,
@@ -664,6 +670,7 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
     let key = online(&mut j, p.clone()).await;
     let addr = p.addr;
     j.push(Event::Incoming {
+        segment: 0,
         document: None,
         addr,
         id: 8,
@@ -1053,6 +1060,7 @@ async fn direct_recall_requires_original_device_and_direction() {
     p.node = Some(author.clone());
     let key = online(&mut j, p).await;
     j.push(Event::Incoming {
+        segment: 0,
         document: None,
         addr,
         id: 1,
@@ -1093,6 +1101,7 @@ async fn device_history_moves_and_restore_rolls_back_on_partial_failure() {
     p.fingerprint = Some("ad".repeat(32));
     let key = online(&mut j, p.clone()).await;
     j.push(Event::Incoming {
+        segment: 0,
         document: None,
         addr: p.addr,
         id: 71,
@@ -1249,6 +1258,7 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     let key = online(&mut journal, a.clone()).await;
     let raw = "1--我在用内网通，比飞鸽改进了很多，你看看。http://www.51nwt.com/feige.htm";
     let incoming = |addr, id| Event::Incoming {
+        segment: 0,
         document: None,
         addr,
         id,
@@ -1306,6 +1316,7 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     assert_eq!(reply.quote.unwrap().target, Some(id));
     journal
         .push(Event::Incoming {
+            segment: 0,
             document: None,
             addr: a.addr,
             id: 7,
@@ -1591,6 +1602,7 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     journal.push(Event::Delivered { addr, id }).await.unwrap();
     journal
         .push(Event::Incoming {
+            segment: 0,
             document: None,
             addr,
             id: u64::MAX,
@@ -1832,6 +1844,7 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
     let key = online(&mut j, card.clone()).await;
     let doc = "a".repeat(32);
     let incoming = |id, doc: String| Event::Incoming {
+        segment: 0,
         addr,
         id,
         text: "内容相同".into(),
@@ -1874,7 +1887,25 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
         document: Some(doc.clone()),
     };
     j.push(output).await.unwrap();
+    let image:utalk_core::Transfer=serde_json::from_value(serde_json::json!({
+        "uid":"card","classic_document":doc,"addr":addr,"packet":7,"file":{"id":301,"name":"图.png","size":7,"modified":0,"image":true},
+        "stage":"waiting","done":0,"outgoing":true
+    })).unwrap();
+    j.push(Event::Transfer { item: image }).await.unwrap();
+    j.push(Event::Outgoing {
+        addr,
+        id: 7,
+        text: "后文".into(),
+        document: Some(doc.clone()),
+    })
+    .await
+    .unwrap();
     assert!(
-        matches!(j.push(recall(&uid,true)).await.unwrap(),Some(Notice::Revised{message,..}) if message.recalled)
+        matches!(j.push(Event::Delivered{addr,id:7}).await.unwrap(), Some(Notice::Revisions{messages,..}) if messages.len()==2 && messages.iter().all(|m|m.status.as_deref()==Some("delivered")))
     );
+    assert!(
+        matches!(j.push(recall(&uid,true)).await.unwrap(),Some(Notice::Revisions{messages,..}) if messages.len()==3 && messages.iter().all(|m| m.recalled&&m.transfer.is_none()))
+    );
+    assert!(db.transfer("card").await.is_err());
+    assert!(!db.get_message(&key, 2).await.unwrap().recalled);
 }

@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use uuid::Uuid;
 
 pub(super) const MAX_TEXT: usize = 4096;
-const RECEIPT_WAIT: Duration = Duration::from_secs(8);
+pub(crate) const RECEIPT_WAIT: Duration = Duration::from_secs(8);
 
 pub(super) fn valid_text(s: &str) -> bool {
     !s.trim().is_empty()
@@ -121,7 +121,8 @@ impl Engine {
             } else {
                 Event::Timeout { addr, id }
             });
-        } else if delivered {
+        }
+        if delivered {
             self.acknowledge_native_image(addr, id);
         }
     }

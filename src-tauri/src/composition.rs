@@ -110,7 +110,12 @@ impl Composition {
         let mut i = 0;
         while i < self.parts.len() {
             let part = &self.parts[i];
-            let run = if self.room.as_ref().is_some_and(|r| r.id.starts_with("nwt:")) {
+            let run = if self.room.as_ref().is_some_and(|r| r.id.starts_with("nwt:"))
+                || (self.room.is_none()
+                    && self.peer.native_chat
+                    && self.peer.native_file_port.is_some()
+                    && self.peer.fingerprint.is_none())
+            {
                 rich_run(&self.parts[i..])
             } else {
                 0
@@ -174,14 +179,6 @@ impl Composition {
         let mut created = Vec::new();
         let mut used = 0;
         let result = async {
-            let post = rooms::compose_post(
-                db,
-                self.room.clone().ok_or("群聊已失效")?,
-                String::new(),
-                reply,
-                vec![],
-            )
-            .await?;
             let mut parts = Vec::with_capacity(chunk.len());
             for item in chunk {
                 parts.push(match item {
@@ -205,10 +202,21 @@ impl Composition {
                     }
                 })
             }
-            handle
-                .post_rich(post, parts)
-                .await
-                .map_err(|e| e.to_string())
+            if let Some(room) = self.room.clone() {
+                let post = rooms::compose_post(db, room, String::new(), reply, vec![]).await?;
+                handle.post_rich(post, parts).await
+            } else {
+                let quote = if let Some(id) = reply {
+                    Some(chat::quote_for(db, &self.key, id).await?)
+                } else {
+                    None
+                };
+                let device = self.peer.nwt_uid.clone().ok_or("内网通设备已离线")?;
+                handle
+                    .native_rich(self.peer.addr, device, parts, quote)
+                    .await
+            }
+            .map_err(|e| e.to_string())
         }
         .await;
         if result.is_ok() {

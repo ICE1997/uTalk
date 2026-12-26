@@ -3,6 +3,157 @@
 use super::*;
 use crate::{nwt_codec as codec, nwt_streams as tcp};
 
+fn packet_id() -> u64 {
+    (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61)
+}
+
+pub(crate) enum Prepared {
+    Text(String, Option<Quote>),
+    Image(Box<Source>, [u8; 16]),
+}
+
+impl Handle {
+    /// Hash files before entering the engine. No invitations or text leave the
+    /// machine until every image fits in one validated Classic 1004 document.
+    pub async fn native_rich(
+        &self,
+        addr: Addr,
+        device: String,
+        parts: Vec<rooms::Inline>,
+        mut quote: Option<Quote>,
+    ) -> Result<()> {
+        let images = parts
+            .iter()
+            .filter(|p| matches!(p, rooms::Inline::Image(_)))
+            .count();
+        if !(1..=16).contains(&images) || parts.len() > 33 {
+            return Err(Error::Capacity);
+        }
+        let mut prepared = Vec::with_capacity(parts.len());
+        let mut total = 0;
+        for part in parts {
+            prepared.push(match part {
+                rooms::Inline::Image(path) => {
+                    let mut source = Source::open(path, true).await?;
+                    let digest = tcp::image_digest(&mut source.file, source.meta.size).await?;
+                    Prepared::Image(Box::new(source), digest)
+                }
+                rooms::Inline::Text { text, mentions } => {
+                    let reply = quote.take();
+                    let body = reply.as_ref().map(|q| q.plain(&text));
+                    let content = body.as_deref().unwrap_or(&text);
+                    total += content.chars().count();
+                    if !mentions.is_empty()
+                        || text.trim().is_empty()
+                        || !nwt_text::valid_text(content)
+                        || total > nwt_text::MAX_TEXT
+                    {
+                        return Err(Error::Room(
+                            "原生图文最多 4096 字（含引用），请检查文字内容",
+                        ));
+                    }
+                    Prepared::Text(text, reply)
+                }
+            });
+        }
+        if quote.is_some() {
+            return Err(Error::Room("请填写引用回复文字"));
+        }
+        self.expecting(None)
+            .request(Action::NativeRich(addr, device, prepared))
+            .await
+    }
+}
+impl Engine {
+    pub(crate) fn send_rich(
+        &mut self,
+        addr: Addr,
+        device: String,
+        parts: Vec<Prepared>,
+    ) -> Result<()> {
+        let images = parts
+            .iter()
+            .filter(|p| matches!(p, Prepared::Image(..)))
+            .count();
+        let has_text = images != parts.len();
+        if !self.pool.has_capacity(images) || (has_text && self.pending.len() >= 256) {
+            return Err(Error::Capacity);
+        }
+        let id = packet_id();
+        let doc = rooms::new_id();
+        let mut dt = Vec::with_capacity(parts.len());
+        let mut items = Vec::with_capacity(images);
+        // All image tasks share the receipt number. TCP uses independent FIDs.
+        let mut events = Vec::with_capacity(parts.len());
+        let result = (|| {
+            for p in parts {
+                let document = Some(doc.clone());
+                match p {
+                    Prepared::Text(text, reply) => {
+                        let body = reply.as_ref().map(|q| q.plain(&text));
+                        dt.push(serde_json::json!({"txt":{"t":"normal","v":body.as_ref().unwrap_or(&text)}}));
+                        events.push(if let Some(quote) = reply {
+                            Event::Reply {
+                                addr,
+                                id,
+                                text,
+                                quote,
+                                outgoing: true,
+                                document,
+                            }
+                        } else {
+                            Event::Outgoing {
+                                addr,
+                                id,
+                                text,
+                                document,
+                            }
+                        });
+                    }
+                    Prepared::Image(src, digest) => {
+                        let mut item = self.queue_native(
+                            addr,
+                            device.clone(),
+                            *src,
+                            Some(digest),
+                            Some(&mut dt),
+                            Some(id),
+                        )?;
+                        self.bind_classic_document(&mut item, &doc);
+                        items.push(item.clone());
+                        events.push(Event::Transfer { item });
+                    }
+                }
+            }
+            let frame = codec::direct_document(id, serde_json::Value::Array(dt), &doc);
+            self.native_route(addr, &device)?
+                .0
+                .file(*addr.ip(), &device, Some(id), frame)
+        })();
+        if let Err(e) = result {
+            self.discard_unsent(items);
+            return Err(e);
+        }
+        if has_text {
+            self.pending.insert(
+                (addr, id),
+                Pending {
+                    native: true,
+                    task: None,
+                    room: None,
+                    bytes: vec![],
+                    next: Instant::now() + nwt_text::RECEIPT_WAIT,
+                    retries: 0,
+                },
+            );
+        }
+        for event in events {
+            (self.emit)(event)
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Native {
     pub(super) device: String,
@@ -121,7 +272,14 @@ impl Engine {
         source: Source,
         digest: Option<[u8; 16]>,
     ) -> Result<()> {
-        let item = self.queue_native(addr, device, source, digest, None)?;
+        if let Some(digest) = digest {
+            return self.send_rich(
+                addr,
+                device,
+                vec![Prepared::Image(Box::new(source), digest)],
+            );
+        }
+        let item = self.queue_native(addr, device, source, None, None, None)?;
         (self.emit)(Event::Transfer { item });
         Ok(())
     }
@@ -134,7 +292,7 @@ impl Engine {
     ) -> Result<Transfer> {
         let mut source = Source::open(path, true).await?;
         let digest = tcp::image_digest(&mut source.file, source.meta.size).await?;
-        self.queue_native(addr, device, source, Some(digest), Some(parts))
+        self.queue_native(addr, device, source, Some(digest), Some(parts), None)
     }
     fn queue_native(
         &mut self,
@@ -143,6 +301,7 @@ impl Engine {
         source: Source,
         digest: Option<[u8; 16]>,
         parts: Option<&mut Vec<serde_json::Value>>,
+        packet: Option<u64>,
     ) -> Result<Transfer> {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
@@ -151,7 +310,7 @@ impl Engine {
         if digest.is_some() && !self.peers[&addr].0.native_chat {
             return Err(Error::Offline);
         }
-        let task = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
+        let task = packet.unwrap_or_else(packet_id);
         let fid = if digest.is_some() {
             u64::from(source.meta.id.max(1))
         } else {
@@ -250,8 +409,7 @@ impl Engine {
         };
         // Image retransmissions can regenerate the JSON UUID while reusing
         // the transfer IDs. Keep the existing whole-offer receipt identity.
-        let document = document.filter(|_| matches!(parts.as_slice(), [Part::Text(_)]));
-        let admitted = if let Some(doc) = &document {
+        let admitted = if let Some(doc) = document.as_ref().filter(|_| images == 0) {
             native.recent.accept(device, 0, doc, admissible)
         } else {
             native.recent.accept(device, id, &parts, admissible)
@@ -261,22 +419,28 @@ impl Engine {
             return;
         };
         if first {
-            let mut document = document;
-            for part in parts {
+            for (index, part) in parts.into_iter().enumerate() {
                 match part {
                     Part::Share(_) => return,
                     Part::Text(text) => (self.emit)(Event::Incoming {
                         addr,
                         id,
                         text,
-                        document: document.take(),
+                        segment: index as u16,
+                        document: document.clone(),
                     }),
-                    Part::Image(offer) => self.enqueue_offer(
-                        addr,
-                        device.to_owned(),
-                        port.expect("preflighted image"),
-                        offer,
-                    ),
+                    Part::Image(offer) => {
+                        let mut item = self.native_item(
+                            addr,
+                            device.to_owned(),
+                            port.expect("preflighted image"),
+                            offer,
+                        );
+                        if let Some(doc) = &document {
+                            self.bind_classic_document(&mut item, doc);
+                        }
+                        (self.emit)(Event::Transfer { item });
+                    }
                 }
             }
         } else {
@@ -533,30 +697,50 @@ impl Engine {
     }
 
     pub(crate) fn acknowledge_native_image(&mut self, addr: Addr, id: u64) {
-        let Some(active) = self.pool.active.values_mut().find(|a| {
+        for active in self.pool.active.values_mut().filter(|a| {
             a.item.outgoing
                 && a.item.addr == addr
                 && a.item.packet == id
                 && a.native.as_ref().is_some_and(|n| n.digest.is_some())
-        }) else {
-            return;
-        };
-        if !active.item.image_acknowledged {
-            active.item.image_acknowledged = true;
-            if active.item.stage == Stage::Waiting {
-                (self.emit)(Event::Transfer {
-                    item: active.item.clone(),
-                });
+        }) {
+            if !active.item.image_acknowledged {
+                active.item.image_acknowledged = true;
+                if active.item.stage == Stage::Waiting {
+                    (self.emit)(Event::Transfer {
+                        item: active.item.clone(),
+                    });
+                }
             }
+        }
+    }
+    pub(crate) fn withdraw_direct(&mut self, addr: Addr, device: &str, document: &str, mine: bool) {
+        let ids: Vec<_> = self
+            .pool
+            .active
+            .values()
+            .filter(|a| {
+                a.item.addr == addr
+                    && a.item.outgoing == mine
+                    && a.created.elapsed() < Duration::from_secs(120)
+                    && !self.room_files.contains_key(&a.item.uid)
+                    && a.item.classic_document.as_deref() == Some(document)
+                    && a.native
+                        .as_ref()
+                        .is_some_and(|n| n.device == device && n.digest.is_some())
+            })
+            .map(|a| a.item.uid.clone())
+            .collect();
+        for uid in ids {
+            self.end(&uid, Stage::Cancelled, None);
         }
     }
 
     pub(crate) fn native_operation(&mut self, addr: Addr, task: u64, outgoing: bool, stage: Stage) {
-        if let Some(uid) = self
+        let ids: Vec<_> = self
             .pool
             .active
             .values()
-            .find(|a| {
+            .filter(|a| {
                 a.item.addr == addr
                     && a.item.outgoing == outgoing
                     && a.item.packet == task
@@ -568,7 +752,8 @@ impl Engine {
                     })
             })
             .map(|a| a.item.uid.clone())
-        {
+            .collect();
+        for uid in ids {
             self.end(&uid, stage, None)
         }
     }
@@ -599,6 +784,17 @@ impl Engine {
                 .and_then(|state| state.service(*item.addr.ip(), &n.device))
         {
             w.hold(*item.addr.ip(), false);
+        }
+        if item.outgoing
+            && !item.folder
+            && item.stage == Stage::Completed
+            && item.group_share.as_ref().is_some_and(|s| s.repeated)
+        {
+            self.diagnostics.record(if item.resumed > 0 {
+                Signal::ShareResumed
+            } else {
+                Signal::ShareRestarted
+            });
         }
         self.diagnostics.record(match item.stage {
             Stage::Completed => Signal::FileCompleted,

@@ -35,6 +35,7 @@ struct Observation {
     transport: bool,
     uid: String,
     when: Instant,
+    probed: Option<Instant>,
 }
 
 pub(super) struct Discovery {
@@ -138,6 +139,31 @@ impl Discovery {
         Ok(())
     }
 
+    // A lost periodic announcement must not kill a quiet chat. A probe is
+    // never proof of life. Only an actual beacon or session event renews it.
+    fn due(&mut self, now: Instant, targets: &[Addr]) -> Vec<Ipv4Addr> {
+        self.seen.retain(|_, s| now.duration_since(s.when) < TTL);
+        let pending: Vec<_> = self
+            .seen
+            .iter()
+            .filter_map(|(&ip, s)| {
+                let age = now.duration_since(s.when);
+                (s.transport
+                    && age >= REFRESH + Duration::from_secs(5)
+                    && s.probed
+                        .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(10))
+                    && self.targeted(ip, targets))
+                .then_some(ip)
+            })
+            .take(32)
+            .collect();
+        for ip in &pending {
+            if let Some(s) = self.seen.get_mut(ip) {
+                s.probed = Some(now);
+            }
+        }
+        pending
+    }
     fn targeted(&self, ip: Ipv4Addr, targets: &[Addr]) -> bool {
         let subnet = self.network(ip);
         targets
@@ -361,6 +387,28 @@ impl Engine {
             self.diagnostics.record(Signal::AnnouncementFailed)
         }
     }
+    pub(super) async fn check_native_presence(&mut self, now: Instant) {
+        if self.policy.require_secure {
+            return;
+        }
+        let Some(n) = &mut self.native else { return };
+        for ip in n.due(now, &self.cfg.targets) {
+            let Some((p, _)) = self.peers.get(&Addr::new(ip, self.port)) else {
+                continue;
+            };
+            if p.changed
+                || self.policy.blocked(p)
+                || self.policy.changed(p)
+                || p.nwt_uid.as_ref() != n.seen.get(&ip).map(|s| &s.uid)
+            {
+                continue;
+            }
+            self.diagnostics.record(Signal::PresenceProbe);
+            if n.send(ip, Beacon::Entry).await.is_err() {
+                self.diagnostics.record(Signal::AnnouncementFailed);
+            }
+        }
+    }
     pub(super) fn discovery_failed(&mut self) {
         self.native = None;
         self.recovery.enabled.store(false, Ordering::Relaxed);
@@ -542,6 +590,7 @@ impl Engine {
         // renew the current device after checking its route, policy and TTL.
         if let Some(seen) = self.native.as_mut().and_then(|n| n.seen.get_mut(&ip)) {
             seen.when = Instant::now();
+            seen.probed = None;
         }
         // Native traffic must not extend the IPMsg lease of a dual-protocol peer.
         if peer.discovery_only {
@@ -632,6 +681,7 @@ impl Engine {
                     .and_then(|n| n.service(*addr.ip(), &uid))
                 {
                     service.ack(*addr.ip(), &uid, message);
+                    self.withdraw_direct(addr, &uid, &target, false);
                     (self.emit)(Event::Space(Box::new(rooms::Update::Recall {
                         addr,
                         room: None,
@@ -752,6 +802,7 @@ impl Engine {
                 transport: beacon.transport == wire::TRANSPORT,
                 uid: beacon.uid.clone(),
                 when: now,
+                probed: None,
             },
         );
         if beacon.presence == Beacon::Entry {
@@ -793,6 +844,40 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn silent_peers_are_rechecked_without_extending_their_lease() {
+        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, true)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let targets: Vec<_> = (1..=33)
+            .map(|i| Addr::new(Ipv4Addr::new(192, 0, 2, i), 9011))
+            .collect();
+        for i in 1..=34 {
+            d.seen.insert(
+                Ipv4Addr::new(192, 0, 2, i),
+                Observation {
+                    transport: true,
+                    uid: i.to_string(),
+                    when: start,
+                    probed: None,
+                },
+            );
+        }
+        assert!(d.due(at(94), &targets).is_empty());
+        let first = d.due(at(95), &targets);
+        assert_eq!(first.len(), 32);
+        let rest = d.due(at(96), &targets);
+        assert_eq!(rest.len(), 1);
+        assert!(!first.contains(&rest[0]));
+        assert!(d.due(at(104), &targets).is_empty());
+        assert!(d.due(at(105), &[]).is_empty());
+        assert_eq!(d.due(at(105), &targets).len(), 32);
+        assert!(d.due(at(110), &targets).is_empty());
+        assert!(d.seen.is_empty());
+    }
 
     #[tokio::test]
     async fn directed_peers_across_subnets_do_not_expand_to_unrelated_hosts() {

@@ -457,6 +457,7 @@ impl Engine {
                     crate::nwt_codec::retrieve(&target),
                 );
                 service.send(*addr.ip(), &uid, None, false, bytes)?;
+                self.withdraw_direct(addr, &uid, &target, true);
                 self.room_event(Update::Recall {
                     addr,
                     room: None,

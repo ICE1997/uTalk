@@ -116,11 +116,18 @@ impl History {
             .as_millis() as i64;
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
-            "SELECT id, json_extract(details,'$.document') FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2 AND sent_at>=?3 AND recalled=0 AND (data IS NULL OR
-            (thread LIKE 'room:nwt:%' AND json_extract(data,'$.classic_document')=?5))
-            AND ((details IS NULL AND device=?4 AND packet=?5) OR
-            (details IS NULL AND ?4 LIKE 'nwt:%' AND device=(?4||':'||?5)) OR
-            (json_extract(details,'$.author.id')=?4 AND coalesce(json_extract(details,'$.document'), json_extract(details,'$.id'))=?5)) ORDER BY id DESC LIMIT 256")
+            "SELECT id, CASE WHEN details IS NULL AND ?4 LIKE 'nwt:%'
+                                THEN ?5 ELSE json_extract(details,'$.document') END
+             FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2
+             AND sent_at>=?3 AND recalled=0 AND (
+               (details IS NULL AND data IS NULL AND device=?4 AND packet=?5 AND ?4 NOT LIKE 'nwt:%')
+               OR (details IS NULL AND ?4 LIKE 'nwt:%'
+                   AND (device=(?4||':'||?5) OR instr(device,?4||':'||?5||':t')=1)
+                   AND (data IS NULL OR json_extract(data,'$.classic_document')=?5))
+               OR (json_extract(details,'$.author.id')=?4
+                   AND coalesce(json_extract(details,'$.document'),json_extract(details,'$.id'))=?5
+                   AND (data IS NULL OR (thread LIKE 'room:nwt:%' AND json_extract(data,'$.classic_document')=?5)))
+             ) ORDER BY id DESC LIMIT 256")
             .bind(key).bind(outgoing).bind(now-120_000).bind(author).bind(target).fetch_all(&mut *tx).await?;
         let mut ids = Vec::new();
         for (id, document) in rows {

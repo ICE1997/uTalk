@@ -95,17 +95,26 @@ pub async fn recall_message(
     if message.status.is_none()
         || message.recalled
         || message.transfer.as_ref().is_some_and(|t| {
-            !key.starts_with("room:nwt:")
-                || t.classic_document.is_none()
-                || t.classic_document.as_ref()
-                    != message
-                        .details
-                        .as_ref()
-                        .map(|d| d.document.as_ref().unwrap_or(&d.id))
+            let target = if key.starts_with("room:nwt:") {
+                message
+                    .details
+                    .as_ref()
+                    .map(|d| d.document.as_ref().unwrap_or(&d.id).as_str())
+            } else if message.details.is_none() && t.file.image && !t.folder {
+                message
+                    .device
+                    .as_deref()
+                    .and_then(|d| d.strip_prefix("nwt:"))
+                    .and_then(|d| d.split_once(':'))
+                    .map(|(_, doc)| doc)
+            } else {
+                None
+            };
+            target.is_none() || t.classic_document.as_deref() != target
         })
         || now - message.at >= 120_000
     {
-        return Err("只能撤回两分钟内自己发送的文字或支持撤回的原生群附件".into());
+        return Err("只能撤回两分钟内自己发送的文字、原生图片或原生群附件".into());
     }
     if message.details.is_none()
         && let Some((uid, doc)) = message

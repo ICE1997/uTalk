@@ -161,14 +161,17 @@ pub enum Event {
         last_seen: i64,
     },
     Incoming {
-        /// Classic single-text document UUID, independent of the receipt counter.
+        /// Position in the source document, including image slots.
+        #[serde(skip)]
+        segment: u16,
+        /// Classic direct document UUID, independent of the receipt counter.
         document: Option<String>,
         addr: Addr,
         id: u64,
         text: String,
     },
     Reply {
-        /// Classic single-text document UUID, independent of the receipt counter.
+        /// Classic direct document UUID, independent of the receipt counter.
         document: Option<String>,
         addr: Addr,
         id: u64,
@@ -177,7 +180,7 @@ pub enum Event {
         outgoing: bool,
     },
     Outgoing {
-        /// Classic single-text document UUID, independent of the receipt counter.
+        /// Classic direct document UUID, independent of the receipt counter.
         document: Option<String>,
         addr: Addr,
         id: u64,
@@ -214,6 +217,7 @@ enum Action {
     Space(Box<rooms::Command>),
     Discover,
     Targets(Vec<Addr>),
+    NativeRich(Addr, String, Vec<transfer::native::Prepared>),
     NativeText(Addr, String, String, Option<Quote>),
     Send(Addr, String, Option<(String, String)>, Option<Quote>),
     Offer(Addr, String, String, Box<transfer::Source>),
@@ -469,18 +473,21 @@ async fn reserve_pair(
     debug_assert_eq!(bind.port(), 0);
     let mut tries = 32;
     loop {
-        let error = if tries % 2 == 0 {
-            let tcp = TcpListener::bind(bind).await?;
-            match bind_udp(tcp.local_addr()?).await {
-                Ok(udp) => return Ok((udp, tcp)),
-                Err(e) => e,
+        let attempt: io::Result<_> = async {
+            if tries % 2 == 0 {
+                let tcp = TcpListener::bind(bind).await?;
+                let udp = bind_udp(tcp.local_addr()?).await?;
+                Ok((udp, tcp))
+            } else {
+                let udp = bind_udp(bind.into()).await?;
+                let tcp = TcpListener::bind(udp.local_addr()?).await?;
+                Ok((udp, tcp))
             }
-        } else {
-            let udp = bind_udp(bind.into()).await?;
-            match TcpListener::bind(udp.local_addr()?).await {
-                Ok(tcp) => return Ok((udp, tcp)),
-                Err(e) => e,
-            }
+        }
+        .await;
+        let error = match attempt {
+            Ok(pair) => return Ok(pair),
+            Err(e) => e,
         };
         tries -= 1;
         if tries == 0
@@ -1110,6 +1117,7 @@ impl Engine {
                         });
                     } else if !folder && !content.is_empty() {
                         (self.emit)(Event::Incoming {
+                            segment: 0,
                             document: None,
                             addr,
                             id,
@@ -1161,12 +1169,17 @@ impl Engine {
                 .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
             self.posts
                 .retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
+            self.check_native_presence(now).await;
             let stale: Vec<_> = self
                 .peers
                 .iter()
-                .filter_map(|(&addr, (_, last))| {
-                    (now.duration_since(*last) > REFRESH * 3 + Duration::from_secs(10))
-                        .then_some(addr)
+                .filter_map(|(&addr, (peer, last))| {
+                    let expiry = if peer.discovery_only {
+                        nwt_directory::TTL + Duration::from_secs(10)
+                    } else {
+                        REFRESH * 3 + Duration::from_secs(10)
+                    };
+                    (now.duration_since(*last) > expiry).then_some(addr)
                 })
                 .collect();
             for addr in stale {
@@ -1209,7 +1222,7 @@ impl Engine {
             tokio::select! {
                 req=rx.recv()=>{
                     let Some(Request{action,reply,expected})=req else{break None};
-                    if let (Some(key),Action::Send(to,..)|Action::NativeText(to,..)|Action::Offer(to,..)|Action::NativeOffer(to,..)|Action::OfferFolder(to,..))=(expected,&action)
+                    if let (Some(key),Action::Send(to,..)|Action::NativeRich(to,..)|Action::NativeText(to,..)|Action::Offer(to,..)|Action::NativeOffer(to,..)|Action::OfferFolder(to,..))=(expected,&action)
                         && self.peers.get(to).is_none_or(|(p,_)|p.fingerprint!=key){
                         let _=reply.send(Err(Error::Identity));continue;
                     }
@@ -1233,6 +1246,7 @@ impl Engine {
                             self.replace_targets(targets);
                             self.announce(self.online(Presence::Entry)).await
                         },
+                        Action::NativeRich(addr,uid,parts)=>self.send_rich(addr,uid,parts),
                         Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
                         Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
                         Action::Space(cmd)=>self.room_command(*cmd).await,
@@ -1327,17 +1341,17 @@ mod tests {
 
     #[tokio::test]
     async fn udp_can_choose_the_port_when_tcp_picks_a_udp_exclusion() {
-        let mut denied = false;
+        let mut denied = 0;
         let (udp, tcp) = reserve_pair(Addr::new(Ipv4Addr::LOCALHOST, 0), async |addr| {
-            if addr.port() != 0 {
-                denied = true;
+            if addr.port() != 0 || denied == 1 {
+                denied += 1;
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             UdpSocket::bind(addr).await
         })
         .await
         .unwrap();
-        assert!(denied);
+        assert!(denied >= 2);
         assert_eq!(udp.local_addr().unwrap(), tcp.local_addr().unwrap());
     }
 }

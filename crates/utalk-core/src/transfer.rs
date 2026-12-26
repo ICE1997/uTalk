@@ -1,5 +1,5 @@
 mod folder;
-mod native;
+pub(super) mod native;
 mod share;
 pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
 use super::*;

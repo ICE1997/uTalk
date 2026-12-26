@@ -322,7 +322,10 @@ impl Engine {
         let uid = a.item.uid.clone();
         match control {
             Control::Request {
-                request, channel, ..
+                request,
+                channel,
+                resume,
+                ..
             } => {
                 let fid = ticket();
                 if self
@@ -352,6 +355,11 @@ impl Engine {
                     self.send_folder_stream(uid, task);
                 } else {
                     n.fid = fid;
+                    self.diagnostics.record(if resume {
+                        Signal::ShareResumeRequested
+                    } else {
+                        Signal::ShareStartRequested
+                    });
                 }
             }
             Control::File {
