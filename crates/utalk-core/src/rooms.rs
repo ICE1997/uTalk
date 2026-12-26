@@ -164,6 +164,9 @@ pub struct Delivery {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Details {
+    /// One Classic document can render as several local rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
     pub id: String,
     pub author: Member,
     pub mentions: Vec<String>,
@@ -212,7 +215,12 @@ pub enum Attachment {
     Image(PathBuf),
     Folder(Folder),
 }
+pub enum Inline {
+    Text { text: String, mentions: Vec<String> },
+    Image(PathBuf),
+}
 pub(super) enum Command {
+    Rich(Post, Vec<Inline>),
     Edit(Edit),
     Send(Post, Option<(PathBuf, bool)>),
     Bundle(Post, Vec<Attachment>),
@@ -268,6 +276,19 @@ impl Handle {
     }
     pub async fn post_folder(&self, post: Post, tree: Folder) -> Result<()> {
         self.post_bundle(post, vec![Attachment::Folder(tree)]).await
+    }
+    pub async fn post_rich(&self, post: Post, parts: Vec<Inline>) -> Result<()> {
+        let images = parts
+            .iter()
+            .filter(|p| matches!(p, Inline::Image(_)))
+            .count();
+        check(
+            post.room.starts_with("nwt:")
+                && post.text.is_empty()
+                && (2..=33).contains(&parts.len())
+                && (1..=16).contains(&images),
+        )?;
+        self.space(Command::Rich(post, parts)).await
     }
     pub async fn post_bundle(&self, post: Post, files: Vec<Attachment>) -> Result<()> {
         check(
@@ -515,6 +536,7 @@ impl Engine {
                 }
             }
             Command::ClassicDirect { .. } => Err(Error::Inactive),
+            Command::Rich(..) => Err(Error::Room("图文消息仅支持内网通原生群")),
             Command::Bundle(..) => Err(Error::Folder("群文件夹仅支持内网通原生群")),
             Command::Send(post, file) => self.publish(post, file).await,
             Command::Recall {
@@ -626,6 +648,7 @@ impl Engine {
         }
         let packet = packet.ok_or(Error::Room("没有可接收的在线群成员，或当前发送队列已满"))?;
         let details = Details {
+            document: None,
             id: post.id,
             author,
             mentions: post.mentions,
@@ -750,6 +773,7 @@ impl Engine {
                 };
                 self.posts.insert(tag, Instant::now());
                 let details = Details {
+                    document: None,
                     id: post.id,
                     author,
                     mentions: post.mentions,

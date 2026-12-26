@@ -1,6 +1,7 @@
 //! Classic groups have an authoritative owner and two independent wire versions.
 //! Room.version is a local revision for stale UI commands, never a wire version.
 use super::*;
+mod rich;
 use crate::nwt_codec::{
     Part,
     group::{self, Body, Frame, Info},
@@ -42,7 +43,7 @@ impl Command {
     pub(super) fn classic(&self) -> bool {
         let id = match self {
             Self::Edit(Edit::Save { id, .. } | Edit::Join { id } | Edit::Leave { id }) => id,
-            Self::Send(post, _) | Self::Bundle(post, _) => &post.room,
+            Self::Rich(post, _) | Self::Send(post, _) | Self::Bundle(post, _) => &post.room,
             Self::ClassicDirect { .. } => return true,
             Self::Recall { room, .. } => {
                 return room.as_ref().is_some_and(|id| id.starts_with("nwt:"));
@@ -431,6 +432,7 @@ impl Engine {
                     .collect();
                 return self.publish_classic(post, files).await;
             }
+            Command::Rich(post, parts) => return self.publish_rich(post, parts).await,
             Command::Bundle(post, files) => return self.publish_classic(post, files).await,
             Command::ClassicDirect { addr, uid, target } => {
                 check(valid_id(&target) && valid_id(&uid))?;
@@ -736,11 +738,8 @@ impl Engine {
                     (format!("[图片] {}", item.file.name), Some(Box::new(item)))
                 }
             };
-            if single
-                && mid.is_some()
-                && let Some(t) = file.as_mut()
-            {
-                self.bind_classic_document(t, &id);
+            if let (Some(doc), Some(t)) = (&mid, file.as_mut()) {
+                self.bind_classic_document(t, doc);
             }
             let mentions = if file.is_none() {
                 mentioned(&s.room, &text)
@@ -753,6 +752,7 @@ impl Engine {
                 file,
                 packet,
                 details: Box::new(Details {
+                    document: mid.clone().filter(|_| !single),
                     id,
                     author: author.clone(),
                     mentions,
@@ -919,6 +919,7 @@ impl Engine {
                 packet,
                 text: p.text,
                 details: Box::new(Details {
+                    document: None,
                     id: p.id,
                     author: author.clone(),
                     mentions: p.mentions,

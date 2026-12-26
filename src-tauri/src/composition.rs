@@ -81,6 +81,23 @@ fn validate(parts: &[Part], reply: Option<i64>) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
+// A file2 card hides other elements in Classic. Delimit a run at every
+// ordinary file/folder, and before the seventeenth inline image.
+fn rich_run(parts: &[Part]) -> usize {
+    let mut images = 0;
+    let mut len = 0;
+    for p in parts.iter().take(33) {
+        match p {
+            Part::File { picture: false, .. } => break,
+            Part::Text { .. } => (),
+            _ if images == 16 => break,
+            _ => images += 1,
+        }
+        len += 1;
+    }
+    if images == 0 { 0 } else { len }
+}
+
 impl Composition {
     async fn submit(
         &self,
@@ -90,26 +107,44 @@ impl Composition {
         selected: &mut std::collections::VecDeque<Picked>,
     ) -> Report {
         let mut reply = self.reply;
-        for (i, part) in self.parts.iter().enumerate() {
-            let result = match part {
-                Part::Text { text, mentions } => {
-                    self.text(db, handle, text, mentions, reply.take()).await
-                }
-                Part::Image { data } => match files::decode_image(data) {
-                    Ok(bytes) => {
-                        files::send_image(app, handle, &self.peer, &bytes, self.room.clone()).await
+        let mut i = 0;
+        while i < self.parts.len() {
+            let part = &self.parts[i];
+            let run = if self.room.as_ref().is_some_and(|r| r.id.starts_with("nwt:")) {
+                rich_run(&self.parts[i..])
+            } else {
+                0
+            };
+            let result = if run > 1 {
+                let chunk = &self.parts[i..i + run];
+                let quote = if chunk.iter().any(|p| matches!(p, Part::Text { .. })) {
+                    reply.take()
+                } else {
+                    None
+                };
+                self.rich(app, db, handle, chunk, quote, selected).await
+            } else {
+                match part {
+                    Part::Text { text, mentions } => {
+                        self.text(db, handle, text, mentions, reply.take()).await
                     }
-                    Err(e) => Err(e),
-                },
-                Part::File { picture, .. } => {
-                    let file = selected.front().expect("validated selection");
-                    let r = file
-                        .send(handle, &self.peer, self.room.as_ref(), *picture)
-                        .await;
-                    if r.is_ok() {
-                        selected.pop_front();
+                    Part::Image { data } => match files::decode_image(data) {
+                        Ok(bytes) => {
+                            files::send_image(app, handle, &self.peer, &bytes, self.room.clone())
+                                .await
+                        }
+                        Err(e) => Err(e),
+                    },
+                    Part::File { picture, .. } => {
+                        let file = selected.front().expect("validated selection");
+                        let r = file
+                            .send(handle, &self.peer, self.room.as_ref(), *picture)
+                            .await;
+                        if r.is_ok() {
+                            selected.pop_front();
+                        }
+                        r
                     }
-                    r
                 }
             };
             if let Err(error) = result {
@@ -118,11 +153,72 @@ impl Composition {
                     error: Some(error),
                 };
             }
+            i += run.max(1);
         }
         Report {
             submitted: self.parts.len(),
             error: None,
         }
+    }
+
+    async fn rich(
+        &self,
+        app: &AppHandle,
+        db: &History,
+        handle: &Handle,
+        chunk: &[Part],
+        reply: Option<i64>,
+        selected: &mut std::collections::VecDeque<Picked>,
+    ) -> Result<(), String> {
+        use utalk_core::rooms::Inline;
+        let mut created = Vec::new();
+        let mut used = 0;
+        let result = async {
+            let post = rooms::compose_post(
+                db,
+                self.room.clone().ok_or("群聊已失效")?,
+                String::new(),
+                reply,
+                vec![],
+            )
+            .await?;
+            let mut parts = Vec::with_capacity(chunk.len());
+            for item in chunk {
+                parts.push(match item {
+                    Part::Text { text, mentions } => Inline::Text {
+                        text: text.clone(),
+                        mentions: mentions.clone(),
+                    },
+                    Part::File { .. } => {
+                        let p = selected
+                            .get(used)
+                            .ok_or("请重新选择图片")?
+                            .picture_path()
+                            .await?;
+                        used += 1;
+                        Inline::Image(p)
+                    }
+                    Part::Image { data } => {
+                        let p = files::stage_png(app, &files::decode_image(data)?).await?;
+                        created.push(p.clone());
+                        Inline::Image(p)
+                    }
+                })
+            }
+            handle
+                .post_rich(post, parts)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        .await;
+        if result.is_ok() {
+            selected.drain(..used);
+        } else {
+            for p in created {
+                let _ = tokio::fs::remove_file(p).await;
+            }
+        }
+        result
     }
 
     async fn text(
@@ -215,6 +311,12 @@ mod tests {
         ]);
         let parts = serde_json::from_value::<Vec<Part>>(data).unwrap();
         assert_eq!(validate(&parts, Some(2)).unwrap(), ["b", "a"]);
+        assert_eq!(rich_run(&parts), 0);
+        let mixed = serde_json::json!([{"kind":"text","text":"上文"},{"kind":"image","data":"png"},{"kind":"text","text":"下文"},{"kind":"file","token":"file"}]);
+        assert_eq!(
+            rich_run(&serde_json::from_value::<Vec<Part>>(mixed).unwrap()),
+            3
+        );
         assert!(validate(&parts[1..2], Some(2)).is_err());
         assert!(validate(&[Part::Image { data: "bad".into() }], None).is_err());
         assert!(

@@ -26,6 +26,10 @@ pub fn peer_key(peer: &Peer) -> Result<String> {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Notice {
+    Revisions {
+        key: String,
+        messages: Vec<Message>,
+    },
     Room {
         seat: Seat,
     },
@@ -173,11 +177,15 @@ impl Journal {
                             (key.clone(), node.clone())
                         }
                     };
-                    let Some(message) = self.db.redact(&key, &device, &target, outgoing).await?
-                    else {
-                        return Ok(None);
-                    };
-                    Notice::Revised { key, message }
+                    let mut messages = self.db.redact(&key, &device, &target, outgoing).await?;
+                    match messages.len() {
+                        0 => return Ok(None),
+                        1 => Notice::Revised {
+                            key,
+                            message: messages.pop().unwrap(),
+                        },
+                        _ => Notice::Revisions { key, messages },
+                    }
                 }
             },
             Event::Online { peer } => {

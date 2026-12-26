@@ -207,6 +207,18 @@ async fn write_events(
                 detail: format!("本地记录写入失败，消息可能不完整。{e}"),
             },
         };
+        if let Notice::Revisions { key, messages } = notice {
+            for message in messages {
+                let _ = app.emit(
+                    "utalk-event",
+                    &Notice::Revised {
+                        key: key.clone(),
+                        message,
+                    },
+                );
+            }
+            continue;
+        }
         #[cfg(windows)]
         if let Notice::Message { key, message } = &notice
             && message.status.is_none()

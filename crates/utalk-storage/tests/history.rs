@@ -769,6 +769,7 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
             text: "原生群聊".into(),
             file: None,
             details: Box::new(Details {
+                document: None,
                 id: id.clone(),
                 author: sender.clone(),
                 reply: None,
@@ -866,9 +867,56 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
     assert!(journal.push(withdraw(new_id())).await.unwrap().is_none());
     assert!(db.transfer("repeat").await.is_ok());
     assert!(
-        matches!(journal.push(withdraw(remote.id)).await.unwrap(),Some(Notice::Revised{message,..}) if message.recalled && message.transfer.is_none())
+        matches!(journal.push(withdraw(remote.id.clone())).await.unwrap(),Some(Notice::Revised{message,..}) if message.recalled && message.transfer.is_none())
     );
     assert!(db.transfer("repeat").await.is_err());
+
+    // A mixed Classic message has one wire id but distinct local row ids.
+    let doc = new_id();
+    for index in 0..3 {
+        let mut event = post(&remote);
+        let Event::Space(update) = &mut event else {
+            unreachable!()
+        };
+        let Update::Message { file, details, .. } = update.as_mut() else {
+            unreachable!()
+        };
+        details.id = new_id();
+        details.document = Some(doc.clone());
+        if index == 1 {
+            let mut image = item.clone();
+            image.uid = "inline".into();
+            image.classic_document = Some(doc.clone());
+            image.group_share = None;
+            image.file.image = true;
+            *file = Some(Box::new(image));
+        }
+        journal.push(event).await.unwrap();
+    }
+    let retract = |author: String| {
+        Event::Space(Box::new(Update::Recall {
+            addr: peer(2425).addr,
+            room: Some(seat.room.id.clone()),
+            author,
+            target: doc.clone(),
+            outgoing: false,
+        }))
+    };
+    assert!(
+        journal
+            .push(retract(me.id.clone()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(db.transfer("inline").await.is_ok());
+    assert!(
+        matches!(journal.push(retract(remote.id.clone())).await.unwrap(),
+        Some(Notice::Revisions{messages,..}) if messages.len()==3 && messages.iter().all(|m| m.recalled && m.transfer.is_none()))
+    );
+    assert!(db.transfer("inline").await.is_err());
+    assert!(!db.get_message(&key, 1).await.unwrap().recalled);
+    assert!(journal.push(retract(remote.id)).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -915,6 +963,7 @@ async fn room_thread_reopens_with_attribution_receipts_search_mute_and_scoped_re
             text: "第一版设计图".into(),
             file: None,
             details: Box::new(Details {
+                document: None,
                 id: id.clone(),
                 author: a.clone(),
                 mentions: vec![b.id.clone()],
@@ -942,6 +991,7 @@ async fn room_thread_reopens_with_attribution_receipts_search_mute_and_scoped_re
         text: "周五开会".into(),
         file: None,
         details: Box::new(Details {
+            document: None,
             id: second.clone(),
             author: b.clone(),
             mentions: vec![],

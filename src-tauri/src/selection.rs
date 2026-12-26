@@ -185,6 +185,11 @@ pub(crate) fn take_selected(
 }
 
 impl Picked {
+    pub(crate) async fn picture_path(&self) -> Result<PathBuf, String> {
+        self.check().await?;
+        crate::files::preview_path(self.path.clone()).await?;
+        Ok(self.path.clone())
+    }
     pub(crate) async fn check(&self) -> Result<(), String> {
         let meta = tokio::fs::symlink_metadata(&self.path)
             .await

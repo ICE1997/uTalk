@@ -109,46 +109,62 @@ impl History {
         author: &str,
         target: &str,
         outgoing: bool,
-    ) -> Result<Option<Message>> {
+    ) -> Result<Vec<Message>> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let row:Option<i64>=sqlx::query_scalar("SELECT id FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2 AND sent_at>=?3 AND recalled=0 AND (data IS NULL OR
+        let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+            "SELECT id, json_extract(details,'$.document') FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2 AND sent_at>=?3 AND recalled=0 AND (data IS NULL OR
             (thread LIKE 'room:nwt:%' AND json_extract(data,'$.classic_document')=?5))
             AND ((details IS NULL AND device=?4 AND packet=?5) OR
             (details IS NULL AND ?4 LIKE 'nwt:%' AND device=(?4||':'||?5)) OR
-            (json_extract(details,'$.author.id')=?4 AND json_extract(details,'$.id')=?5)) ORDER BY id DESC LIMIT 1")
-            .bind(key).bind(outgoing).bind(now-120_000).bind(author).bind(target).fetch_optional(&mut *tx).await?;
-        let Some(id) = row else { return Ok(None) };
-        // Only the card is retracted. Never unlink an already saved file.
-        sqlx::query("DELETE FROM attachments WHERE message_id=?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM nwt_promotion WHERE id=?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE messages SET body='消息已撤回' WHERE id=?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE message_context SET recalled=1, details=CASE WHEN details IS NOT NULL THEN json_set(details,'$.reply',null,'$.mentions',json('[]')) END WHERE id=?").bind(id).execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM replies WHERE id=?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE replies SET target=NULL WHERE target=?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM bookmarks WHERE id=?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+            (json_extract(details,'$.author.id')=?4 AND coalesce(json_extract(details,'$.document'), json_extract(details,'$.id'))=?5)) ORDER BY id DESC LIMIT 256")
+            .bind(key).bind(outgoing).bind(now-120_000).bind(author).bind(target).fetch_all(&mut *tx).await?;
+        let mut ids = Vec::new();
+        for (id, document) in rows {
+            // Only explicit Classic document segments may share a withdrawal.
+            // Older single messages can reuse packet numbers after a restart.
+            if !ids.is_empty() && document.is_none() {
+                break;
+            }
+            ids.push(id);
+            // Only the card is retracted. Never unlink an already saved file.
+            sqlx::query("DELETE FROM attachments WHERE message_id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM nwt_promotion WHERE id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE messages SET body='消息已撤回' WHERE id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE message_context SET recalled=1, details=CASE WHEN details IS NOT NULL THEN json_set(details,'$.reply',null,'$.mentions',json('[]')) END WHERE id=?").bind(id).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM replies WHERE id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE replies SET target=NULL WHERE target=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM bookmarks WHERE id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            if document.is_none() {
+                break;
+            }
+        }
         tx.commit().await?;
-        Ok(Some(self.get_message(key, id).await?))
+        let mut messages = Vec::with_capacity(ids.len());
+        for id in ids {
+            messages.push(self.get_message(key, id).await?);
+        }
+        Ok(messages)
     }
 }

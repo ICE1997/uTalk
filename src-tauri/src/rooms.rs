@@ -97,7 +97,11 @@ pub async fn recall_message(
         || message.transfer.as_ref().is_some_and(|t| {
             !key.starts_with("room:nwt:")
                 || t.classic_document.is_none()
-                || t.classic_document.as_ref() != message.details.as_ref().map(|d| &d.id)
+                || t.classic_document.as_ref()
+                    != message
+                        .details
+                        .as_ref()
+                        .map(|d| d.document.as_ref().unwrap_or(&d.id))
         })
         || now - message.at >= 120_000
     {
@@ -121,7 +125,7 @@ pub async fn recall_message(
         let room = key.strip_prefix("room:").ok_or("会话不匹配")?.to_owned();
         (
             Some(room),
-            d.id,
+            d.document.unwrap_or(d.id),
             d.deliveries
                 .into_iter()
                 .filter(|d| d.status != "offline")

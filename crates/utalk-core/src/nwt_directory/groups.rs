@@ -595,6 +595,51 @@ async fn roundtrip() {
             break;
         }
     }
+    // A single native txt/img/txt document may be withdrawn as a unit.
+    let mixed = post(&joined, "");
+    let doc = mixed.id.clone();
+    let text = |s: &str| rooms::Inline::Text {
+        text: s.into(),
+        mentions: vec![],
+    };
+    owner
+        .post_rich(
+            mixed,
+            vec![
+                text("上文"),
+                rooms::Inline::Image(dir.path().join("test.png")),
+                text("下文"),
+            ],
+        )
+        .await
+        .unwrap();
+    for events in [&mut left, &mut right] {
+        for expected in [Some("上文"), None, Some("下文")] {
+            let Update::Message {
+                text,
+                details,
+                file,
+                ..
+            } = next_room(events).await
+            else {
+                panic!()
+            };
+            assert_eq!(details.document.as_ref(), Some(&doc));
+            if let Some(expected) = expected {
+                assert_eq!(text, expected);
+            } else {
+                assert_eq!(file.unwrap().classic_document.as_ref(), Some(&doc));
+            }
+        }
+    }
+    owner
+        .recall(Some(id.clone()), doc.clone(), vec![y.clone()])
+        .await
+        .unwrap();
+    for events in [&mut left, &mut right] {
+        assert!(matches!(next_room(events).await,Update::Recall{target,..} if target==doc));
+    }
+
     // A recalled attachment must no longer be downloadable from either side.
     for attachment in [
         rooms::Attachment::File(root.join("记录.bin")),

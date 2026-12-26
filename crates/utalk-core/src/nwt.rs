@@ -789,3 +789,29 @@ impl Engine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn directed_peers_across_subnets_do_not_expand_to_unrelated_hosts() {
+        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, true)
+            .await
+            .unwrap();
+        let broad = Ipv4Addr::new(10, 3, 255, 255);
+        let narrow = Ipv4Addr::new(10, 3, 7, 255);
+        let peer = Ipv4Addr::new(192, 0, 2, 64);
+        d.networks = vec![
+            (Ipv4Addr::new(10, 3, 6, 5), 16, broad),
+            (Ipv4Addr::new(10, 3, 7, 5), 24, narrow),
+        ];
+        let nearby = Ipv4Addr::new(10, 3, 7, 6);
+        assert_eq!(d.network(nearby), narrow);
+        assert!(d.targeted(nearby, &[Addr::new(narrow, 9011)]));
+        assert!(!d.targeted(nearby, &[Addr::new(broad, 9011)]));
+        let targets = [Addr::new(Ipv4Addr::BROADCAST, 9011), Addr::new(peer, 9011)];
+        assert!(d.targeted(peer, &targets));
+        assert!(!d.targeted(Ipv4Addr::new(192, 0, 2, 65), &targets));
+    }
+}

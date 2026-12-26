@@ -258,18 +258,8 @@ pub(crate) async fn send_image(
     bytes: &[u8],
     room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
-    let dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(error)?
-        .join("images");
-    tokio::fs::create_dir_all(&dir).await.map_err(error)?;
-    let path = dir.join(format!("图片-{}.png", Uuid::new_v4().simple()));
-    let mut file = tokio::fs::File::create_new(&path).await.map_err(error)?;
+    let path = stage_png(app, bytes).await?;
     let result = async {
-        file.write_all(bytes).await.map_err(error)?;
-        file.flush().await.map_err(error)?;
-        drop(file);
         if let Some(room) = room {
             handle.post(room.post(), Some((path.clone(), true))).await
         } else {
@@ -282,6 +272,28 @@ pub(crate) async fn send_image(
         let _ = tokio::fs::remove_file(path).await;
     }
     result
+}
+
+pub(crate) async fn stage_png(app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(error)?
+        .join("images");
+    tokio::fs::create_dir_all(&dir).await.map_err(error)?;
+    let path = dir.join(format!("图片-{}.png", Uuid::new_v4().simple()));
+    let mut file = tokio::fs::File::create_new(&path).await.map_err(error)?;
+    let write = async {
+        file.write_all(bytes).await?;
+        file.flush().await
+    }
+    .await;
+    drop(file);
+    if let Err(e) = write {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(error(e));
+    }
+    Ok(path)
 }
 
 #[tauri::command]
