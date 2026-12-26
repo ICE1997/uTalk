@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { type Contact, displayName } from "./session";
+import { type Contact, displayName, discoveryLabel } from "./session";
 import { useSecurity, deviceAction } from "./privacy";
 
 export function Fingerprint({
@@ -140,7 +140,14 @@ export function DeviceBadge({ person: p }: { person: Contact }) {
             </DialogTitle>
             <DialogDescription>
               {p.native_chat
-                ? "内网通原生文字 · " + p.addr.split(":")[0] + ":9012"
+                ? "内网通" +
+                  discoveryLabel(p) +
+                  " · " +
+                  p.addr.split(":")[0] +
+                  ":9012" +
+                  (p.native_file_port
+                    ? " · 文件 TCP " + p.native_file_port
+                    : "")
                 : p.host + " · " + p.addr}
             </DialogDescription>
           </DialogHeader>
@@ -155,7 +162,7 @@ export function DeviceBadge({ person: p }: { person: Contact }) {
                     ? "与已验证的设备记录不一致，收发已暂停。请通过其他可信方式核对指纹，在安全设置中处理旧记录。"
                     : !key
                       ? p.native_chat
-                        ? "内网通原生文字不提供 uTalk 的端到端加密和设备指纹验证。请勿发送敏感内容。"
+                        ? "内网通原生连接不提供 uTalk 的端到端加密和设备指纹验证。请勿发送敏感内容。"
                         : "此设备使用旧版协议，文字、图片和文件均为明文。请勿发送敏感内容。"
                       : verified
                         ? "单聊文字、图片与文件使用端到端加密。设备密钥变化时会暂停收发。"

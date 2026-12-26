@@ -19,7 +19,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useSession, displayName, canText, type NetworkPrefs } from "./session";
+import {
+  useSession,
+  displayName,
+  canText,
+  discoveryLabel,
+  type NetworkPrefs,
+} from "./session";
 
 import { Directory } from "./Directory";
 import { validIp } from "./contactList";
@@ -278,7 +284,8 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                 <label htmlFor="nwt">内网通设备发现</label>
                 <p>
                   用 UDP 9011 发现设备，用 UDP 9012
-                  交换设备标识、姓名和部门。原生文字和名片无需开启飞鸽/飞秋互通。
+                  交换名片和文字。原生图片与文件通过双方协商的 TCP
+                  端口传输，无需开启飞鸽/飞秋互通。
                 </p>
               </div>
               <Switch.Root
@@ -410,7 +417,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                   <small className="truncate">
                     {peer
                       ? peer.native_chat
-                        ? displayName(peer) + " · 原生文字"
+                        ? displayName(peer) + " · " + discoveryLabel(peer)
                         : peer.discovery_only
                           ? peer.native_profile
                             ? displayName(peer) + " · 仅名片"
@@ -473,7 +480,8 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
             <p className="protocol-note">
               在线 {discovered.length}　可聊天 {online.length}（内网通 {nwt}
               ，IPMsg {online.length - nwt}）　原生文字{" "}
-              {online.filter((p) => p.native_chat).length}　仅名片{" "}
+              {online.filter((p) => p.native_chat).length}　原生文件{" "}
+              {online.filter((p) => p.native_file_port).length}　仅名片{" "}
               {discovered.filter((p) => !canText(p) && p.native_profile).length}
               　仅发现{" "}
               {

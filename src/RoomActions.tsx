@@ -31,6 +31,7 @@ import {
   displayName,
   peerInfo,
   canText,
+  canFiles,
   inProgress,
   contactGroup as group,
   type Contact,
@@ -93,7 +94,7 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
     m: base?.room.members.find((m) => m.id === id),
   }));
   const textOnlyWithFiles =
-    files.length > 0 && chosen.some((x) => x.p?.discovery_only);
+    files.length > 0 && chosen.some((x) => x.p && !canFiles(x.p));
   const invalid = chosen.some((x) => !x.p && !x.m);
   const removed =
     base?.room.members.filter((m) => m.id !== base.me && !ids.includes(m.id)) ??
@@ -401,7 +402,7 @@ export function RoomForm({ batch, seat, close, open }: FormProps) {
         )}
         {textOnlyWithFiles && !results.length && (
           <p role="alert" className="file-error">
-            原生文字联系人暂不支持文件，请移除文件或取消选择该联系人。
+            部分联系人未提供文件传输，请移除文件或取消选择该联系人。
           </p>
         )}
         {invalid && !results.length && (
@@ -491,6 +492,7 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const owner = me === room.owner;
   const key = "room:" + room.id;
   const [edit, setEdit] = useState(false);
+  const openingEditor = useRef(false);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -521,7 +523,10 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
         if (!v && !busy) close();
       }}
     >
-      <DialogContent className="room-panel">
+      <DialogContent
+        className="room-panel"
+        finalFocus={() => !openingEditor.current}
+      >
         <DialogHeader>
           <DialogTitle className="pr-5 wrap-anywhere">{room.name}</DialogTitle>
           <DialogDescription>
@@ -571,7 +576,11 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
           <Button
             disabled={!can}
             variant="outline"
-            onClick={() => setEdit(true)}
+            onClick={() => {
+              // The editor takes focus immediately. Keep the closing panel from moving it back to the hidden header.
+              openingEditor.current = true;
+              setEdit(true);
+            }}
           >
             <Settings2 />
             管理群聊与邀请成员

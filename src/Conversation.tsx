@@ -56,6 +56,7 @@ import {
   department,
   discoveryLabel,
   canText,
+  canFiles,
   displayName,
   type Contact,
   type Message,
@@ -576,7 +577,7 @@ export function Conversation({
                 <>
                   {p.online
                     ? p.native_chat
-                      ? "内网通 · 原生文字"
+                      ? "内网通 · " + discoveryLabel(p)
                       : p.discovery_only
                         ? "内网通 · " + discoveryLabel(p)
                         : p.client
@@ -820,7 +821,7 @@ export function Conversation({
           </div>
         ) : p.online ? (
           <Composer
-            key={p.key + (p.discovery_only ? ":text" : ":full")}
+            key={p.key + (!canFiles(p) ? ":text" : ":full")}
             contact={p}
             insert={insert}
             jump={jump}

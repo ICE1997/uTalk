@@ -30,6 +30,7 @@ import {
   displayName,
   peerInfo,
   canText,
+  canFiles,
   useSession,
   type Contact,
   type Message,
@@ -265,7 +266,7 @@ export function ConfirmAction({
   const name = displayName(person);
   const dangerous = action === "clear" || action === "delete";
   const canForward = (p: Contact) =>
-    canText(p) && !(p.discovery_only && items.some((m) => m.transfer));
+    canText(p) && !(!canFiles(p) && items.some((m) => m.transfer));
   const options = Object.values(peers).filter(
     (p) =>
       !p.seat &&

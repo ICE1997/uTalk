@@ -48,6 +48,7 @@ export type Peer = {
   nwt_uid?: string | null;
   native_profile?: boolean;
   native_chat?: boolean;
+  native_file_port?: number | null;
   nwt_thread?: boolean;
   fingerprint?: string | null;
   changed?: boolean;
@@ -66,6 +67,7 @@ export function peerInfo({
   discovery_only,
   native_profile,
   native_chat,
+  native_file_port,
   nwt_thread,
   nwt_uid,
   fingerprint,
@@ -85,6 +87,7 @@ export function peerInfo({
     discovery_only,
     native_profile,
     native_chat,
+    native_file_port,
     nwt_thread,
     nwt_uid,
     fingerprint,
@@ -166,7 +169,11 @@ export const displayName = (p: Contact) => p.details?.alias || p.nick;
 export function canText(p: Peer) {
   return !p.discovery_only || !!(p.native_chat && p.nwt_uid);
 }
+export function canFiles(p: Peer) {
+  return !p.discovery_only || !!(p.native_file_port && p.nwt_uid);
+}
 export function discoveryLabel(p: Peer) {
+  if (p.native_file_port && p.native_chat) return "原生图文与文件";
   if (p.native_chat) return "原生文字";
   return p.native_profile ? "在线 · 仅名片" : "仅发现";
 }
@@ -712,7 +719,7 @@ export const useSession = create<Session>((set, get) => ({
           s.log,
           peer.addr +
             (peer.native_chat
-              ? "  内网通原生文字已连接"
+              ? "  内网通" + discoveryLabel(peer) + "已连接"
               : peer.discovery_only
                 ? peer.native_profile
                   ? "  已收到内网通名片"

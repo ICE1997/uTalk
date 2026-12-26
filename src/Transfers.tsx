@@ -29,6 +29,7 @@ import {
 import {
   useSession,
   inProgress,
+  canFiles,
   displayName,
   type Transfer,
   type TransferRecord,
@@ -78,9 +79,9 @@ function Retry({ item, thread }: { item: Transfer; thread: string }) {
       <Button
         size="sm"
         variant="outline"
-        disabled={!(peer?.online && !peer.discovery_only && !peer.changed)}
+        disabled={!(peer?.online && canFiles(peer) && !peer.changed)}
         title={
-          peer?.online && !peer.discovery_only && !peer.changed
+          peer?.online && canFiles(peer) && !peer.changed
             ? "重新发送"
             : "对方上线后可重发"
         }
@@ -102,7 +103,7 @@ function Retry({ item, thread }: { item: Transfer; thread: string }) {
           <DialogHeader>
             <DialogTitle>重新发送文件</DialogTitle>
             <DialogDescription className="wrap-anywhere">
-              {peer?.online && !peer.discovery_only && !peer.changed
+              {peer?.online && canFiles(peer) && !peer.changed
                 ? "将向 " +
                   displayName(peer) +
                   " 重新发送文件邀请，原记录会保留。"
@@ -127,7 +128,7 @@ function Retry({ item, thread }: { item: Transfer; thread: string }) {
             </Button>
             <Button
               disabled={
-                busy || !(peer?.online && !peer.discovery_only && !peer.changed)
+                busy || !(peer?.online && canFiles(peer) && !peer.changed)
               }
               onClick={retry}
             >
@@ -157,11 +158,13 @@ export function FileCard({
   const groupUpload = outgoing && thread.startsWith("room:");
   const ask = stage === "waiting" && !outgoing;
   const active = inProgress(item);
-  const percent = Math.min(99, Math.floor((100 * done) / file.size));
+  const percent = file.size
+    ? " " + Math.min(99, Math.floor((100 * done) / file.size)) + "%"
+    : "";
   const label = {
     queued: "排队中",
     waiting: outgoing ? "等待对方接收" : "等待接收",
-    transferring: (outgoing ? "发送中" : "接收中") + " " + percent + "%",
+    transferring: (outgoing ? "发送中" : "接收中") + percent,
     completed: outgoing ? "已发送" : "已保存",
     rejected: outgoing ? "对方已拒绝" : "已拒绝",
     expired: "已过期",
@@ -226,7 +229,7 @@ export function FileCard({
             {!groupUpload &&
               stage === "transferring" &&
               formatSize(done) + " / "}
-            {formatSize(file.size)}
+            {file.size ? formatSize(file.size) : "接收后显示大小"}
             <span>
               {!groupUpload && stage === "completed" && <CircleCheck />}
               {groupUpload ? "群文件 · 详见消息回执" : label}
@@ -274,9 +277,15 @@ export function FileCard({
       </div>
       {!groupUpload && stage === "transferring" && (
         <>
-          <progress max={file.size} value={done} aria-label={label} />
+          <progress
+            max={file.size || undefined}
+            value={file.size ? done : undefined}
+            aria-label={label}
+          />
           <div className="file-speed">
-            {estimate(file.size - done, item.bps ?? 0)}
+            {file.size
+              ? estimate(file.size - done, item.bps ?? 0)
+              : "正在校验图片"}
           </div>
         </>
       )}

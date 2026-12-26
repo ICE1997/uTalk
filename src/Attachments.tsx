@@ -21,7 +21,13 @@ import { MemberPicker } from "./RoomActions";
 import { target } from "./rooms";
 import { Emoji } from "./Emoji";
 import { formatSize } from "./Transfers";
-import { useSession, displayName, type Contact } from "./session";
+import {
+  useSession,
+  displayName,
+  canFiles,
+  peerInfo,
+  type Contact,
+} from "./session";
 
 type Picked = { token: string; name: string; size: number };
 type Draft = Picked[] | { url: string; size: number };
@@ -75,7 +81,7 @@ export function Composer({
   sendButton: ReactNode;
   jump: () => void;
 }) {
-  const textOnly = !!contact.discovery_only;
+  const textOnly = !canFiles(contact);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -138,7 +144,7 @@ export function Composer({
     e.preventDefault();
     if (textOnly) {
       useSession.setState({
-        error: "当前原生连接仅支持文字，图片和文件需要飞鸽/飞秋互通。",
+        error: "当前连接仅支持文字，对方未提供文件传输端口。",
       });
       return;
     }
@@ -155,16 +161,13 @@ export function Composer({
   }
   async function send() {
     if (!draft || busy) return;
-    const { addr, user, host, fingerprint } = contact;
+    const peer = peerInfo(contact);
     setBusy(true);
     setError("");
     try {
       if ("url" in draft)
         await invoke("send_image", {
-          addr,
-          user,
-          host,
-          fingerprint,
+          peer,
           data: draft.url.split(",")[1],
           room: target(contact.seat),
         });
@@ -172,10 +175,7 @@ export function Composer({
         const failures = await invoke<{ token: string; reason: string }[]>(
           "send_files",
           {
-            addr,
-            user,
-            host,
-            fingerprint,
+            peer,
             room: target(contact.seat),
             tokens: draft.map((f) => f.token),
           },
@@ -286,11 +286,13 @@ export function Composer({
                   将逐一邀请当前在线的已加入成员接收，离线成员不会补发。
                 </p>
               )}
-              {"url" in draft && !contact.clipboard && (
-                <p className="text-sm text-muted-foreground">
-                  这张图片将作为 PNG 文件发送，对方接收后即可查看。
-                </p>
-              )}
+              {"url" in draft &&
+                !contact.native_file_port &&
+                !contact.clipboard && (
+                  <p className="text-sm text-muted-foreground">
+                    这张图片将作为 PNG 文件发送，对方接收后即可查看。
+                  </p>
+                )}
             </DialogHeader>
             {"url" in draft ? (
               <img className="preview-draft" src={draft.url} alt="待发送图片" />

@@ -86,9 +86,9 @@ function desktop() {
     messages.b.push(message);
     announce({ type: "message", key: "b", message });
   };
-  window.receiveNative = (text) => {
+  window.receiveNative = (text, transfer) => {
     const key = "192.0.2.13:2425";
-    const message = msg(90, text);
+    const message = { ...msg(90, text), transfer };
     (messages[key] ??= []).push(message);
     announce({ type: "message", key, message });
   };
@@ -115,8 +115,9 @@ function desktop() {
           addr: state === "moved" ? "192.0.2.22:2425" : addr,
           nwt_uid: state === "replacement" ? "b".repeat(32) : "a".repeat(32),
           native_profile: state !== "device",
-          native_chat: state === "chat",
-          nwt_thread: state === "chat",
+          native_file_port: state === "media" ? 49201 : null,
+          native_chat: state === "chat" || state === "media",
+          nwt_thread: state === "chat" || state === "media",
           ...(state !== "ready"
             ? {
                 discovery_only: true,
@@ -345,6 +346,11 @@ function desktop() {
           });
           return;
         }
+        case "send_files":
+          return [];
+        case "send_image":
+        case "accept_file":
+          return;
         case "choose_files":
           return [{ token: "picked", name: "排期.xlsx", size: 20387 }];
         case "send_batch":
@@ -517,7 +523,7 @@ async function screen(t) {
   const shot = async (name) => {
     if (process.env.UTALK_SHOTS)
       await page.screenshot({
-        path: join(process.env.UTALK_SHOTS, "v095-" + name + ".png"),
+        path: join(process.env.UTALK_SHOTS, "v096-" + name + ".png"),
         animations: "disabled",
       });
   };
@@ -933,6 +939,90 @@ test("仅发现的内网通设备不开放发送，互通后合并为一个联�
   await click("群发消息");
   assert.equal(await page.getByRole("dialog").getByText("李川").count(), 0);
 });
+test("原生文件端口就绪后可选择文件、粘贴图片和手动接收", async (t) => {
+  const { page, click, shot, edit } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page
+    .getByText(/内网通 · 原生图文与文件 · 192.0.2.13:9012 · UTF-8/)
+    .waitFor();
+  await click("选择文件");
+  await click("确认发送");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await edit.evaluate(async (el) => {
+    const c = document.createElement("canvas");
+    c.width = 128;
+    c.height = 60;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#078976";
+    ctx.fillRect(0, 0, 128, 60);
+    ctx.fillStyle = "white";
+    ctx.font = "18px sans-serif";
+    ctx.fillText("uTalk", 40, 38);
+    const data = new DataTransfer();
+    data.items.add(
+      new File([await new Promise((r) => c.toBlob(r))], "样图.png", {
+        type: "image/png",
+      }),
+    );
+    el.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await page.getByAltText("待发送图片").waitFor();
+  assert.equal(await page.getByText(/作为 PNG 文件发送/).count(), 0);
+  await click("确认发送");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  const calls = await page.evaluate(() =>
+    window.calls.filter((c) => ["send_image", "send_files"].includes(c.cmd)),
+  );
+  assert.deepEqual(
+    calls.map((c) => c.cmd),
+    ["send_files", "send_image"],
+  );
+  assert.deepEqual(calls[0].args.tokens, ["picked"]);
+  assert(calls[1].args.data.startsWith("iVBOR"));
+  for (const { args } of calls) {
+    assert.equal(args.peer.discovery_only, true);
+    assert.equal(args.peer.nwt_uid, "a".repeat(32));
+    assert.equal(args.peer.native_file_port, 49201);
+  }
+  await page.evaluate(() =>
+    window.receiveNative("[图片] 图片-17.png", {
+      uid: "received",
+      file: { name: "图片-17.png", size: 0, image: true },
+      stage: "waiting",
+      done: 0,
+      outgoing: false,
+      path: null,
+    }),
+  );
+  await page.getByText(/接收后显示大小/).waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "accept_file"),
+    ),
+    false,
+  );
+  await shot("native-files");
+  await click("接收");
+  await page.waitForFunction(() =>
+    window.calls.some(
+      (c) => c.cmd === "accept_file" && c.args.uid === "received",
+    ),
+  );
+  await page.evaluate(() => window.presence("chat"));
+  await page.getByText(/内网通 · 原生文字 ·/).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "选择文件", exact: true }).count(),
+    0,
+  );
+});
+
 test("原生聊天无需互通即可发送中文、换行和表情，并隔离文件入口", async (t) => {
   const { page, shot, edit } = await screen(t);
   const list = page.getByLabel("联系人列表");

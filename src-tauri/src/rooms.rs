@@ -125,8 +125,12 @@ pub async fn send_batch(
     text: String,
     tokens: Vec<String>,
 ) -> Result<Vec<Report>, String> {
-    if !tokens.is_empty() && peers.iter().any(|p| p.discovery_only) {
-        return Err("内网通原生连接仅支持文字，请移除文件或仅选择可传文件的联系人".into());
+    if !tokens.is_empty()
+        && peers
+            .iter()
+            .any(|p| p.discovery_only && p.native_file_port.is_none())
+    {
+        return Err("所选联系人中有人未提供文件传输，请移除文件或仅选择可传文件的联系人".into());
     }
     if peers.is_empty()
         || peers.len() > 32
@@ -171,10 +175,7 @@ async fn distribute(
             }
         }
         for file in files {
-            match file
-                .send(handle, p.addr, p.user.clone(), p.host.clone(), None)
-                .await
-            {
+            match file.send(handle, &p, None).await {
                 Ok(()) => report.sent += 1,
                 Err(e) => report.failures.push(e),
             }

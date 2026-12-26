@@ -6,7 +6,7 @@ use super::{
     node,
 };
 use serde::Serialize;
-use std::{net::SocketAddrV4, path::PathBuf, time::SystemTime};
+use std::{path::PathBuf, time::SystemTime};
 use tauri::{DragDropEvent, Emitter, Manager, State, Window, WindowEvent};
 use uuid::Uuid;
 
@@ -129,9 +129,7 @@ impl Picked {
     pub(super) async fn send(
         &self,
         handle: &utalk_core::Handle,
-        addr: SocketAddrV4,
-        user: String,
-        host: String,
+        peer: &utalk_core::Peer,
         room: Option<&crate::rooms::Target>,
     ) -> Result<(), String> {
         let meta = tokio::fs::symlink_metadata(&self.path)
@@ -146,9 +144,7 @@ impl Picked {
                 .post(room.clone().post(), Some((self.path.clone(), false)))
                 .await
         } else {
-            handle
-                .offer(addr, user, host, self.path.clone(), false)
-                .await
+            handle.offer_for(peer, self.path.clone(), false).await
         }
         .map_err(|e| e.to_string())
     }
@@ -157,10 +153,7 @@ impl Picked {
 #[tauri::command]
 pub async fn send_files(
     state: State<'_, Connection>,
-    addr: SocketAddrV4,
-    user: String,
-    host: String,
-    fingerprint: Option<String>,
+    peer: utalk_core::Peer,
     tokens: Vec<String>,
     room: Option<crate::rooms::Target>,
 ) -> Result<Vec<Problem>, String> {
@@ -168,15 +161,13 @@ pub async fn send_files(
         let mut slot = state.lock().await;
         let session = slot.session.as_mut().ok_or("已断开连接")?;
         (
-            session.node.expecting(fingerprint),
+            session.node.clone(),
             take_selected(&mut session.picked, &tokens)?,
         )
     };
     let mut failures = vec![];
     for p in selected {
-        let result = p
-            .send(&handle, addr, user.clone(), host.clone(), room.as_ref())
-            .await;
+        let result = p.send(&handle, &peer, room.as_ref()).await;
         if let Err(reason) = result {
             failures.push(Problem {
                 token: p.token,
@@ -235,17 +226,9 @@ pub(crate) async fn verify_batch(
         return Err("drop token replay".into());
     }
     let selected = selected.into_iter().skip(1).map(|p| p.token).collect();
-    if !send_files(
-        app.state(),
-        peer.addr,
-        peer.user.clone(),
-        peer.host.clone(),
-        peer.fingerprint.clone(),
-        selected,
-        None,
-    )
-    .await?
-    .is_empty()
+    if !send_files(app.state(), peer.clone(), selected, None)
+        .await?
+        .is_empty()
     {
         return Err("batch failed".into());
     }

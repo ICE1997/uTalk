@@ -1,6 +1,6 @@
 use crate::{Connection, node};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{net::SocketAddrV4, path::PathBuf};
+use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use utalk_core::Stage;
@@ -60,7 +60,7 @@ pub(crate) async fn retry_file(
     uid: String,
 ) -> Result<(), String> {
     let item = db.transfer(&uid).await.map_err(error)?;
-    let (original, peer) = db.transfer_peer(&uid).await.map_err(error)?;
+    let (original, mut peer) = db.transfer_peer(&uid).await.map_err(error)?;
     if key.starts_with("room:")
         || !item.outgoing
         || !matches!(
@@ -95,9 +95,9 @@ pub(crate) async fn retry_file(
     {
         return Err("原文件已变化，请重新选择并发送".into());
     }
+    peer.addr = addr;
     handle
-        .expecting(peer.fingerprint)
-        .offer(addr, peer.user, peer.host, path, item.file.image)
+        .offer_for(&peer, path, item.file.image)
         .await
         .map_err(error)
 }
@@ -153,14 +153,10 @@ fn valid_png(data: &[u8]) -> bool {
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_image(
     app: AppHandle,
     state: State<'_, Connection>,
-    addr: SocketAddrV4,
-    user: String,
-    host: String,
-    fingerprint: Option<String>,
+    peer: utalk_core::Peer,
     data: String,
     room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
@@ -187,10 +183,7 @@ pub(crate) async fn send_image(
         if let Some(room) = room {
             handle.post(room.post(), Some((path.clone(), true))).await
         } else {
-            handle
-                .expecting(fingerprint)
-                .offer(addr, user, host, path.clone(), true)
-                .await
+            handle.offer_for(&peer, path.clone(), true).await
         }
         .map_err(error)
     }
