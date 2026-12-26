@@ -241,7 +241,7 @@ async fn connect(
     }
     Config::validate_nick(&nick).map_err(|e| e.to_string())?;
     if local {
-        slot.session = Some(start_session(&app, Config::local(nick), true).await?);
+        slot.session = Some(start_session(&app, Config::local(nick), SessionMode::Local).await?);
     } else {
         let prefs = db.network().await.map_err(|e| e.to_string())?;
         slot.start_lan(&app, nick, prefs).await;
@@ -249,7 +249,18 @@ async fn connect(
     Ok(slot.status())
 }
 
-async fn start_session(app: &AppHandle, mut cfg: Config, local: bool) -> Result<Session, String> {
+enum SessionMode {
+    Local,
+    Lan,
+    NativeOnly,
+}
+
+async fn start_session(
+    app: &AppHandle,
+    mut cfg: Config,
+    mode: SessionMode,
+) -> Result<Session, String> {
+    let local = matches!(mode, SessionMode::Local);
     let mut book = app
         .state::<History>()
         .book()
@@ -268,17 +279,15 @@ async fn start_session(app: &AppHandle, mut cfg: Config, local: bool) -> Result<
         (None, None)
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    let node = match secure::start(
-        cfg,
-        book,
-        vault.device.clone(),
-        vault.policy(),
-        move |event| {
-            let _ = tx.send(event);
-        },
-    )
-    .await
-    {
+    let emit = move |event| {
+        let _ = tx.send(event);
+    };
+    let result = if matches!(mode, SessionMode::NativeOnly) {
+        utalk_core::start_native_only(cfg, book, vault.policy(), emit).await
+    } else {
+        secure::start(cfg, book, vault.device.clone(), vault.policy(), emit).await
+    };
+    let node = match result {
         Ok(node) => node,
         Err(e) => {
             if let Some(bot) = echo {

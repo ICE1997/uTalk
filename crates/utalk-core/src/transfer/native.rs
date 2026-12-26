@@ -94,7 +94,7 @@ impl Engine {
         source: Source,
         digest: Option<[u8; 16]>,
     ) -> Result<()> {
-        if !self.pool.can_add(1) {
+        if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
         }
         let (service, port) = self.native_route(addr, &device)?;
@@ -186,7 +186,8 @@ impl Engine {
         } else {
             None
         };
-        let admissible = images == 0 || (!conflict && port.is_some() && self.pool.can_add(images));
+        let admissible =
+            images == 0 || (!conflict && port.is_some() && self.pool.has_capacity(images));
         let Some(native) = self.native.as_mut() else {
             return;
         };
@@ -227,7 +228,7 @@ impl Engine {
         };
         if offer.size == 0
             || offer.meta().validate().is_err()
-            || !self.pool.can_add(1)
+            || !self.pool.has_capacity(1)
             || self.active_native_id(addr, &offer)
         {
             return;

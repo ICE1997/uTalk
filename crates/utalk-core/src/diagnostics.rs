@@ -39,6 +39,7 @@ pub struct Entry {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub enabled: bool,
+    pub native_only: bool,
     pub secure_only: bool,
     pub has_targets: bool,
     pub discovery: bool,
@@ -90,6 +91,7 @@ impl Engine {
     pub(super) fn snapshot(&self) -> Snapshot {
         let mut s = Snapshot {
             enabled: self.cfg.nwt,
+            native_only: self.socket.is_none(),
             secure_only: self.policy.require_secure,
             has_targets: !self.cfg.targets.is_empty(),
             discovery: self.native.is_some(),

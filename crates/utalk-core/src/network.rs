@@ -49,6 +49,7 @@ pub fn interfaces() -> io::Result<Vec<Interface>> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
+    pub native_only: bool,
     pub nwt: bool,
     pub department: String,
     pub adapter: String,
@@ -61,6 +62,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             nwt: true,
+            native_only: false,
             department: String::new(),
             adapter: String::new(),
             manual: Vec::new(),
@@ -82,6 +84,9 @@ pub struct Plan {
 
 impl Preferences {
     pub fn validate(&self, interfaces: &[Interface]) -> Result<(), String> {
+        if self.native_only && !self.nwt {
+            return Err("仅内网通原生模式需要启用内网通设备发现".into());
+        }
         if !utalk_protocol::encodable(&self.department, utalk_protocol::Charset::Gbk) {
             return Err("部门包含内网通无法显示的字符，请使用 GBK 可表示的文字".into());
         }
@@ -278,6 +283,17 @@ mod tests {
             .validate(&[])
             .is_err()
         );
+    }
+
+    #[test]
+    fn standalone_is_opt_in_and_requires_discovery() {
+        let mut old: Preferences = serde_json::from_str(r#"{"nwt":false}"#).unwrap();
+        assert!(!old.native_only);
+        old.native_only = true;
+        assert!(old.validate(&[]).is_err());
+        old.nwt = true;
+        assert!(old.validate(&[]).is_ok());
+        assert_eq!(serde_json::to_value(old).unwrap()["nativeOnly"], true);
     }
 
     #[test]

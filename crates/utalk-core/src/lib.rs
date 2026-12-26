@@ -305,6 +305,7 @@ struct Pending {
     retries: u8,
 }
 
+#[derive(Clone)]
 pub struct Config {
     pub nwt: bool,
     pub department: String,
@@ -348,7 +349,9 @@ struct Engine {
     rooms: rooms::Book,
     room_files: HashMap<String, (String, String)>,
     posts: HashMap<(String, String, String), Instant>,
-    socket: UdpSocket,
+    // The native directory uses a logical peer address even without IPMsg.
+    port: u16,
+    socket: Option<UdpSocket>,
     faulty: Arc<AtomicBool>,
     pool: transfer::Pool,
     codec: Box<dyn Codec>,
@@ -370,7 +373,7 @@ pub async fn start_with_files(
     cfg: Config,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
-    launch(cfg, None, None, None, emit).await
+    launch(cfg, None, None, Services::Standard, emit).await
 }
 // Use the same machine name for the IPMsg login and host. Never substitute
 // the Windows account name. A personal nickname only affects display fields.
@@ -442,30 +445,75 @@ async fn reserve_pair(
     }
 }
 
+enum Services {
+    Standard,
+    Secure(secure::Identity, secure::Policy),
+    NativeOnly(secure::Policy),
+}
+
+/// Classic discovery and direct sessions without binding or sending to IPMsg.
+/// The logical port is still part of the local conversation key.
+pub async fn start_native_only(
+    cfg: Config,
+    book: rooms::Book,
+    policy: secure::Policy,
+    emit: impl Fn(Event) + Send + Sync + 'static,
+) -> Result<Handle> {
+    if !cfg.nwt
+        || !utalk_protocol::valid_id(&book.me)
+        || cfg.bind.port() == 0
+        || (cfg.bind.port() != PORT && !cfg.bind.ip().is_loopback())
+    {
+        return Err(Error::Address);
+    }
+    if policy.require_secure {
+        return Err(Error::Room("仅加密模式不允许内网通原生连接"));
+    }
+    launch(cfg, None, Some(book), Services::NativeOnly(policy), emit).await
+}
+
 async fn launch(
     cfg: Config,
     codec: Option<Box<dyn Codec>>,
     seed: Option<rooms::Book>,
-    security: Option<(secure::Identity, secure::Policy)>,
+    services: Services,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
     Config::validate_nick(&cfg.nick)?;
     check_targets(cfg.bind, &cfg.targets)?;
-    let (socket, reserved) = if codec.is_none() && cfg.bind.port() == 0 {
+    let native_only = matches!(services, Services::NativeOnly(_));
+    let (key, policy) = match services {
+        Services::Standard => (None, secure::Policy::default()),
+        Services::Secure(id, policy) => (Some(id), policy),
+        Services::NativeOnly(policy) => (None, policy),
+    };
+    let (socket, reserved) = if native_only {
+        (None, None)
+    } else if codec.is_none() && cfg.bind.port() == 0 {
         let (udp, tcp) = reserve_pair(cfg.bind, UdpSocket::bind).await?;
-        (udp, Some(tcp))
+        (Some(udp), Some(tcp))
     } else {
         let udp = UdpSocket::bind(cfg.bind)
             .await
             .map_err(|e| match e.kind() {
+                io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                    if cfg.bind.port() == PORT && key.is_some() =>
+                {
+                    Error::Room("无法监听 UDP 2425，请检查端口占用或使用仅内网通原生模式")
+                }
                 io::ErrorKind::AddrInUse => Error::Busy,
                 _ => Error::Io(e),
             })?;
-        (udp, None)
+        (Some(udp), None)
     };
-    socket.set_broadcast(true)?;
-    let SocketAddr::V4(addr) = socket.local_addr()? else {
-        return Err(Error::Address);
+    let addr = if let Some(s) = &socket {
+        s.set_broadcast(true)?;
+        let SocketAddr::V4(local) = s.local_addr()? else {
+            return Err(Error::Address);
+        };
+        local
+    } else {
+        cfg.bind
     };
     let mut local = HashSet::from([addr]);
     if addr.ip().is_unspecified() {
@@ -481,11 +529,13 @@ async fn launch(
         .unwrap_or_default()
         .as_millis() as u32;
     let mut pool = transfer::Pool::default();
-    let codec: Box<dyn Codec> = if let Some(codec) = codec {
+    let codec: Box<dyn Codec> = if native_only {
+        Box::new(identity()?)
+    } else if let Some(codec) = codec {
         codec
     } else {
         let codec = identity()?.with_node(seed.as_ref().map(|s| s.me.clone()))?;
-        let codec = if let Some((id, _)) = &security {
+        let codec = if let Some(id) = &key {
             codec.with_key(id.public())
         } else {
             codec
@@ -499,7 +549,19 @@ async fn launch(
                 pool.listener = Some(listener);
                 Box::new(codec.enable_transfers())
             }
-            Err(e) if security.is_some() => return Err(e.into()),
+            Err(e)
+                if key.is_some()
+                    && addr.port() == PORT
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::AddrInUse
+                    ) =>
+            {
+                return Err(Error::Room(
+                    "无法监听 TCP 2425，请检查端口占用或使用仅内网通原生模式",
+                ));
+            }
+            Err(e) if key.is_some() => return Err(e.into()),
             Err(e) => {
                 emit(Event::Warning {
                     detail: format!("TCP 文件端口不可用，仅支持文字。{e}"),
@@ -510,9 +572,7 @@ async fn launch(
     };
     let files = pool.listener.is_some();
     let faulty = Arc::new(AtomicBool::new(false));
-    let (identity, policy) = security
-        .map(|(id, policy)| (Some(id), policy))
-        .unwrap_or_default();
+
     let recovery = nwt::Recovery::new(seed.as_ref().map(|s| s.me.clone()));
     let nwt = recovery.enabled.clone();
     let profiles = recovery.active.clone();
@@ -521,8 +581,9 @@ async fn launch(
         recovery,
         diagnostics: Default::default(),
         next_cleanup: Instant::now(),
-        identity,
+        identity: key,
         policy,
+        port: addr.port(),
         secure_jobs: Default::default(),
         rooms: seed.unwrap_or_default(),
         posts: HashMap::new(),
@@ -540,6 +601,13 @@ async fn launch(
         emit: Box::new(emit),
     };
     engine.ensure_directory().await;
+    if native_only && !profiles.load(Ordering::Relaxed) {
+        return Err(Error::Room(if engine.native.is_none() {
+            "无法监听 UDP 9011，请检查内网通是否占用此端口或切换网卡"
+        } else {
+            "内网通原生会话未就绪，请检查 UDP 9012 和文件 TCP 端口"
+        }));
+    }
     tokio::spawn(engine.run(rx));
     Ok(Handle {
         nwt,
@@ -569,7 +637,7 @@ pub async fn start_with(
     codec: Box<dyn Codec>,
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
-    launch(cfg, Some(codec), None, None, emit).await
+    launch(cfg, Some(codec), None, Services::Standard, emit).await
 }
 
 impl Engine {
@@ -589,8 +657,10 @@ impl Engine {
         let id = u64::from(self.seq);
         Ok((id, self.codec.encode(id, body, charset)?))
     }
+    fn ipmsg(&self) -> Result<&UdpSocket> {
+        self.socket.as_ref().ok_or(Error::Inactive)
+    }
     async fn announce(&mut self, body: Body) -> Result<()> {
-        let (_, bytes) = self.packet(&body, Charset::Gbk)?;
         if matches!(
             body,
             Body::Online {
@@ -606,9 +676,13 @@ impl Engine {
                 detail: format!("内网通发现发送失败。{e}"),
             });
         }
+        if self.socket.is_none() {
+            return Ok(());
+        }
+        let (_, bytes) = self.packet(&body, Charset::Gbk)?;
         let mut failed = Vec::new();
         for addr in &self.cfg.targets {
-            if let Err(error) = self.socket.send_to(&bytes, addr).await {
+            if let Err(error) = self.ipmsg()?.send_to(&bytes, addr).await {
                 failed.push((*addr, error));
             }
         }
@@ -840,7 +914,7 @@ impl Engine {
                 self.update(peer);
                 if kind == Presence::Entry {
                     let (_, bytes) = self.packet(&self.online(Presence::Answer), Charset::Gbk)?;
-                    self.socket.send_to(&bytes, addr).await?;
+                    self.ipmsg()?.send_to(&bytes, addr).await?;
                 }
                 if sync {
                     self.sync_rooms(addr).await;
@@ -979,7 +1053,7 @@ impl Engine {
                 // A lost receipt causes retransmission. ACK every copy, display only once.
                 if receipt && !authenticated {
                     let (_, bytes) = self.packet(&Body::Ack(id), Charset::Gbk)?;
-                    self.socket.send_to(&bytes, addr).await?;
+                    self.ipmsg()?.send_to(&bytes, addr).await?;
                 }
             }
             Body::Ack(acked) => {
@@ -1033,7 +1107,13 @@ impl Engine {
             if p.native {
                 self.diagnostics.record(Signal::ReceiptTimeout)
             }
-            if p.native || p.retries == 0 || self.socket.send_to(&p.bytes, key.0).await.is_err() {
+            if p.native
+                || p.retries == 0
+                || match &self.socket {
+                    Some(socket) => socket.send_to(&p.bytes, key.0).await.is_err(),
+                    None => true,
+                }
+            {
                 failed.push(key);
             } else {
                 p.retries -= 1;
@@ -1079,6 +1159,7 @@ impl Engine {
                         },
                         Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
                         Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
+                        Action::Space(_) if self.socket.is_none()=>Err(Error::Room("仅内网通原生模式不支持群聊")),
                         Action::Space(cmd)=>self.room_command(*cmd).await,
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),
                         Action::Offer(addr,user,host,source)=>self.offer(addr,user,host,*source,None).await.map(|item|(self.emit)(Event::Transfer{item})),
@@ -1091,7 +1172,7 @@ impl Engine {
                 Ok((stream,SocketAddr::V4(remote)))=async { self.native.as_ref().unwrap().listener.as_ref().unwrap().accept().await }, if self.pool.listen()&&self.native.as_ref().is_some_and(|n|n.listener.is_some())=>{
                     self.pool.native_header(stream,*remote.ip())
                 }
-                Ok((stream,_))=async { self.pool.listener.as_ref().unwrap().accept().await }, if self.pool.listen() && self.secure_jobs.len()<128=>{
+                Ok((stream,_))=async { self.pool.listener.as_ref().unwrap().accept().await }, if self.pool.listener.is_some() && self.pool.listen() && self.secure_jobs.len()<128=>{
                     self.accept(stream)
                 }
                 Some(Ok(job))=self.secure_jobs.join_next(),if !self.secure_jobs.is_empty()=>self.secure_job(job).await,
@@ -1101,7 +1182,7 @@ impl Engine {
                     Err(e) if e.kind()!=io::ErrorKind::ConnectionReset=>self.discovery_failed(),
                     _=>{}
                 },
-                result=self.socket.recv_from(&mut buf)=>{
+                result=async {self.socket.as_ref().unwrap().recv_from(&mut buf).await}, if self.socket.is_some()=>{
                     match result{
                         Ok((n,SocketAddr::V4(addr))) if !self.local.contains(&addr) && addr.port()!=0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast() && !addr.ip().is_broadcast()=>{
                             if let Ok(p)=self.codec.decode(&buf[..n]) && let Err(e)=self.receive(addr,p,false).await {

@@ -93,7 +93,14 @@ pub async fn start(
     if !utalk_protocol::valid_id(&book.me) {
         return Err(Error::Identity);
     }
-    launch(cfg, None, Some(book), Some((identity, policy)), emit).await
+    launch(
+        cfg,
+        None,
+        Some(book),
+        Services::Secure(identity, policy),
+        emit,
+    )
+    .await
 }
 
 pub(super) async fn connect(bind: Ipv4Addr, addr: Addr) -> io::Result<TcpStream> {
@@ -292,7 +299,7 @@ impl Engine {
         data: &[u8],
     ) -> Result<Option<tokio::task::AbortHandle>> {
         let Some((id, key)) = self.route(to)? else {
-            self.socket.send_to(data, to).await?;
+            self.ipmsg()?.send_to(data, to).await?;
             return Ok(None);
         };
         if self.secure_jobs.len() >= 320 {

@@ -161,10 +161,13 @@ impl Pool {
             < PARALLEL
     }
     pub fn can_add(&self, n: usize) -> bool {
-        self.listener.is_some() && self.active.len() + n <= MAX_OFFERS
+        self.listener.is_some() && self.has_capacity(n)
+    }
+    fn has_capacity(&self, n: usize) -> bool {
+        self.active.len() + n <= MAX_OFFERS
     }
     pub fn listen(&self) -> bool {
-        self.listener.is_some() && self.jobs.len() < MAX_OFFERS + 16
+        self.jobs.len() < MAX_OFFERS + 16
     }
     pub fn read_header(&mut self, stream: TcpStream) {
         if !self.active.values().any(|a| a.source.is_some()) {

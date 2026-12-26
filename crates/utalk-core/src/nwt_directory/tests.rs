@@ -327,7 +327,7 @@ async fn profile_then_chat() {
 #[tokio::test]
 #[ignore = "requires loopback UDP 9011 and 9012"]
 async fn directory_loopback_files_and_images() {
-    tokio::time::timeout(Duration::from_secs(40), native_files())
+    tokio::time::timeout(Duration::from_secs(40), native_files(false))
         .await
         .unwrap();
 }
@@ -347,7 +347,15 @@ async fn transfer_event(events: &mut mpsc::UnboundedReceiver<Event>, stage: Stag
     }
 }
 
-async fn native_files() {
+#[tokio::test]
+#[ignore = "requires loopback UDP 9011/9012 and UDP/TCP 2425"]
+async fn directory_loopback_standalone_without_ipmsg() {
+    tokio::time::timeout(Duration::from_secs(40), native_files(true))
+        .await
+        .unwrap();
+}
+
+async fn native_files(standalone: bool) {
     use super::super::nwt_streams as tcp;
     use md5::{Digest, Md5};
     use tokio::fs::File;
@@ -370,11 +378,43 @@ async fn native_files() {
     let mut cfg = Config::local("本机".into());
     cfg.nwt = true;
     let (tx, mut events) = mpsc::unbounded_channel();
-    let handle = start_with_files(cfg, move |event| {
+    let emit = move |event| {
         let _ = tx.send(event);
-    })
-    .await
-    .unwrap();
+    };
+    // Hold both sockets on the local address for the entire native-only run.
+    let _occupied = if standalone {
+        cfg.bind = Addr::new(a, PORT);
+        Some((
+            UdpSocket::bind(cfg.bind).await.unwrap(),
+            TcpListener::bind(cfg.bind).await.unwrap(),
+        ))
+    } else {
+        None
+    };
+    let handle = if standalone {
+        let book = || rooms::Book {
+            me: rooms::new_id(),
+            ..Default::default()
+        };
+        assert!(
+            start_native_only(
+                cfg.clone(),
+                book(),
+                secure::Policy {
+                    require_secure: true,
+                    ..Default::default()
+                },
+                |_| {}
+            )
+            .await
+            .is_err()
+        );
+        start_native_only(cfg, book(), Default::default(), emit)
+            .await
+            .unwrap()
+    } else {
+        start_with_files(cfg, emit).await.unwrap()
+    };
     let addr = Addr::new(b, handle.addr().port());
     let legacy = UdpSocket::bind(addr).await.unwrap();
     handle.set_targets(vec![addr]).await.unwrap();
@@ -432,6 +472,24 @@ async fn native_files() {
     else {
         panic!()
     };
+    if standalone {
+        assert!(status.native_only && status.files && !handle.files_enabled());
+        handle
+            .text_for(&peer, "原生双向验证".into(), None)
+            .await
+            .unwrap();
+        let Some(Event::Outgoing { id, .. }) = events.recv().await else {
+            panic!()
+        };
+        assert!(
+            matches!(receive_event(&mut other).await,Payload::Message{message,..} if message==id)
+        );
+        other.ack(a, &uid, id);
+        assert!(matches!(events.recv().await, Some(Event::Delivered { .. })));
+        other.message(a, &uid, 42, "收到").unwrap();
+        assert!(matches!(events.recv().await,Some(Event::Incoming{text,..}) if text=="收到"));
+        assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 42 });
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("会议资料 & 样图.png");
     let png=hex::decode("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082").unwrap();
@@ -662,6 +720,15 @@ async fn native_files() {
     transfer_event(&mut events, Stage::Cancelled).await;
     assert!(secure::connect(b, Addr::new(a, port)).await.is_err());
     let mut data = [0; 8192];
+    if standalone {
+        handle.stop().await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), legacy.recv_from(&mut data))
+                .await
+                .is_err()
+        );
+        return;
+    }
     while let Ok((n, _)) = legacy.try_recv_from(&mut data) {
         assert!(matches!(
             IpMsg::new("u", "h")

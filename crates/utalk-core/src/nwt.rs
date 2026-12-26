@@ -277,7 +277,7 @@ impl Engine {
             if let Err(e) = n
                 .enable_profiles(
                     &self.cfg,
-                    self.pool.listener.is_some(),
+                    self.pool.listener.is_some() || self.socket.is_none(),
                     self.recovery.active.clone(),
                     self.diagnostics.clone(),
                 )
@@ -334,11 +334,8 @@ impl Engine {
                 w.forget(*ip)
             }
         }
-        let Ok(local) = self.socket.local_addr() else {
-            return;
-        };
         for ip in removed {
-            let addr = Addr::new(ip, local.port());
+            let addr = Addr::new(ip, self.port);
             if self.peers.get(&addr).is_some_and(|(p, _)| p.discovery_only) {
                 self.offline(addr)
             } else {
@@ -453,10 +450,7 @@ impl Engine {
 
     fn native_event(&mut self, event: NativeEvent) {
         let NativeEvent { ip, uid, payload } = event;
-        let Ok(local) = self.socket.local_addr() else {
-            return;
-        };
-        let addr = Addr::new(ip, local.port());
+        let addr = Addr::new(ip, self.port);
         let Some((peer, last)) = self.peers.get_mut(&addr) else {
             return;
         };
@@ -578,10 +572,7 @@ impl Engine {
             return;
         }
         let ip = *from.ip();
-        let Ok(local) = self.socket.local_addr() else {
-            return;
-        };
-        let addr = Addr::new(ip, local.port());
+        let addr = Addr::new(ip, self.port);
         let Some(beacon) = wire::parse(data) else {
             return;
         };
@@ -684,8 +675,13 @@ impl Engine {
             self.update(peer);
         }
         // Only request a public IPMsg introduction from the actual sender.
-        if let Ok((_, bytes)) = self.packet(&self.online(Presence::Entry), Charset::Gbk) {
-            let _ = self.socket.send_to(&bytes, addr).await;
+        if self.socket.is_none() {
+            return;
+        }
+        if let Ok((_, bytes)) = self.packet(&self.online(Presence::Entry), Charset::Gbk)
+            && let Some(socket) = &self.socket
+        {
+            let _ = socket.send_to(&bytes, addr).await;
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Keep the user's LAN intent separate from the lifetime of a socket. The
 //! connection mutex covers teardown, rebinding and manual disconnect together.
-use super::{Connection, Session, start_session};
+use super::{Connection, Session, SessionMode, start_session};
 use serde::Serialize;
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -71,8 +71,12 @@ impl Link {
                 ..Default::default()
             };
         };
+        let mut bound = s.node.addr();
+        if self.lan.as_ref().is_some_and(|(_, p)| p.native_only) {
+            bound.set_port(9011);
+        }
         Status {
-            bound: s.node.addr().to_string(),
+            bound: bound.to_string(),
             tcp: s.node.files_enabled(),
             nwt: s.node.nwt_enabled(),
             profiles: s.node.nwt_profiles(),
@@ -121,7 +125,14 @@ impl Link {
         wake: bool,
         manual: bool,
     ) {
-        let Some((nick, _)) = &self.lan else { return };
+        let Some((nick, prefs)) = &self.lan else {
+            return;
+        };
+        let mode = if prefs.native_only {
+            SessionMode::NativeOnly
+        } else {
+            SessionMode::Lan
+        };
         if wake {
             self.recovery.wakes = self.recovery.wakes.saturating_add(1);
         }
@@ -160,7 +171,7 @@ impl Link {
         }
         self.plan = None;
         let result = match next {
-            Ok(plan) => start_session(app, plan.config(nick.clone()), false)
+            Ok(plan) => start_session(app, plan.config(nick.clone()), mode)
                 .await
                 .map(|s| (s, plan)),
             Err(e) => Err(e),
@@ -246,8 +257,12 @@ pub async fn configure_network(
     prefs.validate(&interfaces)?;
     let mut slot = state.lock().await;
     let old = db.network().await.map_err(|e| e.to_string())?;
-    if slot.lan.is_some() && (prefs.nwt != old.nwt || prefs.department != old.department) {
-        return Err("修改内网通发现或部门前请断开局域网".into());
+    if slot.lan.is_some()
+        && (prefs.native_only != old.native_only
+            || prefs.nwt != old.nwt
+            || prefs.department != old.department)
+    {
+        return Err("修改连接模式、内网通发现或部门前请断开局域网".into());
     }
     if prefs.adapter != old.adapter {
         if slot.lan.is_some() {
@@ -348,6 +363,49 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
     if link.active() {
         return Err("手动断开后不应重连".into());
     }
+
+    // Exercise the desktop retry path without advertising to any real adapter.
+    let discovery = UdpSocket::bind((ip, 9011))
+        .await
+        .map_err(|e| e.to_string())?;
+    let sessions = UdpSocket::bind((ip, 9012))
+        .await
+        .map_err(|e| e.to_string())?;
+    let standalone = Plan {
+        nwt: true,
+        department: String::new(),
+        bind: SocketAddrV4::new(ip, utalk_core::PORT),
+        targets: vec![],
+        local: vec![("loopback".into(), ip, 8)],
+    };
+    link.lan = Some((
+        "原生恢复测试".into(),
+        Preferences {
+            native_only: true,
+            ..Default::default()
+        },
+    ));
+    link.reconcile(app, Ok(standalone.clone()), false, false)
+        .await;
+    if !link.waiting.contains("9011") {
+        return Err("发现端口冲突未提示".into());
+    }
+    drop(discovery);
+    link.reconcile(app, Ok(standalone.clone()), false, false)
+        .await;
+    if !link.waiting.contains("9012") {
+        return Err("会话端口冲突未提示".into());
+    }
+    drop(sessions);
+    for wake in [false, true, true] {
+        link.reconcile(app, Ok(standalone.clone()), wake, false)
+            .await;
+        let status = link.status();
+        if status.bound != "127.0.0.1:9011" || !status.profiles || !status.nwt || status.tcp {
+            return Err(format!("原生监听未恢复 {status:?}"));
+        }
+    }
+    link.disconnect().await?;
     Ok(())
 }
 

@@ -230,7 +230,7 @@ pub async fn start(
     emit: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Handle> {
     check(valid_id(&book.me))?;
-    launch(cfg, None, Some(book), None, emit).await
+    launch(cfg, None, Some(book), Services::Standard, emit).await
 }
 impl Handle {
     async fn space(&self, cmd: Command) -> Result<()> {
@@ -739,7 +739,7 @@ impl Engine {
             return Ok(());
         }
         let (_, bytes) = self.packet(&Body::Ack(id), Charset::Gbk)?;
-        self.socket.send_to(&bytes, addr).await?;
+        self.ipmsg()?.send_to(&bytes, addr).await?;
         Ok(())
     }
 }
