@@ -1,0 +1,103 @@
+/* Keep the native control and its keyboard handling on every WebView2 version. */
+select:where(:not([multiple])) {
+  min-width: 0;
+  max-width: 100%;
+  height: 2.25rem;
+  padding: 0 0.65rem;
+  border: 1px solid var(--color-input);
+  border-radius: 0.55rem;
+  color: var(--color-foreground);
+  background-color: var(--color-background);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+select:enabled:hover {
+  border-color: var(--color-ring);
+}
+select:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+select:disabled {
+  color: var(--color-muted-foreground);
+  background-color: var(--color-muted);
+  cursor: not-allowed;
+  opacity: 1;
+}
+select option {
+  color: var(--color-popover-foreground);
+  background-color: var(--color-popover);
+}
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  select:not([multiple]),
+  select:not([multiple])::picker(select) {
+    appearance: base-select;
+  }
+  select:not([multiple]) {
+    align-items: center;
+    gap: 0.5rem;
+  }
+  select > button {
+    flex: 1;
+    min-width: 0;
+    text-align: start;
+    color: inherit;
+    font: inherit;
+  }
+  select selectedcontent {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  select::picker-icon {
+    content: "";
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin: -0.2rem 0.15rem 0 auto;
+    border: solid var(--color-muted-foreground);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  select:open::picker-icon {
+    transform: rotate(225deg);
+    margin-top: 0.2rem;
+  }
+  select::picker(select) {
+    background: var(--color-popover);
+    color: var(--color-popover-foreground);
+    border: 1px solid var(--color-border);
+    border-radius: 0.65rem;
+    box-shadow: 0 6px 22px rgb(0 18 28 / 16%);
+    padding: 0.25rem;
+    margin-block: 0.25rem;
+    min-width: min(anchor-size(width), 100vw - 1rem);
+    max-width: min(28rem, 100vw - 1rem);
+    max-height: min(18rem, 50dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  select:not([multiple]) option {
+    padding: 0.42rem 0.55rem;
+    min-height: 2rem;
+    gap: 0.5rem;
+    border-radius: 0.4rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  select option:checked {
+    color: var(--accent-ink);
+    background-color: var(--surface-selected);
+  }
+  select option:enabled:is(:hover, :focus-visible) {
+    color: var(--accent-ink);
+    background-color: var(--tint);
+  }
+  select option::checkmark {
+    order: 1;
+    margin-left: auto;
+    color: var(--color-primary);
+  }
+}

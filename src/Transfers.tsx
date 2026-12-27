@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -472,7 +473,7 @@ export function FileCard({
               ? "将在保存窗口中选择目标并确认覆盖"
               : "保存到 " + directory}
           </span>
-          <select
+          <Select
             disabled={busy}
             aria-label="同名处理"
             value={collision}
@@ -481,7 +482,7 @@ export function FileCard({
             <option value="rename">同名自动改名</option>
             <option value="skip">同名跳过</option>
             {!item.folder && <option value="replace">确认后覆盖</option>}
-          </select>
+          </Select>
           <Button
             variant="ghost"
             disabled={busy}

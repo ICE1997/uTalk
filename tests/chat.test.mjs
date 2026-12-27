@@ -88,7 +88,20 @@ function desktop() {
   let currentListener = 0;
   let seat;
   const announce = (event) => handlers["utalk-event"](event);
-  window.queueChanged = () => handlers["utalk-outbox"]?.("a");
+  window.loseNetwork = () =>
+    handlers["utalk-link"]({ waiting: "网卡不可用", bound: "", tcp: false });
+  const queueListeners = new Map();
+  handlers["utalk-outbox"] = (payload) => {
+    for (const fn of queueListeners.values()) fn({ payload });
+  };
+  window.queueChanged = (key = "a") => handlers["utalk-outbox"](key);
+  window.peerOffline = (key = "a") => announce({ type: "offline", key });
+  window.echoOnline = () =>
+    announce({
+      type: "online",
+      key: "local:echo",
+      peer: { ...peers.a, nick: "回声助手", addr: "127.0.0.1:31000" },
+    });
   window.mockProgress = (item) =>
     announce({ type: "transfer", key: "a", item });
   window.mockTransfer = ({ id, item }) =>
@@ -467,6 +480,7 @@ function desktop() {
     });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener(event, id) {
+      if (event === "utalk-outbox") queueListeners.delete(id);
       if (handlers[event]?.id === id) delete handlers[event];
     },
   };
@@ -493,6 +507,8 @@ function desktop() {
             canGroup,
             canMembers,
             canAttach,
+            allConversations,
+            anyFile,
             roots,
             expiresAt,
             actionKeyword,
@@ -504,6 +520,8 @@ function desktop() {
           grant.can_group = canGroup;
           grant.can_members = canMembers;
           grant.can_attach = canAttach;
+          grant.all_conversations = allConversations;
+          grant.any_file = anyFile;
           grant.roots = roots.map((path, i) => ({ id: "dir-" + i, path }));
           if (id) {
             Object.assign(
@@ -604,6 +622,10 @@ function desktop() {
           if (args.action === "forget") security.policy.trusted = [];
           return structuredClone(security);
         case "plugin:event|listen":
+          if (args.event === "utalk-outbox") {
+            queueListeners.set(++currentListener, args.handler);
+            return currentListener;
+          }
           handlers[args.event] = Object.assign(
             (payload) => args.handler({ payload }),
             { id: ++currentListener },
@@ -722,6 +744,9 @@ function desktop() {
           }
           return;
         case "enqueue_text":
+          if (window.failQueue) throw Error(window.failQueue);
+          if (window.pauseQueue)
+            await new Promise((done) => (window.releaseQueue = done));
           window.outbox ??= [];
           const next = {
             key: args.key,
@@ -736,15 +761,19 @@ function desktop() {
             ...window.outbox.filter((i) => i.id !== next.id),
             next,
           ];
+          window.queueChanged(args.key);
           return;
         case "submit_queued":
           window.outbox = window.outbox.filter((i) => i.id !== args.id);
+          window.queueChanged(args.key);
           return;
         case "cancel_pending_texts":
           window.outbox = window.outbox.filter((i) => !args.ids.includes(i.id));
+          window.queueChanged(args.key);
           return;
         case "cancel_queued":
           window.outbox = window.outbox.filter((i) => i.id !== args.id);
+          window.queueChanged(args.key);
           return;
         case "own_card":
           if (args?.card) window.ownCard = args.card;
@@ -1047,6 +1076,7 @@ function desktop() {
         case "recent_transfers":
           return [];
         case "threads":
+          if (localStorage.getItem("test-empty-threads")) return [];
           if (localStorage.getItem("test-many-threads"))
             return Array.from({ length: 1800 }, (_, i) => ({
               key: "v-" + i,
@@ -1073,6 +1103,8 @@ function desktop() {
               unread: 0,
               hidden: hidden.has(key),
             }));
+        case "refresh":
+          return { bound: "127.0.0.1:2425", tcp: true, waiting: "" };
         case "connect":
           if (prefs.nativeOnly && !args.local)
             return {
@@ -1530,9 +1562,40 @@ test("原生单聊图文同一气泡，双击复制文字，从图片撤回整�
   assert.equal(await doc.count(), 0);
   assert.equal(await page.locator(".recalled").count(), 1);
 });
+test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可重试", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.reload({ waitUntil: "networkidle" });
+  const welcome = page.locator(".welcome");
+  await welcome.getByText("连接局域网").waitFor();
+  const nav = page.getByRole("navigation", { name: "主菜单" });
+  assert.equal(
+    await nav.getByRole("button", { name: /连接日志|网络与连接/ }).count(),
+    0,
+  );
+  assert.doesNotMatch(await welcome.innerText(), /IPMsg|UDP|开始内网聊天/);
+  await shot("welcome-clean");
+  await click("开始发现");
+  await welcome.getByText("局域网已连接").waitFor();
+  await page.setViewportSize({ width: 390, height: 680 });
+  await page.evaluate(() => window.loseNetwork());
+  await welcome.getByText("网卡不可用").waitFor();
+  await click("立即重试");
+  await welcome.getByText("局域网已连接").waitFor();
+  await click("设置");
+  await click("网络与连接");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("通信网卡").waitFor();
+  assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("network-settings-small");
+  await click("网络诊断");
+  await dialog.getByText("连接日志", { exact: true }).waitFor();
+  await click("返回设置");
+  await dialog.getByRole("group", { name: "设置分类" }).waitFor();
+});
 test("定向地址批量校验、重叠网卡和跨网段提示", async (t) => {
   const { page, click, shot } = await screen(t);
-  await click("连接日志");
+  await click("设置");
+  await click("网络与连接");
   await click("定向地址");
   const input = page.getByLabel("通过 IP 添加联系人");
   await input.fill("192.0.2.13,192.0.2.13");
@@ -1751,7 +1814,7 @@ test("草稿跨会话、重载、引用回复定位和 GBK 表情检查", async 
   assert.equal(await edit.innerText().then((s) => s.trimEnd()), "");
   await click("表情");
   await click("😀");
-  await page.getByText(/当前文字或引用/).waitFor();
+  await page.getByText(/含无法发送的字符/).waitFor();
   assert(
     await page.getByRole("button", { name: "发送", exact: true }).isDisabled(),
   );
@@ -2666,12 +2729,167 @@ test("原生图片预览支持滚轮、拖拽和双击复位", async (t) => {
   await page.getByText("80%", { exact: true }).waitFor();
 });
 
-test("离线单聊单独确认待发送文字，可以取消", async (t) => {
+test("离线单聊直接回车入队，防连发，切换与重载后仍能取消", async (t) => {
+  const { page, click, edit, open } = await screen(t);
+  await page.evaluate(() => {
+    window.pauseQueue = true;
+    window.peerOffline();
+  });
+  await page.getByText("上线后自动发送", { exact: true }).waitFor();
+  await edit.fill("等你回办公室再看");
+  await edit.press("Enter");
+  await page.waitForFunction(() => !!window.releaseQueue);
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => {
+    window.pauseQueue = false;
+    window.releaseQueue();
+  });
+  const queued = page.locator(".queued-line");
+  await queued.getByText("等待上线").waitFor();
+  assert.equal(await queued.count(), 1);
+  assert.equal((await edit.innerText()).trim(), "");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await queued.getByText(/已送达|已发送/).count(), 0);
+  await edit.fill("还有一条");
+  await click("发送");
+  await queued.getByText("还有一条").waitFor();
+  const commands = await page.evaluate(() =>
+    window.calls.filter((c) =>
+      ["send_message", "enqueue_text", "submit_queued"].includes(c.cmd),
+    ),
+  );
+  assert.deepEqual(
+    commands.map((c) => c.cmd),
+    ["enqueue_text", "enqueue_text"],
+  );
+  assert.deepEqual(commands[0].args.schedule, {
+    id: null,
+    manual: false,
+    ttl: 0,
+  });
+  assert.equal(commands[0].args.key, "a");
+  await queued.last().getByRole("button", { name: "取消待发消息" }).click();
+  await queued.getByText("还有一条").waitFor({ state: "detached" });
+  await click("会话");
+  await page.getByText("陈松", { exact: true }).first().click();
+  await queued.waitFor({ state: "detached" });
+  await page.getByText("林清", { exact: true }).first().click();
+  await queued.getByText("等你回办公室再看").waitFor();
+  await page.evaluate(() =>
+    sessionStorage.setItem("mock-outbox", JSON.stringify(window.outbox)),
+  );
+  await page.reload({ waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.outbox = JSON.parse(sessionStorage.getItem("mock-outbox"));
+  });
+  await open();
+  await page.evaluate(() => window.peerOffline());
+  await queued.getByText("等待上线").waitFor();
+  await click("取消待发消息");
+  await queued.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => window.outbox), []);
+});
+
+test("离线内网通用原生身份排队，入队失败保留草稿，送出事件清除待发", async (t) => {
+  const { page, click, edit } = await screen(t);
+  await page.evaluate(() => window.presence("ready"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.evaluate(() => {
+    window.failQueue = "待发送队列已满";
+    window.presence("gone");
+  });
+  await page.getByText("上线后自动发送", { exact: true }).waitFor();
+  await edit.fill("明天见 👋");
+  await click("发送");
+  await page.getByText(/待发送队列已满/).waitFor();
+  assert.equal((await edit.innerText()).trim(), "明天见 👋");
+  assert.equal(await page.locator(".queued-line").count(), 0);
+  await page.evaluate(() => (window.failQueue = ""));
+  await click("发送");
+  const queued = page.locator(".queued-line");
+  await queued.getByText("明天见 👋").waitFor();
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.calls.find((c) => c.cmd === "enqueue_text").args.peer.nwt_uid,
+    ),
+    "a".repeat(32),
+  );
+  await page.evaluate(() => {
+    window.outbox = [];
+    window.queueChanged("new-contact");
+  });
+  await queued.waitFor({ state: "detached" });
+});
+
+test("离线不丢引用，无可信身份的联系人不能排队", async (t) => {
+  const { page, edit, menu, entry, click } = await screen(t);
+  await edit.fill("保留引用");
+  await menu(4);
+  await entry("引用");
+  await page.evaluate(() => window.peerOffline());
+  await page.getByText("离线时请取消引用后发送").waitFor();
+  await edit.press("Enter");
+  assert.equal(await page.evaluate(() => window.outbox), undefined);
+  await page.locator(".reply-draft").waitFor();
+  await click("取消引用");
+  await click("发送");
+  await page.locator(".queued-line").getByText("保留引用").waitFor();
+  await page.getByText("陈松", { exact: true }).first().click();
+  await page.evaluate(() => window.peerOffline("b"));
+  await page.locator(".offline-panel").waitFor();
+  assert.equal(await edit.count(), 0);
+});
+
+test("本机回声离线可直接发送文字，MCP 待发只能取消", async (t) => {
+  const { page, edit, click } = await screen(t);
+  await page.evaluate(() => window.echoOnline());
+  await page.getByLabel("联系人列表").getByText("回声助手").click();
+  await page.evaluate(() => window.peerOffline("local:echo"));
+  await page.getByText("上线后自动发送", { exact: true }).waitFor();
+  await edit.fill("本机测试");
+  await click("发送");
+  const queued = page.locator(".queued-line");
+  await queued.getByText("等待上线").waitFor();
+  assert.equal(await page.evaluate(() => window.outbox[0].key), "local:echo");
+  await click("取消待发消息");
+  await queued.waitFor({ state: "detached" });
+  await page.evaluate(() => {
+    window.outbox = [
+      {
+        key: "local:echo",
+        id: 7,
+        body: "来自客户端",
+        state: "waiting",
+        mcp: true,
+      },
+    ];
+    window.echoOnline();
+    window.queueChanged("local:echo");
+  });
+  await queued.getByText("来自 MCP · 本次运行有效").waitFor();
+  await click("会话设置");
+  await page.getByRole("menuitem", { name: "待发送消息" }).click();
+  await page
+    .getByLabel("待发送列表")
+    .getByText("来自 MCP · 本次运行有效")
+    .waitFor();
+  for (const name of ["编辑待发送", "立即发送", "添加文件"]) {
+    assert.equal(
+      await page.getByRole("button", { name, exact: true }).count(),
+      0,
+    );
+  }
+  await click("取消待发送");
+  await page.getByText("暂无待发送消息").waitFor();
+});
+
+test("离线单聊可选待发设置，可以取消", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.evaluate(() => window.presence("gone"));
-  await click("上线后发送");
+  await click("待发设置");
   await page
     .getByPlaceholder("写下对方上线后要发送的文字")
     .fill("到办公室后请看下周排期");
@@ -3160,7 +3378,9 @@ test("本机通讯录拒绝重复项、预览表格、导入后重新加载并�
 
 test("原生诊断显示能力与重试，导出请求不带本机日志或联系人", async (t) => {
   const { page, click, shot } = await screen(t);
-  await click("连接日志");
+  await click("设置");
+  await click("网络与连接");
+  await click("网络诊断");
   const modal = page.getByRole("dialog");
   const diagnostic = modal.getByLabel("内网通原生诊断");
   await diagnostic.getByText(/已建立原生连接/).waitFor();
@@ -3452,8 +3672,8 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
 
 test("仅内网通原生模式显示实际服务端口，可建原生群且保留原生单聊", async (t) => {
   const { page, click, shot } = await screen(t);
-  await click("连接日志");
-  await click("连接方式");
+  await click("设置");
+  await click("网络与连接");
   const modal = page.getByRole("dialog");
   const toggle = modal.getByRole("switch", { name: "仅使用内网通原生协议" });
   assert(await toggle.isDisabled());
@@ -3493,8 +3713,8 @@ test("仅内网通原生模式显示实际服务端口，可建原生群且保�
 test("在线修改部门，断开后切换设备发现并保留现有广播范围", async (t) => {
   const { page, click, shot } = await screen(t);
   const modal = page.getByRole("dialog");
-  await click("连接日志");
-  await click("连接方式");
+  await click("设置");
+  await click("网络与连接");
   await modal.getByText("我的内网通名片").click();
   const png = await page.evaluate(() => {
     const c = document.createElement("canvas");
@@ -3791,7 +4011,7 @@ test("离线附件单独确认、按令牌排队并跨会话管理", async (t) =
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.evaluate(() => window.presence("gone"));
-  await click("上线后发送");
+  await click("待发设置");
   await click("添加文件");
   await click("添加文件夹");
   await page.getByText("已选 2 项").waitFor();
@@ -4213,6 +4433,170 @@ test("多选支持反向 Shift 连选与 Esc，撤回后拒绝提交", async (t)
   );
 });
 
+test("MCP 新客户端全部只读，无会话也能切换快捷授权，不选择成员和目录", async (t) => {
+  const { page, click } = await screen(t);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.evaluate(() => localStorage.setItem("test-empty-threads", "1"));
+  await page.reload({ waitUntil: "networkidle" });
+  await page.evaluate(() => (window.mcp.enabled = true));
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("新增客户端");
+  const modal = page.getByRole("dialog");
+  const active = (name) =>
+    modal
+      .getByRole("button", { name, exact: true })
+      .getAttribute("aria-pressed");
+  const grant = () => page.evaluate(() => window.mcp.clients[0]);
+  await modal.getByLabel("客户端名称").fill("Codex");
+  assert.equal(await active("全部只读"), "true");
+  await click("自定义");
+  await modal.getByText("暂无匹配的联系人或已加入的群聊").waitFor();
+  await click("全部只读");
+  await click("授权并生成配置");
+  await click("暂不复制");
+  await modal.getByText("全部会话 · 最近 7 天 · 只读").waitFor();
+  const read = await grant();
+  assert.equal(read.all_conversations, true);
+  assert.equal(read.any_file, false);
+  assert.equal(
+    read.can_draft || read.can_group || read.can_attach || read.can_members,
+    false,
+  );
+  assert.deepEqual(read.keys, []);
+  await click("编辑授权");
+  await click("快捷授权");
+  await modal.getByText("仅用于可信客户端").waitFor();
+  await modal.getByText(/包含今后新增的联系人和加入的群聊/).waitFor();
+  assert.equal(await modal.getByLabel("搜索授权会话").count(), 0);
+  assert.equal(await modal.getByText("添加目录").count(), 0);
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  assert.deepEqual(await grant(), read);
+  await click("保存授权");
+  await modal
+    .getByText(
+      /全部会话 · 最近 7 天 · 单聊直发、群聊直发、本机文件直发、群成员读取/,
+    )
+    .waitFor();
+  assert.deepEqual(await grant(), {
+    ...read,
+    can_draft: true,
+    can_group: true,
+    can_members: true,
+    can_attach: true,
+    any_file: true,
+    roots: [],
+  });
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "mcp_pick_root"),
+    ),
+    false,
+  );
+  await click("编辑授权");
+  assert.equal(await active("快捷授权"), "true");
+  await click("全部只读");
+  await click("保存授权");
+  await modal.getByText("全部会话 · 最近 7 天 · 只读").waitFor();
+  assert.deepEqual(await grant(), read);
+});
+
+test("MCP 自定义会话范围与附件目录各自独立，保存时忽略隐藏选择", async (t) => {
+  const { page, click } = await screen(t);
+  const modal = page.getByRole("dialog");
+  const toggle = (name) => modal.getByRole("switch", { name }).click();
+  const grant = () => page.evaluate(() => window.mcp.clients[0]);
+  await page.evaluate(() => {
+    window.mcp.enabled = true;
+    window.nextRoot = "D:\\工作材料";
+  });
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("新增客户端");
+  await modal.getByLabel("客户端名称").fill("工作助手");
+  await click("自定义");
+  await toggle("允许直接发送单聊消息");
+  await toggle("允许直接发送附件");
+  await modal.getByRole("checkbox", { name: /林清/ }).check();
+  await click("添加目录");
+  await toggle("允许访问全部会话");
+  await toggle("允许直接发送群聊消息");
+  await click("授权并生成配置");
+  await click("暂不复制");
+  await modal.getByText(/全部会话.*指定目录附件直发/).waitFor();
+  const first = await grant();
+  assert.equal(first.all_conversations, true);
+  assert.equal(first.any_file, false);
+  assert.deepEqual(first.keys, []);
+  assert.deepEqual(
+    first.roots.map((r) => r.path),
+    ["D:\\工作材料"],
+  );
+  await click("编辑授权");
+  await toggle("允许访问全部会话");
+  await toggle("允许直接发送群聊消息");
+  await modal.getByRole("checkbox", { name: /陈松/ }).check();
+  await toggle("不限制附件目录");
+  await click("保存授权");
+  await modal.getByText(/1 个会话.*本机文件直发/).waitFor();
+  const second = await grant();
+  assert.equal(second.all_conversations, false);
+  assert.equal(second.any_file, true);
+  assert.deepEqual(second.keys, ["b"]);
+  assert.deepEqual(second.roots, []);
+  await click("编辑授权");
+  await toggle("允许直接发送单聊消息");
+  await click("保存授权");
+  await modal.getByText(/1 个会话.*只读/).waitFor();
+  assert.equal((await grant()).any_file, false);
+});
+
+test("MCP 旧版指定授权往返切换不会扩大范围，快捷授权须显式保存", async (t) => {
+  const { page, click } = await screen(t);
+  const modal = page.getByRole("dialog");
+  await page.evaluate(() => {
+    window.mcp.enabled = true;
+    window.mcp.clients = [
+      {
+        id: "old",
+        name: "旧版连接",
+        keys: ["a"],
+        days: 21,
+        can_draft: true,
+        can_attach: true,
+        roots: [{ id: "dir-0", path: "D:\\示例" }],
+        tools: ["send_attachment"],
+      },
+    ];
+  });
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("编辑授权");
+  await modal.getByText("D:\\示例").waitFor();
+  await click("快捷授权");
+  await modal.getByText(/保存后将替换自定义工具/).waitFor();
+  await click("自定义");
+  assert.ok(await modal.getByRole("checkbox", { name: /林清/ }).isChecked());
+  await modal.getByText("D:\\示例").waitFor();
+  await click("保存授权");
+  await modal.getByText("授权已更新").waitFor();
+  const stored = await page.evaluate(() => window.mcp.clients[0]);
+  assert.equal(stored.all_conversations, false);
+  assert.equal(stored.any_file, false);
+  assert.deepEqual(stored.keys, ["a"]);
+  assert.deepEqual(stored.tools, ["send_attachment"]);
+  assert.equal(stored.roots[0].path, "D:\\示例");
+  await click("编辑授权");
+  await click("快捷授权");
+  await click("保存授权");
+  await modal.getByText(/全部会话 · 最近 21 天.*本机文件直发/).waitFor();
+  const updated = await page.evaluate(() => window.mcp.clients[0]);
+  assert.equal(updated.id, "old");
+  assert.equal(updated.tools, null);
+  assert.deepEqual(updated.keys, []);
+  assert.deepEqual(updated.roots, []);
+});
+
 test("MCP 管理按需加载、单独授权会话、配置只可复制一次、重置与撤销", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => {
@@ -4234,6 +4618,7 @@ test("MCP 管理按需加载、单独授权会话、配置只可复制一次、�
   await shot("mcp-off");
   await toggle.click();
   await add.click();
+  await click("自定义");
   await modal.getByLabel("客户端名称").fill("本机助理");
   const submit = modal.getByRole("button", { name: "授权并生成配置" });
   assert.ok(await submit.isDisabled());
@@ -4347,6 +4732,7 @@ test("MCP 缺少程序时保持停用，排除变更身份和未加入的群，�
   await click("刷新 MCP 状态");
   await toggle.click();
   await click("新增客户端");
+  await click("自定义");
   assert.equal(
     await modal.getByRole("checkbox", { name: /绘图小组|林清/ }).count(),
     0,
@@ -4392,6 +4778,7 @@ test("MCP 暗色小窗异常提示，防止重复授权和身份变更后误保�
   await page.evaluate(() => (window.mcp.warning = null));
   await modal.getByRole("switch", { name: "本机 MCP 服务" }).click();
   await click("新增客户端");
+  await click("自定义");
   await modal.getByLabel("客户端名称").fill("本机助理");
   await modal.getByText(/客户端名称已存在/).waitFor();
   await modal.getByRole("checkbox", { name: /林清/ }).check();
@@ -4430,6 +4817,7 @@ test("MCP 一键复制 Codex TOML 保留中文路径、空格和反斜线，重�
   await click("设置");
   await click("AI 与 MCP");
   await click("新增客户端");
+  await click("自定义");
   await modal.getByLabel("客户端名称").fill("Codex 本机");
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   await click("授权并生成配置");
@@ -4478,6 +4866,7 @@ test("MCP 配置检查不显示凭证，单聊直接发送默认关闭且不能�
   await shot("mcp-diagnostic");
   await click("授权客户端");
   await click("新增客户端");
+  await click("自定义");
   await modal.getByLabel("客户端名称").fill("单聊助理");
   const toggle = modal.getByRole("switch", { name: "允许直接发送单聊消息" });
   const submit = modal.getByRole("button", { name: "授权并生成配置" });
@@ -4539,6 +4928,7 @@ test("MCP 关闭或直接发送时无审批入口和浮层，输入中的消息�
   assert.doesNotMatch(await modal.innerText(), /审批|待审/);
   await modal.getByRole("switch", { name: "本机 MCP 服务" }).click();
   await click("新增客户端");
+  await click("自定义");
   await modal.getByLabel("客户端名称").fill("消息助手");
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   const send = modal.getByRole("switch", { name: "允许直接发送单聊消息" });
@@ -4595,6 +4985,7 @@ test("MCP 群聊和成员权限独立，附件需选目录，关闭发送权限�
   await click("设置");
   await click("AI 与 MCP");
   await click("新增客户端");
+  await click("自定义");
   await modal.getByLabel("客户端名称").fill("绘图助理");
   const toggle = (name) => modal.getByRole("switch", { name });
   const group = toggle("允许直接发送群聊消息");
@@ -4669,6 +5060,7 @@ test("MCP 直发同时受会话、权限开关和工具白名单约束，记录�
   await click("设置");
   await click("AI 与 MCP");
   await click("新增客户端");
+  await click("自定义");
   await modal.getByLabel("客户端名称").fill("发送助手");
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   const group = modal.getByRole("switch", { name: "允许直接发送群聊消息" });
@@ -4753,6 +5145,7 @@ test("MCP 工具白名单、临时有效期和自定义续期，旧授权保留�
   await click("设置");
   await click("AI 与 MCP");
   await click("新增客户端");
+  await click("自定义");
   const modal = page.getByRole("dialog");
   const period = modal.getByLabel("授权有效期");
   const submit = modal.getByRole("button", { name: "授权并生成配置" });
@@ -4940,6 +5333,7 @@ test("MCP 关键词直接创建本机待办，不遮挡新消息", async (t) => 
   await click("设置");
   await click("AI 与 MCP");
   await click("新增客户端");
+  await click("自定义");
   await modal.getByLabel("客户端名称").fill("待办助手");
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   const tools = modal.locator(".mcp-tools");
@@ -5001,6 +5395,7 @@ test("MCP 关键词规则需三项工具，撤掉任一项或留空都会清除"
   await click("设置");
   await click("AI 与 MCP");
   await click("新增客户端");
+  await click("自定义");
   const modal = page.getByRole("dialog");
   const tools = modal.locator(".mcp-tools");
   const keyword = modal.getByLabel("待办关键词（选填）");
@@ -5277,4 +5672,101 @@ test("MCP 旧授权仅含已移除工具时保持零权限，可按需开启单�
   assert.deepEqual(client.tools, ["send_message"]);
   assert.equal(client.can_group, false);
   assert.equal(client.can_attach, false);
+});
+
+test("下拉框在窄屏和深浅主题可完整展开并用键盘选择", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => (window.mcp.enabled = true));
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("新增客户端");
+  const period = page.getByLabel("授权有效期");
+  for (const dark of [false, true]) {
+    await page.setViewportSize(
+      dark ? { width: 360, height: 560 } : { width: 1080, height: 720 },
+    );
+    await page.evaluate(
+      (d) => document.documentElement.classList.toggle("dark", d),
+      dark,
+    );
+    await period.scrollIntoViewIfNeeded();
+    const style = await period.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        fits:
+          el.clientHeight >=
+          parseFloat(s.lineHeight) +
+            parseFloat(s.paddingTop) +
+            parseFloat(s.paddingBottom),
+        popup: s.appearance === "base-select",
+        contrast: s.color !== s.backgroundColor,
+        background: s.backgroundColor,
+      };
+    });
+    assert.ok(style.fits && style.contrast);
+    if (!style.popup) continue;
+    await period.click();
+    const option = period.locator("option[value=week]");
+    await option.waitFor();
+    const visible = await option.evaluate((el, background) => {
+      const rect = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return (
+        rect.left >= 0 &&
+        rect.right <= innerWidth &&
+        rect.top >= 0 &&
+        rect.bottom <= innerHeight &&
+        s.backgroundColor === background &&
+        s.color !== s.backgroundColor
+      );
+    }, style.background);
+    assert.ok(visible);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    assert.equal(await period.inputValue(), dark ? "day" : "hour");
+    await period.click();
+    await page.keyboard.press("Escape");
+    assert.ok(await period.isVisible());
+  }
+});
+
+test("窄窗口的长部门名不盖住箭头，展开后可换行查看", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => window.presence("native"));
+  await page.setViewportSize({ width: 390, height: 600 });
+  await click("返回主页");
+  await click("联系人");
+  const filter = page.getByLabel("按分组筛选");
+  await filter.waitFor();
+  const custom = await filter.evaluate((el) => {
+    if (!el.querySelector("selectedcontent")) return false;
+    el.options[1].text = "研发部门界面设计组-A".repeat(12);
+    el.selectedIndex = 1;
+    return true;
+  });
+  if (!custom) return;
+  assert.ok(
+    await filter.evaluate((el) => {
+      const label = el.querySelector("selectedcontent");
+      return (
+        label.scrollWidth > label.clientWidth &&
+        getComputedStyle(label).textOverflow === "ellipsis" &&
+        el.scrollWidth <= el.clientWidth + 1
+      );
+    }),
+  );
+  await filter.click();
+  const option = filter.locator("option").nth(1);
+  await option.waitFor();
+  assert.ok(
+    await option.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return (
+        rect.left >= 0 &&
+        rect.right <= innerWidth &&
+        rect.height > 40 &&
+        el.scrollWidth <= el.clientWidth + 1
+      );
+    }),
+  );
 });

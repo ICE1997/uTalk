@@ -5,7 +5,6 @@ import {
   Star,
   Search,
   ArrowDownUp,
-  ChartNoAxesColumnIncreasing,
   MessagesSquare,
   Radio,
   Settings,
@@ -23,7 +22,7 @@ import {
   EmptyDescription,
   EmptyContent,
 } from "@/components/ui/empty";
-import type { NetworkTab } from "./NetworkPanel";
+import type { NetworkEntry } from "./NetworkPanel";
 import { Separator } from "@/components/ui/separator";
 import { UsersRound as GroupIcon } from "lucide-react";
 import { Contacts } from "./Contacts";
@@ -68,31 +67,26 @@ function SelfButton({ open }: { open: () => void }) {
 }
 
 function Welcome() {
-  const { mode, busy, connect, disconnect, refresh, waiting, network } =
-    useSession();
+  const mode = useSession((s) => s.mode);
+  const waiting = useSession((s) => s.waiting);
+  const busy = useSession((s) => s.busy);
+  const targeted = useSession((s) => s.network?.prefs.broadcast === false);
+  const note = waiting || (!mode && targeted ? "仅向定向地址发送上线通知" : "");
+  const { connect, disconnect, refresh } = useSession.getState();
   return (
     <Empty className="welcome">
       <img src={bubbles} alt="" />
       <EmptyHeader>
-        <EmptyTitle>
+        <EmptyTitle role="status">
           {waiting
-            ? "正在等待网络"
+            ? "等待重连"
             : !mode
-              ? "连接到局域网"
+              ? "连接局域网"
               : mode === "local"
-                ? "本机测试"
-                : "已连接到局域网"}
+                ? "本机测试中"
+                : "局域网已连接"}
         </EmptyTitle>
-        <EmptyDescription>
-          {waiting ||
-            (!mode
-              ? network?.prefs.broadcast === false
-                ? "仅向已保存的地址发送定向发现。"
-                : "发现在线联系人，开始内网聊天。"
-              : mode === "local"
-                ? "选择回声助手，测试文字和文件收发。"
-                : "选择在线联系人，开始内网聊天。")}
-        </EmptyDescription>
+        {note && <EmptyDescription>{note}</EmptyDescription>}
       </EmptyHeader>
       <EmptyContent>
         <Button
@@ -118,7 +112,6 @@ function Welcome() {
           </Button>
         )}
       </EmptyContent>
-      <p>{mode === "local" ? "127.0.0.1" : "UDP 2425"} · IPMsg</p>
     </Empty>
   );
 }
@@ -128,7 +121,7 @@ export function App() {
     | "settings"
     | "security"
     | "mcp"
-    | NetworkTab
+    | NetworkEntry
     | "transfers"
     | "search"
     | "stars"
@@ -167,8 +160,7 @@ export function App() {
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
   const library = modal === "search" || modal === "stars";
-  const networkOpen =
-    modal === "logs" || modal === "network" || modal === "addresses";
+  const networkOpen = modal === "network" || modal === "addresses";
   const contact = peers[selected];
   const tasks = useSession(
     (s) => s.transfers.filter((r) => inProgress(r.item)).length,
@@ -262,19 +254,14 @@ export function App() {
         <Button
           size="icon"
           variant="ghost"
-          aria-label="连接日志"
-          title="网络诊断与连接日志"
-          aria-pressed={networkOpen}
-          onClick={() => setModal("logs")}
-        >
-          <ChartNoAxesColumnIncreasing />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
           aria-label="设置"
           title="设置"
-          aria-pressed={modal === "settings"}
+          aria-pressed={
+            modal === "settings" ||
+            modal === "network" ||
+            modal === "security" ||
+            modal === "mcp"
+          }
           onClick={() => setModal("settings")}
         >
           <Settings />
@@ -396,7 +383,12 @@ export function App() {
             </Suspense>
           ) : modal ? (
             <Suspense fallback={<span role="status">正在加载网络设置…</span>}>
-              <NetworkPanel initial={modal} />
+              <NetworkPanel
+                initial={modal}
+                back={
+                  modal === "network" ? () => setModal("settings") : undefined
+                }
+              />
             </Suspense>
           ) : null}
         </DialogContent>

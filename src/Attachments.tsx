@@ -140,7 +140,7 @@ export default function Composer({
   const parts = blocksOf(draft);
   const media = parts.filter((p): p is Media => p.kind !== "text");
   const hasFolder = media.some((p) => p.kind === "file" && p.items);
-  const textOnly = !canFiles(contact);
+  const textOnly = !contact.online || !canFiles(contact);
   const folders = canFolders(contact);
   const nativeRoom = !!contact.seat?.native;
   const [ctrl, setCtrl] = useState(
@@ -222,7 +222,11 @@ export default function Composer({
   }
   function paste(images: File[]) {
     if (textOnly) {
-      report("当前连接仅支持文字，对方未提供文件传输端口。");
+      report(
+        contact.online
+          ? "当前连接仅支持文字，对方未提供文件传输端口。"
+          : "离线时仅可发送文字。",
+      );
       return;
     }
     void prepare(async () => {
@@ -485,7 +489,9 @@ export default function Composer({
                   ])
           }
           insert={insert}
-          legacy={!contact.native_chat && contact.charset === "Gbk"}
+          legacy={
+            contact.online && !contact.native_chat && contact.charset === "Gbk"
+          }
         />
         {!textOnly && (
           <Button
@@ -539,7 +545,7 @@ export default function Composer({
         <small className={snipping ? "clip-hint" : ""} aria-live="polite">
           {snipping
             ? "截图后按 Ctrl + V 粘贴"
-            : (textOnly ? "原生文字 · " : "") +
+            : (contact.online && textOnly ? "原生文字 · " : "") +
               (ctrl
                 ? "Ctrl + Enter 发送 · Enter 换行"
                 : "Enter 发送 · Shift + Enter 换行")}

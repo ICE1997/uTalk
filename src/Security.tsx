@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -168,7 +169,7 @@ function Privacy({ info }: { info: SecurityInfo }) {
       <section className="security-section">
         <label className="security-row">
           <b>自动锁定</b>
-          <select
+          <Select
             value={minutes}
             onChange={(e) => {
               setMinutes(Number(e.target.value));
@@ -182,7 +183,7 @@ function Privacy({ info }: { info: SecurityInfo }) {
                 {m ? "闲置 " + m + " 分钟" : "关闭"}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <p>
           启用后，启动或闲置超时需要输入
@@ -233,7 +234,7 @@ function Privacy({ info }: { info: SecurityInfo }) {
       <section className="security-section">
         <label className="security-row">
           <b>聊天记录保留</b>
-          <select
+          <Select
             value={days}
             onChange={(e) => {
               setDays(Number(e.target.value));
@@ -246,7 +247,7 @@ function Privacy({ info }: { info: SecurityInfo }) {
                 {d ? d + " 天" : "永久"}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <p>
           每次启动时清理过期消息及其收藏和附件记录，保留磁盘上的文件。可在备份页立即清理。

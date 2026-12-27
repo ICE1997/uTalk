@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -26,57 +27,18 @@ import {
 } from "@/components/ui/dialog";
 import { formatSize } from "./Transfers";
 import { Input } from "@/components/ui/input";
-import {
-  type Contact,
-  displayName,
-  peerInfo,
-  useSession,
-  canFolders,
-} from "./session";
+import { type Contact, displayName, peerInfo, useSession } from "./session";
 import "./outbox.css";
 import { groupTasks, RoomTextControls, type RoomTask } from "./RoomTextTasks";
-const statuses = {
-  waiting: "等待上线",
-  changed: "源文件已变更或不可用，请重新选择",
-  manual: "等我手动发送",
-  expired: "已过期，不会发送",
-  sending: "正在提交",
-  failed: "提交失败，已停止",
-  unknown: "上次提交结果未知，请核对聊天记录",
-};
-type Attachment = { size: number; items?: number | null; attempts: number };
+import {
+  describe,
+  ready,
+  type Attachment,
+  type Item,
+  McpOrigin,
+} from "./QueuedTexts";
+export { describe, ready, type Item } from "./QueuedTexts";
 type Preview = Omit<Attachment, "attempts"> & { token: string; name: string };
-export type Item = {
-  key: string;
-  file?: Attachment | null;
-  id: number;
-  body: string;
-  state: keyof typeof statuses;
-  expires?: number | null;
-};
-export function ready(p: Contact | undefined, item: Item) {
-  if (!p?.online || p.changed) return false;
-  if (!item.file) return !!p.fingerprint || !!p.native_chat;
-  if (item.file.items) return canFolders(p);
-  return !!p.fingerprint || !!p.native_file_port;
-}
-export function describe(p: Contact | undefined, item: Item) {
-  if (item.file && item.state === "sending")
-    return "已提交 · 进度见文件传输中心";
-  if (item.state !== "waiting" && item.state !== "manual")
-    return statuses[item.state];
-  if (p?.changed) return "设备身份已变化，已停止投递";
-  if (!p) return "未找到原联系人";
-  if (p.online && !ready(p, item))
-    return item.file
-      ? item.file.items
-        ? "等待文件夹通道"
-        : "等待文件通道"
-      : "等待文字通道";
-  if (item.state === "manual") return statuses.manual;
-  if (item.file?.attempts) return "上次传输中断 · 等待重新邀请";
-  return p.online ? "等待下次上线" : statuses.waiting;
-}
 function FileSize({ file }: { file: Attachment | Preview }) {
   return (
     <span className="whitespace-nowrap">
@@ -227,13 +189,13 @@ export default function Outbox({
           <DialogDescription>
             {person ? (
               <>
-                {displayName(person)} · 保存在本机，双方同时在线时可发送。
+                {displayName(person)}
                 {person.nwt_uid
-                  ? "内网通设备标识未经验证，请勿排队发送敏感内容。"
+                  ? " · 内网通身份未经验证，请勿发送敏感内容。"
                   : ""}
               </>
             ) : (
-              "管理单聊待发和群文字补发。群文字按待处理人数计数，群附件请在文件传输中心查看。"
+              "群消息按待补发人数计数。"
             )}
           </DialogDescription>
         </DialogHeader>
@@ -292,6 +254,7 @@ export default function Outbox({
                           <FileSize file={item.file} /> ·{" "}
                         </>
                       )}
+                      {item.mcp && <McpOrigin />}
                       {describe(target, item)}
                       {item.expires &&
                       !["expired", "sending"].includes(item.state)
@@ -302,6 +265,7 @@ export default function Outbox({
                     </small>
                   </div>
                   {person &&
+                    !item.mcp &&
                     !item.file &&
                     !adding &&
                     ["manual", "waiting"].includes(item.state) &&
@@ -317,6 +281,7 @@ export default function Outbox({
                       </Button>
                     )}
                   {target &&
+                    !item.mcp &&
                     ready(target, item) &&
                     ["manual", "waiting", "failed"].includes(item.state) && (
                       <Button
@@ -391,7 +356,7 @@ export default function Outbox({
           ))}
         {person && !person.changed && (
           <>
-            {editing === null && (
+            {editing === null && person.key !== "local:echo" && (
               <div className="flex gap-2 flex-wrap items-center">
                 <Button
                   variant="outline"
@@ -453,10 +418,10 @@ export default function Outbox({
                   ))}
                 </ul>
                 <p className="text-xs text-muted-foreground">
-                  只记录本机路径和内容摘要，发送前重新校验。
+                  发送前校验文件内容。
                   {manual
-                    ? "对方上线后需在待发送中心手动发出邀请。"
-                    : "对方上线后自动邀请，连接中断时最多再邀请两次。接收方仍需确认。"}
+                    ? "请在待发送中心手动邀请。"
+                    : "上线后自动邀请，中断后最多重试两次。接收方仍需确认。"}
                 </p>
               </div>
             ) : (
@@ -469,19 +434,19 @@ export default function Outbox({
               />
             )}
             <div className="flex gap-2 flex-wrap items-center text-sm">
-              <select
+              <Select
                 aria-label="发送方式"
-                className="rounded-md border p-2 flex-1"
+                className="flex-1"
                 disabled={busy}
                 value={manual ? "manual" : "auto"}
                 onChange={(e) => setManual(e.target.value === "manual")}
               >
                 <option value="auto">下次上线自动发送</option>
                 <option value="manual">仅手动发送</option>
-              </select>
-              <select
+              </Select>
+              <Select
                 aria-label="有效期"
-                className="rounded-md border p-2 flex-1"
+                className="flex-1"
                 value={ttl}
                 disabled={busy}
                 onChange={(e) => setTtl(Number(e.target.value))}
@@ -491,7 +456,7 @@ export default function Outbox({
                 <option value={3600}>1 小时内</option>
                 <option value={86400}>24 小时内</option>
                 <option value={604800}>7 天内</option>
-              </select>
+              </Select>
             </div>
           </>
         )}

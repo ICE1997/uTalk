@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { future, lastMinute, localMinute } from "./mcpDates";
@@ -22,7 +23,7 @@ const sections = [
       list_group_members: "读取群成员",
       list_transfers: "传输列表",
       get_transfer_status: "查询传输状态",
-      list_attachment_roots: "读取授权目录",
+      list_attachment_roots: "查询附件范围",
     },
   ],
   [
@@ -83,10 +84,10 @@ export function ToolPicker({
         </summary>
         <div className="mcp-tool-content">
           <p className="mcp-caption">
-            发送消息、发送附件和读取群成员还需开启上方对应权限。重试群聊发送需要群聊发送、群成员读取及原发送工具权限。
+            发送和读取群成员需开启对应权限。重试群发需保留群聊发送、成员读取和原工具权限。
           </p>
           <p className="mcp-caption">
-            订阅事件通过长轮询接收更新，不含消息正文。同时允许「读取新增消息」「创建本机待办」「订阅事件」后，可设置自动创建待办的关键词。关闭任一项会清除关键词。
+            待办关键词依赖「读取新增消息」「创建本机待办」「订阅事件」，关闭任一项会清除关键词。
           </p>
           <div className="mcp-actions">
             <Button
@@ -173,7 +174,7 @@ export function ExpiryEditor({
     <div className="mcp-expiry">
       <label>
         授权有效期
-        <select
+        <Select
           disabled={disabled}
           value={value.mode}
           onChange={(e) =>
@@ -185,7 +186,7 @@ export function ExpiryEditor({
           <option value="day">1 天</option>
           <option value="week">7 天</option>
           <option value="custom">自定义到期时间</option>
-        </select>
+        </Select>
       </label>
       {value.mode === "custom" ? (
         <>
@@ -215,9 +216,7 @@ export function ExpiryEditor({
         </>
       ) : (
         <p className="mcp-caption">
-          {value.mode === "permanent"
-            ? "授权一直有效，可随时撤销。"
-            : "从保存授权时起计时，到期后自动停止访问。"}
+          {value.mode === "permanent" ? "可随时撤销" : "从保存时起计时"}
         </p>
       )}
     </div>

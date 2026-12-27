@@ -29,7 +29,7 @@ const labels: Record<string, string> = {
   accepted: "已创建",
   partial: "部分成功",
   pending: "待发送",
-  queued: "已排队",
+  queued: "等待对方上线",
   waiting: "等待接收",
   transferring: "传输中",
   failed: "失败",

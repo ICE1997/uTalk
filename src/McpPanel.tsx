@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
@@ -43,6 +44,8 @@ type Client = {
   id: string;
   name: string;
   keys: string[];
+  all_conversations?: boolean;
+  any_file?: boolean;
   days: number;
   connected: boolean;
   can_draft: boolean;
@@ -81,6 +84,8 @@ type Grant = {
   name: string;
   days: number;
   keys: string[];
+  allConversations: boolean;
+  anyFile: boolean;
   canDraft: boolean;
   canGroup: boolean;
   canMembers: boolean;
@@ -169,6 +174,7 @@ function access(
     | "can_group"
     | "can_attach"
     | "can_members"
+    | "any_file"
     | "tools"
     | "action_keyword"
   >,
@@ -187,7 +193,9 @@ function access(
     [
       direct && "单聊直发",
       group && "群聊直发",
-      attachment && (direct || group) && "附件直发",
+      attachment &&
+        (direct || group) &&
+        (client.any_file ? "本机文件直发" : "指定目录附件直发"),
       client.can_members && has("list_group_members") && "群成员读取",
       has("list_pending_actions") && "读取待办",
       action && "创建待办",
@@ -197,6 +205,22 @@ function access(
       .filter(Boolean)
       .join("、") || (tools.length ? "只读" : "暂无可用工具，请编辑授权");
   return { direct, group, attachment, action, summary };
+}
+
+const modes = ["全部只读", "快捷授权", "自定义"] as const;
+type Mode = (typeof modes)[number];
+
+function initialMode(client?: Client): Mode {
+  if (!client) return "全部只读";
+  // Missing flags are legacy, restricted grants, even with an empty key list.
+  if (!client.all_conversations || client.tools || client.action_keyword)
+    return "自定义";
+  const { can_draft, can_group, can_members, can_attach, any_file } = client;
+  if (can_draft && can_group && can_members && can_attach && any_file)
+    return "快捷授权";
+  if (!can_draft && !can_group && !can_members && !can_attach)
+    return "全部只读";
+  return "自定义";
 }
 
 function GrantEditor({
@@ -212,10 +236,19 @@ function GrantEditor({
   save: (grant: Grant) => void;
   cancel: () => void;
 }) {
-  const peers = useSession((s) => s.peers);
+  const [mode, setMode] = useState(() => initialMode(client));
+  const custom = mode === "自定义";
+  const quick = mode === "快捷授权";
+  const [all, setAll] = useState(client?.all_conversations ?? false);
+  const [unrestricted, setUnrestricted] = useState(client?.any_file ?? false);
+  const allConversations = !custom || all;
+  const peers = useSession((s) => (allConversations ? null : s.peers));
   const [name, rename] = useState(client?.name ?? "");
   const [days, setDays] = useState(String(client?.days ?? 7));
-  const [tools, changeTools] = useState<string[] | null>(client?.tools ?? null);
+  const [customTools, changeTools] = useState<string[] | null>(
+    client?.tools ?? null,
+  );
+  const tools = custom ? customTools : null;
   const [keyword, changeKeyword] = useState(client?.action_keyword ?? "");
   const actionKeyword = (supportsRule(tools) && keyword.trim()) || null;
   const invalidKeyword =
@@ -226,15 +259,21 @@ function GrantEditor({
     custom: client?.expires_at ?? null,
   }));
   const now = useExpiryClock([expiry.custom]);
-  const [canSend, allowSend] = useState(client?.can_draft ?? false);
-  const [canGroup, allowGroup] = useState(client?.can_group ?? false);
-  const [canMembers, allowMembers] = useState(client?.can_members ?? false);
-  const [canAttach, allowAttach] = useState(client?.can_attach ?? false);
+  const [send, allowSend] = useState(client?.can_draft ?? false);
+  const [group, allowGroup] = useState(client?.can_group ?? false);
+  const [members, allowMembers] = useState(client?.can_members ?? false);
+  const [attach, allowAttach] = useState(client?.can_attach ?? false);
+  const canSend = custom ? send : quick;
+  const canGroup = custom ? group : quick;
+  const canMembers = custom ? members : quick;
+  const canAttach = custom ? attach : quick;
+  const anyFile = canAttach && (quick || unrestricted);
   const granted = access({
     can_draft: canSend,
     can_group: canGroup,
     can_members: canMembers,
     can_attach: canAttach,
+    any_file: anyFile,
     tools,
     action_keyword: actionKeyword,
   });
@@ -268,9 +307,13 @@ function GrantEditor({
   const [keys, select] = useState(() => new Set(client?.keys));
   const people = useMemo(
     () =>
-      Object.values(peers)
-        .filter(eligible)
-        .sort((a, b) => displayName(a).localeCompare(displayName(b), "zh-CN")),
+      peers
+        ? Object.values(peers)
+            .filter(eligible)
+            .sort((a, b) =>
+              displayName(a).localeCompare(displayName(b), "zh-CN"),
+            )
+        : [],
     [peers],
   );
   const q = query.trim().toLowerCase();
@@ -282,17 +325,19 @@ function GrantEditor({
           (v) => v?.toLowerCase().includes(q),
         )),
   );
-  const invalid = Array.from(keys).filter(
-    (k) => !peers[k] || !eligible(peers[k]),
-  );
+  const invalid = peers
+    ? Array.from(keys).filter((k) => !peers[k] || !eligible(peers[k]))
+    : [];
   const duplicate = clients.some(
     (c) =>
       c.id !== client?.id && c.name.toLowerCase() === name.trim().toLowerCase(),
   );
   const needsDirect =
+    peers &&
     canSend &&
     ![...keys].some((k) => peers[k] && !peers[k].seat && eligible(peers[k]));
   const needsGroup =
+    peers &&
     (canGroup || canMembers) &&
     ![...keys].some((k) => peers[k]?.seat && eligible(peers[k]));
   const valid =
@@ -302,15 +347,15 @@ function GrantEditor({
     !needsDirect &&
     !needsGroup &&
     (!canAttach ||
-      ((canSend || canGroup) && roots.length > 0 && roots.length <= 8)) &&
+      ((canSend || canGroup) &&
+        (anyFile || (roots.length > 0 && roots.length <= 8)))) &&
     !!name.trim() &&
     !duplicate &&
     Number.isInteger(Number(days)) &&
     Number(days) >= 1 &&
     Number(days) <= 90 &&
-    keys.size > 0 &&
-    keys.size <= 128 &&
-    !invalid.length;
+    (allConversations ||
+      (keys.size > 0 && keys.size <= 128 && !invalid.length));
   function toggle(k: string) {
     select((prev) => {
       const next = new Set(prev);
@@ -334,12 +379,14 @@ function GrantEditor({
             id: client?.id ?? null,
             name: name.trim(),
             days: Number(days),
-            keys: [...keys],
+            allConversations,
+            keys: allConversations ? [] : [...keys],
             canDraft: canSend,
             canGroup,
             canMembers,
             canAttach,
-            roots: canAttach ? roots : [],
+            anyFile,
+            roots: canAttach && !anyFile ? roots : [],
             tools,
             expiresAt,
             actionKeyword,
@@ -375,252 +422,324 @@ function GrantEditor({
           客户端名称已存在，请换一个名称。
         </p>
       )}
-      <p className="mcp-caption">
-        每次查询可读取最近 1–90 天内的记录，包含授权后收到的新消息。AI
-        客户端可能会将查询结果发送给云端模型。
-      </p>
+      <div className="mcp-presets" role="group" aria-label="授权方式">
+        {modes.map((item) => (
+          <button
+            type="button"
+            key={item}
+            disabled={editingDisabled}
+            aria-pressed={mode === item}
+            onClick={() => setMode(item)}
+          >
+            {mode === item && <Check size={15} aria-hidden />}
+            {item}
+          </button>
+        ))}
+      </div>
+      {!custom && (
+        <div
+          className={quick ? "mcp-warning mcp-grant-summary" : "mcp-ready"}
+          role="status"
+        >
+          {quick ? (
+            <>
+              <strong>仅用于可信客户端</strong>
+              <p>
+                可读全部会话和群成员，单聊、群聊可直发消息和本机文件，无需选择目录或逐条确认。
+              </p>
+            </>
+          ) : (
+            <p>仅可读取全部会话。</p>
+          )}
+          <p>包含今后新增的联系人和加入的群聊。</p>
+          {client?.tools && (
+            <p>此方案使用默认工具，保存后将替换自定义工具并清除待办关键词。</p>
+          )}
+        </div>
+      )}
       <ExpiryEditor
         value={expiry}
         change={changeExpiry}
         now={now}
         disabled={editingDisabled}
       />
-      <div className="mcp-policy" role="group" aria-label="额外权限">
-        <Permission
-          label="允许直接发送单聊消息"
-          enabled={canSend}
-          disabled={editingDisabled}
-          change={(value) => {
-            allowSend(value);
-            if (!value && !canGroup) allowAttach(false);
-          }}
-        />
-        <Permission
-          label="允许直接发送群聊消息"
-          enabled={canGroup}
-          disabled={editingDisabled}
-          change={(value) => {
-            allowGroup(value);
-            if (!value && !canSend) allowAttach(false);
-          }}
-        />
-        <Permission
-          label="允许读取群成员"
-          enabled={canMembers}
-          disabled={editingDisabled}
-          change={allowMembers}
-        />
-        <Permission
-          label="允许直接发送附件"
-          enabled={canAttach}
-          disabled={editingDisabled || (!canSend && !canGroup)}
-          change={allowAttach}
-        />
-        <p className="mcp-caption">
-          单聊限在线的 uTalk 安全连接和内网通原生会话。群内 @
-          成员需允许读取群成员。发送附件还需开启单聊或群聊发送权限。
-        </p>
-      </div>
-      {canAttach && (
-        <div className="mcp-roots">
-          <div className="mcp-row">
-            <strong>授权目录 · {roots.length}/8</strong>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={editingDisabled || roots.length >= 8}
-              onClick={() => void addRoot()}
-            >
-              <FolderOpen />
-              添加目录
-            </Button>
-          </div>
-          <p className="mcp-caption">
-            客户端可查看目录名并直接发送其中的图片和文件。请选择本地磁盘或移动盘上的子目录，避开含敏感资料的目录。
-          </p>
-          {roots.map((path) => (
-            <div className="mcp-root" key={path}>
-              <bdi>{path}</bdi>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={"移除目录 " + path}
-                disabled={editingDisabled}
-                onClick={() => {
-                  setRoots(roots.filter((item) => item !== path));
-                  report("");
-                }}
-              >
-                <X />
-              </Button>
-            </div>
-          ))}
-          {rootError && (
-            <p role="alert" className="file-error">
-              {rootError}
-            </p>
-          )}
-        </div>
-      )}
-      {client?.tools?.length === 0 && tools?.length === 0 && (
-        <p className="mcp-caption">
-          旧授权中的工具已移除，请重新选择工具。开启直发还需勾选对应的发送权限。
-        </p>
-      )}
-      {((canSend && !granted.direct) ||
-        (canGroup && !granted.group) ||
-        (canAttach && !granted.attachment)) && (
-        <p className="mcp-caption" role="status">
-          部分发送权限缺少对应工具，请检查下方的工具权限。
-        </p>
-      )}
-      <ToolPicker
-        tools={tools}
-        change={(next) => {
-          changeTools(next);
-          if (!supportsRule(next)) changeKeyword("");
-        }}
-        disabled={editingDisabled}
-      />
-      {supportsRule(tools) && (
-        <div className="mcp-keyword">
-          <label htmlFor="mcp-keyword">待办关键词（选填）</label>
-          <Input
-            id="mcp-keyword"
-            disabled={editingDisabled}
-            value={keyword}
-            aria-invalid={invalidKeyword}
-            onChange={(e) => changeKeyword(e.target.value)}
-            placeholder="输入 1–32 字，留空关闭规则"
-          />
-          {invalidKeyword && (
-            <p role="alert" className="file-error">
-              关键词最多 32 字，请移除控制字符。
-            </p>
-          )}
-          <p className="mcp-caption">
-            授权会话新收到的纯文字包含该词时，本机会用前 200
-            字直接创建待办。锁定期间、离线历史和附件不会触发此规则。
-          </p>
-        </div>
-      )}
-      {needsDirect && (
-        <p className="mcp-warning" role="alert">
-          允许直接发送单聊消息时，请至少选择一个单聊联系人。
-        </p>
-      )}
-      {needsGroup && (
-        <p className="mcp-warning" role="alert">
-          使用群聊权限时，请至少选择一个已加入的群聊。
-        </p>
-      )}
-      <div className="mcp-row">
-        <strong>授权会话</strong>
-        <button
-          type="button"
-          className="mcp-picked"
-          aria-pressed={pickedOnly}
-          onClick={() => {
-            filter((v) => !v);
-            expand(60);
-            search("");
-          }}
-        >
-          {pickedOnly ? "显示全部" : "查看已选"} · {keys.size}/128
-        </button>
-      </div>
-      {invalid.length > 0 && (
-        <div className="mcp-warning" role="alert">
-          {invalid.length} 个已选会话已不可用或身份有变化。
-          <button
-            type="button"
-            className="underline"
-            onClick={() =>
-              select(new Set([...keys].filter((key) => !invalid.includes(key))))
-            }
-          >
-            移除这些会话
-          </button>
-        </div>
-      )}
-      <Input
-        type="search"
-        aria-label="搜索授权会话"
-        placeholder="搜索联系人、部门、IP 或群聊"
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.nativeEvent.isComposing)
-            e.preventDefault();
-        }}
-        value={query}
-        onChange={(e) => {
-          search(e.target.value);
-          expand(60);
-        }}
-      />
-      <div className="mcp-picker" role="group" aria-label="授权会话">
-        {rows.slice(0, shown).map((p) => (
-          <label key={p.key}>
-            <input
-              type="checkbox"
-              checked={keys.has(p.key)}
-              disabled={busy || (!keys.has(p.key) && keys.size >= 128)}
-              onChange={() => toggle(p.key)}
+      {custom && (
+        <>
+          <div className="mcp-policy" role="group" aria-label="额外权限">
+            <Permission
+              label="允许直接发送单聊消息"
+              enabled={canSend}
+              disabled={editingDisabled}
+              change={(value) => {
+                allowSend(value);
+                if (!value && !canGroup) allowAttach(false);
+              }}
             />
-            {p.seat ? (
-              <UsersRound size={16} />
-            ) : (
-              <MessageSquareText size={16} />
-            )}
-            <span className="min-w-0">
-              <b className="block truncate">{displayName(p)}</b>
-              <small className="block truncate">
-                {p.seat
-                  ? groupType(p.seat) +
-                    " · " +
-                    p.seat.room.members.filter((m) => m.joined).length +
-                    " 人"
-                  : [p.details?.alias && p.nick, p.group, p.addr.split(":")[0]]
-                      .filter(Boolean)
-                      .join(" · ")}
-              </small>
-            </span>
-            {!p.seat && <small>{p.online ? "在线" : "离线"}</small>}
-          </label>
-        ))}
-        {!rows.length && (
-          <p className="mcp-empty">
-            {pickedOnly
-              ? "没有匹配的已选会话"
-              : "暂无匹配的联系人或已加入的群聊"}
-          </p>
-        )}
-        {rows.length > shown && (
-          <Button
-            type="button"
-            variant="ghost"
-            className="w-full"
-            onClick={() => expand((n) => n + 60)}
-          >
-            显示更多
-          </Button>
-        )}
-      </div>
-      {(granted.direct || granted.group || granted.action) && (
-        <div className="mcp-warning mcp-grant-summary" role="status">
-          <strong>{granted.summary}</strong>
-          {(granted.direct || granted.group) && (
-            <p>
-              保存后，客户端可以在授权范围内直接发送
-              {granted.attachment ? "消息和附件" : "消息"}，无需逐条确认。
+            <Permission
+              label="允许直接发送群聊消息"
+              enabled={canGroup}
+              disabled={editingDisabled}
+              change={(value) => {
+                allowGroup(value);
+                if (!value && !canSend) allowAttach(false);
+              }}
+            />
+            <Permission
+              label="允许读取群成员"
+              enabled={canMembers}
+              disabled={editingDisabled}
+              change={allowMembers}
+            />
+            <Permission
+              label="允许直接发送附件"
+              enabled={canAttach}
+              disabled={editingDisabled || (!canSend && !canGroup)}
+              change={allowAttach}
+            />
+            <p className="mcp-caption">
+              群内 @ 需读取成员。发送附件需开启单聊或群聊直发。
+            </p>
+          </div>
+          {canAttach && (
+            <div className="mcp-policy mcp-scope">
+              <Permission
+                label="不限制附件目录"
+                enabled={anyFile}
+                change={setUnrestricted}
+                disabled={editingDisabled}
+              />
+              {anyFile && (
+                <p className="mcp-caption">
+                  仅限可信客户端，可按路径直发本机文件。
+                </p>
+              )}
+            </div>
+          )}
+          {canAttach && !anyFile && (
+            <div className="mcp-roots">
+              <div className="mcp-row">
+                <strong>授权目录 · {roots.length}/8</strong>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={editingDisabled || roots.length >= 8}
+                  onClick={() => void addRoot()}
+                >
+                  <FolderOpen />
+                  添加目录
+                </Button>
+              </div>
+              <p className="mcp-caption">
+                客户端可查看目录名并直接发送其中的图片和文件。请选择本地磁盘或移动盘上的子目录，避开含敏感资料的目录。
+              </p>
+              {roots.map((path) => (
+                <div className="mcp-root" key={path}>
+                  <bdi>{path}</bdi>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={"移除目录 " + path}
+                    disabled={editingDisabled}
+                    onClick={() => {
+                      setRoots(roots.filter((item) => item !== path));
+                      report("");
+                    }}
+                  >
+                    <X />
+                  </Button>
+                </div>
+              ))}
+              {rootError && (
+                <p role="alert" className="file-error">
+                  {rootError}
+                </p>
+              )}
+            </div>
+          )}
+          {client?.tools?.length === 0 && tools?.length === 0 && (
+            <p className="mcp-caption">
+              旧授权中的工具已移除，请重新选择工具。开启直发还需勾选对应的发送权限。
             </p>
           )}
-          {granted.action && (
-            <p>客户端可直接创建本机待办，不会因此向会话发送消息。</p>
+          {((canSend && !granted.direct) ||
+            (canGroup && !granted.group) ||
+            (canAttach && !granted.attachment)) && (
+            <p className="mcp-caption" role="status">
+              部分发送权限缺少对应工具，请检查下方的工具权限。
+            </p>
           )}
-        </div>
+          <ToolPicker
+            tools={tools}
+            change={(next) => {
+              changeTools(next);
+              if (!supportsRule(next)) changeKeyword("");
+            }}
+            disabled={editingDisabled}
+          />
+          {supportsRule(tools) && (
+            <div className="mcp-keyword">
+              <label htmlFor="mcp-keyword">待办关键词（选填）</label>
+              <Input
+                id="mcp-keyword"
+                disabled={editingDisabled}
+                value={keyword}
+                aria-invalid={invalidKeyword}
+                onChange={(e) => changeKeyword(e.target.value)}
+                placeholder="输入 1–32 字，留空关闭规则"
+              />
+              {invalidKeyword && (
+                <p role="alert" className="file-error">
+                  关键词最多 32 字，请移除控制字符。
+                </p>
+              )}
+              <p className="mcp-caption">
+                解锁时收到匹配的新文字消息，用前 200 字直接创建待办。
+              </p>
+            </div>
+          )}
+          <div className="mcp-policy mcp-scope">
+            <Permission
+              label="允许访问全部会话"
+              enabled={allConversations}
+              change={setAll}
+              disabled={editingDisabled}
+            />
+            {allConversations && (
+              <p className="mcp-caption">
+                包含现有和今后新增的联系人及加入的群聊。
+              </p>
+            )}
+          </div>
+          {!allConversations && (
+            <>
+              {needsDirect && (
+                <p className="mcp-warning" role="alert">
+                  允许直接发送单聊消息时，请至少选择一个单聊联系人。
+                </p>
+              )}
+              {needsGroup && (
+                <p className="mcp-warning" role="alert">
+                  使用群聊权限时，请至少选择一个已加入的群聊。
+                </p>
+              )}
+              <div className="mcp-row">
+                <strong>授权会话</strong>
+                <button
+                  type="button"
+                  className="mcp-picked"
+                  aria-pressed={pickedOnly}
+                  onClick={() => {
+                    filter((v) => !v);
+                    expand(60);
+                    search("");
+                  }}
+                >
+                  {pickedOnly ? "显示全部" : "查看已选"} · {keys.size}/128
+                </button>
+              </div>
+              {invalid.length > 0 && (
+                <div className="mcp-warning" role="alert">
+                  {invalid.length} 个已选会话已不可用或身份有变化。
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() =>
+                      select(
+                        new Set(
+                          [...keys].filter((key) => !invalid.includes(key)),
+                        ),
+                      )
+                    }
+                  >
+                    移除这些会话
+                  </button>
+                </div>
+              )}
+              <Input
+                type="search"
+                aria-label="搜索授权会话"
+                placeholder="搜索联系人、部门、IP 或群聊"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                    e.preventDefault();
+                }}
+                value={query}
+                onChange={(e) => {
+                  search(e.target.value);
+                  expand(60);
+                }}
+              />
+              <div className="mcp-picker" role="group" aria-label="授权会话">
+                {rows.slice(0, shown).map((p) => (
+                  <label key={p.key}>
+                    <input
+                      type="checkbox"
+                      checked={keys.has(p.key)}
+                      disabled={busy || (!keys.has(p.key) && keys.size >= 128)}
+                      onChange={() => toggle(p.key)}
+                    />
+                    {p.seat ? (
+                      <UsersRound size={16} />
+                    ) : (
+                      <MessageSquareText size={16} />
+                    )}
+                    <span className="min-w-0">
+                      <b className="block truncate">{displayName(p)}</b>
+                      <small className="block truncate">
+                        {p.seat
+                          ? groupType(p.seat) +
+                            " · " +
+                            p.seat.room.members.filter((m) => m.joined).length +
+                            " 人"
+                          : [
+                              p.details?.alias && p.nick,
+                              p.group,
+                              p.addr.split(":")[0],
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                      </small>
+                    </span>
+                    {!p.seat && <small>{p.online ? "在线" : "离线"}</small>}
+                  </label>
+                ))}
+                {!rows.length && (
+                  <p className="mcp-empty">
+                    {pickedOnly
+                      ? "没有匹配的已选会话"
+                      : "暂无匹配的联系人或已加入的群聊"}
+                  </p>
+                )}
+                {rows.length > shown && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="w-full"
+                    onClick={() => expand((n) => n + 60)}
+                  >
+                    显示更多
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+          {(granted.direct || granted.group || granted.action) && (
+            <div className="mcp-warning mcp-grant-summary" role="status">
+              <strong>{granted.summary}</strong>
+              {(granted.direct || granted.group) && (
+                <p>
+                  可在授权范围内直接发送
+                  {granted.attachment ? "消息和附件" : "消息"}，无需逐条确认。
+                </p>
+              )}
+              {granted.action && <p>客户端可直接创建本机待办。</p>}
+            </div>
+          )}
+        </>
       )}
+      <p className="mcp-caption">可查最近 1–90 天，结果可能发送给云端模型。</p>
       <div className="mcp-actions">
         <Button
           type="button"
@@ -686,7 +805,7 @@ const diagnostics: Record<string, string> = {
   读取本机记录失败: "请在 uTalk 中确认记录仍可读取，再重试。",
   工具未授权: "请在「编辑授权 → 工具权限」中核对这个工具。",
   请求超时: "请稍后重试，并检查客户端连接状态。",
-  文件或目录校验失败: "请核对授权目录，并确认文件未被移动或修改。",
+  文件或目录校验失败: "请核对文件路径、附件权限，并确认文件未被移动或修改。",
   参数或访问范围不符: "请核对调用参数、授权会话和可查询的最近天数。",
 };
 
@@ -707,11 +826,10 @@ function Audit({ status }: { status: Status }) {
   return (
     <>
       <p className="mcp-caption">
-        按客户端名称统计本次启动后最近 100
-        次调用，不记录消息正文。平均耗时不计入事件长轮询。调用成功后，请查看发送记录核对送达状态。
+        本次启动后最近 100 次调用，不含正文。平均耗时不含长轮询。
       </p>
       <div className="mcp-audit-filter">
-        <select
+        <Select
           aria-label="筛选调用客户端"
           value={active}
           onChange={(e) => select(e.target.value)}
@@ -722,7 +840,7 @@ function Audit({ status }: { status: Status }) {
               {client}
             </option>
           ))}
-        </select>
+        </Select>
         <label>
           <input
             type="checkbox"
@@ -1095,10 +1213,7 @@ export default function McpPanel({
           )}
           <div className="mcp-privacy">
             <ShieldCheck size={17} />
-            <p>
-              新客户端默认只读。开启发送权限后，客户端可在授权范围内直接发送，无需逐条确认。AI
-              客户端可能会将查询结果发送给云端模型。
-            </p>
+            <p>新客户端默认只读。查询结果可能发送给云端模型。</p>
           </div>
           <div className="security-tabs" role="group" aria-label="MCP 管理">
             {tabs.map((label, i) => (
@@ -1131,9 +1246,7 @@ export default function McpPanel({
               <div className="mcp-list">
                 {!status.clients.length && (
                   <p className="mcp-empty">
-                    {status.enabled
-                      ? "添加客户端并选择允许读取的会话。"
-                      : "开启后可为每个客户端单独授权。"}
+                    {status.enabled ? "暂无客户端" : "开启服务后可添加客户端"}
                   </p>
                 )}
                 {status.clients.map((c) => (
@@ -1153,8 +1266,10 @@ export default function McpPanel({
                       )}
                     </div>
                     <p>
-                      {c.keys.length} 个会话 · 最近 {c.days} 天 ·{" "}
-                      {access(c).summary}
+                      {c.all_conversations
+                        ? "全部会话"
+                        : c.keys.length + " 个会话"}{" "}
+                      · 最近 {c.days} 天 · {access(c).summary}
                     </p>
                     <small className="block">
                       {c.tools ? "自定义工具" : "默认工具"}{" "}
@@ -1197,11 +1312,6 @@ export default function McpPanel({
                   </div>
                 ))}
               </div>
-              {status.enabled && status.clients.length > 0 && (
-                <p className="mcp-caption">
-                  「已连接」表示本次启动后通过验证的本机桥接进程仍在运行。点击标题旁的刷新按钮可更新状态。
-                </p>
-              )}
             </>
           ) : tab === 1 ? (
             <>

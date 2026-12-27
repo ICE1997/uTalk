@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { usePinnedRows } from "./PaneControls";
 import { avatarTone, useAppearance } from "./appearance";
 import { GroupButtons } from "./RoomActions";
@@ -111,7 +112,7 @@ export function Contacts({
   // attached scroll element as state so the first measurement always runs.
   const [viewport, setViewport] = useState<HTMLElement | null>(null);
   const pending = recent && filter === "待处理";
-  const { reasons, warning } = usePendingThreads(pending);
+  const { reasons, warning } = usePendingThreads(recent);
   const groups = useMemo(
     () => (grouped ? categories(peers) : []),
     [grouped, peers],
@@ -137,7 +138,7 @@ export function Contacts({
               ? !p.hidden &&
                 (pending
                   ? drafts[p.key] || pendingReason(p, reasons)
-                  : p.last || drafts[p.key])
+                  : p.last || drafts[p.key] || reasons.get(p.key) === "待发送")
               : true) &&
           (!favorite || p.details?.favorite) &&
           (!selectedGroup || belongsToGroup(p, selectedGroup)) &&
@@ -271,9 +272,10 @@ export function Contacts({
             )}
           </span>
           <small className="truncate">
-            {pending && reasons.has(p.key) && (
-              <b className="text-primary">[{reasons.get(p.key)}] </b>
-            )}
+            {(pending || reasons.get(p.key) === "待发送") &&
+              reasons.has(p.key) && (
+                <b className="text-primary">[{reasons.get(p.key)}] </b>
+              )}
             {pending && p.seat?.state === "invited" && (
               <b className="text-primary">[群邀请] </b>
             )}
@@ -415,7 +417,7 @@ export function Contacts({
           favorite ||
           Object.values(peers).some((p) => p.details?.favorite)) && (
           <div className="category-filter">
-            <select
+            <Select
               aria-label="按分组筛选"
               value={selectedGroup}
               onChange={(e) => setCategory(e.target.value)}
@@ -426,7 +428,7 @@ export function Contacts({
                   {name}
                 </option>
               ))}
-            </select>
+            </Select>
             <Button
               size="icon"
               variant="outline"
@@ -483,7 +485,7 @@ export function Contacts({
                         : "暂无会话"
                   : favorite || selectedGroup || presence !== "全部"
                     ? "没有符合条件的联系人"
-                    : "暂无联系人，可刷新发现或点 + 导入通讯录"}
+                    : "暂无联系人，可刷新或手动添加"}
           </Empty>
         ) : !grouped ? (
           <WindowedRows

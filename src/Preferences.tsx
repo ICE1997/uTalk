@@ -33,19 +33,19 @@ const options = [
     id: "notifications",
     icon: Bell,
     name: "新消息通知",
-    hint: "窗口在后台时提醒，默认仅显示未读总数。",
+    hint: "后台提醒，默认只显示未读数。",
   },
   {
     id: "closeToTray",
     icon: PanelBottomClose,
     name: "关闭窗口时最小化到托盘",
-    hint: "继续接收消息，右键托盘图标可退出。",
+    hint: "后台收信，右键托盘图标可退出。",
   },
   {
     id: "autostart",
     icon: Monitor,
     name: "开机自启动",
-    hint: "登录 Windows 后打开 uTalk。自动上线需单独开启。",
+    hint: "自动上线需在网络设置中开启。",
   },
 ] as const;
 type Option = (typeof options)[number]["id"];
@@ -112,7 +112,7 @@ function DesktopOptions() {
               <label htmlFor={id}>{name}</label>
               <p id={id + "-hint"}>
                 {id === "autostart" && settings?.moved
-                  ? "启动项指向旧路径。关闭后重新开启可更新。"
+                  ? "启动路径已变，请关闭后重新开启。"
                   : hint}
               </p>
             </div>
@@ -293,7 +293,7 @@ export function Preferences({
         <DialogHeader>
           <DialogTitle>设置</DialogTitle>
           <DialogDescription className="sr-only">
-            个人资料、聊天外观和桌面偏好
+            个人资料、外观、桌面、网络、安全和 MCP
           </DialogDescription>
         </DialogHeader>
         <div role="group" aria-label="设置分类">
@@ -333,11 +333,7 @@ export function Preferences({
                 <strong className="block truncate">
                   {customNick ?? deviceNick}
                 </strong>
-                <small>
-                  {mode
-                    ? "断开后可修改昵称，聊天记录会保留在本机。"
-                    : "聊天记录保存在本机。"}
-                </small>
+                {mode && <small>断开连接后可修改昵称。</small>}
               </div>
             </div>
             <form

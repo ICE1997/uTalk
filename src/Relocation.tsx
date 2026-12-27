@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowRight, Link2 } from "lucide-react";
@@ -198,14 +199,14 @@ function MergeNotice({
           {labelsConflict && (
             <label className="text-sm">
               备注或个人分组冲突时
-              <select
-                className="ml-2 rounded-md border p-1"
+              <Select
+                className="ml-2"
                 value={preferOld ? "old" : "new"}
                 onChange={(e) => setOld(e.target.value === "old")}
               >
                 <option value="new">保留当前地址的设置</option>
                 <option value="old">优先使用原地址的设置</option>
-              </select>
+              </Select>
             </label>
           )}
           {(error || conflict) && (

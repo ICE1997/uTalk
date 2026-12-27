@@ -45,6 +45,37 @@
 .mcp-policy .mcp-caption {
   grid-column: 1 / -1;
 }
+.mcp-policy.mcp-scope {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.38rem;
+}
+.mcp-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.23rem;
+  padding: 0.22rem;
+  border-radius: 0.72rem;
+  background: var(--color-muted);
+}
+.mcp-presets button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  padding: 0.42rem 0;
+  border-radius: 0.52rem;
+  color: var(--shade);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.mcp-presets button:hover {
+  color: var(--accent-ink);
+  background: var(--surface-selected);
+}
+.mcp-presets button[aria-pressed="true"] {
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+}
 .mcp-roots {
   display: grid;
   gap: 0.42rem;
@@ -76,14 +107,7 @@
 }
 .mcp-expiry select,
 .mcp-audit-filter select {
-  height: 2rem;
   font-size: 0.84rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.55rem;
-  background: var(--color-background);
-  color: var(--color-foreground);
-  min-width: 0;
-  padding: 0 0.5rem;
 }
 .mcp-tools {
   border: 1px solid var(--color-border);
@@ -353,6 +377,9 @@
   height: 1rem;
 }
 @media (max-width: 450px) {
+  .mcp-presets svg {
+    display: none;
+  }
   .mcp-expiry,
   .mcp-tool-list fieldset > div {
     grid-template-columns: minmax(0, 1fr);

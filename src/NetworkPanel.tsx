@@ -1,10 +1,11 @@
+import { Select } from "./components/ui/select";
 import { OwnCard } from "./OwnCard";
 import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
   Cable,
-  ChevronRight,
+  ArrowLeft,
   Monitor,
   Network,
   Plus,
@@ -39,7 +40,8 @@ const tabs = {
   directory: "通讯录",
   logs: "网络诊断",
 };
-export type NetworkTab = keyof typeof tabs;
+type NetworkTab = keyof typeof tabs;
+export type NetworkEntry = "network" | "addresses";
 
 function addressError(
   values: string[],
@@ -83,8 +85,14 @@ function subnetHint(addr: string, adapters: Adapter[], selected: string) {
   );
 }
 
-export function NetworkPanel({ initial }: { initial: NetworkTab }) {
-  const [tab, setTab] = useState(initial);
+export function NetworkPanel({
+  initial,
+  back,
+}: {
+  initial: NetworkEntry;
+  back?: () => void;
+}) {
+  const [tab, setTab] = useState<NetworkTab>(initial);
   const [department, setDepartment] = useState<string>();
   const [ip, setIp] = useState("");
   const [notice, setNotice] = useState("");
@@ -182,7 +190,20 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>网络与连接</DialogTitle>
+        <DialogTitle className="flex items-center gap-2">
+          {back && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={pending}
+              aria-label="返回设置"
+              onClick={back}
+            >
+              <ArrowLeft />
+            </Button>
+          )}
+          网络与连接
+        </DialogTitle>
         <DialogDescription className="sr-only">
           选择通信网卡、管理定向地址或查看网络诊断。
         </DialogDescription>
@@ -223,7 +244,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
         </Button>
       </section>
       {waiting && <p className="text-destructive">{waiting}</p>}
-      <div className="network-nav" aria-label="网络选项">
+      <div className="network-nav" role="group" aria-label="网络选项">
         {(Object.keys(tabs) as NetworkTab[]).map((id) => (
           <button
             disabled={pending}
@@ -263,13 +284,13 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                 <RefreshCw className={loading ? "animate-spin" : ""} /> 刷新网卡
               </Button>
             </div>
-            <select
+            <Select
               id="adapter"
               disabled={disabled || mode === "lan"}
               value={prefs?.adapter ?? ""}
               onChange={(e) => void save({ adapter: e.target.value })}
             >
-              <option value="">自动选择（所有可用网卡）</option>
+              <option value="">自动（所有网卡）</option>
               {prefs?.adapter &&
                 !adapters.some((i) => i.id === prefs.adapter) && (
                   <option value={prefs.adapter}>已选网卡暂不可用</option>
@@ -283,17 +304,15 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                     {a.name} · {a.ip}
                   </option>
                 ))}
-            </select>
-            <p className="hint">
-              {mode === "lan"
-                ? "断开局域网连接后可切换网卡。"
-                : "有 VPN 或虚拟网卡时，可指定办公网卡。"}
-            </p>
+            </Select>
+            {mode === "lan" && (
+              <p className="hint">断开后可切换网卡和内网通模式。</p>
+            )}
             <div className="preference">
               <Radio aria-hidden />
               <div>
                 <label htmlFor="broadcast">广播发现</label>
-                <p>关闭后仅向已保存的地址主动发送上线通知。</p>
+                <p>关闭后仅向定向地址发送上线通知。</p>
               </div>
               <Switch.Root
                 className="setting-switch"
@@ -310,7 +329,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               <Network aria-hidden />
               <div>
                 <label htmlFor="auto-connect">启动后自动上线</label>
-                <p>下次打开 uTalk 时按当前设置发现联系人。仅在可信网络开启。</p>
+                <p>仅在可信网络开启。</p>
               </div>
               <Switch.Root
                 className="setting-switch"
@@ -327,11 +346,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               <Radio aria-hidden />
               <div>
                 <label htmlFor="nwt">内网通设备发现</label>
-                <p>
-                  用 UDP 9011 发现设备，用 UDP 9012
-                  交换名片和文字。原生图片与文件通过双方协商的 TCP
-                  端口传输，无需开启飞鸽/飞秋互通。
-                </p>
+                <p>使用 UDP 9011、9012，无需飞鸽或飞秋互通。</p>
               </div>
               <Switch.Root
                 className="setting-switch"
@@ -349,9 +364,8 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               <div>
                 <label htmlFor="native-only">仅使用内网通原生协议</label>
                 <p id="native-only-note">
-                  适合 2425
-                  被占用时使用。保留内网通单聊和原生群聊，支持图片、文件和文件夹。停用飞鸽互通、uTalk
-                  加密聊天及 uTalk 群。仍需 UDP 9011 和 9012。
+                  不占用 2425 端口。停用飞鸽互通、uTalk 加密聊天和 uTalk
+                  群。原生消息未加密。
                 </p>
               </div>
               <Switch.Root
@@ -403,26 +417,10 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                 </Button>
               </div>
               <p className="hint">
-                {mode === "lan"
-                  ? "保存后会立即向对端公开部门。更改设备发现方式请先断开连接。"
-                  : "上线时会向对端公开部门。"}
-                支持最多三级部门。
+                {mode === "lan" ? "保存后立即公开部门。" : "上线时公开部门。"}
+                最多三级，用 / 分隔。
               </p>
             </form>
-            <button
-              className="network-link"
-              onClick={() => {
-                setTab("addresses");
-                setNotice("");
-                setError("");
-              }}
-            >
-              管理定向地址
-              <span>
-                {prefs?.manual.length ?? 0} 个地址
-                <ChevronRight />
-              </span>
-            </button>
           </>
         )}
         {tab === "addresses" && (
@@ -468,8 +466,7 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
               </div>
             </form>
             <p className="hint">
-              可粘贴多个地址，用空格、逗号或换行分隔。跨网段需双方可达，内网通原生发现和会话使用
-              UDP 9011、9012。
+              多个地址用空格、逗号或换行分隔。跨网段需双向可达。
             </p>
             <div className="network-heading mt-4">
               <strong>已保存地址 · {prefs?.manual.length ?? 0}/32</strong>

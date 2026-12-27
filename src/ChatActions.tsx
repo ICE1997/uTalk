@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { ForwardDialog } from "./ForwardDialog";
 import { usePersonal } from "./personal";
 import { useState, useRef, useEffect, type ReactNode } from "react";
@@ -269,8 +270,7 @@ export function ImagePolicy({
         </DialogHeader>
         <label className="flex items-center justify-between gap-2 text-sm">
           单张图片上限
-          <select
-            className="rounded-md border bg-background px-3 py-2"
+          <Select
             aria-label="单张图片上限"
             value={value ?? 0}
             disabled={busy || value === undefined}
@@ -282,7 +282,7 @@ export function ImagePolicy({
                 {n} MiB
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <p className="hint">
           仅自动接收原生聊天图片，保存到文件接收目录。超限时停止下载，可能需要对方重发。普通文件和文件夹仍需手动接收。

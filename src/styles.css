@@ -99,7 +99,7 @@ nav button[data-slot]:hover {
   background: var(--selected);
   color: white;
 }
-nav button[data-slot]:nth-last-child(2) {
+nav button[data-slot]:last-child {
   margin-top: auto;
 }
 nav button[data-slot] svg,
@@ -318,10 +318,6 @@ h1 {
 .welcome [data-slot="button"] svg {
   width: 1.8rem;
   height: 1.8rem;
-}
-.welcome > p {
-  font-size: 1.08rem;
-  color: var(--hint);
 }
 .layout main > [role="alert"] {
   display: flex;
@@ -569,7 +565,6 @@ nav button[data-slot] {
 }
 .category-filter select {
   font-size: 0.86rem;
-  padding: 0 0.45rem;
   height: 2rem;
 }
 .contact-editor[data-slot] {
@@ -894,40 +889,24 @@ mark {
   background: var(--color-primary);
   border-radius: 1rem;
 }
-.network-link {
-  width: 100%;
-  border-top: 1px solid var(--color-border);
-  padding-top: 1rem;
-  font-weight: 600;
-}
-.network-link,
 .network-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.6rem;
 }
-.network-link span,
 .network-row,
 .link-summary {
   display: flex;
   align-items: center;
   gap: 0.6rem;
 }
-.network-link svg,
 .network-row svg {
   width: 1.1rem;
   height: 1.1rem;
   color: var(--color-primary);
   flex-shrink: 0;
 }
-.network-link span:last-child {
-  font-weight: 400;
-  color: var(--color-muted-foreground);
-  font-size: 0.8rem;
-  gap: 0.24rem;
-}
-.network-link:hover,
 .network-heading button {
   color: var(--color-primary);
 }
@@ -983,9 +962,6 @@ mark {
 .network-body {
   min-width: 0;
 }
-.network-body .network-link {
-  margin-top: 1.15rem;
-}
 .network-body label,
 .network-heading strong {
   font-weight: 600;
@@ -993,18 +969,7 @@ mark {
 .network-body select,
 .contact-editor select,
 .category-filter select {
-  border: 1px solid var(--color-input);
-  border-radius: 0.55rem;
-  background: var(--color-background);
-  padding: 0.45rem 0.5rem;
-  outline-color: var(--color-ring);
   width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  text-overflow: ellipsis;
-}
-.network-body select:disabled {
-  background: var(--pane);
 }
 .network-body select {
   margin-top: 0.4rem;
@@ -1343,13 +1308,7 @@ mark {
 }
 .file-actions select,
 .archive-search select {
-  min-width: 0;
-  max-width: 7.5rem;
-  background: var(--color-background);
-  border: 1px solid var(--color-input);
-  border-radius: 0.55rem;
-  padding: 0.45rem;
-  height: 2.25rem;
+  max-width: 8rem;
   font-size: 0.82rem;
 }
 .archive-filters {
@@ -1541,8 +1500,7 @@ mark {
     height: 2rem;
   }
   .archive-search select {
-    padding: 0.2rem;
-    width: 5.6rem;
+    width: 6.6rem;
   }
   .archive-search {
     gap: 0.35rem;
@@ -2008,10 +1966,6 @@ mark {
 }
 .room-filter select {
   max-width: 32%;
-  border-radius: 0.5rem;
-  border: 1px solid var(--color-border);
-  padding: 0.42rem 0.52rem;
-  background: var(--color-background);
 }
 .room-list {
   min-height: 4rem;

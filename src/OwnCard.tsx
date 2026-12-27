@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useState } from "react";
 import { create } from "zustand";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -134,8 +135,8 @@ export function OwnCard() {
                 移除头像
               </Button>
             )}
-            <select
-              className="ml-auto flex-1 basis-28 rounded-lg border bg-background px-2 py-1"
+            <Select
+              className="ml-auto flex-1 basis-28"
               aria-label="我的在线状态"
               value={card.status}
               onChange={(e) => {
@@ -148,7 +149,7 @@ export function OwnCard() {
                   {name}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <Input
             placeholder="写一句签名"

@@ -142,12 +142,6 @@
   align-items: center;
   justify-content: space-between;
 }
-.security-row select {
-  background: var(--color-background);
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
-  padding: 0.4rem 0.55rem;
-}
 .security-row input,
 .security-accept input {
   width: 1.07rem;

@@ -106,21 +106,15 @@ export function Traffic({ thread }: { thread: string }) {
   );
 }
 
-export function ContactHint({
-  person,
-  open,
-  queue,
-}: {
-  person: Contact;
-  open: () => void;
-  queue: () => void;
-}) {
-  const key = person.key;
+export function useQueuedItems(key?: string) {
   const [items, setItems] = useState<Item[]>([]);
   useEffect(() => {
+    if (!key) return;
     let serial = 0;
+    let active = true;
     let timer: number | undefined;
     const load = async () => {
+      if (!active) return;
       const id = ++serial;
       const rows = await invoke<Item[]>("queued_texts", { key }).catch(
         () => [],
@@ -139,11 +133,10 @@ export function ContactHint({
           Math.max(1000, next * 1000 - Date.now() + 100),
         );
     };
-    let active = true;
     const sub = listen<string>("utalk-outbox", (e) => {
       if (active && e.payload === key) void load();
     });
-    void load();
+    void sub.then(load);
     return () => {
       active = false;
       serial++;
@@ -151,6 +144,20 @@ export function ContactHint({
       void sub.then((off) => off());
     };
   }, [key]);
+  return key ? items : [];
+}
+
+export function ContactHint({
+  person,
+  open,
+  queue,
+  items,
+}: {
+  person: Contact;
+  open: () => void;
+  queue: () => void;
+  items: Item[];
+}) {
   const attention = items.filter((i) =>
     ["manual", "changed", "failed", "unknown"].includes(i.state),
   );

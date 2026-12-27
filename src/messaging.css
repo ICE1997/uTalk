@@ -1,4 +1,8 @@
 /* Personal tools and forwarded records share the desktop theme. */
+.messages .queued-line[data-mine] .bubble {
+  background: var(--tint);
+  border: 1px dashed var(--color-primary);
+}
 .phrase-book[data-slot],
 .forward-dialog[data-slot],
 .transcript-detail[data-slot] {

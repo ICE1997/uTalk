@@ -6,7 +6,8 @@ import { usePersonal, mark } from "./personal";
 import { Portrait } from "./OwnCard";
 import { GroupRoster } from "./GroupRoster";
 import { avatarTone } from "./appearance";
-import { RecoveryHint, ContactHint } from "./TransferActivity";
+import { RecoveryHint, ContactHint, useQueuedItems } from "./TransferActivity";
+import { QueuedText } from "./QueuedTexts";
 import { MoveHint } from "./Relocation";
 import { windowHistory } from "./HistoryWindow";
 import { DeviceBadge } from "./DeviceBadge";
@@ -90,6 +91,7 @@ import {
   directDocument,
   canText,
   canFiles,
+  peerInfo,
   displayName,
   type Contact,
   type Message,
@@ -119,6 +121,7 @@ function ReplyImage({ uid }: { uid: string }) {
 }
 
 const Outbox = lazy(() => import("./Outbox"));
+const submitting = new Set<string>();
 
 const status = {
   sent: "已发送",
@@ -437,7 +440,16 @@ export function Conversation({
   }, [saved]);
   const [outbox, setOutbox] = useState(false);
   const canQueue =
-    !p.seat && p.key !== "local:echo" && !!(p.fingerprint || p.nwt_uid);
+    !p.seat &&
+    (p.key === "local:echo"
+      ? !!p.fingerprint && !p.native_chat && p.addr.startsWith("127.")
+      : !!p.fingerprint ||
+        (p.client === "内网通" && /^[a-f0-9]{32}$/i.test(p.nwt_uid ?? "")));
+  const queue = useQueuedItems(
+    canQueue && !outbox && !covered ? p.key : undefined,
+  );
+  const queuedTexts = queue.filter((item) => !item.file);
+  const lastQueued = queuedTexts.at(-1)?.id;
   const imageScope = p.seat?.native
     ? p.seat.room.id
     : p.seat
@@ -475,7 +487,7 @@ export function Conversation({
     });
   }, []);
   const [unsupported, setUnsupported] = useState("");
-  const legacy = !p.native_chat && p.charset === "Gbk";
+  const legacy = p.online && !p.native_chat && p.charset === "Gbk";
   const checkText = legacy ? (reply?.excerpt || "") + text : "";
   useEffect(() => {
     if (!checkText) return;
@@ -493,7 +505,7 @@ export function Conversation({
     };
   }, [checkText]);
   const tooLong =
-    (p.native_chat || !!p.seat?.native) &&
+    (!p.online || p.native_chat || !!p.seat?.native) &&
     Array.from(text).length +
       (reply ? Array.from(reply.excerpt).length + 3 : 0) >
       4096;
@@ -539,6 +551,7 @@ export function Conversation({
             other.addr !== p.addr,
         )
       : undefined;
+  const offline = !p.online && canQueue && !p.changed && !relocated;
   const last = page.messages.at(-1)?.id;
   const lastStage = page.messages.at(-1)?.transfer?.stage;
   const silent = muted.includes(p.key);
@@ -678,8 +691,7 @@ export function Conversation({
     !!(text.trim() || draft?.parts) &&
     !incompatible &&
     !tooLong &&
-    p.online &&
-    canText(p) &&
+    ((p.online && canText(p)) || (offline && !reply && !draft?.parts)) &&
     !p.changed &&
     !sending &&
     !busy;
@@ -831,14 +843,36 @@ export function Conversation({
     setSending(false);
   }
   async function submit() {
-    if (!canSend || draft?.parts) return;
+    if (
+      !canSend ||
+      !draft ||
+      draft.parts ||
+      submitting.has(p.key) ||
+      useDrafts.getState().entries[p.key] !== draft ||
+      useSession.getState().selected !== p.key
+    )
+      return;
+    submitting.add(p.key);
     setSending(true);
-    if (await send(p.key, text, reply?.id, !!p.seat && automatic)) {
+    try {
+      if (offline) {
+        await invoke("enqueue_text", {
+          key: p.key,
+          peer: peerInfo(p),
+          text,
+          schedule: { id: null, manual: false, ttl: 0 },
+        });
+      } else if (!(await send(p.key, text, reply?.id, !!p.seat && automatic)))
+        return;
       setAutomatic(false);
       if (useDrafts.getState().entries[p.key] === draft) update(p, "");
-      jump();
+      if (useSession.getState().selected === p.key) jump();
+    } catch (error) {
+      useSession.setState({ error: String(error) });
+    } finally {
+      submitting.delete(p.key);
+      setSending(false);
     }
-    setSending(false);
   }
   function jump() {
     if (anchor) void load("");
@@ -903,7 +937,7 @@ export function Conversation({
     } else if (atBottom) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [last, lastStage, loading, atBottom, anchor]);
+  }, [last, lastStage, lastQueued, loading, atBottom, anchor]);
   useLayoutEffect(() => {
     const el = viewport.current;
     if (!el || !atBottom || anchor || loading || query) return;
@@ -1088,6 +1122,7 @@ export function Conversation({
             <ContactHint
               key={p.key}
               person={p}
+              items={queue}
               open={() => onFiles(true)}
               queue={() => setOutbox(true)}
             />
@@ -1247,50 +1282,61 @@ export function Conversation({
               {loading ? "加载中…" : "加载更早消息"}
             </Button>
           )}
-          {!page.messages.length && (
-            <Empty>
-              {loading ? (
-                "正在读取记录…"
-              ) : query ? (
-                "没有匹配的聊天记录"
-              ) : !p.seat &&
-                (!canText(p) || (!p.online && p.client === "内网通")) ? (
-                <div className="device-summary">
-                  <span>
-                    <Monitor className="size-7" />
-                  </span>
-                  <strong>
-                    {p.online
-                      ? p.native_profile
-                        ? "已收到内网通名片"
-                        : "已发现内网通设备"
-                      : "联系人已离线"}
-                  </strong>
-                  <p>
-                    {department(p) || "内网通"} · {p.addr.split(":")[0]}
-                  </p>
-                  {!p.online && !!p.lastSeen && (
-                    <small>
-                      最近在线 ·{" "}
-                      {new Date(p.lastSeen).toLocaleString("zh-CN", {
-                        hour12: false,
-                      })}
-                    </small>
-                  )}
-                  {p.online && (
-                    <small>
-                      {p.native_profile
-                        ? "对方离线后，仍可在联系人中查看这张名片。"
-                        : "尚未收到原生名片。若一直只显示 IP，请检查 UDP 9012。"}
-                    </small>
-                  )}
-                </div>
-              ) : (
-                "发送第一条消息"
-              )}
-            </Empty>
-          )}
+          {!page.messages.length &&
+            (!queuedTexts.length || query || anchor) && (
+              <Empty>
+                {loading ? (
+                  "正在读取记录…"
+                ) : query ? (
+                  "没有匹配的聊天记录"
+                ) : !p.seat &&
+                  (!canText(p) || (!p.online && p.client === "内网通")) ? (
+                  <div className="device-summary">
+                    <span>
+                      <Monitor className="size-7" />
+                    </span>
+                    <strong>
+                      {p.online
+                        ? p.native_profile
+                          ? "已收到内网通名片"
+                          : "已发现内网通设备"
+                        : "联系人已离线"}
+                    </strong>
+                    <p>
+                      {department(p) || "内网通"} · {p.addr.split(":")[0]}
+                    </p>
+                    {!p.online && !!p.lastSeen && (
+                      <small>
+                        最近在线 ·{" "}
+                        {new Date(p.lastSeen).toLocaleString("zh-CN", {
+                          hour12: false,
+                        })}
+                      </small>
+                    )}
+                    {p.online && (
+                      <small>
+                        {p.native_profile
+                          ? "对方离线后，仍可在联系人中查看这张名片。"
+                          : "尚未收到原生名片。若一直只显示 IP，请检查 UDP 9012。"}
+                      </small>
+                    )}
+                  </div>
+                ) : (
+                  "发送第一条消息"
+                )}
+              </Empty>
+            )}
           {timeline}
+          {!query &&
+            !anchor &&
+            queuedTexts.map((item) => (
+              <QueuedText
+                key={"queued-" + item.id}
+                item={item}
+                person={p}
+                open={() => setOutbox(true)}
+              />
+            ))}
           {!!anchor && last != null && last < (p.last?.id ?? 0) && (
             <Button
               variant="ghost"
@@ -1363,11 +1409,14 @@ export function Conversation({
             <div className="offline-panel nwt-pending" role="status">
               暂未建立原生文字连接。请检查 UDP 9012 后刷新联系人。
             </div>
-          ) : p.online ? (
+          ) : p.online || offline ? (
             <Suspense fallback={<footer>正在加载编辑器…</footer>}>
               <Composer
                 key={
-                  p.key + (!canFiles(p) ? ":text" : ":full") + ":" + revision
+                  p.key +
+                  (!p.online || !canFiles(p) ? ":text" : ":full") +
+                  ":" +
+                  revision
                 }
                 contact={p}
                 jump={jump}
@@ -1375,6 +1424,34 @@ export function Conversation({
                 sending={sending}
                 canSend={canSend}
               >
+                {offline && (
+                  <section className="flex flex-wrap gap-2 items-center px-1 pb-1 text-xs text-muted-foreground">
+                    <span>
+                      {reply
+                        ? "离线时请取消引用后发送"
+                        : draft?.parts
+                          ? "离线时请移除附件"
+                          : "上线后自动发送"}
+                    </span>
+                    <button
+                      className="retry-message"
+                      onClick={() => setOutbox(true)}
+                    >
+                      待发设置
+                    </button>
+                    {!mode && (
+                      <button
+                        className="retry-message"
+                        disabled={busy}
+                        onClick={() =>
+                          connect(p.key === "local:echo" ? "local" : "lan")
+                        }
+                      >
+                        {p.key === "local:echo" ? "本机测试" : "开始发现"}
+                      </button>
+                    )}
+                  </section>
+                )}
                 {p.seat && !draft?.parts && !!text.trim() && (
                   <label className="flex items-center gap-2 px-1 pb-1 text-xs text-muted-foreground">
                     <input
@@ -1383,7 +1460,7 @@ export function Conversation({
                       disabled={sending}
                       onChange={(e) => setAutomatic(e.target.checked)}
                     />
-                    仅本条群文字，24 小时内自动补发给离线成员
+                    仅本条群文字 · 24 小时内自动补发
                   </label>
                 )}
                 {reply && (
@@ -1403,17 +1480,18 @@ export function Conversation({
                     </button>
                   </section>
                 )}
-                {reply && !p.replies && (
-                  <p className="hint">对方将收到带引用摘要的普通文字。</p>
+                {reply && p.online && !p.replies && (
+                  <p className="hint">引用将转为普通文字。</p>
                 )}
                 {tooLong && (
                   <p role="status" className="file-error">
-                    原生文字最多 4096 个字符（含引用），请分条发送。
+                    {offline ? "离线文字" : "原生文字"}最多 4096 个字符
+                    {reply ? "（含引用）" : ""}，请分条发送。
                   </p>
                 )}
                 {incompatible && (
                   <p role="status" className="file-error">
-                    对方使用 GBK，当前文字或引用含无法发送的字符，请修改后再发。
+                    对方使用 GBK，含无法发送的字符。
                   </p>
                 )}
                 {draftError && (
@@ -1438,16 +1516,6 @@ export function Conversation({
                       ? "联系人已离线"
                       : "正在查看本地聊天记录"}
               </small>
-              {canQueue && !relocated && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setOutbox(true)}
-                >
-                  <Clock />
-                  上线后发送
-                </Button>
-              )}
               {relocated && (
                 <Button
                   variant="outline"

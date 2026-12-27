@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
@@ -340,7 +341,7 @@ export default function Transfers({
               onChange={(e) => setQuery(e.target.value)}
             />
           </label>
-          <select
+          <Select
             aria-label="传输方向"
             value={direction}
             onChange={(e) => setDirection(e.target.value)}
@@ -348,7 +349,7 @@ export default function Transfers({
             <option value="">全部方向</option>
             <option value="out">我发送的</option>
             <option value="in">我接收的</option>
-          </select>
+          </Select>
           <Button
             variant={images ? "default" : "outline"}
             aria-pressed={images}

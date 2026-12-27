@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useDialogFocus } from "./useDialogFocus";
 import Outbox from "./Outbox";
 import { wasInterrupted } from "./recovery";
@@ -96,8 +97,7 @@ function LimitsForm({ close }: { close: () => void }) {
         <fieldset disabled={busy} className="grid gap-3 text-sm">
           <label className="flex items-center justify-between">
             最大并发任务
-            <select
-              className="rounded-md border px-3 py-2"
+            <Select
               value={values.parallel}
               onChange={(e) =>
                 set({ ...values, parallel: Number(e.target.value) })
@@ -108,7 +108,7 @@ function LimitsForm({ close }: { close: () => void }) {
                   {n} 个
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           {(["uploadKib", "downloadKib"] as const).map((key) => (
             <label key={key} className="flex items-center justify-between">

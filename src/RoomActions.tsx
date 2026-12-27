@@ -1,3 +1,4 @@
+import { Select } from "./components/ui/select";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { MessageRetries } from "./RoomTextTasks";
 import { invoke } from "@tauri-apps/api/core";
@@ -339,7 +340,7 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
                     value={q}
                     onChange={(e) => setQuery(e.target.value)}
                   />
-                  <select
+                  <Select
                     aria-label="按分组选择"
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
@@ -348,7 +349,7 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
                     {groupList.map((g) => (
                       <option key={g}>{g}</option>
                     ))}
-                  </select>
+                  </Select>
                   <Button
                     variant="outline"
                     size="sm"

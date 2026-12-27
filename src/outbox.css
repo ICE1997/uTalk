@@ -15,8 +15,7 @@
   max-height: 8rem;
 }
 .outbox-dialog select {
-  min-width: 8.6rem;
-  background: var(--color-background);
+  min-width: min(8.6rem, 100%);
 }
 .queue-count {
   font-weight: 500;
