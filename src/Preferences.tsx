@@ -4,6 +4,7 @@ import { OwnCard, Portrait } from "./OwnCard";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
+  PlugZap,
   ShieldCheck,
   Bell,
   Monitor,
@@ -266,10 +267,12 @@ export function Preferences({
   close,
   openNetwork,
   openSecurity,
+  openMcp,
 }: {
   close: () => void;
   openNetwork: () => void;
   openSecurity: () => void;
+  openMcp: () => void;
 }) {
   const {
     customNick,
@@ -311,6 +314,10 @@ export function Preferences({
           <button onClick={openSecurity}>
             <ShieldCheck />
             安全与隐私
+          </button>
+          <button onClick={openMcp}>
+            <PlugZap />
+            AI 与 MCP
           </button>
         </div>
       </div>

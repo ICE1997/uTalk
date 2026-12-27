@@ -39,6 +39,7 @@ const NetworkPanel = lazy(async () => ({
   default: (await import("./NetworkPanel")).NetworkPanel,
 }));
 const Transfers = lazy(() => import("./TransferCenter"));
+const McpPanel = lazy(() => import("./McpPanel"));
 
 function SelfButton({ open }: { open: () => void }) {
   useEffect(loadPortrait, []);
@@ -118,6 +119,7 @@ export function App() {
   const [modal, setModal] = useState<
     | "settings"
     | "security"
+    | "mcp"
     | NetworkTab
     | "transfers"
     | "search"
@@ -326,11 +328,13 @@ export function App() {
                 ? "transfer-dialog"
                 : modal === "security"
                   ? "settings-dialog security-dialog"
-                  : modal === "settings"
-                    ? "settings-dialog preferences-dialog"
-                    : networkOpen
-                      ? "network-dialog"
-                      : ""
+                  : modal === "mcp"
+                    ? "settings-dialog mcp-dialog"
+                    : modal === "settings"
+                      ? "settings-dialog preferences-dialog"
+                      : networkOpen
+                        ? "network-dialog"
+                        : ""
           }
         >
           {library ? (
@@ -349,8 +353,20 @@ export function App() {
             </Suspense>
           ) : modal === "security" ? (
             <Security back={() => setModal("settings")} />
+          ) : modal === "mcp" ? (
+            <Suspense fallback={<span role="status">正在加载 MCP 设置…</span>}>
+              <McpPanel
+                back={() => setModal("settings")}
+                locate={(key, id) => {
+                  setModal(null);
+                  setDrawer(false);
+                  void useSession.getState().locate(key, id);
+                }}
+              />
+            </Suspense>
           ) : modal === "settings" ? (
             <Preferences
+              openMcp={() => setModal("mcp")}
               openSecurity={() => setModal("security")}
               close={() => setModal(null)}
               openNetwork={() => setModal("network")}

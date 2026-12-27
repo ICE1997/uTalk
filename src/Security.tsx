@@ -371,7 +371,7 @@ function Backups({ info }: { info: SecurityInfo }) {
         <div className="security-confirm">
           <p>
             {action === "restore"
-              ? "将替换本机的聊天记录与联系人。恢复前会在所选备份的同一目录另存当前数据。"
+              ? "将替换本机的聊天记录与联系人，并撤销所有 MCP 会话授权。恢复前会在所选备份的同一目录另存当前数据。"
               : "过期消息和收藏将被删除，建议先备份。"}
           </p>
           <Button variant="outline" onClick={() => ask(undefined)}>

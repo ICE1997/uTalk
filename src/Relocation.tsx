@@ -176,7 +176,8 @@ function MergeNotice({
           <DialogHeader>
             <DialogTitle>合并内网通会话</DialogTitle>
             <DialogDescription>
-              设备标识由对方上报。请先向本人核对地址，合并后无法自动拆分。
+              设备标识由对方上报。请先向本人核对地址，合并后无法自动拆分，两个地址的
+              MCP 会话授权将撤销。
             </DialogDescription>
           </DialogHeader>
           <div className="move-pair">

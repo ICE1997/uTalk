@@ -395,6 +395,25 @@ function desktop() {
     },
   });
   let locked = false;
+  const mcp = (window.mcp = {
+    enabled: false,
+    available: true,
+    path: "D:/uTalk/utalk-mcp.exe",
+    clients: [],
+    logs: [],
+  });
+  let serial = 0;
+  function mcpConfig() {
+    return JSON.stringify({
+      mcpServers: {
+        [window.testServerName || "utalk-12345678"]: {
+          command: mcp.path,
+          args: ["--endpoint", "a".repeat(32)],
+          env: { UTALK_MCP_TOKEN: String(++serial).padStart(64, "0") },
+        },
+      },
+    });
+  }
   const security = {
     minutes: 0,
     days: 0,
@@ -420,6 +439,36 @@ function desktop() {
       calls.push({ cmd, args });
       const { key, change, id, text, filter } = args;
       switch (cmd) {
+        case "mcp_status":
+          return structuredClone(mcp);
+        case "mcp_toggle":
+          mcp.enabled = args.enabled;
+          return;
+        case "mcp_grant": {
+          if (id) {
+            Object.assign(
+              mcp.clients.find((c) => c.id === id),
+              args,
+            );
+            return { config: null };
+          }
+          mcp.clients.push({
+            ...args,
+            id: "client-1",
+            connected: false,
+            last_used: null,
+          });
+          return { config: mcpConfig() };
+        }
+        case "mcp_reset":
+          return { config: mcpConfig() };
+        case "mcp_revoke":
+          mcp.clients = mcp.clients.filter((c) => c.id !== id);
+          return;
+        case "mcp_locate":
+          if (args.reference !== "utalk:" + "a".repeat(32) + ":4")
+            throw Error("引用已过期或无权访问");
+          return { key: "a", id: 4 };
         case "list_phrases":
           return structuredClone(phrases);
         case "save_phrase":
@@ -3828,4 +3877,251 @@ test("多选支持反向 Shift 连选与 Esc，撤回后拒绝提交", async (t)
     ),
     false,
   );
+});
+
+test("MCP 管理按需加载、单独授权会话、配置只可复制一次、重置与撤销", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    window.presence("chat");
+    window.groupTransfer();
+  });
+  const modal = page.getByRole("dialog");
+  const toggle = modal.getByRole("switch", { name: "本机 MCP 服务" });
+  const add = modal.getByRole("button", { name: "新增客户端" });
+  await click("设置");
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd.startsWith("mcp_")),
+    ),
+    false,
+  );
+  await click("AI 与 MCP");
+  await modal.getByText(/云端模型/).waitFor();
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  assert.ok(await add.isDisabled());
+  await shot("mcp-off");
+  await toggle.click();
+  await add.click();
+  await modal.getByLabel("客户端名称").fill("本机助理");
+  const submit = modal.getByRole("button", { name: "授权并生成配置" });
+  assert.ok(await submit.isDisabled());
+  const search = modal.getByRole("searchbox", { name: "搜索授权会话" });
+  await search.fill("绘图");
+  const group = modal.getByRole("checkbox", { name: /绘图小组/ });
+  await group.check();
+  await search.fill("李川");
+  await modal.getByRole("checkbox", { name: /李川/ }).check();
+  await search.fill("");
+  await modal.getByRole("checkbox", { name: /林清/ }).check();
+  await modal.getByLabel("最近天数").fill("91");
+  assert.ok(await submit.isDisabled());
+  await modal.getByLabel("最近天数").fill("30");
+  await shot("mcp-add");
+  await submit.click();
+  await modal.getByText(/配置包含访问密钥/).waitFor();
+  assert.ok(!(await modal.innerText()).includes("0".repeat(63)));
+  assert.equal(await page.evaluate(() => window.copied), undefined);
+  await click("复制通用 JSON");
+  await modal.getByText(/配置已复制/).waitFor();
+  assert.equal(await modal.getByRole("button", { name: /^复制/ }).count(), 0);
+  assert.equal(
+    await page.evaluate(
+      () =>
+        JSON.parse(window.copied).mcpServers["utalk-12345678"].env
+          .UTALK_MCP_TOKEN,
+    ),
+    "1".padStart(64, "0"),
+  );
+  const client = await page.evaluate(() => window.mcp.clients[0]);
+  assert.deepEqual(client.keys, [
+    "room:nwt:" + "f".repeat(32),
+    "192.0.2.13:2425",
+    "a",
+  ]);
+  assert.equal(client.days, 30);
+  await click("编辑授权");
+  await group.uncheck();
+  await click("保存授权");
+  await modal.getByText("授权已更新").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.mcp.clients[0].keys), [
+    "192.0.2.13:2425",
+    "a",
+  ]);
+  await click("重置密钥");
+  await click("确认重置");
+  await click("复制通用 JSON");
+  await modal.getByText(/配置已复制/).waitFor();
+  assert.equal(
+    await page.evaluate(
+      () =>
+        JSON.parse(window.copied).mcpServers["utalk-12345678"].env
+          .UTALK_MCP_TOKEN,
+    ),
+    "2".padStart(64, "0"),
+  );
+  await page.evaluate(() => {
+    const m = window.mcp;
+    Object.assign(m.clients[0], { last_used: Date.now(), connected: true });
+    m.logs.push({
+      at: Date.now(),
+      name: m.clients[0].name,
+      tool: "search_messages",
+      ok: true,
+      count: 1,
+    });
+  });
+  await click("刷新 MCP 状态");
+  await modal.getByText("已连接", { exact: true }).waitFor();
+  await shot("mcp-clients");
+  await click("调用记录");
+  await modal.getByText(/本机助理 · 搜索消息/).waitFor();
+  await modal.getByText("返回 1 条").waitFor();
+  await click("授权客户端");
+  await toggle.click();
+  await modal.getByText(/已关闭/).waitFor();
+  assert.equal(await modal.getByText("已连接", { exact: true }).count(), 0);
+  await click("撤销授权");
+  await click("取消");
+  assert.equal(await page.evaluate(() => window.mcp.clients.length), 1);
+  await click("撤销授权");
+  await click("确认撤销");
+  await modal.getByText("授权已撤销").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.mcp.clients), []);
+});
+
+test("MCP 缺少程序时保持停用，排除变更身份和未加入的群，窄窗口按引用定位", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const modal = page.getByRole("dialog");
+  await page.evaluate(() => {
+    window.mcp.available = false;
+    window.mcp.path = "D:/tools/" + "uTalk/".repeat(15) + "utalk-mcp.exe";
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await click("设置");
+  await click("AI 与 MCP");
+  await modal.getByText(/找不到可用的 MCP 程序/).waitFor();
+  const toggle = modal.getByRole("switch", { name: "本机 MCP 服务" });
+  assert.ok(await toggle.isDisabled());
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await page.evaluate(() => {
+    window.mcp.available = true;
+    window.replaceDevice();
+    window.invite();
+  });
+  await click("刷新 MCP 状态");
+  await toggle.click();
+  await click("新增客户端");
+  assert.equal(
+    await modal.getByRole("checkbox", { name: /绘图小组|林清/ }).count(),
+    0,
+  );
+  await modal.getByRole("checkbox", { name: /陈松/ }).check();
+  await shot("mcp-small");
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await click("取消");
+  await click("消息定位");
+  await modal.getByLabel("消息引用").fill("old-ref");
+  await click("定位原消息");
+  await modal.getByText(/引用已过期/).waitFor();
+  await modal.getByLabel("消息引用").fill(" utalk:" + "a".repeat(32) + ":4 ");
+  await shot("mcp-lookup");
+  await click("定位原消息");
+  await modal.waitFor({ state: "hidden" });
+  await page.locator('.located[data-id="4"]').waitFor();
+});
+
+test("MCP 暗色小窗异常提示，防止重复授权和身份变更后误保存", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.setViewportSize({ width: 760, height: 510 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator("html.dark").waitFor();
+  await page.evaluate(() => {
+    window.mcp.warning = "连接失败，请重启服务";
+    window.mcp.clients = [
+      {
+        id: "a",
+        name: "本机助理",
+        keys: ["a"],
+        days: 7,
+        last_used: null,
+        connected: false,
+      },
+    ];
+  });
+  await click("设置");
+  await click("AI 与 MCP");
+  const modal = page.getByRole("dialog");
+  await modal.getByText("连接失败，请重启服务").waitFor();
+  await shot("mcp-warning");
+  await page.evaluate(() => (window.mcp.warning = null));
+  await modal.getByRole("switch", { name: "本机 MCP 服务" }).click();
+  await click("新增客户端");
+  await modal.getByLabel("客户端名称").fill("本机助理");
+  await modal.getByText(/客户端名称已存在/).waitFor();
+  await modal.getByRole("checkbox", { name: /林清/ }).check();
+  await modal.getByLabel("客户端名称").fill("工作助手");
+  const search = modal.getByRole("searchbox", { name: "搜索授权会话" });
+  await search.press("Enter");
+  assert.equal(
+    await page.evaluate(() => window.calls.some((c) => c.cmd === "mcp_grant")),
+    false,
+  );
+  await page.evaluate(() => window.replaceDevice());
+  await modal.getByText(/已选会话已不可用/).waitFor();
+  await modal.getByRole("checkbox", { name: /陈松/ }).check();
+  const submit = modal.getByRole("button", { name: "授权并生成配置" });
+  assert.ok(await submit.isDisabled());
+  await click("移除这些会话");
+  await shot("mcp-dark");
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await submit.click();
+  await click("暂不复制");
+  assert.equal(await page.evaluate(() => window.copied), undefined);
+  await modal.getByText("工作助手", { exact: true }).waitFor();
+  assert.equal(await modal.getByRole("button", { name: /^复制/ }).count(), 0);
+  await click("返回设置");
+  await page.getByRole("group", { name: "设置分类" }).waitFor();
+});
+
+test("MCP 一键复制 Codex TOML 保留中文路径、空格和反斜线，重置只更换密钥", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const modal = page.getByRole("dialog");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => {
+    window.mcp.enabled = true;
+    window.mcp.path = "C:\\工作软件\\uTalk Portable\\utalk-mcp.exe";
+  });
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("新增客户端");
+  await modal.getByLabel("客户端名称").fill("Codex 本机");
+  await modal.getByRole("checkbox", { name: /林清/ }).check();
+  await click("授权并生成配置");
+  await modal.getByText("~/.codex/config.toml", { exact: true }).waitFor();
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("mcp-copy");
+  const expected = (serial) =>
+    [
+      "[mcp_servers.utalk-12345678]",
+      'command = "C:\\\\工作软件\\\\uTalk Portable\\\\utalk-mcp.exe"',
+      'args = ["--endpoint", "' + "a".repeat(32) + '"]',
+      'env = { UTALK_MCP_TOKEN = "' + String(serial).padStart(64, "0") + '" }',
+      "",
+    ].join("\n");
+  await click("复制 Codex TOML");
+  await modal.getByText(/Codex 配置已复制/).waitFor();
+  assert.equal(await page.evaluate(() => window.copied), expected(1));
+  assert.equal(await modal.getByRole("button", { name: /^复制/ }).count(), 0);
+  await click("重置密钥");
+  await click("确认重置");
+  await click("复制 Codex TOML");
+  await modal.getByText(/Codex 配置已复制/).waitFor();
+  assert.equal(await page.evaluate(() => window.copied), expected(2));
+  await page.evaluate(() => (window.testServerName = "bad.section"));
+  await click("重置密钥");
+  await click("确认重置");
+  await click("复制 Codex TOML");
+  await modal.getByText(/无法生成 Codex 配置/).waitFor();
+  assert.equal(await page.evaluate(() => window.copied), expected(2));
+  assert.ok(!(await modal.innerText()).includes("0".repeat(63)));
 });
