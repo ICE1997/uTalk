@@ -1,0 +1,288 @@
+import { transferApi } from "@/api/transfers";
+import { groupApi } from "@/api/groups";
+import { useState } from "react";
+import { Megaphone, UsersRound, FilePlus2, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import type { Contact } from "@/types/session";
+import { canFiles } from "@/stores/session";
+import type { Seat } from "@/types/rooms";
+import { waitingForOwner } from "./rooms";
+import { formatSize } from "@/features/transfers/Transfers";
+import type { Choice } from "@/types/transfers";
+import { BatchResults, useBatchDelivery } from "./BatchDelivery";
+import { RoomRecipients } from "./RoomRecipients";
+import { useRoomRecipients } from "./roomContacts";
+
+type FormProps = {
+  batch?: boolean;
+  scope?: Seat;
+  seat?: Seat;
+  close: () => void;
+  open?: (key: string) => void;
+};
+
+export function RoomForm({
+  batch = false,
+  seat,
+  scope,
+  close,
+  open,
+}: FormProps) {
+  // 编辑期间保留群快照，由后端用版本号校验并发更改。
+  const [base] = useState(seat);
+  const selection = useRoomRecipients({ batch, base, scope });
+  const {
+    mode,
+    allowClassic,
+    creating,
+    ids,
+    chosen,
+    native,
+    memberIds,
+    incompatible,
+    duplicate,
+    invalid,
+  } = selection;
+  const [token] = useState(
+    () => seat?.room.id ?? crypto.randomUUID().replaceAll("-", ""),
+  );
+  const [name, setName] = useState(seat?.room.name || "");
+  const [text, setText] = useState(seat?.room.announcement || "");
+  const [files, setFiles] = useState<Choice[]>([]);
+  const [review, setReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const { send, results } = useBatchDelivery();
+  const id = creating && native ? "nwt:" + token : token;
+  const textOnlyWithFiles =
+    files.length > 0 && chosen.some((x) => x.p && !canFiles(x.p));
+
+  const blockedFiles =
+    !!scope &&
+    (!files.length || scope.state !== "active" || waitingForOwner(scope));
+  const emptyContent = batch ? !text.trim() && !files.length : !name.trim();
+  const disabled =
+    busy ||
+    invalid ||
+    incompatible ||
+    duplicate ||
+    textOnlyWithFiles ||
+    !mode ||
+    (!ids.length && !base) ||
+    blockedFiles ||
+    emptyContent;
+
+  async function choose() {
+    setError("");
+    setBusy(true);
+    try {
+      const picked = await transferApi.choose();
+      if (picked.length) setFiles(picked);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function submit() {
+    setError("");
+    if (disabled || !memberIds.every((id): id is string => !!id)) return;
+    if (!review) {
+      setReview(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      if (batch) {
+        const selected = chosen.map(({ p }) => p);
+        if (selected.every((p): p is Contact => !!p))
+          await send(selected, text, files);
+      } else {
+        await groupApi.edit({
+          edit: {
+            action: "save",
+            id,
+            name: name.trim(),
+            version: base?.room.version ?? 0,
+            members: memberIds,
+            announcement: text.trim(),
+          },
+        });
+        close();
+        open?.("room:" + id);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const title = scope
+    ? "分别发送文件"
+    : batch
+      ? "群发消息"
+      : base
+        ? "管理群聊"
+        : "创建群聊";
+
+  function description() {
+    if (results.length)
+      return "送达以对方回执为准。文件需对方接收，关窗后可在单聊中查看。";
+    if (scope)
+      return "确认后分别发送到单聊。要在群里共享附件，请使用群聊输入框下方的文件按钮。";
+    if (batch)
+      return "分别发送到单聊，收件人看不到其他人。支持内网通和旧版 uTalk。";
+    if (native) return "内网通互通群 · 使用内网通原生协议，群消息未加密。";
+    if (creating && allowClassic && !review)
+      return "可同时邀请 uTalk 和内网通联系人，含群主最多 32 人。";
+    return "uTalk 群 · 受邀人确认后加入，含群主最多 32 人。";
+  }
+
+  function submitLabel() {
+    if (busy) return "处理中…";
+    if (!review) return "下一步";
+    if (batch) return "确认群发";
+    return base ? "保存更改" : "创建并邀请";
+  }
+
+  const Icon = batch ? Megaphone : UsersRound;
+  return (
+    <Dialog
+      open
+      onOpenChange={(v) => {
+        if (!v && !busy) close();
+      }}
+    >
+      <DialogContent className="room-dialog">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Icon className="size-5 text-primary" />
+            {results.length ? "群发结果" : review ? "确认" + title : title}
+          </DialogTitle>
+          <DialogDescription>{description()}</DialogDescription>
+        </DialogHeader>
+        {results.length ? (
+          <BatchResults results={results} />
+        ) : (
+          <>
+            {!review && !batch && (
+              <Input
+                autoFocus
+                aria-label="群名称"
+                placeholder="群名称"
+                value={name}
+                maxLength={32}
+                onChange={(e) => setName(e.target.value)}
+              />
+            )}
+            <RoomRecipients
+              selection={selection}
+              review={review}
+              setError={setError}
+            />
+            {review ? (
+              <div className="room-preview">
+                {!batch && <strong>{name}</strong>}
+                <p>{text || (!batch ? "暂无公告" : "")}</p>
+                {files.map((f) => (
+                  <small key={f.token}>
+                    {f.name} · {formatSize(f.size)}
+                  </small>
+                ))}
+              </div>
+            ) : (
+              <>
+                <Textarea
+                  rows={2}
+                  className="room-text"
+                  value={text}
+                  maxLength={batch ? 4096 : 240}
+                  placeholder={
+                    batch
+                      ? "输入群发文字，也可只选择文件"
+                      : "群公告（可选，最多 240 字）"
+                  }
+                  aria-label={batch ? "群发文字" : "群公告"}
+                  onChange={(e) => setText(e.target.value)}
+                />
+                {batch && (
+                  <div className="file-picks">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={choose}
+                    >
+                      <FilePlus2 />
+                      选择群发文件
+                    </Button>
+                    {files.map((f) => (
+                      <button
+                        key={f.token}
+                        onClick={() => setFiles(files.filter((v) => v !== f))}
+                      >
+                        {f.name}
+                        <X />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+        {textOnlyWithFiles && !results.length && (
+          <p role="alert" className="file-error">
+            部分联系人未提供文件传输，请移除文件或取消选择该联系人。
+          </p>
+        )}
+        {incompatible && (
+          <p role="alert" className="file-error">
+            部分 uTalk 成员暂不支持互通群，请升级并开启兼容模式，或取消选择。
+          </p>
+        )}
+        {duplicate && !incompatible && (
+          <p role="alert" className="file-error">
+            所选成员的设备编号重复，请核对后再邀请。
+          </p>
+        )}
+        {invalid && !results.length && (
+          <p className="file-error">有联系人已离线，请重新选择。</p>
+        )}
+        {error && (
+          <p role="alert" className="file-error">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          {!results.length && (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={review ? () => setReview(false) : close}
+            >
+              {review ? "上一步" : "取消"}
+            </Button>
+          )}
+          {results.length ? (
+            <Button onClick={close}>完成</Button>
+          ) : (
+            <Button disabled={disabled} onClick={submit}>
+              {submitLabel()}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
