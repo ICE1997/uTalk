@@ -33,6 +33,14 @@ pub(crate) fn publish(app: &AppHandle, notice: Notice) {
 }
 
 impl Events for Desktop {
+    fn image_directory(&self) -> Option<std::path::PathBuf> {
+        self.0
+            .path()
+            .app_local_data_dir()
+            .ok()
+            .map(|p| p.join("images"))
+    }
+
     fn policy(&self) -> Policy {
         self.0.state::<Vault>().policy()
     }

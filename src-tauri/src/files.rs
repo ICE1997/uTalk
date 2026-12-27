@@ -5,7 +5,6 @@ use tauri::{AppHandle, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use utalk_core::Stage;
 use utalk_storage::{History, TransferRecord};
-use uuid::Uuid;
 
 use utalk_service::attachments;
 pub(crate) use utalk_service::attachments::IMAGE_LIMIT;
@@ -216,20 +215,7 @@ pub(crate) async fn stage_png(app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, 
         .app_local_data_dir()
         .map_err(error)?
         .join("images");
-    tokio::fs::create_dir_all(&dir).await.map_err(error)?;
-    let path = dir.join(format!("图片-{}.png", Uuid::new_v4().simple()));
-    let mut file = tokio::fs::File::create_new(&path).await.map_err(error)?;
-    let write = async {
-        file.write_all(bytes).await?;
-        file.flush().await
-    }
-    .await;
-    drop(file);
-    if let Err(e) = write {
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(error(e));
-    }
-    Ok(path)
+    attachments::stage_png(&dir, bytes).await.map_err(error)
 }
 
 #[tauri::command]

@@ -11,6 +11,12 @@ use utalk_storage::{
     outbox::{AttachmentFailure, SubmissionMode, TextSubmission},
 };
 
+/// Serialize desktop submissions and queue dispatch for the same conversation.
+/// Do not hold the connection mutex while waiting for a turn.
+pub async fn sequence(key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    crate::queue::Handoff::Direct(key.to_owned()).lock().await
+}
+
 pub async fn prepare_choices(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileSnapshot>> {
     if paths.len() > 32 {
         return Err(Error::Invalid("每批最多选择 32 项"));

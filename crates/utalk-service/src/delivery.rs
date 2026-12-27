@@ -13,6 +13,9 @@ use crate::{
 
 pub trait Events: Send + Sync + 'static {
     fn policy(&self) -> Policy;
+    fn image_directory(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     fn notice(&self, notice: Notice);
     fn changed(&self, key: &str);
 }

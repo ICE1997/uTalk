@@ -15,6 +15,7 @@ use tokio::{
 // The index lock is never held across an await.
 #[derive(Hash, PartialEq, Eq)]
 pub(crate) enum Handoff {
+    Direct(String),
     Room(String),
     Post(i64),
 }

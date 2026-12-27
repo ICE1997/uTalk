@@ -18,6 +18,26 @@ use uuid::Uuid;
 
 pub const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
 
+/// Staged files are retained only once an image is offered. Until then, the
+/// durable queue owns its PNG bytes and cancellation needs no filesystem I/O.
+pub async fn stage_png(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    use tokio::io::AsyncWriteExt;
+    tokio::fs::create_dir_all(dir).await?;
+    let path = dir.join(format!("图片-{}.png", Uuid::new_v4().simple()));
+    let mut file = tokio::fs::File::create_new(&path).await?;
+    let write = async {
+        file.write_all(bytes).await?;
+        file.flush().await
+    }
+    .await;
+    drop(file);
+    if let Err(e) = write {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(e.into());
+    }
+    Ok(path)
+}
+
 /// A bridge file must use the reviewed engine path and its own progress ID.
 pub enum Route<'a> {
     Direct(&'a Peer),
