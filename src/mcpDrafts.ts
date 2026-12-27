@@ -19,6 +19,23 @@ export type McpDraft = {
   text: string;
   quote: string | null;
   source: number | null;
+  group?: boolean;
+  member_count?: number;
+  mentions?: string[];
+  attachment?: {
+    name: string;
+    size: number;
+    kind: "image" | "file";
+    path: string;
+  } | null;
+  deliveries?: {
+    id: string;
+    name: string;
+    status: string;
+    retryable: boolean;
+  }[];
+  actions?: { at: number; action: string }[];
+  error?: string | null;
   created_at: number;
   expires_at: number;
   status:
@@ -27,6 +44,7 @@ export type McpDraft = {
     | "sent"
     | "delivered"
     | "failed"
+    | "partial"
     | "rejected"
     | "cancelled"
     | "expired";

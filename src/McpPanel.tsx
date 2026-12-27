@@ -6,6 +6,7 @@ import {
   Check,
   ClipboardCheck,
   Copy,
+  FolderOpen,
   KeyRound,
   MessageSquareText,
   PlugZap,
@@ -14,6 +15,7 @@ import {
   Search,
   ShieldCheck,
   UsersRound,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,6 +35,10 @@ type Client = {
   days: number;
   connected: boolean;
   can_draft: boolean;
+  can_group: boolean;
+  can_members: boolean;
+  can_attach: boolean;
+  roots: { id: string; path: string }[];
   last_used: number | null;
 };
 type Status = {
@@ -60,6 +66,10 @@ type Grant = {
   days: number;
   keys: string[];
   canDraft: boolean;
+  canGroup: boolean;
+  canMembers: boolean;
+  canAttach: boolean;
+  roots: string[];
 };
 
 // Format only on demand. Never surface JSON parse errors containing the token.
@@ -106,6 +116,46 @@ function eligible(p: Contact) {
   );
 }
 
+function Permission({
+  label,
+  enabled,
+  change,
+  disabled,
+}: {
+  label: string;
+  enabled: boolean;
+  change: (permission: boolean) => void;
+  disabled: boolean;
+}) {
+  return (
+    <label>
+      {label}
+      <Switch.Root
+        className="setting-switch"
+        aria-label={label}
+        checked={enabled}
+        disabled={disabled}
+        onCheckedChange={change}
+      >
+        <Switch.Thumb />
+      </Switch.Root>
+    </label>
+  );
+}
+
+function permissions(client: Client) {
+  return (
+    [
+      client.can_draft && "单聊草稿",
+      client.can_group && "群聊草稿",
+      client.can_members && "群成员读取",
+      client.can_attach && "附件草稿",
+    ]
+      .filter(Boolean)
+      .join("、") || "只读"
+  );
+}
+
 function GrantEditor({
   client,
   clients,
@@ -123,6 +173,33 @@ function GrantEditor({
   const [name, rename] = useState(client?.name ?? "");
   const [days, setDays] = useState(String(client?.days ?? 7));
   const [canDraft, allowDraft] = useState(client?.can_draft ?? false);
+  const [canGroup, allowGroup] = useState(client?.can_group ?? false);
+  const [canMembers, allowMembers] = useState(client?.can_members ?? false);
+  const [canAttach, allowAttach] = useState(client?.can_attach ?? false);
+  const [roots, setRoots] = useState(
+    () => client?.roots?.map((r) => r.path) ?? [],
+  );
+  const [picking, pick] = useState(false);
+  const [rootError, report] = useState("");
+  const editingDisabled = busy || picking;
+  async function addRoot() {
+    if (editingDisabled || roots.length >= 8) return;
+    pick(true);
+    report("");
+    try {
+      const path = await invoke<string | null>("mcp_pick_root");
+      if (!path) return;
+      if (roots.some((p) => p.toLowerCase() === path.toLowerCase())) {
+        report("该目录已添加。");
+        return;
+      }
+      setRoots([...roots, path]);
+    } catch (e) {
+      report(String(e));
+    } finally {
+      pick(false);
+    }
+  }
   const [query, search] = useState("");
   const [pickedOnly, filter] = useState(false);
   const [shown, expand] = useState(60);
@@ -153,8 +230,14 @@ function GrantEditor({
   const needsDirect =
     canDraft &&
     ![...keys].some((k) => peers[k] && !peers[k].seat && eligible(peers[k]));
+  const needsGroup =
+    (canGroup || canMembers) &&
+    ![...keys].some((k) => peers[k]?.seat && eligible(peers[k]));
   const valid =
     !needsDirect &&
+    !needsGroup &&
+    (!canAttach ||
+      ((canDraft || canGroup) && roots.length > 0 && roots.length <= 8)) &&
     !!name.trim() &&
     !duplicate &&
     Number.isInteger(Number(days)) &&
@@ -176,13 +259,17 @@ function GrantEditor({
       className="mcp-edit"
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid && !busy)
+        if (valid && !editingDisabled)
           save({
             id: client?.id ?? null,
             name: name.trim(),
             days: Number(days),
             keys: [...keys],
             canDraft,
+            canGroup,
+            canMembers,
+            canAttach,
+            roots: canAttach ? roots : [],
           });
       }}
     >
@@ -219,29 +306,93 @@ function GrantEditor({
         每次查询可读取最近 1–90 天内的记录，包含授权后收到的新消息。AI
         客户端可能会将查询结果发送给云端模型。
       </p>
-      <div className="mcp-policy">
-        <div>
-          <label htmlFor="mcp-draft">允许提交单聊草稿</label>
-          <p id="mcp-draft-help" className="mcp-caption">
-            仅限在线的 uTalk
-            加密单聊和内网通原生单聊。每条草稿都要由你审批发送，群聊始终只读。
-          </p>
-        </div>
-        <Switch.Root
-          id="mcp-draft"
-          className="setting-switch"
-          aria-label="允许提交单聊草稿"
-          aria-describedby="mcp-draft-help"
-          checked={canDraft}
-          disabled={busy}
-          onCheckedChange={allowDraft}
-        >
-          <Switch.Thumb />
-        </Switch.Root>
+      <div className="mcp-policy" role="group" aria-label="额外权限">
+        <Permission
+          label="允许提交单聊草稿"
+          enabled={canDraft}
+          disabled={editingDisabled}
+          change={(value) => {
+            allowDraft(value);
+            if (!value && !canGroup) allowAttach(false);
+          }}
+        />
+        <Permission
+          label="允许提交群聊草稿"
+          enabled={canGroup}
+          disabled={editingDisabled}
+          change={(value) => {
+            allowGroup(value);
+            if (!value && !canDraft) allowAttach(false);
+          }}
+        />
+        <Permission
+          label="允许读取群成员"
+          enabled={canMembers}
+          disabled={editingDisabled}
+          change={allowMembers}
+        />
+        <Permission
+          label="允许提交附件草稿"
+          enabled={canAttach}
+          disabled={editingDisabled || (!canDraft && !canGroup)}
+          change={allowAttach}
+        />
+        <p className="mcp-caption">
+          单聊限在线的 uTalk 安全连接和内网通原生会话。群聊中 @
+          成员需要读取群成员。先允许提交单聊或群聊草稿，才能开启附件。每条草稿都需你确认发送。
+        </p>
       </div>
+      {canAttach && (
+        <div className="mcp-roots">
+          <div className="mcp-row">
+            <strong>授权目录 · {roots.length}/8</strong>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={editingDisabled || roots.length >= 8}
+              onClick={() => void addRoot()}
+            >
+              <FolderOpen />
+              添加目录
+            </Button>
+          </div>
+          <p className="mcp-caption">
+            请选择本地磁盘或移动盘上的共享子目录。客户端可查看目录名并提交其中的图片和文件。请避开含敏感资料的目录。
+          </p>
+          {roots.map((path) => (
+            <div className="mcp-root" key={path}>
+              <bdi>{path}</bdi>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={"移除目录 " + path}
+                disabled={editingDisabled}
+                onClick={() => {
+                  setRoots(roots.filter((item) => item !== path));
+                  report("");
+                }}
+              >
+                <X />
+              </Button>
+            </div>
+          ))}
+          {rootError && (
+            <p role="alert" className="file-error">
+              {rootError}
+            </p>
+          )}
+        </div>
+      )}
       {needsDirect && (
         <p className="mcp-warning" role="alert">
           允许提交草稿时，请至少选择一个单聊联系人。
+        </p>
+      )}
+      {needsGroup && (
+        <p className="mcp-warning" role="alert">
+          使用群聊权限时，请至少选择一个已加入的群聊。
         </p>
       )}
       <div className="mcp-row">
@@ -344,7 +495,7 @@ function GrantEditor({
         >
           取消
         </Button>
-        <Button type="submit" disabled={busy || !valid}>
+        <Button type="submit" disabled={editingDisabled || !valid}>
           {client ? "保存授权" : "授权并生成配置"}
         </Button>
       </div>
@@ -390,6 +541,10 @@ const tools: Record<string, string> = {
   list_unread: "未读消息",
   draft_message: "创建草稿",
   draft_reply: "创建回复草稿",
+  list_group_members: "读取群成员",
+  draft_group_message: "创建群聊草稿",
+  list_attachment_roots: "读取授权目录",
+  draft_attachment: "创建附件草稿",
   get_draft_status: "草稿状态",
   list_drafts: "草稿列表",
   cancel_draft: "取消草稿",
@@ -780,7 +935,7 @@ export default function McpPanel({
                     </div>
                     <p>
                       {c.keys.length} 个会话 · 最近 {c.days} 天 ·{" "}
-                      {c.can_draft ? "允许提交单聊草稿" : "只读"}
+                      {permissions(c)}
                     </p>
                     <small>
                       {c.last_used

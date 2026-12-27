@@ -465,6 +465,34 @@ function desktop() {
       switch (cmd) {
         case "mcp_drafts":
           return structuredClone(drafts);
+        case "mcp_pick_root":
+          return window.nextRoot ?? null;
+        case "mcp_preview":
+          if (locked || drafts.find((d) => d.id === id)?.status !== "pending")
+            throw Error("预览不可用");
+          return window.previewData;
+        case "mcp_reject_many": {
+          let count = 0;
+          for (const draft of drafts)
+            if (args.ids.includes(draft.id) && draft.status === "pending") {
+              draft.status = "rejected";
+              count++;
+            }
+          handlers["mcp-drafts"]?.();
+          return count;
+        }
+        case "mcp_retry": {
+          const draft = drafts.find((d) => d.id === id);
+          for (const row of draft.deliveries) {
+            if (!args.members.includes(row.id)) continue;
+            if (!row.retryable) throw Error("此成员不可重试");
+            row.retryable = false;
+            row.status = "queued";
+          }
+          draft.actions.push({ at: Date.now(), action: "重试已提交" });
+          handlers["mcp-drafts"]?.();
+          return;
+        }
         case "mcp_approve": {
           const draft = drafts.find((d) => d.id === id);
           if (
@@ -487,8 +515,13 @@ function desktop() {
           mcp.enabled = args.enabled;
           return;
         case "mcp_grant": {
-          const { canDraft, ...grant } = args;
+          const { canDraft, canGroup, canMembers, canAttach, roots, ...grant } =
+            args;
           grant.can_draft = canDraft;
+          grant.can_group = canGroup;
+          grant.can_members = canMembers;
+          grant.can_attach = canAttach;
+          grant.roots = roots.map((path, i) => ({ id: "dir-" + i, path }));
           if (id) {
             Object.assign(
               mcp.clients.find((c) => c.id === id),
@@ -4366,4 +4399,314 @@ test("MCP 锁定期间忽略草稿更新，解锁后恢复待审，失败后仍�
   await page.evaluate(() => window.updateDraft("draft-1", "failed"));
   await page.locator(".approval-review").getByText("发送失败").waitFor();
   assert.equal(await page.getByLabel("草稿正文").count(), 0);
+});
+
+test("MCP 群聊和成员权限独立，附件需选目录，关闭草稿时释放授权目录", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const modal = page.getByRole("dialog");
+  await page.evaluate(() => {
+    window.mcp.enabled = true;
+    window.groupTransfer();
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("新增客户端");
+  await modal.getByLabel("客户端名称").fill("绘图助理");
+  const toggle = (name) => modal.getByRole("switch", { name });
+  const group = toggle("允许提交群聊草稿");
+  const members = toggle("允许读取群成员");
+  const attachment = toggle("允许提交附件草稿");
+  const submit = modal.getByRole("button", { name: "授权并生成配置" });
+  for (const item of [group, members, attachment])
+    assert.equal(await item.getAttribute("aria-checked"), "false");
+  assert.ok(await attachment.isDisabled());
+  await members.click();
+  await modal.getByText(/请至少选择一个已加入的群聊/).waitFor();
+  await modal.getByRole("checkbox", { name: /绘图小组/ }).check();
+  assert.ok(await submit.isEnabled());
+  await group.click();
+  await attachment.click();
+  assert.ok(await submit.isDisabled());
+  const add = modal.getByRole("button", { name: "添加目录" });
+  await add.click();
+  assert.ok(await submit.isDisabled());
+  const root = "D:\\部门\\交付材料\\" + "设计资料".repeat(9);
+  await page.evaluate((path) => {
+    window.nextRoot = path;
+  }, root);
+  await add.click();
+  await modal.getByText(root).waitFor();
+  assert.ok(await submit.isEnabled());
+  await add.click();
+  await modal.getByText(/该目录已添加/).waitFor();
+  assert.equal(await modal.locator(".mcp-root").count(), 1);
+  await shot("mcp-grant-group");
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await modal.getByRole("button", { name: /移除目录/ }).click();
+  assert.ok(await submit.isDisabled());
+  for (let i = 1; i <= 8; i++) {
+    await page.evaluate((i) => {
+      window.nextRoot = "D:\\共享资料" + i;
+    }, i);
+    await add.click();
+    await modal.getByText("D:\\共享资料" + i).waitFor();
+  }
+  assert.ok(await add.isDisabled());
+  await submit.click();
+  await click("暂不复制");
+  const client = await page.evaluate(() => window.mcp.clients[0]);
+  assert.equal(client.can_group, true);
+  assert.equal(client.can_members, true);
+  assert.equal(client.can_attach, true);
+  assert.equal(client.can_draft, false);
+  assert.equal(client.roots.length, 8);
+  await click("编辑授权");
+  assert.equal(await modal.locator(".mcp-root").count(), 8);
+  await group.click();
+  assert.equal(await attachment.getAttribute("aria-checked"), "false");
+  assert.equal(await modal.locator(".mcp-root").count(), 0);
+  await click("保存授权");
+  await modal.getByText("授权已更新").waitFor();
+  const changed = await page.evaluate(() => window.mcp.clients[0]);
+  assert.equal(changed.can_group, false);
+  assert.equal(changed.can_members, true);
+  assert.equal(changed.can_attach, false);
+  assert.deepEqual(changed.roots, []);
+});
+
+test("MCP 群聊确认时显示人数和只读提醒，重试仅限手选失败成员并展示审批记录", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    window.addDraft({
+      name: "绘图小组",
+      group: true,
+      key: "room:nwt:1",
+      member_count: 5,
+      protocol: "内网通原生群",
+      address: "",
+      mentions: ["李川", "蓝佳"],
+      text: "请检查附件中的尺寸。",
+      quote: null,
+      source: null,
+      actions: [{ at: Date.now(), action: "提交审批" }],
+    });
+  });
+  await page.locator(".draft-toast").waitFor();
+  await click("AI 草稿审批");
+  const review = page.locator(".approval-review");
+  await review.getByText("内网通原生群").waitFor();
+  await review
+    .locator(".approval-recipient")
+    .getByText(/收件人 5 人/)
+    .waitFor();
+  await review.getByText("@李川").waitFor();
+  await review.getByText("@蓝佳").waitFor();
+  const editor = page.getByLabel("草稿正文");
+  assert.equal(await editor.inputValue(), "请检查附件中的尺寸。");
+  await editor.fill("请在周五前反馈。");
+  await click("核对发送");
+  await review.getByText(/群内其他成员也能看到消息/).waitFor();
+  await click("确认发送");
+  await review.getByText("正在发送").waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "mcp_approve").args,
+    ),
+    { id: "draft-1", text: "请在周五前反馈。" },
+  );
+  await page.evaluate(() => {
+    const d = window.mcpDrafts[0];
+    d.actions.push({ at: Date.now(), action: "审批通过" });
+    d.deliveries = [
+      { name: "李川", id: "one", status: "sent", retryable: false },
+      { name: "蓝佳", id: "two", status: "failed", retryable: true },
+      { name: "王月", id: "three", status: "offline", retryable: true },
+      { name: "赵斌", id: "four", status: "changed", retryable: false },
+      { name: "王月", id: "five", status: "interrupted", retryable: true },
+    ];
+    d.error = "部分成员离线";
+    window.updateDraft("draft-1", "partial");
+  });
+  await review.getByText("部分失败").waitFor();
+  await page.getByLabel("筛选审批状态").selectOption("failed");
+  await page.locator(".approval-list button").click();
+  await review.getByText("部分成员离线").waitFor();
+  await review.getByText("已发出", { exact: true }).waitFor();
+  assert.equal(await review.getByText("已送达").count(), 0);
+  assert.equal(await review.getByRole("checkbox").count(), 3);
+  await review.getByRole("checkbox", { name: "重试 王月（同名 1）" }).check();
+  const retry = review.getByRole("button", { name: /核对重试/ });
+  await retry.click();
+  await review.getByText(/以下 1 人重发失败的内容/).waitFor();
+  await review
+    .locator(".approval-confirm")
+    .getByText("王月（同名 1）")
+    .waitFor();
+  await shot("mcp-retry");
+  await click("取消重试");
+  const retries = () =>
+    page.evaluate(() =>
+      window.calls.filter((c) => c.cmd === "mcp_retry").map((c) => c.args),
+    );
+  assert.deepEqual(await retries(), []);
+  await retry.click();
+  await click("确认重试");
+  await review.getByText("已排队").waitFor();
+  assert.deepEqual(await retries(), [{ id: "draft-1", members: ["three"] }]);
+  await review.getByText(/审批记录/).click();
+  await review.getByText("审批通过").waitFor();
+  await review.getByText("重试已提交").waitFor();
+});
+
+test("MCP 附件核对仅加载本地图片预览，清空说明后仍需确认，窄窗长路径不溢出", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2200;
+    canvas.height = 1200;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(10, 10);
+    ctx.fillStyle = "#94dbc9";
+    ctx.fillRect(0, 0, 220, 120);
+    ctx.fillStyle = "#146859";
+    ctx.fillRect(40, 25, 140, 70);
+    window.previewData = canvas.toDataURL();
+    window.addDraft({
+      name: "林清",
+      quote: null,
+      source: null,
+      text: "旧说明",
+      attachment: {
+        kind: "image",
+        name: "方案.png",
+        path: "D:\\设计\\" + "六月方案".repeat(15) + "\\方案.png",
+        size: 2048,
+      },
+    });
+  });
+  await page.locator(".draft-toast").waitFor();
+  await click("AI 草稿审批");
+  const modal = page.getByRole("dialog");
+  const review = modal.locator(".approval-review");
+  const kind = modal.getByLabel("筛选草稿类型");
+  await kind.selectOption("attachment");
+  assert.ok(
+    !(await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "mcp_preview"),
+    )),
+  );
+  await modal
+    .locator(".approval-list")
+    .getByText(/方案.png/)
+    .click();
+  await review.getByText("图片 · 2 KB").waitFor();
+  const image = review.getByRole("img", { name: "预览 方案.png" });
+  await image.waitFor();
+  assert.ok((await image.getAttribute("src")).startsWith("data:image/png"));
+  await review.getByLabel("附件说明（选填）").fill("");
+  await click("核对发送");
+  await review.getByText("无附加文字").waitFor();
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  assert.ok(
+    await review.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await shot("mcp-image");
+  await click("确认发送");
+  await review.getByText("正在发送").waitFor();
+  assert.equal(await image.count(), 0);
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "mcp_approve").args,
+    ),
+    { id: "draft-1", text: "" },
+  );
+  await click("草稿列表");
+  await page.evaluate(() => {
+    window.previewData = "https://invalid.example/test.png";
+    window.addDraft({
+      name: "陈松",
+      quote: null,
+      source: null,
+      text: "",
+      attachment: {
+        kind: "image",
+        name: "外部.png",
+        path: "D:\\设计\\外部.png",
+        size: 100,
+      },
+    });
+  });
+  await modal
+    .locator(".approval-list")
+    .getByText(/外部.png/)
+    .click();
+  await review.getByText(/不支持的预览格式/).waitFor();
+  assert.equal(await review.locator("img").count(), 0);
+});
+
+test("MCP 筛选单聊、群聊与文件，批量拒绝不包含新到和已取消的草稿", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    window.addDraft({ name: "小林", status: "delivered" });
+    window.addDraft({ name: "研发群", group: true, member_count: 5 });
+    window.addDraft({ name: "行政群", group: true, member_count: 8 });
+    window.addDraft({
+      name: "设计群",
+      group: true,
+      member_count: 4,
+      text: "",
+      source: null,
+      quote: null,
+      attachment: {
+        name: "项目清单.xlsx",
+        size: 10240,
+        path: "D:\\资料\\项目清单.xlsx",
+        kind: "file",
+      },
+    });
+  });
+  await page.locator(".draft-toast").waitFor();
+  await click("AI 草稿审批");
+  const review = page.locator(".approval-review");
+  const list = page.locator(".approval-list");
+  const kind = page.getByLabel("筛选草稿类型");
+  const stage = page.getByLabel("筛选审批状态");
+  await review.getByText("文件 · 10 KB").waitFor();
+  assert.ok(
+    !(await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "mcp_preview"),
+    )),
+  );
+  await kind.selectOption("direct");
+  assert.equal(await list.getByRole("button").count(), 1);
+  await stage.selectOption("pending");
+  await list.getByText(/没有符合筛选条件的草稿/).waitFor();
+  await kind.selectOption("group");
+  assert.equal(await list.getByRole("button").count(), 3);
+  for (const item of ["研发群", "行政群", "设计群"])
+    await list.getByRole("checkbox", { name: new RegExp(item) }).check();
+  await click("拒绝所选 · 3");
+  await page.evaluate(() => {
+    window.updateDraft("draft-2", "cancelled");
+    window.addDraft({ name: "刚收到", group: true });
+  });
+  await page.getByText(/拒绝已选的 2 条草稿/).waitFor();
+  const batches = () =>
+    page.evaluate(() =>
+      window.calls
+        .filter((c) => c.cmd === "mcp_reject_many")
+        .map((c) => c.args),
+    );
+  assert.deepEqual(await batches(), []);
+  await shot("mcp-reject");
+  await click("确认拒绝");
+  await page.getByText("已拒绝 2 条草稿。").waitFor();
+  assert.deepEqual(await batches(), [{ ids: ["draft-4", "draft-3"] }]);
+  await list.getByText("刚收到").waitFor();
+  await stage.selectOption("processed");
+  assert.equal(await list.getByText("已拒绝").count(), 2);
+  assert.equal(await list.getByText("已取消").count(), 1);
 });

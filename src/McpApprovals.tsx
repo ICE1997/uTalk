@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { pending, type McpDraft, type useMcpDrafts } from "./mcpDrafts";
+import { DraftAttachment, DraftDeliveries, ReviewHistory } from "./McpDelivery";
 import { useSecurity } from "./privacy";
 import "./approvals.css";
 
@@ -23,9 +24,10 @@ type Locate = (key: string, id: number) => void;
 const labels = {
   pending: "待审批",
   sending: "正在发送",
-  sent: "已发送",
+  sent: "已发出",
   delivered: "已送达",
   failed: "发送失败",
+  partial: "部分失败",
   rejected: "已拒绝",
   cancelled: "已取消",
   expired: "已过期",
@@ -77,22 +79,38 @@ function Review({
     /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufffe\uffff]/u.test(
       text,
     );
-  const valid = count <= 2000 && !!text.trim() && !invalidChars;
+  const valid =
+    count <= 2000 && (!!draft.attachment || !!text.trim()) && !invalidChars;
   const disabled = busy || blocked || !valid;
   const quoted = draft.quote !== null;
-  async function decide(approve: boolean) {
+  async function decide(
+    action: "approve" | "reject" | "retry",
+    members: string[] = [],
+  ) {
     if (
-      !pending(draft, Date.now()) ||
+      (action !== "retry" && !pending(draft, Date.now())) ||
       busy ||
       blocked ||
       useSecurity.getState().locked !== false
     )
       return;
-    if (approve && (!confirm || !valid)) return;
+    if (action === "approve" && (!confirm || !valid)) return;
+    if (
+      action === "retry" &&
+      (!members.length ||
+        members.some(
+          (id) =>
+            !draft.deliveries?.some((row) => row.id === id && row.retryable),
+        ))
+    )
+      return;
     setBusy(true);
     fail("");
     try {
-      if (approve) await invoke("mcp_approve", { id: draft.id, text });
+      if (action === "retry")
+        await invoke("mcp_retry", { id: draft.id, members });
+      else if (action === "approve")
+        await invoke("mcp_approve", { id: draft.id, text });
       else await invoke("mcp_reject", { id: draft.id });
     } catch (e) {
       fail(String(e));
@@ -124,13 +142,21 @@ function Review({
         )}
       </div>
       <div className="approval-recipient">
-        <span>发给</span>
+        <span>{draft.group ? "群聊" : "单聊"}</span>
         <div>
           <strong>
             <bdi>{draft.name}</bdi>
           </strong>
+          {draft.group && draft.member_count != null && (
+            <span> · 收件人 {draft.member_count} 人</span>
+          )}
           <p>
-            <bdi>{draft.protocol}</bdi> · <bdi>{draft.address}</bdi>
+            <bdi>{draft.protocol}</bdi>{" "}
+            {draft.address && (
+              <>
+                · <bdi>{draft.address}</bdi>
+              </>
+            )}
           </p>
         </div>
         <span>来自</span>
@@ -140,6 +166,17 @@ function Review({
             hour12: false,
           })}
         </div>
+        {!!draft.mentions?.length && (
+          <>
+            <span>提醒</span>
+            <div className="approval-mentions">
+              {draft.mentions.map((name, i) => (
+                <bdi key={i}>@{name}</bdi>
+              ))}
+              {editable && <small>发送时将以上提醒加在正文前。</small>}
+            </div>
+          </>
+        )}
       </div>
       {(quoted || draft.source !== null) && (
         <div className="approval-quote">
@@ -160,11 +197,20 @@ function Review({
           {quoted && <blockquote>{draft.quote}</blockquote>}
         </div>
       )}
+      <DraftAttachment draft={draft} editable={editable} />
       <div className="approval-line">
         {editable && !confirm ? (
-          <label htmlFor="draft-text">草稿正文</label>
+          <label htmlFor="draft-text">
+            {draft.attachment ? "附件说明（选填）" : "草稿正文"}
+          </label>
         ) : (
-          <strong>{confirm && editable ? "待发送正文" : "消息正文"}</strong>
+          <strong>
+            {draft.attachment
+              ? "附件说明"
+              : confirm && editable
+                ? "待发送正文"
+                : "消息正文"}
+          </strong>
         )}
         {editable && !confirm && (
           <small className={count > 2000 ? "text-destructive" : ""}>
@@ -174,15 +220,17 @@ function Review({
       </div>
       {editable && !confirm ? (
         <textarea
-          rows={6}
+          rows={draft.attachment ? 2 : 6}
           id="draft-text"
           value={text}
-          disabled={busy}
+          disabled={busy || blocked}
           onChange={(e) => {
             edit(e.target.value);
             fail("");
           }}
         />
+      ) : draft.attachment && !text.trim() ? (
+        <small>无附加文字</small>
       ) : (
         <pre className="approval-body">{text}</pre>
       )}
@@ -191,16 +239,32 @@ function Review({
           请移除正文中的无效控制字符。
         </p>
       )}
-      {error && (
+      {(error || draft.error) && (
         <p role="alert" className="file-error">
-          {error}
+          {error || draft.error}
         </p>
       )}
       {editable && confirm && (
         <p className="approval-confirm">
           <ShieldCheck size={17} />
           <span>
-            确认后将立即发给「<bdi>{draft.name}</bdi>」。请核对接收方和内容。
+            确认后将
+            {draft.attachment ? (
+              <>
+                附件「<bdi>{draft.attachment.name}</bdi>」
+              </>
+            ) : (
+              "此消息"
+            )}
+            发到
+            {draft.group ? "群聊" : "单聊"}「<bdi>{draft.name}</bdi>」
+            {draft.group && draft.member_count != null
+              ? "（收件人 " + draft.member_count + " 人）"
+              : ""}
+            。
+            {draft.group &&
+              !!draft.mentions?.length &&
+              "群内其他成员也能看到消息。"}
           </span>
         </p>
       )}
@@ -213,7 +277,7 @@ function Review({
               <Button
                 key="confirm"
                 disabled={disabled}
-                onClick={() => void decide(true)}
+                onClick={() => void decide("approve")}
               >
                 <Send />
                 确认发送
@@ -231,7 +295,7 @@ function Review({
               <Button
                 variant="destructive"
                 disabled={busy || blocked}
-                onClick={() => void decide(false)}
+                onClick={() => void decide("reject")}
               >
                 拒绝草稿
               </Button>
@@ -249,8 +313,27 @@ function Review({
           )}
         </div>
       )}
+      {!editable && (
+        <DraftDeliveries
+          draft={draft}
+          disabled={busy || blocked}
+          retry={(members) => void decide("retry", members)}
+        />
+      )}
+      <ReviewHistory actions={draft.actions} />
     </div>
   );
+}
+
+function matches(d: McpDraft, kind: string, stage: string, now: number) {
+  if (kind === "group" && !d.group) return false;
+  if (kind === "direct" && d.group) return false;
+  if (kind === "attachment" && !d.attachment) return false;
+  if (stage === "pending") return pending(d, now);
+  if (stage === "processed") return !pending(d, now);
+  if (stage === "failed")
+    return d.status === "failed" || d.status === "partial";
+  return true;
 }
 
 export default function McpApprovals({
@@ -265,6 +348,12 @@ export default function McpApprovals({
   const { rows, refresh, error, count } = inbox;
   const [now, tick] = useState(Date.now);
   const [busy, setBusy] = useState(false);
+  const [kind, filterType] = useState("");
+  const [stage, filterStage] = useState("");
+  const [checked, check] = useState<string[]>([]);
+  const [rejecting, confirmReject] = useState(false);
+  const [batchError, fail] = useState("");
+  const [feedback, notify] = useState("");
   // Switching between recipients must never transfer or silently lose an edit.
   // This map lives only until the dialog closes. Confirmation stays per-selection.
   const [edits, setEdits] = useState(() => new Map<string, string>());
@@ -285,8 +374,42 @@ export default function McpApprovals({
       const text = edits.get(d.id);
       return text === undefined ? d : { ...d, text };
     });
-  const ordered = [...active, ...rows.filter((row) => !pending(row, now))];
-  const selected = ordered.find((item) => item.id === chosen);
+  const ordered = [
+    ...active,
+    ...rows.filter((row) => !pending(row, now)),
+  ].filter((d) => matches(d, kind, stage, now));
+  // Only explicit selections participate. Newly arrived drafts, hidden rows and
+  // stale approvals never join an in-flight bulk decision.
+  const batch = ordered.filter(
+    (d) => checked.includes(d.id) && pending(d, now),
+  );
+  const verifying = rejecting && batch.length > 0;
+  const visible = verifying ? batch : ordered;
+  const selected = visible.find((item) => item.id === chosen);
+  function clearSelection() {
+    check([]);
+    confirmReject(false);
+    fail("");
+    notify("");
+  }
+  async function rejectMany() {
+    if (!rejecting || busy || error || useSecurity.getState().locked !== false)
+      return;
+    const ids = batch.filter((d) => pending(d, Date.now())).map((d) => d.id);
+    if (!ids.length || ids.length > 32) return;
+    setBusy(true);
+    try {
+      const total = await invoke<number>("mcp_reject_many", { ids });
+      clearSelection();
+      notify("已拒绝 " + total + " 条草稿。");
+    } catch (e) {
+      fail(String(e));
+      confirmReject(false);
+    } finally {
+      await refresh();
+      setBusy(false);
+    }
+  }
   return (
     <>
       <DialogHeader>
@@ -326,29 +449,139 @@ export default function McpApprovals({
         <div className="approval-empty">
           <ClipboardCheck size={32} />
           <strong>暂无 AI 草稿</strong>
-          <p>在「设置 → AI 与 MCP」中允许受信任的客户端提交单聊草稿。</p>
+          <p>在「设置 → AI 与 MCP」中允许受信任的客户端提交草稿。</p>
         </div>
       ) : (
         <div className="approval-columns" data-selected={!!selected}>
-          <div className="approval-list">
-            <h3>
-              {count} 条待审 · 共 {rows.length} 条
-            </h3>
-            {ordered.map((d) => (
-              <button
-                key={d.id}
+          <div className="approval-index">
+            <div className="approval-filters">
+              <select
+                aria-label="筛选草稿类型"
+                value={kind}
                 disabled={busy}
-                aria-pressed={d.id === chosen}
-                onClick={() => select(d.id)}
+                onChange={(e) => {
+                  clearSelection();
+                  filterType(e.target.value);
+                  select(null);
+                }}
               >
-                <span className="approval-line">
-                  <strong className="truncate">{d.name}</strong>
-                  <Status draft={d} now={now} />
-                </span>
-                <span className="truncate">{d.text}</span>
-                <small className="truncate">{d.client}</small>
-              </button>
-            ))}
+                <option value="">全部类型</option>
+                <option value="direct">单聊</option>
+                <option value="group">群聊</option>
+                <option value="attachment">附件</option>
+              </select>
+              <select
+                aria-label="筛选审批状态"
+                value={stage}
+                disabled={busy}
+                onChange={(e) => {
+                  clearSelection();
+                  filterStage(e.target.value);
+                  select(null);
+                }}
+              >
+                <option value="">全部状态</option>
+                <option value="pending">待审</option>
+                <option value="processed">已处理</option>
+                <option value="failed">失败</option>
+              </select>
+            </div>
+            <div className="approval-line">
+              <h3>
+                {visible.filter((d) => pending(d, now)).length} 条待审 · 共{" "}
+                {visible.length} 条
+              </h3>
+              {batch.length > 0 && !rejecting && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={busy || !!error}
+                  onClick={() => confirmReject(true)}
+                >
+                  拒绝所选 · {batch.length}
+                </Button>
+              )}
+            </div>
+            {batchError && (
+              <p className="file-error" role="alert">
+                {batchError}
+              </p>
+            )}
+            {feedback && <p role="status">{feedback}</p>}
+            {verifying && (
+              <div className="approval-batch">
+                <b>拒绝已选的 {batch.length} 条草稿？</b>
+                <p>请核对下方的接收方和内容。拒绝后无法恢复。</p>
+                <div className="approval-actions">
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={busy || !!error}
+                    onClick={() => void rejectMany()}
+                  >
+                    确认拒绝
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => confirmReject(false)}
+                  >
+                    取消
+                  </Button>
+                </div>
+              </div>
+            )}
+            <div className="approval-list">
+              {!visible.length && <p>没有符合筛选条件的草稿</p>}
+              {visible.map((d) => (
+                <div className="approval-item" key={d.id}>
+                  {pending(d, now) && (
+                    <input
+                      type="checkbox"
+                      aria-label={"选中草稿 " + d.name + " · " + d.client}
+                      checked={checked.includes(d.id)}
+                      disabled={
+                        busy ||
+                        verifying ||
+                        (batch.length >= 32 && !checked.includes(d.id))
+                      }
+                      onChange={(e) => {
+                        notify("");
+                        fail("");
+                        confirmReject(false);
+                        check(
+                          e.target.checked
+                            ? [...checked, d.id]
+                            : checked.filter((id) => id !== d.id),
+                        );
+                      }}
+                    />
+                  )}
+                  <button
+                    disabled={busy}
+                    aria-pressed={d.id === chosen}
+                    onClick={() => select(d.id)}
+                  >
+                    <span className="approval-line">
+                      <strong className="truncate">{d.name}</strong>
+                      <Status draft={d} now={now} />
+                    </span>
+                    <span className="truncate">
+                      {d.attachment
+                        ? "「" +
+                          (d.attachment.kind === "image" ? "图片" : "文件") +
+                          "」" +
+                          d.attachment.name
+                        : d.text}
+                    </span>
+                    <small className="truncate">
+                      {d.group ? "群聊" : "单聊"} · {d.client}
+                    </small>
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
           {selected ? (
             <Review
@@ -357,7 +590,7 @@ export default function McpApprovals({
               edit={(text) => setEdits(new Map(edits).set(selected.id, text))}
               now={now}
               refresh={refresh}
-              blocked={!!error}
+              blocked={!!error || verifying}
               busy={busy}
               setBusy={setBusy}
               locate={locate}
