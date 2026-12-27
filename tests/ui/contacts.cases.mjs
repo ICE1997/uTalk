@@ -1,0 +1,353 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { screen } from "../support/screen.mjs";
+
+test("仅发现的内网通设备不开放发送，互通后合并为一个联系人并按上级部门筛选", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  await page.evaluate(() => window.presence("device"));
+  await list.getByText("192.0.2.13", { exact: true }).click();
+  await page.getByText(/已发现内网通设备/).waitFor();
+  assert.equal(await page.getByLabel("输入消息").count(), 0);
+  await shot("device");
+  await page.evaluate(() => window.presence("native"));
+  await list.getByText("李川").waitFor();
+  await page.getByText("已收到内网通名片").waitFor();
+  await list.getByText("在线 · 仅名片 · 192.0.2.13").waitFor();
+  assert.equal(await page.getByLabel("输入消息").count(), 0);
+  assert.equal(await list.locator(".person").count(), 3);
+  await page.getByText(/暂未建立原生文字连接/).waitFor();
+  await shot("native");
+  await page.evaluate(() => window.presence("ready"));
+  await page.getByLabel("输入消息").waitFor();
+  await list.getByText("李川").waitFor();
+  assert.equal(await list.locator(".person").count(), 3);
+  await list.locator(".department-heading").filter({ hasText: "总部" }).click();
+  assert.equal(await list.getByText("李川").count(), 0);
+  await page.getByLabel("按分组筛选").selectOption({ label: "总部/研发" });
+  await list.getByText("李川").waitFor();
+  assert.equal(await list.locator(".person").count(), 1);
+  await page.evaluate(() => window.presence("gone"));
+  await list.getByText(/离线 · 192.0.2.13/).waitFor();
+  await click("群聊");
+  await click("群发消息");
+  assert.equal(await page.getByRole("dialog").getByText("李川").count(), 0);
+});
+
+test("换址核对后合并历史和文字草稿，取消不会迁移", async (t) => {
+  const { page, click, edit, shot } = await screen(t);
+  await page.evaluate(() => window.newAddress(true));
+  await page.getByLabel("联系人列表").getByText("赵凡").click();
+  await edit.fill("只保留在本机的草稿");
+  await page.evaluate(() => window.newAddress(false));
+  await click("核对合并");
+  await shot("address-move");
+  await click("取消");
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "merge_native"),
+    ),
+    false,
+  );
+  await click("核对合并");
+  await click("已核对，确认合并");
+  await page
+    .locator(".bubble")
+    .getByText("旧地址的记录")
+    .or(page.locator(".bubble").filter({ hasText: "旧地址的记录" }))
+    .first()
+    .waitFor();
+  await edit
+    .getByText("只保留在本机的草稿")
+    .or(edit.filter({ hasText: "只保留在本机的草稿" }))
+    .first()
+    .waitFor();
+  const state = await page.evaluate(() => ({
+    drafts: Object.keys(localStorage).filter((n) =>
+      n.startsWith("utalk.draft.nwt:"),
+    ),
+    calls: window.calls.filter((c) => c.cmd === "merge_native"),
+  }));
+  assert.equal(state.calls.length, 1);
+  assert.equal(state.calls[0].args.request.last, 120);
+  assert.equal(state.drafts.length, 1);
+  assert.match(state.drafts[0], /192\.0\.2\.22/);
+});
+
+test("原生签名、状态、按需头像和本地备注相互独立", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  const modal = page.getByRole("dialog");
+  const profile = {
+    status: "meeting",
+    signature: "下午三点后可以联系我",
+    custom_avatar: true,
+  };
+  await page.evaluate((info) => window.presence("media", info), profile);
+  await list.getByText("开会中").waitFor();
+  await list.getByText("李川").click();
+  await click("联系人资料");
+  await modal.getByText(profile.signature).waitFor();
+  await modal.getByText("部门 · 总部/研发/平台").waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "native_avatar").length,
+    ),
+    0,
+  );
+  await shot("native-profile");
+  await page.evaluate(() => (window.avatarError = true));
+  await click("查看头像");
+  await modal.getByText("重试头像").waitFor();
+  await page.evaluate(() => (window.avatarError = false));
+  await click("重试头像");
+  await modal.getByRole("img", { name: "李川的头像" }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "native_avatar").args,
+    ),
+    { addr: "192.0.2.13:2425", device: "a".repeat(32) },
+  );
+  await page.getByLabel("备注名").fill("李工");
+  await page.evaluate(
+    (info) => window.presence("media", { ...info, status: "busy" }),
+    profile,
+  );
+  await modal.getByText("忙碌").waitFor();
+  assert.equal(await page.getByLabel("备注名").inputValue(), "李工");
+  await click("保存资料");
+  await list.getByText("李工").waitFor();
+  await page.evaluate(
+    (info) =>
+      window.presence("media", {
+        ...info,
+        status: "away",
+        signature: "",
+        custom_avatar: false,
+      }),
+    profile,
+  );
+  await list.getByText("离开").waitFor();
+  await page.setViewportSize({ width: 760, height: 510 });
+  await click("联系人资料");
+  await modal.getByText("离开").waitFor();
+  assert.equal(await modal.getByText(profile.signature).count(), 0);
+  assert.equal(await modal.getByText("查看头像").count(), 0);
+  assert.equal(await page.getByLabel("备注名").inputValue(), "李工");
+  assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("native-profile-small");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.presence("replacement"));
+  await list.getByText(/离线 · 192.0.2.13/).waitFor();
+  assert.equal(await list.getByText("离开").count(), 0);
+});
+
+test("同地址更换设备后保留离线名片，原设备换地址后按设备标识合并", async (t) => {
+  const { page, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  await page.evaluate(() => window.presence("native"));
+  await list.getByText("李川").waitFor();
+  await page.evaluate(() => window.presence("replacement"));
+  await list.getByText(/离线 · 192.0.2.13/).waitFor();
+  await list.getByText("王丹").waitFor();
+  await page.evaluate(() => window.presence("moved"));
+  await list.getByText(/仅名片 · 192.0.2.22/).waitFor();
+  assert.equal(await list.getByText("李川").count(), 1);
+  assert.equal(await list.locator(".person").count(), 4);
+  await list.getByText("李川").click();
+  await page.setViewportSize({ width: 880, height: 600 });
+  await shot("native-small");
+  await page.getByLabel("按分组筛选").selectOption({ label: "总部/财务" });
+  await list.getByText("王丹").waitFor();
+  assert.equal(await list.locator(".person").count(), 1);
+});
+
+test("部门树逐级折叠、在线筛选和离线时间，原地址备注不重复计数", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  const bar = page.getByLabel("按在线状态筛选");
+  await page.evaluate(() => window.presence("ready"));
+  const root = list.getByTitle("总部 · 在线 1 人，共 1 人");
+  const rd = list.getByTitle("总部/研发 · 在线 1 人，共 1 人");
+  await rd.click();
+  assert.equal(await list.getByText("李川").count(), 0);
+  await root.click();
+  await root.click();
+  assert.equal(await list.getByText("李川").count(), 0);
+  const search = page.getByLabel("搜索联系人或 IP");
+  await search.fill("李川");
+  await list.getByText("李川").waitFor();
+  await search.clear();
+  await rd.click();
+  await list.getByText("李川").click();
+  await click("联系人资料");
+  await page.getByLabel("备注名").fill("旧地址备注");
+  await click("保存资料");
+  await list.getByText("旧地址备注").waitFor();
+  await page.evaluate(() => window.presence("gone"));
+  await list.locator(".seen-at").waitFor();
+  await click("联系人资料");
+  await page
+    .getByRole("dialog")
+    .getByText(/最近在线/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.presence("replacement"));
+  await list.getByTitle("总部 · 在线 1 人，共 2 人").waitFor();
+  await page.setViewportSize({ width: 1080, height: 860 });
+  await list.getByText("旧地址备注").scrollIntoViewIfNeeded();
+  await shot("tree");
+  await bar.getByRole("button", { name: /离线/ }).click();
+  assert.equal(await list.locator(".person").count(), 1);
+  await list.getByText("旧地址备注").waitFor();
+  await bar.getByRole("button", { name: /在线/ }).click();
+  assert.equal(await list.getByText("旧地址备注").count(), 0);
+  await bar.getByRole("button", { name: /全部/ }).click();
+  await page.evaluate(() => window.presence("moved"));
+  await list.getByText("李川").waitFor();
+  assert.equal(await list.getByText("旧地址备注").count(), 0);
+  assert.equal(await list.locator(".person").count(), 4);
+  await list.getByTitle("总部 · 在线 2 人，共 2 人").waitFor();
+  await page.setViewportSize({ width: 760, height: 510 });
+  assert(await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("tree-small");
+  await click("查看新地址 192.0.2.22");
+  await page.getByText("已收到内网通名片").waitFor();
+});
+
+test("大部门按需展开，搜索仍可直接定位第 2048 人", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "test-roster",
+      JSON.stringify(
+        Array.from({ length: 2048 }, (_, i) => ({
+          key: "row-" + i,
+          last_seen: Date.now() - i * 10000,
+          peer: {
+            addr:
+              "192.0." + Math.floor(i / 250) + "." + ((i % 250) + 1) + ":2425",
+            client: "内网通",
+            user: "",
+            host: "",
+            charset: "Gbk",
+            discovery_only: true,
+            nick: "成员" + String(i + 1).padStart(4, "0"),
+            group: "总部/服务部/技术支持",
+          },
+        })),
+      ),
+    );
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  await click("联系人");
+  const list = page.getByLabel("联系人列表");
+  await list.getByTitle("总部 · 在线 0 人，共 2048 人").waitFor();
+  assert.equal(await list.locator(".person").count(), 60);
+  await click("再显示 60 人");
+  assert.equal(await list.locator(".person").count(), 120);
+  await page.getByLabel("搜索联系人或 IP").fill("成员2048");
+  await list.getByText("成员2048").click();
+  assert.equal(await list.locator(".person").count(), 1);
+  assert.equal(await page.getByLabel("输入消息").count(), 0);
+});
+
+test("旧版离线名片和部门仍可查看，仅断开后可确认清除", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "test-roster",
+      JSON.stringify([
+        {
+          key: "192.0.2.22:2425",
+          peer: {
+            addr: "192.0.2.22:2425",
+            client: "内网通",
+            user: "",
+            host: "",
+            nick: "唐宁",
+            group: "总部/研发/平台",
+            charset: "Gbk",
+            discovery_only: true,
+          },
+        },
+      ]),
+    );
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  await click("联系人");
+  const list = page.getByLabel("联系人列表");
+  await list.getByText("唐宁").waitFor();
+  await list.getByText(/离线 · 192.0.2.22/).waitFor();
+  await list.getByTitle("总部 · 在线 0 人，共 1 人").waitFor();
+  await click("设置");
+  await click("网络与连接");
+  const modal = page.getByRole("dialog");
+  await page.setViewportSize({ width: 390, height: 680 });
+  await click("高级设置");
+  const clear = modal.getByRole("button", { name: "清除本机内网通通讯录" });
+  await modal.getByText("本机内网通通讯录 · 1 人").waitFor();
+  await modal.getByRole("button", { name: "开始发现" }).click();
+  await modal.getByText("断开连接后可清除。").waitFor();
+  assert.ok(await clear.isDisabled());
+  await click("断开连接");
+  await clear.click();
+  await modal.getByText(/聊天记录、备注和手动分组会保留/).waitFor();
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await click("取消");
+  const clears = () =>
+    page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "clear_nwt").length,
+    );
+  assert.equal(await clears(), 0);
+  await clear.click();
+  await click("确认清除");
+  await modal.getByText(/已清除 1 条/).waitFor();
+  assert.equal(await clears(), 1);
+  assert.equal(await clear.count(), 0);
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.keyboard.press("Escape");
+  await click("联系人");
+  assert.equal(await list.getByText("唐宁").count(), 0);
+});
+
+test("窄窗口的长部门名不盖住箭头，展开后可换行查看", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => window.presence("native"));
+  await page.setViewportSize({ width: 390, height: 600 });
+  await click("返回主页");
+  await click("联系人");
+  const filter = page.getByLabel("按分组筛选");
+  await filter.waitFor();
+  const custom = await filter.evaluate((el) => {
+    if (!el.querySelector("selectedcontent")) return false;
+    el.options[1].text = "研发部门界面设计组-A".repeat(12);
+    el.selectedIndex = 1;
+    return true;
+  });
+  if (!custom) return;
+  assert.ok(
+    await filter.evaluate((el) => {
+      const label = el.querySelector("selectedcontent");
+      return (
+        label.scrollWidth > label.clientWidth &&
+        getComputedStyle(label).textOverflow === "ellipsis" &&
+        el.scrollWidth <= el.clientWidth + 1
+      );
+    }),
+  );
+  await filter.click();
+  const option = filter.locator("option").nth(1);
+  await option.waitFor();
+  assert.ok(
+    await option.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return (
+        rect.left >= 0 &&
+        rect.right <= innerWidth &&
+        rect.height > 40 &&
+        el.scrollWidth <= el.clientWidth + 1
+      );
+    }),
+  );
+});

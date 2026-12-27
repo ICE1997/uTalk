@@ -1,0 +1,99 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { screen } from "../support/screen.mjs";
+
+test("设备指纹验证、明文提示与身份变化拦截", async (t) => {
+  const { page, click, shot, edit } = await screen(t);
+  await click("设备安全 · 加密 · 未验证");
+  await shot("device");
+  const code = page.getByPlaceholder("末 8 位");
+  await code.fill("00000000");
+  await click("确认验证");
+  await page.getByText(/末 8 位不匹配/).waitFor();
+  await code.fill("91ec832a");
+  await click("确认验证");
+  await page.getByText("加密 · 已验证", { exact: true }).last().waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByText("陈松", { exact: true }).first().click();
+  await click("设备安全 · 明文");
+  await page.getByText(/旧版协议/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByText("林清", { exact: true }).first().click();
+  await page.evaluate(() => window.replaceDevice());
+  await page.getByText(/已暂停收发/).waitFor();
+  assert.equal(await edit.count(), 0);
+  await shot("changed");
+});
+
+test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
+  const { page, click, shot, edit } = await screen(t);
+  await click("设备安全 · 加密 · 未验证");
+  await click("拉黑设备");
+  await click("确认拉黑");
+  await click("设置");
+  await click("安全与隐私");
+  await shot("security");
+  await click("解除拉黑");
+  await click("确认解除拉黑");
+  await page.getByText(/这里会列出/).waitFor();
+  await click("备份");
+  assert.ok(await page.getByRole("button", { name: "创建备份" }).isDisabled());
+  await click("隐私");
+  await page.getByLabel("自动锁定").selectOption("1");
+  await page.getByLabel("新 PIN").fill("123456");
+  await page.getByLabel("重复 PIN").fill("123456");
+  await page.getByLabel("聊天记录保留").selectOption("30");
+  assert.ok(
+    await page.getByRole("button", { name: "保存隐私设置" }).isDisabled(),
+  );
+  await page.getByLabel(/我了解/).check();
+  await click("保存隐私设置");
+  await page.getByText("隐私设置已保存").waitFor();
+  await shot("privacy");
+  await click("立即锁定");
+  await page.getByText("uTalk 已锁定").waitFor();
+  assert.equal(await edit.count(), 0);
+  await shot("locked");
+  await page.getByLabel("应用 PIN").fill("567890");
+  await click("解锁");
+  await page.getByText("Error: PIN 不正确").waitFor();
+  await page.getByLabel("应用 PIN").fill("123456");
+  await click("解锁");
+  await edit.waitFor();
+  await click("设置");
+  await click("断开连接");
+  await page
+    .getByRole("textbox", { name: "显示昵称", disabled: false })
+    .waitFor();
+  await click("安全与隐私");
+  await click("备份");
+  await click("恢复备份");
+  await click("取消");
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "history_archive").length,
+    ),
+    0,
+  );
+});
+
+test("小窗口设备指纹和隐私设置不溢出", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.setViewportSize({ width: 390, height: 680 });
+  await click("设备安全 · 加密 · 未验证");
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  await shot("small-device");
+  assert.ok(
+    await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await page.keyboard.press("Escape");
+  await click("返回主页");
+  await click("设置");
+  await click("安全与隐私");
+  await click("隐私");
+  await shot("small-privacy");
+  assert.ok(
+    await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+});

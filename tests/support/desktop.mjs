@@ -1,0 +1,1262 @@
+// Playwright 会把此函数序列化到每个新页面。请将测试数据与命令处理留在函数内，避免依赖 Node 作用域。
+export function desktop() {
+  window.isTauri = true;
+  const peers = {
+    a: {
+      node: "a".repeat(32),
+      fingerprint:
+        "9b35dc61c88b41eab332fa0ad4e9b6aabf6c79757628497240e0abb391ec832a",
+      nick: "林清",
+      addr: "192.0.2.11:2425",
+      user: "qing",
+      host: "pc-a",
+      group: "设计",
+      charset: "Utf8",
+      replies: true,
+      clipboard: true,
+      client: "IPMsg",
+    },
+    b: {
+      nick: "陈松",
+      addr: "192.0.2.12:2425",
+      user: "song",
+      host: "pc-b",
+      group: "研发",
+      charset: "Gbk",
+      replies: false,
+      clipboard: false,
+      client: "内网通",
+    },
+  };
+  const at = Date.now() - 900000;
+  const msg = (id, text, mine = false) => ({
+    id,
+    text,
+    status: mine ? "delivered" : null,
+    at: at + id * 4500,
+    packet: String(id),
+  });
+  const doc = {
+    uid: "f1",
+    file: { name: "排期.xlsx", size: 20387, image: false },
+    stage: "completed",
+    done: 20387,
+    outgoing: false,
+    path: "D:/Files/排期.xlsx",
+  };
+  const messages = {
+    a: [
+      msg(1, "明天上午十点开会，可以吗？"),
+      msg(2, "可以，我把排期发给你。", true),
+      { ...msg(3, "[文件] 排期.xlsx"), transfer: doc },
+      msg(4, "周五可以发第一版吗？"),
+    ],
+    b: [msg(5, "今天先确定评审时间。"), msg(6, "收到", true)],
+  };
+  const handlers = {};
+  const marks = new Map();
+  let phrases = [{ id: 1, category: "日常", body: "收到，谢谢！" }];
+  window.fireReminders = () => {
+    for (const m of marks.values()) if (m.due) m.notified = true;
+    handlers["utalk-reminder"]();
+  };
+  let currentListener = 0;
+  let seat;
+  const announce = (event) => handlers["utalk-event"](event);
+  const idle = {
+    waiting: "",
+    bound: "",
+    tcp: false,
+    nwt: false,
+    profiles: false,
+  };
+  let networkStatus = idle;
+  window.loseNetwork = () => {
+    networkStatus = { ...idle, waiting: "网卡不可用" };
+    handlers["utalk-link"](networkStatus);
+  };
+  const queueListeners = new Map();
+  handlers["utalk-outbox"] = (payload) => {
+    for (const fn of queueListeners.values()) fn({ payload });
+  };
+  window.openUnread = () => handlers["utalk-unread"]();
+  window.queueChanged = (key = "a") => handlers["utalk-outbox"](key);
+  window.peerOffline = (key = "a") => announce({ type: "offline", key });
+  window.echoOnline = () =>
+    announce({
+      type: "online",
+      key: "local:echo",
+      peer: { ...peers.a, nick: "回声助手", addr: "127.0.0.1:31000" },
+    });
+  window.mockProgress = (item) =>
+    announce({ type: "transfer", key: "a", item });
+  window.mockTransfer = ({ id, item }) =>
+    announce({
+      type: "message",
+      key: "a",
+      message: {
+        ...msg(id, "[文件] " + item.file.name, item.outgoing),
+        transfer: item,
+      },
+    });
+  window.mockRecall = (id) =>
+    announce({
+      type: "revised",
+      key: "a",
+      message: { ...msg(id, "消息已撤回"), recalled: true },
+    });
+  window.receiveNwt = (raw) => {
+    const message = {
+      ...msg(75 + messages.b.length, raw === "2" ? "2" : "1"),
+      original_text: raw,
+    };
+    messages.b.push(message);
+    announce({ type: "message", key: "b", message });
+  };
+  window.directDocument = (mine = true) => {
+    const key = "192.0.2.13:2425";
+    const document = "e".repeat(32);
+    const device = "nwt:" + "a".repeat(32) + ":" + document;
+    const photo = {
+      ...doc,
+      outgoing: mine,
+      classic_document: document,
+      uid: "direct-image",
+      file: { name: "样图.png", size: 80, image: true },
+    };
+    for (const [i, text] of [
+      "看一下这份设计稿",
+      "[图片] 样图.png",
+      "边距已经调整了",
+    ].entries()) {
+      const message = {
+        ...msg(90 + i, text, mine),
+        at: Date.now(),
+        transfer: i === 1 ? photo : null,
+        device: !mine && i === 2 ? device + ":t2" : device,
+        document_id: device,
+      };
+      (messages[key] ??= []).push(message);
+      announce({ type: "message", key, message });
+    }
+  };
+  window.receiveNative = (text, transfer) => {
+    const key = "192.0.2.13:2425";
+    const message = {
+      ...msg(90 + (messages[key]?.length ?? 0), text),
+      transfer,
+    };
+    (messages[key] ??= []).push(message);
+    announce({ type: "message", key, message });
+  };
+  window.dropTest = (pos) => handlers["utalk-drag"]([pos, "drop-folder"]);
+  window.newAddress = (old) => {
+    const addr = old ? "192.0.2.13:2425" : "192.0.2.22:2425";
+    const key = "nwt:" + addr + ":" + "a".repeat(32);
+    const peer = {
+      ...peers.b,
+      addr,
+      nwt_uid: "a".repeat(32),
+      nick: "赵凡",
+      user: "",
+      host: "",
+      native_profile: true,
+      native_chat: true,
+      nwt_thread: true,
+      discovery_only: true,
+    };
+    announce({ type: "online", key, peer });
+    if (old) {
+      const message = msg(120, "旧地址的记录");
+      messages[key] = [message];
+      announce({ type: "message", key, message });
+    }
+  };
+  window.groupChannel = (groups) =>
+    announce({
+      type: "online",
+      key: "a",
+      peer: {
+        ...peers.a,
+        native_info: {
+          groups,
+          status: null,
+          signature: "",
+          custom_avatar: false,
+        },
+      },
+    });
+  window.presence = (state, info, uid = "a".repeat(32)) => {
+    const addr = "192.0.2.13:2425";
+    if (state === "ready" || state === "gone")
+      announce({
+        type: "offline",
+        key: state === "gone" ? "new-contact" : addr,
+        last_seen: Date.now() - 600_000,
+      });
+    if (state !== "gone")
+      announce({
+        type: "online",
+        key:
+          state === "ready"
+            ? "new-contact"
+            : state === "moved"
+              ? "moved-contact"
+              : state === "replacement"
+                ? "replacement-contact"
+                : addr,
+        peer: {
+          ...peers.b,
+          addr: state === "moved" ? "192.0.2.22:2425" : addr,
+          nwt_uid: state === "replacement" ? "b".repeat(32) : uid,
+          native_profile: state !== "device",
+          native_info: info,
+          native_file_port: state === "media" ? 49201 : null,
+          native_chat: state === "chat" || state === "media",
+          nwt_thread: state === "chat" || state === "media",
+          ...(state !== "ready"
+            ? {
+                discovery_only: true,
+                user: "",
+                host: "",
+                nick:
+                  state === "device"
+                    ? "192.0.2.13"
+                    : state === "replacement"
+                      ? "王丹"
+                      : "李川",
+                group:
+                  state === "device"
+                    ? ""
+                    : state === "replacement"
+                      ? "总部/财务"
+                      : "总部/研发/平台",
+              }
+            : {
+                user: "li",
+                host: "pc-c",
+                nick: "李川",
+                group: "总部/研发/平台",
+              }),
+        },
+      });
+  };
+  const directory = JSON.parse(localStorage.getItem("test-roster") || "[]");
+  const me = { id: "d".repeat(32), nick: "uTalk", joined: true };
+  const lin = { id: peers.a.node, nick: "林清", joined: true };
+  const details = (id, author, deliveries = []) => ({
+    id,
+    author,
+    mentions: [],
+    deliveries,
+  });
+  window.invite = (native = false) => {
+    const id = (native ? "nwt:" : "") + "f".repeat(32);
+    seat = {
+      ...(native ? { native: { confirmed: false, synced: false } } : {}),
+      state: "invited",
+      me: me.id,
+      room: {
+        id,
+        name: "绘图小组",
+        owner: lin.id,
+        version: 1,
+        members: native
+          ? [{ ...lin, nick: "李川" }]
+          : [lin, { ...me, joined: false }],
+        announcement: "周一同步",
+      },
+    };
+    messages["room:" + id] = [];
+    announce({ type: "room", seat });
+  };
+  window.groupTransfer = () => {
+    window.invite(true);
+    const key = "room:" + seat.room.id;
+    const statuses = [
+      "delivered",
+      "offline",
+      "pending",
+      "interrupted",
+      "failed",
+      "rejected",
+    ];
+    const deliveries = statuses.map((status, i) => ({
+      status,
+      member: {
+        nick: ["小陈", "小周", "小林", "小赵", "小王", "小刘"][i],
+        joined: true,
+        id: "id" + i,
+      },
+      individual: true,
+      uid: "member" + i,
+    }));
+    seat = {
+      ...seat,
+      state: "active",
+      native: { synced: true },
+      room: { ...seat.room, members: [me, ...deliveries.map((d) => d.member)] },
+    };
+    announce({ type: "room", seat });
+    const item = {
+      uid: "member0",
+      file: { name: "项目资料.zip", size: 1048576 },
+      outgoing: true,
+      stage: "completed",
+      group_share: {
+        room: seat.room.id,
+        post: "g25",
+        member: "id0",
+        ticket: null,
+        durable: true,
+      },
+      done: 1048576,
+    };
+    announce({
+      type: "message",
+      key,
+      message: {
+        ...msg(247, "项目资料.zip", true),
+        details: details("g25", me, deliveries),
+        transfer: item,
+      },
+    });
+    announce({
+      type: "transfer",
+      key,
+      item: {
+        ...item,
+        uid: "member2",
+        stage: "transferring",
+        done: 262144,
+        bps: 131072,
+      },
+    });
+  };
+  window.groupMention = () => {
+    window.invite(true);
+    seat = {
+      ...seat,
+      state: "active",
+      native: { synced: true },
+      room: { ...seat.room, members: [me, lin] },
+    };
+    announce({ type: "room", seat });
+    const key = "room:" + seat.room.id;
+    const message = {
+      ...msg(248, "@uTalk 请确认"),
+      details: { ...details("g26", lin), mentions: [me.id] },
+    };
+    messages[key].push(message);
+    announce({ type: "message", key, message });
+    return key;
+  };
+  window.pendingGroup = () => {
+    window.invite(true);
+    const key = "room:" + seat.room.id;
+    const members = [lin, { id: "b".repeat(32), nick: "陈松", joined: true }];
+    seat = {
+      ...seat,
+      state: "active",
+      native: { synced: true, confirmed: true },
+      room: { ...seat.room, members: [me, ...members] },
+    };
+    announce({ type: "room", seat });
+    const message = msg(91, "测试版本", true);
+    const deliveries = members.map((member, i) => ({
+      member,
+      status: i ? "offline" : "failed",
+    }));
+    message.details = details("g91", me, deliveries);
+    message.status = "timeout";
+    messages[key].push(message);
+    window.roomTasks = deliveries.map(({ member, status }) => ({
+      key,
+      id: message.id,
+      member: member.id,
+      nick: member.nick,
+      room: seat.room.name,
+      text: message.text,
+      at: message.at,
+      status,
+      auto_until: 0,
+    }));
+    announce({ type: "message", key, message });
+    return key;
+  };
+  window.roomFile = (individual = false, failed = false) => {
+    const key = "room:" + seat.room.id;
+    const message = {
+      ...msg(individual ? 123 : failed ? 124 : 12, "[文件] 评审附件.bin", true),
+      at: Date.now(),
+      details: details("three", me, [
+        {
+          uid: individual
+            ? "member-task"
+            : failed
+              ? "failed-recipient"
+              : "group-id",
+          individual,
+          member: seat.room.members[1],
+          status: individual || failed ? "failed" : "delivered",
+          summary: {
+            done: 1048576,
+            resumed: 0,
+            repeated: true,
+            elapsed_ms: 2000,
+          },
+        },
+      ]),
+      transfer: {
+        ...doc,
+        uid: individual ? "member-task" : "group-id",
+        file: { name: "评审附件.bin", size: 1048576, image: false },
+        classic_document: individual ? undefined : "three",
+        folder: failed,
+        group_share: {
+          room: seat.room.id,
+          post: "three",
+          member: lin.id,
+          ticket: individual ? null : "original",
+          durable: individual || failed,
+          auto_until: individual ? Date.now() / 1000 + 3600 : 0,
+        },
+        done: 1048576,
+        outgoing: true,
+      },
+    };
+    messages[key].push(message);
+    announce({ type: "message", key, message });
+  };
+  window.receiveText = (text) => {
+    const message = msg(35, text);
+    messages.a.push(message);
+    announce({ type: "message", key: "a", message });
+  };
+  window.imagePost = (id = 36) => {
+    const image = {
+      ...doc,
+      uid: id === 36 ? "image" : "image" + id,
+      file: { name: "样图.png", size: 80, image: true },
+    };
+    const message = { ...msg(id, "[图片] 样图.png"), transfer: image };
+    messages.a.push(message);
+    announce({ type: "message", key: "a", message });
+  };
+  const muted = new Set(),
+    hidden = new Set();
+  let prefs = {
+    adapter: "",
+    broadcast: true,
+    manual: [],
+    autoConnect: false,
+    nwt: true,
+    nativeOnly: false,
+    department: "",
+  };
+  const calls = (window.calls = []);
+  Object.defineProperty(navigator.clipboard, "writeText", {
+    value: async (t) => {
+      window.copied = t;
+    },
+  });
+  let locked = false;
+  const mcp = (window.mcp = {
+    enabled: false,
+    available: true,
+    path: "D:/uTalk/utalk-mcp.exe",
+    clients: [],
+    logs: [],
+  });
+  // Model the desktop events after a client sent a message or saved a local task.
+  window.mcpMessage = (id, text, outgoing = true) => {
+    const message = msg(id, text, outgoing);
+    messages.a.push(message);
+    announce({ type: "message", key: "a", message });
+  };
+  window.mcpAction = (id, action, due = null) => {
+    marks.set("action:" + id, {
+      id,
+      key: "a",
+      excerpt: messages.a.find((message) => message.id === id).text,
+      pinned: false,
+      notified: false,
+      due,
+      action,
+    });
+    handlers["utalk-reminder"]?.();
+  };
+  let serial = 0;
+  function mcpConfig() {
+    return JSON.stringify({
+      mcpServers: {
+        [window.testServerName || "utalk-12345678"]: {
+          command: mcp.path,
+          args: ["--endpoint", "a".repeat(32)],
+          env: { UTALK_MCP_TOKEN: String(++serial).padStart(64, "0") },
+        },
+      },
+    });
+  }
+  const security = {
+    minutes: 0,
+    days: 0,
+    previews: false,
+    fingerprint:
+      "a2010273140c4834a000c0cc03e0b1193de304e101e12c146c4b2ff1d4de13b0",
+    policy: { trusted: [], blocked: [] },
+  };
+  window.replaceDevice = () =>
+    announce({
+      type: "online",
+      key: "a",
+      peer: { ...peers.a, changed: true, fingerprint: "ef".repeat(32) },
+    });
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(event, id) {
+      if (event === "utalk-outbox") queueListeners.delete(id);
+      if (handlers[event]?.id === id) delete handlers[event];
+    },
+  };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: (callback) => callback,
+    invoke: async (cmd, args = {}) => {
+      calls.push({ cmd, args });
+      const { key, change, id, text, filter } = args;
+      switch (cmd) {
+        case "mcp_pick_root":
+          return window.nextRoot ?? null;
+        case "mcp_sends":
+          return structuredClone(window.mcpSends ?? []);
+        case "mcp_retry_send":
+          return;
+        case "mcp_status":
+          return structuredClone(mcp);
+        case "mcp_toggle":
+          mcp.enabled = args.enabled;
+          return;
+        case "mcp_grant": {
+          const {
+            canDraft,
+            canGroup,
+            canMembers,
+            canAttach,
+            allConversations,
+            anyFile,
+            roots,
+            expiresAt,
+            actionKeyword,
+            ...grant
+          } = args;
+          grant.expires_at = expiresAt;
+          grant.action_keyword = actionKeyword;
+          grant.can_draft = canDraft;
+          grant.can_group = canGroup;
+          grant.can_members = canMembers;
+          grant.can_attach = canAttach;
+          grant.all_conversations = allConversations;
+          grant.any_file = anyFile;
+          grant.roots = roots.map((path, i) => ({ id: "dir-" + i, path }));
+          if (id) {
+            Object.assign(
+              mcp.clients.find((c) => c.id === id),
+              grant,
+            );
+            return { config: null };
+          }
+          mcp.clients.push({
+            ...grant,
+            id: "client-1",
+            connected: false,
+            last_used: null,
+          });
+          return { config: mcpConfig() };
+        }
+        case "mcp_reset":
+          return { config: mcpConfig() };
+        case "mcp_revoke":
+          mcp.clients = mcp.clients.filter((c) => c.id !== id);
+          return;
+        case "mcp_locate":
+          if (args.reference !== "utalk:" + "a".repeat(32) + ":4")
+            throw Error("引用已过期或无权访问");
+          return { key: "a", id: 4 };
+        case "list_phrases":
+          return structuredClone(phrases);
+        case "save_phrase":
+          if (id) phrases = phrases.filter((p) => p.id !== id);
+          phrases.push({ ...args, id: id || phrases.length + 1 });
+          return;
+        case "remove_phrase":
+          phrases = phrases.filter((p) => p.id !== id);
+          return;
+        case "message_marks":
+          return structuredClone(
+            [...marks.values()].filter((r) =>
+              messages[r.key]?.some((m) => m.id === r.id),
+            ),
+          );
+        case "mark_message": {
+          if (change.kind === "finish_action") {
+            marks.delete("action:" + id);
+            return;
+          }
+          const row = marks.get(id) || {
+            key,
+            id,
+            due: null,
+            pinned: false,
+            notified: false,
+            excerpt: messages[key].find((m) => m.id === id).text,
+          };
+          if (change.kind === "pin") {
+            if (change.pinned)
+              for (const item of marks.values())
+                if (item.key === key) item.pinned = false;
+            row.pinned = change.pinned;
+          } else {
+            row.due = change.due;
+            row.notified = false;
+          }
+          marks.set(id, row);
+          return;
+        }
+        case "lock_status":
+          if (args.lock) locked = true;
+          return locked;
+        case "unlock":
+          if (args.pin !== "123456") throw Error("PIN 不正确");
+          locked = false;
+          return;
+        case "security_info":
+          return structuredClone(security);
+        case "desktop_settings":
+          return {
+            trayAvailable: true,
+            notifications: true,
+            closeToTray: true,
+            autostart: false,
+            moved: false,
+          };
+        case "set_privacy":
+          security.minutes = args.minutes;
+          security.days = args.days;
+          security.previews = args.previews;
+          return structuredClone(security);
+        case "history_archive":
+          return null;
+        case "device_action":
+          if (args.action === "trust") {
+            if (!args.peer.fingerprint.endsWith(args.confirm))
+              throw Error("末 8 位不匹配");
+            security.policy.trusted.push(args.peer);
+          }
+          if (args.action === "block") security.policy.blocked.push(args.peer);
+          if (args.action === "unblock") security.policy.blocked = [];
+          if (args.action === "forget") security.policy.trusted = [];
+          return structuredClone(security);
+        case "plugin:event|listen":
+          if (args.event === "utalk-outbox") {
+            queueListeners.set(++currentListener, args.handler);
+            return currentListener;
+          }
+          handlers[args.event] = Object.assign(
+            (payload) => args.handler({ payload }),
+            { id: ++currentListener },
+          );
+          return currentListener;
+        case "plugin:event|unlisten":
+          return;
+        case "disconnect":
+          networkStatus = idle;
+          return;
+        case "device_nickname":
+          return localStorage.getItem("test-device") || "DESKTOP-UT01";
+        case "download_directory":
+          return "测试接收目录";
+        case "configure_network":
+          prefs = args.prefs;
+          return {
+            status: networkStatus,
+            prefs,
+            interfaces: [
+              { id: "test", name: "以太网", ip: "192.0.2.10", prefix: 24 },
+              { id: "vpn", name: "VPN", ip: "192.0.2.50", prefix: 26 },
+            ],
+            startup: false,
+          };
+        case "trace_native":
+          window.tracing = args.enabled;
+          return;
+        case "network_diagnostics":
+          return {
+            state: "lan",
+            recovery: {
+              wakes: 1,
+              adapterChanges: 1,
+              interruptions: 1,
+              restored: 2,
+            },
+            native: {
+              nativeOnly: prefs.nativeOnly,
+              enabled: true,
+              secureOnly: false,
+              hasTargets: true,
+              discovery: true,
+              sessions: !window.portBusy,
+              files: !window.portBusy,
+              retrySeconds: window.portBusy ? 8 : null,
+              devices: 1,
+              profiles: window.portBusy ? 0 : 1,
+              chat: window.portBusy ? 0 : 1,
+              filePeers: window.portBusy ? 0 : 1,
+              groupPeers: 1,
+              folderPeers: 0,
+              tracing: !!window.tracing,
+              commands: window.tracing
+                ? [{ code: 9876, outgoing: false, known: false, count: 2 }]
+                : [],
+              events: window.portBusy
+                ? [{ signal: "sessionUnavailable", agoSeconds: 1, count: 2 }]
+                : [
+                    { signal: "reconnected", agoSeconds: 10, count: 1 },
+                    { signal: "sessionLost", agoSeconds: 31, count: 1 },
+                  ],
+            },
+          };
+        case "export_diagnostics":
+          return !window.cancelSave;
+        case "room_text_tasks":
+          return (window.roomTasks ?? []).filter(
+            (t) =>
+              (!args?.key || t.key === args.key) &&
+              (!args?.id || t.id === args.id),
+          );
+        case "retry_room_text":
+        case "cancel_room_text": {
+          const before = window.roomTasks.length;
+          window.roomTasks = window.roomTasks.filter(
+            (t) =>
+              t.key !== args.key ||
+              t.id !== args.id ||
+              !args.members.includes(t.member),
+          );
+          handlers["utalk-outbox"]?.(args.key);
+          return before - window.roomTasks.length;
+        }
+        case "queued_thread_keys":
+          return [
+            ...new Set(
+              [...(window.outbox ?? []), ...(window.roomTasks ?? [])].map(
+                (r) => r.key,
+              ),
+            ),
+          ];
+        case "queued_files":
+          return (window.outbox ?? []).filter(
+            (r) => r.file && r.state !== "sending",
+          );
+        case "queued_texts":
+          return (window.outbox ?? []).filter((i) => i.key === args.key);
+        case "pick_pending":
+          return args.folder
+            ? [{ name: "设计素材", items: 3, size: 24576, token: "tree-id" }]
+            : [
+                {
+                  name: "下周排期.xlsx",
+                  items: null,
+                  size: 8192,
+                  token: "file-id",
+                },
+              ];
+        case "enqueue_files":
+          if (window.failQueue) throw Error(window.failQueue);
+          window.outbox ??= [];
+          for (const token of args.tokens) {
+            const folder = token === "tree-id";
+            window.outbox.push({
+              key: args.key,
+              id: Math.max(0, ...window.outbox.map((i) => i.id)) + 1,
+              body: folder ? "设计素材" : "下周排期.xlsx",
+              file: {
+                size: folder ? 24576 : 8192,
+                items: folder ? 3 : null,
+                attempts: 0,
+              },
+              state: args.schedule.manual ? "manual" : "waiting",
+              expires: args.schedule.ttl
+                ? Math.floor(Date.now() / 1000) + args.schedule.ttl
+                : null,
+            });
+          }
+          window.queueChanged(args.key);
+          return;
+        case "enqueue_text":
+          if (window.failQueue) throw Error(window.failQueue);
+          if (window.pauseQueue)
+            await new Promise((done) => (window.releaseQueue = done));
+          window.outbox ??= [];
+          const next = {
+            key: args.key,
+            id:
+              args.schedule.id ??
+              Math.max(0, ...window.outbox.map((i) => i.id)) + 1,
+            state: args.schedule.manual ? "manual" : "waiting",
+            body: args.text,
+            expires:
+              args.schedule.ttl === null
+                ? window.outbox.find((i) => i.id === args.schedule.id)?.expires
+                : args.schedule.ttl
+                  ? Math.floor(Date.now() / 1000) + args.schedule.ttl
+                  : null,
+          };
+          window.outbox = [
+            ...window.outbox.filter((i) => i.id !== next.id),
+            next,
+          ];
+          window.queueChanged(args.key);
+          return;
+        case "submit_queued":
+          window.outbox = window.outbox.filter((i) => i.id !== args.id);
+          window.queueChanged(args.key);
+          return;
+        case "cancel_pending_texts":
+          window.outbox = window.outbox.filter((i) => !args.ids.includes(i.id));
+          window.queueChanged(args.key);
+          return;
+        case "cancel_queued":
+          window.outbox = window.outbox.filter((i) => i.id !== args.id);
+          window.queueChanged(args.key);
+          return;
+        case "own_card":
+          if (args?.card && window.cardSaveError) throw window.cardSaveError;
+          if (args?.card) window.ownCard = args.card;
+          return window.ownCard ?? { signature: "", avatar: null, status: 0 };
+        case "network_info":
+          return {
+            status: networkStatus,
+            prefs,
+            interfaces: [
+              { id: "test", name: "以太网", ip: "192.0.2.10", prefix: 24 },
+              { id: "vpn", name: "VPN", ip: "192.0.2.50", prefix: 26 },
+            ],
+            startup: localStorage.getItem("test-autostart") === "yes",
+          };
+        case "muted_threads":
+          return [...muted];
+        case "room_list":
+          return [];
+        case "save_profile":
+          return args.profile;
+        case "native_avatar":
+          if (window.avatarError) throw "头像不可用";
+          return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        case "adjacent_images":
+          return window.neighbors?.[args.uid] ?? [null, null];
+        case "preview":
+          if (args.uid === "direct-image" || /^image\d*$/.test(args.uid)) {
+            const canvas = document.createElement("canvas");
+            canvas.width = 480;
+            canvas.height = 264;
+            const ctx = canvas.getContext("2d");
+            const n = Number(args.uid.replace(/\D/g, "")) || 36;
+            const base = ["#136c62", "#284a64", "#77523a"][n % 3];
+            ctx.fillStyle = base;
+            ctx.fillRect(0, 0, 480, 264);
+            ctx.fillStyle = "#ffffff25";
+            ctx.beginPath();
+            ctx.arc(415, 18, 140, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#fff";
+            ctx.font = "bold 26px sans-serif";
+            ctx.fillText("设计评审   /   0" + (n - 35), 32, 70);
+            for (let i = 0; i < 8; i++) {
+              const h = 28 + ((i * 33 + n * 15) % 83);
+              ctx.fillStyle = i === 7 ? "#f5d079" : "#ffffff8c";
+              ctx.fillRect(32 + 54 * i, 231 - h, 38, h);
+            }
+            return canvas.toDataURL();
+          }
+          if (args.uid === "zoom-test") {
+            const canvas = document.createElement("canvas");
+            canvas.width = 1440;
+            canvas.height = 900;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#0b766e";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "white";
+            ctx.font = "bold 54px sans-serif";
+            ctx.fillText("项目排期 · 第三周", 220, 200);
+            return canvas.toDataURL();
+          }
+          return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+        case "edit_room": {
+          const edit = args.edit;
+          const key = "room:" + edit.id;
+          if (edit.action === "save") {
+            const classic = edit.id.startsWith("nwt:");
+            seat = {
+              ...(classic ? { native: { synced: true, confirmed: true } } : {}),
+              state: "active",
+              me: me.id,
+              room: {
+                id: edit.id,
+                version: edit.version + 1,
+                name: edit.name,
+                announcement: edit.announcement,
+                owner: me.id,
+                members: [
+                  me,
+                  ...edit.members.map((id) =>
+                    !classic || (id === lin.id && edit.members.length > 1)
+                      ? lin
+                      : { id, nick: "李川", joined: true },
+                  ),
+                ],
+              },
+            };
+            messages[key] ??= [
+              {
+                ...msg(
+                  10,
+                  classic
+                    ? "周四请带上测试结果。"
+                    : "@uTalk 下午把终稿发到群里吧。",
+                ),
+                details: classic
+                  ? details("one", seat.room.members[1])
+                  : { ...details("one", lin), mentions: [me.id] },
+              },
+            ];
+          } else if (edit.action === "leave") {
+            seat = { ...seat, state: "left" };
+          } else
+            seat = {
+              ...seat,
+              state: "active",
+              ...(seat.native
+                ? {
+                    native: {
+                      confirmed: seat.state === "active",
+                      synced: seat.state === "active",
+                    },
+                  }
+                : {}),
+              room: { ...seat.room, members: [seat.room.members[0], me] },
+            };
+          announce({ type: "room", seat });
+          return;
+        }
+        case "post_room": {
+          const key = "room:" + args.room.id;
+          if (window.testOfflineText)
+            window.roomTasks = [
+              {
+                id: 11,
+                key,
+                nick: lin.nick,
+                member: lin.id,
+                room: seat.room.name,
+                text,
+                at: Date.now(),
+                auto_until: args.automatic ? Date.now() + 86400000 : 0,
+                status: "offline",
+              },
+            ];
+          const message = {
+            ...msg(11, text, true),
+            ...(seat.native ? { status: "sent" } : {}),
+            at: Date.now(),
+            details: {
+              ...details("two", me, [
+                {
+                  member: seat.native ? seat.room.members[1] : lin,
+                  status: window.testOfflineText
+                    ? "offline"
+                    : seat.native
+                      ? "sent"
+                      : "delivered",
+                },
+              ]),
+              reply: args.reply
+                ? {
+                    name: lin.nick,
+                    author: lin.id,
+                    id: "one",
+                    excerpt: messages[key][0].text,
+                  }
+                : null,
+              mentions: args.mentions,
+            },
+            quote: args.reply
+              ? { target: 10, excerpt: messages[key][0].text, mine: false }
+              : null,
+          };
+          messages[key].push(message);
+          announce({ type: "message", key, message });
+          return;
+        }
+        case "recall_message": {
+          const m = messages[key].find((m) => m.id === args.id);
+          if (m.document_id) {
+            for (const sibling of messages[key].filter(
+              (v) => v.document_id === m.document_id,
+            )) {
+              announce({
+                type: "revised",
+                key,
+                message: {
+                  ...sibling,
+                  transfer: null,
+                  text: "消息已撤回",
+                  recalled: true,
+                },
+              });
+            }
+            return;
+          }
+          announce({
+            type: "revised",
+            key,
+            message: {
+              ...m,
+              transfer: null,
+              text: "消息已撤回",
+              recalled: true,
+              quote: null,
+            },
+          });
+          return;
+        }
+        case "send_composition":
+          return window.report ?? { submitted: args.draft.parts.length };
+        case "transfer_limits":
+          if (args?.limits) window.limits = args.limits;
+          return window.limits ?? { parallel: 3, uploadKib: 0, downloadKib: 0 };
+        case "file_page":
+          return window.tasks ?? [];
+        case "retry_file":
+        case "retry_group_batch":
+          return 1;
+        case "cancel_group_job":
+        case "retry_group_file":
+        case "tune_transfer":
+        case "pause_file":
+        case "cancel_file":
+        case "accept_file":
+          return;
+        case "image_policy":
+          if (args.mib !== undefined) window.imageRule = args.mib;
+          return window.imageRule ?? 0;
+        case "merge_native": {
+          const { old, current, uid } = args.request;
+          const source = "nwt:" + old + ":" + uid;
+          const dest = "nwt:" + current + ":" + uid;
+          messages[dest] = messages[source];
+          delete messages[source];
+          return { muted: false, unread: 0, first_unread: null };
+        }
+        case "choose_files":
+          if (args?.folder || args?.dropToken === "drop-folder")
+            return [
+              {
+                token: "folder-token",
+                name: "设计资料",
+                size: 1540096,
+                items: 18,
+              },
+            ];
+          return [{ token: "picked", name: "排期.xlsx", size: 20387 }];
+        case "send_batch":
+          return args.peers.map((p, i) => {
+            const key = Object.keys(peers).find(
+              (k) => peers[k].addr === p.addr,
+            );
+            const id = 50 + i * 2;
+            const m = { ...msg(id, text, true), status: "pending" };
+            const f = {
+              ...doc,
+              uid: "batch" + id,
+              outgoing: true,
+              stage: "waiting",
+            };
+            announce({ type: "message", key, message: m });
+            announce({
+              type: "message",
+              key,
+              message: {
+                ...msg(id + 1, "[文件] 排期.xlsx", true),
+                transfer: f,
+              },
+            });
+            // Receipt arrives after the attachment is already the latest message.
+            announce({ type: "receipt", key, id, delivered: true });
+            announce({
+              type: "transfer",
+              key,
+              item: { ...f, stage: i ? "completed" : "rejected" },
+            });
+            return { sent: 2, failures: [] };
+          });
+        case "nwt_contacts":
+          return structuredClone(directory);
+        case "clear_nwt":
+          localStorage.removeItem("test-roster");
+          return directory.splice(0).length;
+        case "contact_profiles":
+        case "recent_transfers":
+          return [];
+        case "threads":
+          if (localStorage.getItem("test-empty-threads")) return [];
+          if (localStorage.getItem("test-many-threads"))
+            return Array.from({ length: 1800 }, (_, i) => ({
+              key: "v-" + i,
+              peer: {
+                ...peers.b,
+                nick: "项目" + String(i).padStart(4, "0"),
+                host: "Unit-" + i,
+                addr:
+                  "192.0." +
+                  Math.floor(i / 250) +
+                  "." +
+                  ((i % 250) + 1) +
+                  ":2425",
+              },
+              last: msg(1000 + i, "进度 " + i),
+              unread: 0,
+            }));
+          return Object.entries(peers)
+            .filter(([k]) => messages[k].length)
+            .map(([key, peer]) => ({
+              key,
+              peer,
+              last: messages[key].at(-1),
+              unread: 0,
+              hidden: hidden.has(key),
+            }));
+        case "refresh":
+        case "connect": {
+          const nativeOnly = prefs.nativeOnly && !args.local;
+          const nwt = !!prefs.nwt && !args.local;
+          networkStatus = {
+            bound: nativeOnly ? "127.0.0.1:9011" : "127.0.0.1:2425",
+            nwt,
+            profiles: nwt,
+            tcp: !nativeOnly,
+            waiting: "",
+          };
+          if (cmd === "connect" && !nativeOnly)
+            for (const [k, peer] of Object.entries(peers))
+              handlers["utalk-event"]({ type: "online", peer, key: k });
+          return networkStatus;
+        }
+        case "mark_unread":
+          return messages[key].findLast((item) => !item.status).id;
+        case "mark_read":
+          return (
+            messages[key]?.filter((m) => m.id <= args.through && !m.status)
+              .length ?? 0
+          );
+        case "history":
+          if (key === "a" && window.largeHistory) {
+            const start = args.before ? 1 : 151;
+            return {
+              messages: Array.from({ length: 150 }, (_, i) =>
+                msg(start + i, "历史消息 " + (start + i), i % 3 === 1),
+              ),
+              more: !args.before,
+            };
+          }
+          return {
+            messages: (messages[key] ?? []).filter((m) =>
+              m.text.includes(args.query),
+            ),
+            more: false,
+          };
+        case "history_day": {
+          const items = messages[key] ?? [];
+          const hits = items.filter(
+            (m) => m.at >= args.start && m.at < args.end,
+          );
+          return {
+            first: hits[0]?.id ?? null,
+            count: hits.length,
+            previous: items.filter((m) => m.at < args.start).at(-1)?.at ?? null,
+            next: items.find((m) => m.at >= args.end)?.at ?? null,
+          };
+        }
+        case "history_after":
+          return {
+            messages: messages[key].filter((m) => m.id > args.after),
+            more: false,
+          };
+        case "around_message":
+          return {
+            messages: window.shortContext
+              ? messages[key].slice(0, 2)
+              : messages[key],
+            more: false,
+          };
+        case "can_encode":
+          return !/\p{Extended_Pictographic}/u.test(text);
+        case "reply_message": {
+          const target = messages[key].find((m) => m.id === id);
+          const message = {
+            ...msg(7, text, true),
+            quote: { target: id, excerpt: target.text, mine: !!target.status },
+          };
+          messages[key].push(message);
+          handlers["utalk-event"]({ type: "message", key, message });
+          return;
+        }
+        case "manage_messages":
+          if (change.action === "star")
+            messages[key].forEach((m) => {
+              if (change.ids.includes(m.id)) m.starred = change.value;
+            });
+          if (change.action === "mute")
+            change.value ? muted.add(key) : muted.delete(key);
+          if (change.action === "hide") hidden.add(key);
+          if (change.action === "clear") messages[key] = [];
+          if (change.action === "delete")
+            messages[key] = messages[key].filter(
+              (m) => !change.ids.includes(m.id),
+            );
+          return;
+        case "search_messages":
+          return Object.entries(messages).flatMap(([key, rows]) =>
+            rows
+              .filter(
+                (m) =>
+                  (!filter.starred || m.starred) &&
+                  (filter.files == null || !!m.transfer === filter.files) &&
+                  m.text.includes(filter.query),
+              )
+              .map((message) => ({ key, message })),
+          );
+        case "export_chat":
+          return { count: 4, path: "D:/临时/聊天记录.html" };
+        case "send_message": {
+          if (args.peer.native_chat) {
+            const key = args.peer.addr;
+            const message = { ...msg(91, text, true), status: "pending" };
+            (messages[key] ??= []).push(message);
+            announce({ type: "message", key, message });
+            announce({ type: "receipt", key, id: 91, delivered: true });
+          }
+          return;
+        }
+        case "forward_file":
+          if (window.failForward && args.room) {
+            window.failForward = false;
+            throw Error("接收方暂不可用");
+          }
+          return;
+        case "reveal":
+          return;
+        default:
+          throw Error("Unexpected command " + cmd);
+      }
+    },
+  };
+}
