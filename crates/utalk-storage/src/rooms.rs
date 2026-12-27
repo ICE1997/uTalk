@@ -1,7 +1,7 @@
 mod delivery;
 mod roster;
 mod status;
-pub(crate) use status::MemberStatus;
+pub use status::MemberStatus;
 
 use super::{Error, History, Message, Result, journal};
 use std::time::{SystemTime, UNIX_EPOCH};

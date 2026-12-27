@@ -5,12 +5,17 @@ use std::collections::HashSet;
 use utalk_core::{CheckedOffer, FileSnapshot, GroupPlan, Handle};
 use utalk_storage::{
     History,
-    group_jobs::{Claim, Job, Trigger},
+    group_jobs::{Claim, Job, MemberStatus, Trigger},
     journal::Notice,
 };
 
-async fn failed(db: &History, claim: &Claim, status: &str, notify: &impl Fn(Notice)) -> Result<()> {
-    if let Some((key, message)) = db.group_failure(claim, status).await? {
+async fn finish_claim(
+    db: &History,
+    claim: &Claim,
+    status: MemberStatus,
+    notify: &impl Fn(Notice),
+) -> Result<()> {
+    if let Some((key, message)) = db.finish_group_claim(claim, status).await? {
         notify(Notice::Revised { key, message });
     }
     Ok(())
@@ -97,61 +102,47 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
         prepared: &mut Option<Validation>,
         trigger: Trigger,
     ) -> Result<()> {
-        let (db, h, notify) = (self.db, self.h, self.notify);
-        if let Err(e) = self.prepare(&mut job, prepared).await {
+        if let Err(error) = self.prepare(&mut job, prepared).await {
             if trigger == Trigger::Initial
-                && let Some(claim) = db.claim_group(&job, false).await?
+                && let Some(claim) = self.db.claim_group(&job, trigger).await?
             {
-                failed(db, &claim, "offline", notify).await?;
+                finish_claim(self.db, &claim, MemberStatus::Offline, self.notify).await?;
             }
-            return Err(e);
+            return Err(error);
         }
-        let auto = trigger == Trigger::Online;
-        let claim = db.claim_group(&job, auto).await?.ok_or(Error::ClaimLost)?;
-        let previous = job.previous().to_owned();
+        let claim = self
+            .db
+            .claim_group(&job, trigger)
+            .await?
+            .ok_or(Error::ClaimLost)?;
+        let previous = job.previous();
+        // 首次投递中断后转为离线待发。手动重试若未提交，则恢复原来的成员状态。
+        let restore = match previous {
+            MemberStatus::Queued => MemberStatus::Offline,
+            state => state,
+        };
         if self.session.is_some_and(Context::stopping) {
-            failed(
-                db,
-                &claim,
-                if previous == "queued" {
-                    "offline"
-                } else {
-                    &previous
-                },
-                notify,
-            )
-            .await?;
+            finish_claim(self.db, &claim, restore, self.notify).await?;
             return Err(Error::Reconnecting);
         }
-        let checked = match prepared {
-            Some(Ok(v)) => v,
-            _ => {
-                failed(
-                    db,
-                    &claim,
-                    if previous == "delivered" {
-                        "delivered"
-                    } else {
-                        "changed"
-                    },
-                    notify,
-                )
-                .await?;
-                return Err(Error::Invalid(
-                    "源文件或目录内容已变化，已停止补发，请重新选择",
-                ));
-            }
-        };
-        if let Err(e) = h.invite_group(checked, job.target).await {
-            let state = if matches!(e, utalk_core::Error::Closed) {
-                "failed"
-            } else if previous == "queued" {
-                "offline"
+        let Some(Ok(checked)) = prepared else {
+            let state = if previous == MemberStatus::Delivered {
+                MemberStatus::Delivered
             } else {
-                &previous
+                MemberStatus::Changed
             };
-            failed(db, &claim, state, notify).await?;
-            return Err(e.into());
+            finish_claim(self.db, &claim, state, self.notify).await?;
+            return Err(Error::Invalid(
+                "源文件或目录内容已变化，已停止补发，请重新选择",
+            ));
+        };
+        if let Err(error) = self.h.invite_group(checked, job.target).await {
+            let state = match error {
+                utalk_core::Error::Closed => MemberStatus::Failed,
+                _ => restore,
+            };
+            finish_claim(self.db, &claim, state, self.notify).await?;
+            return Err(error.into());
         }
         Ok(())
     }
@@ -224,13 +215,13 @@ pub enum Selection<'a> {
 }
 
 impl Selection<'_> {
-    fn includes(&self, uid: &str, member: &str, previous: &str) -> bool {
+    fn includes(&self, uid: &str, member: &str, previous: MemberStatus) -> bool {
         match self {
             Self::Tasks {
                 ids,
                 interrupted_only,
             } => {
-                (!*interrupted_only || previous == "interrupted")
+                (!*interrupted_only || previous == MemberStatus::Interrupted)
                     && ids.is_none_or(|v| v.iter().any(|id| id == uid))
             }
             Self::Approved(pairs) => pairs.iter().any(|p| p.uid == uid && p.member == member),
@@ -340,19 +331,19 @@ pub async fn cancel_group_job(
         .pop()
         .ok_or(Error::Invalid("当前任务无法取消"))?;
     let claim = db
-        .claim_group(&job, false)
+        .claim_group(&job, Trigger::Batch)
         .await?
         .ok_or(Error::Invalid("任务状态已变化"))?;
     // Revoke a surviving pull ticket too. Offline jobs have no active engine.
     if let Some(h) = handle {
         let _ = h.cancel(recipient.to_owned()).await;
     }
-    failed(db, &claim, "cancelled", notify).await
+    finish_claim(db, &claim, MemberStatus::Cancelled, notify).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Recipient, Selection};
+    use super::{MemberStatus, Recipient, Selection};
 
     #[test]
     fn approved_retry_matches_pairs_and_never_crosses_members() {
@@ -367,15 +358,15 @@ mod tests {
             },
         ];
         let approved = Selection::Approved(&pairs);
-        assert!(approved.includes("u2", "bob", "offline"));
-        assert!(!approved.includes("u2", "alice", "offline"));
-        assert!(!approved.includes("u1", "bob", "interrupted"));
-        assert!(!Selection::Approved(&[]).includes("u1", "alice", "failed"));
+        assert!(approved.includes("u2", "bob", MemberStatus::Offline));
+        assert!(!approved.includes("u2", "alice", MemberStatus::Offline));
+        assert!(!approved.includes("u1", "bob", MemberStatus::Interrupted));
+        assert!(!Selection::Approved(&[]).includes("u1", "alice", MemberStatus::Failed));
         let only_interrupted = Selection::Tasks {
             ids: None,
             interrupted_only: true,
         };
-        assert!(only_interrupted.includes("u1", "alice", "interrupted"));
-        assert!(!only_interrupted.includes("u1", "alice", "offline"));
+        assert!(only_interrupted.includes("u1", "alice", MemberStatus::Interrupted));
+        assert!(!only_interrupted.includes("u1", "alice", MemberStatus::Offline));
     }
 }

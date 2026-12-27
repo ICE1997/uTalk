@@ -5,7 +5,10 @@ use utalk_domain::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemberStatus {
+pub enum MemberStatus {
+    Queued,
+    Offline,
+    Changed,
     Pending,
     Sent,
     Delivered,
@@ -33,8 +36,11 @@ impl MemberStatus {
         }
     }
 
-    pub(super) fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Self::Queued => "queued",
+            Self::Offline => "offline",
+            Self::Changed => "changed",
             Self::Pending => "pending",
             Self::Sent => "sent",
             Self::Delivered => "delivered",
