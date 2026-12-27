@@ -282,9 +282,14 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .remove(0)
         .peer;
-    let report =
-        crate::rooms::send_batch(app.state(), vec![peer.clone()], "群发测试".into(), vec![])
-            .await?;
+    let report = crate::rooms::send_batch(
+        app.state(),
+        app.state(),
+        vec![peer.clone()],
+        "群发测试".into(),
+        vec![],
+    )
+    .await?;
     if report[0].sent != 1 {
         return Err("batch failed".into());
     }

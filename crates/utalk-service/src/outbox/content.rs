@@ -23,26 +23,43 @@ async fn prepare(
     let mut ready = Vec::with_capacity(parts.len());
     for part in parts {
         ready.push(match part {
-            QueuedInline::Text(text) => Inline::Text { text, mentions: vec![] },
+            QueuedInline::Text(text) => Inline::Text {
+                text,
+                mentions: vec![],
+            },
             QueuedInline::Png(bytes) => {
-                let dir = ctx.events.image_directory().ok_or(Error::Invalid("未设置图片目录"))?;
+                let dir = ctx
+                    .events
+                    .image_directory()
+                    .ok_or(Error::Invalid("未设置图片目录"))?;
                 let path = attachments::stage_png(&dir, &bytes).await?;
                 staged.push(path.clone());
                 Inline::Image(path)
             }
             QueuedInline::Picture(snapshot) => {
-                let checked = tokio::select! {
+                let bytes = tokio::select! {
                     _ = ctx.cancelled() => return Err(Error::Reconnecting),
-                    file = CheckedOffer::inspect(&snapshot.path) => file.map_err(|_| Error::FileChanged)?,
+                    image = CheckedOffer::read_image(&snapshot, attachments::IMAGE_LIMIT) =>
+                        image.map_err(|_| Error::FileChanged)?,
                 };
-                if checked.snapshot() != &snapshot {
-                    return Err(Error::FileChanged);
-                }
-                Inline::Image(snapshot.path)
+                // 后续图片、原消息和连接仍需核验。只交给引擎已验证的副本。
+                let dir = ctx
+                    .events
+                    .image_directory()
+                    .ok_or(Error::Invalid("未设置图片目录"))?;
+                let path = attachments::stage_picture(&dir, &snapshot.path, &bytes).await?;
+                staged.push(path.clone());
+                Inline::Image(path)
             }
         });
     }
     Ok(ready)
+}
+
+async fn discard(staged: Vec<PathBuf>) {
+    for path in staged {
+        let _ = tokio::fs::remove_file(path).await;
+    }
 }
 
 async fn handoff(
@@ -112,13 +129,58 @@ pub(super) async fn send(
         outcome,
         Some(TextSubmission::Accepted | TextSubmission::Unknown)
     ) {
-        for path in staged {
-            let _ = tokio::fs::remove_file(path).await;
-        }
+        discard(staged).await;
     }
     match outcome {
         Some(status) => ctx.db.finish_queued(id, status).await?,
         None => ctx.db.release_unsubmitted_text(id).await?,
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[tokio::test]
+    async fn queued_image_stages_the_verified_version_and_discards_only_its_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("staged");
+        let mut staged = Vec::new();
+        let mut originals = Vec::new();
+        for suffix in ["PNG", "jpg", "jpeg", "webp"] {
+            let original = temp.path().join(format!("picked.{suffix}"));
+            fs::write(&original, b"reviewed").unwrap();
+            let snapshot = CheckedOffer::inspect(&original)
+                .await
+                .unwrap()
+                .snapshot()
+                .clone();
+            let bytes = CheckedOffer::read_image(&snapshot, attachments::IMAGE_LIMIT)
+                .await
+                .unwrap();
+            fs::write(&original, b"replaced").unwrap();
+            let copy = attachments::stage_picture(&dir, &snapshot.path, &bytes)
+                .await
+                .unwrap();
+            assert_eq!(copy.parent(), Some(dir.as_path()));
+            assert_eq!(copy.extension(), original.extension());
+            assert_eq!(fs::read(&copy).unwrap(), b"reviewed");
+            staged.push(copy);
+            originals.push(original);
+        }
+        // A later unsupported part aborts the batch before submission.
+        let invalid = temp.path().join("invalid.txt");
+        assert!(
+            attachments::stage_picture(&dir, &invalid, b"invalid")
+                .await
+                .is_err()
+        );
+        discard(staged).await;
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        for original in originals {
+            assert_eq!(fs::read(original).unwrap(), b"replaced");
+        }
+    }
 }

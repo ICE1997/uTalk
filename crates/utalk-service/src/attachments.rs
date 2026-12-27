@@ -21,9 +21,24 @@ pub const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
 /// Staged files are retained only once an image is offered. Until then, the
 /// durable queue owns its PNG bytes and cancellation needs no filesystem I/O.
 pub async fn stage_png(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    stage_image(dir, bytes, "png").await
+}
+
+pub(crate) async fn stage_picture(dir: &Path, original: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let extension = original
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .ok_or(Error::FileChanged)?;
+    if !supported_image_extension(extension.as_ref()) || bytes.len() > IMAGE_LIMIT {
+        return Err(Error::FileChanged);
+    }
+    stage_image(dir, bytes, extension).await
+}
+
+async fn stage_image(dir: &Path, bytes: &[u8], extension: &str) -> Result<PathBuf> {
     use tokio::io::AsyncWriteExt;
     tokio::fs::create_dir_all(dir).await?;
-    let path = dir.join(format!("图片-{}.png", Uuid::new_v4().simple()));
+    let path = dir.join(format!("图片-{}.{extension}", Uuid::new_v4().simple()));
     let mut file = tokio::fs::File::create_new(&path).await?;
     let write = async {
         file.write_all(bytes).await?;
@@ -187,11 +202,24 @@ impl Broadcast {
         Ok(Self { peers, text })
     }
 
-    pub async fn submit(self, handle: &Handle, files: &[Selection<'_>]) -> Vec<Report> {
+    pub async fn submit(
+        self,
+        db: &History,
+        handle: &Handle,
+        files: &[Selection<'_>],
+    ) -> Vec<Report> {
         let mut reports = Vec::with_capacity(self.peers.len());
         for peer in self.peers {
             let h = handle.expecting(peer.fingerprint.clone());
             let mut report = Report::default();
+            let _turn = match online_turn(db, &peer).await {
+                Ok(turn) => turn,
+                Err(e) => {
+                    report.record(Err(e));
+                    reports.push(report);
+                    continue;
+                }
+            };
             if !self.text.trim().is_empty() {
                 report.record(
                     DirectText::new(&peer, self.text.clone(), None)
@@ -209,14 +237,29 @@ impl Broadcast {
     }
 }
 
+// A broadcast or forward is authorized for online delivery only. Reserve
+// just one destination at a time and never overtake its pending first offer.
+async fn online_turn(db: &History, peer: &Peer) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+    let key = utalk_storage::journal::peer_key(peer)?;
+    let turn = crate::outbox::sequence(&key).await;
+    if db.has_pending(&key).await? {
+        return Err(Error::Invalid("请先处理该会话的待发消息"));
+    }
+    Ok(turn)
+}
+
 pub fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
     size <= IMAGE_LIMIT as u64
         && (clipboard
-            || Path::new(name).extension().is_some_and(|ext| {
-                ["png", "jpg", "jpeg", "webp"]
-                    .iter()
-                    .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-            }))
+            || Path::new(name)
+                .extension()
+                .is_some_and(supported_image_extension))
+}
+
+fn supported_image_extension(ext: &std::ffi::OsStr) -> bool {
+    ["png", "jpg", "jpeg", "webp"]
+        .iter()
+        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
 }
 
 async fn completed(db: &History, uid: &str, image: bool) -> Result<(PathBuf, std::fs::Metadata)> {
@@ -255,6 +298,11 @@ pub async fn forward(
     peer: &Peer,
     room: Option<&RoomTarget>,
 ) -> Result<()> {
+    let _turn = if room.is_none() {
+        Some(online_turn(db, peer).await?)
+    } else {
+        None
+    };
     let message = db.get_message(key, id).await?;
     if message.recalled {
         return Err(Error::Recalled);

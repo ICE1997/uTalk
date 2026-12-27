@@ -73,6 +73,7 @@ pub async fn recall_message(
 
 #[tauri::command]
 pub async fn send_batch(
+    db: State<'_, History>,
     state: State<'_, Connection>,
     peers: Vec<Peer>,
     text: String,
@@ -90,7 +91,7 @@ pub async fn send_batch(
         (handle, files)
     };
     let sources: Vec<_> = files.iter().map(crate::selection::Picked::source).collect();
-    Ok(batch.submit(&handle, &sources).await)
+    Ok(batch.submit(&db, &handle, &sources).await)
 }
 
 #[cfg(test)]
@@ -140,13 +141,16 @@ mod tests {
             }
             peers.sort_by_key(|p| p.node.is_some());
             let dir = tempfile::tempdir().unwrap();
+            let db = utalk_storage::History::open(&dir.path().join("batch.db"))
+                .await
+                .unwrap();
             let path = dir.path().join("report.txt");
             std::fs::write(&path, b"test").unwrap();
             let files = crate::selection::inspect(vec![path]).await.unwrap();
             let sources: Vec<_> = files.iter().map(crate::selection::Picked::source).collect();
             let reports = Broadcast::new(peers.clone(), "notice".into(), true)
                 .unwrap()
-                .submit(&node, &sources)
+                .submit(&db, &node, &sources)
                 .await;
             assert!(reports.iter().all(|r| r.sent == 2 && r.failures.is_empty()));
             let mut buf = [0; 8192];
@@ -162,7 +166,7 @@ mod tests {
             );
             let reports = Broadcast::new(peers, "🙂".into(), false)
                 .unwrap()
-                .submit(&node, &[])
+                .submit(&db, &node, &[])
                 .await;
             assert_eq!(reports[0].failures.len(), 1);
             assert_eq!(reports[1].sent, 1);

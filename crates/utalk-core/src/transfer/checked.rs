@@ -150,6 +150,28 @@ impl CheckedOffer {
             },
         })
     }
+    /// The image encoder accepts paths. Return only the exact bytes covered by
+    /// the saved snapshot, so a later reopen of the original path is unnecessary.
+    pub async fn read_image(snapshot: &FileSnapshot, limit: usize) -> Result<Vec<u8>> {
+        if snapshot.items.is_some() || snapshot.size == 0 || snapshot.size > limit as u64 {
+            return Err(Error::File);
+        }
+        let mut source = Source::open_reviewed(snapshot.path.clone(), true).await?;
+        if source.meta.size != snapshot.size {
+            return Err(Error::File);
+        }
+        let mut bytes = vec![0; snapshot.size as usize];
+        source.file.read_exact(&mut bytes).await?;
+        let stat = source.file.metadata().await?;
+        if stat.len() != snapshot.size
+            || stat.modified()? != snapshot.modified
+            || <[u8; 32]>::from(Sha256::digest(&bytes)) != snapshot.digest
+        {
+            return Err(Error::File);
+        }
+        Ok(bytes)
+    }
+
     pub fn snapshot(&self) -> &FileSnapshot {
         &self.snapshot
     }
@@ -195,6 +217,33 @@ impl CheckedOffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_image_verifies_bytes_even_when_size_and_timestamp_are_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("photo.jpg");
+        let original = b"original";
+        std::fs::write(&path, original).unwrap();
+        let snapshot = CheckedOffer::inspect(&path).await.unwrap().snapshot;
+        assert_eq!(
+            CheckedOffer::read_image(&snapshot, 8).await.unwrap(),
+            original
+        );
+        assert!(CheckedOffer::read_image(&snapshot, 7).await.is_err());
+        std::fs::write(&path, b"replaced").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(snapshot.modified)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            snapshot.modified
+        );
+        assert!(CheckedOffer::read_image(&snapshot, 8).await.is_err());
+    }
+
     #[tokio::test]
     async fn group_batch_uses_independent_streams_and_rechecks_on_pull() {
         let tmp = tempfile::tempdir().unwrap();

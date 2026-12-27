@@ -297,6 +297,12 @@ async fn live_text_joins_the_backlog_but_forwarding_and_other_peers_do_not() {
             Local,
         );
         db.enqueue_text(&key, &peer, "离线文字").await.unwrap();
+        let batch =
+            crate::attachments::Broadcast::new(vec![peer.clone()], "越过队首".into(), false)
+                .unwrap();
+        let reports = batch.submit(&db, &handle, &[]).await;
+        assert_eq!(reports[0].sent, 0);
+        assert_eq!(reports[0].failures.len(), 1);
         assert!(
             delivery
                 .send_direct(&key, &peer, "转发".into(), None, false)
