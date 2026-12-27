@@ -48,7 +48,7 @@ test("内网通切换作为图片时重算连续图文字数，分开发送的�
   await edit.press("End");
   await click("选择文件");
   await edit.getByAltText("待发送图片").waitFor();
-  await edit.press("Control+End");
+  await edit.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
   await page.keyboard.insertText("后".repeat(2000));
   await click("发送");
   const dialog = page.getByRole("dialog");

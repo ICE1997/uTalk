@@ -217,22 +217,25 @@ mod tests {
                     .all(|r| r.submitted.len() == 2 && r.failures.is_empty())
             );
             // Match the exact emitted operations, independently of filename and text.
+            // Recipients are dispatched concurrently: only per-recipient order is fixed.
+            let total: usize = reports.iter().map(|r| r.submitted.len()).sum();
+            let mut seen: std::collections::HashMap<_, Vec<String>> = Default::default();
+            for _ in 0..total {
+                let (addr, uid) = loop {
+                    match rx.recv().await.unwrap() {
+                        Event::Outgoing {
+                            addr,
+                            batch_item: Some(uid),
+                            ..
+                        } => break (addr, uid),
+                        Event::Transfer { item } => break (item.addr, item.uid),
+                        _ => {}
+                    }
+                };
+                seen.entry(addr).or_default().push(uid);
+            }
             for (peer, report) in peers.iter().zip(&reports) {
-                for expected in &report.submitted {
-                    let (addr, uid) = loop {
-                        match rx.recv().await.unwrap() {
-                            Event::Outgoing {
-                                addr,
-                                batch_item: Some(uid),
-                                ..
-                            } => break (addr, uid),
-                            Event::Transfer { item } => break (item.addr, item.uid),
-                            _ => {}
-                        }
-                    };
-                    assert_eq!(addr, peer.addr);
-                    assert_eq!(&uid, expected);
-                }
+                assert_eq!(seen.get(&peer.addr), Some(&report.submitted));
             }
             let mut buf = [0; 8192];
             let n = old.recv(&mut buf).await.unwrap();
