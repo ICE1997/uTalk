@@ -260,11 +260,7 @@ impl Broadcast {
 // just one destination at a time and never overtake its pending first offer.
 async fn online_turn(db: &History, peer: &Peer) -> Result<tokio::sync::OwnedMutexGuard<()>> {
     let key = utalk_storage::journal::peer_key(peer)?;
-    let turn = crate::outbox::sequence(&key).await;
-    if db.has_pending(&key).await? {
-        return Err(Error::Invalid("请先处理该会话的待发消息"));
-    }
-    Ok(turn)
+    crate::outbox::immediate_turn(db, &key).await
 }
 
 pub fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
@@ -355,6 +351,9 @@ pub async fn retry(
     uid: &str,
     echo: Option<SocketAddrV4>,
 ) -> Result<()> {
+    // Both single and batch retries arrive here. Echo uses its stable local
+    // conversation key, not the temporary network identity of this session.
+    let _turn = crate::outbox::immediate_turn(db, key).await?;
     let item = db.transfer(uid).await?;
     let (original, mut peer) = db.transfer_peer(uid).await?;
     if key.starts_with("nwt:") && item.addr != peer.addr {

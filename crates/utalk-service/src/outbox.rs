@@ -11,10 +11,23 @@ use utalk_storage::{
     outbox::{AttachmentFailure, Entry, Next, SubmissionMode},
 };
 
-/// Serialize desktop submissions and queue dispatch for the same conversation.
+/// Serialize desktop and MCP submissions and queue dispatch for one conversation.
 /// Do not hold the connection mutex while waiting for a turn.
 pub async fn sequence(key: &str) -> tokio::sync::OwnedMutexGuard<()> {
     crate::queue::Handoff::Direct(key.to_owned()).lock().await
+}
+
+/// Online-only actions may not overtake a pending first handoff. Callers
+/// must keep this guard through submission, not through receipt or download.
+pub async fn immediate_turn(
+    db: &utalk_storage::History,
+    key: &str,
+) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+    let turn = sequence(key).await;
+    if db.has_pending(key).await? {
+        return Err(Error::Invalid("请先处理该会话的待发消息"));
+    }
+    Ok(turn)
 }
 
 pub async fn prepare_choices(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileSnapshot>> {
