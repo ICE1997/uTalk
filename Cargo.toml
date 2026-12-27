@@ -18,7 +18,7 @@ publish = false
 
 [workspace.dependencies]
 utalk-domain = { path = "crates/utalk-domain" }
-utalk-service = { path = "crates/utalk-service" }
+utalk-service = { path = "crates/utalk-service", default-features = false }
 utalk-storage = { path = "crates/utalk-storage" }
 utalk-protocol = { path = "crates/utalk-protocol" }
 utalk-core = { path = "crates/utalk-core" }

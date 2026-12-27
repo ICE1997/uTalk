@@ -2,6 +2,7 @@ use clap::{ArgGroup, Parser};
 use std::{net::SocketAddrV4, path::PathBuf, process::ExitCode, time::Duration};
 use tokio::{sync::mpsc, time::sleep};
 use utalk_core::{Config, Event, Handle, Peer, Stage};
+use utalk_service::routing::DirectText;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "uTalk IPMsg 文字和附件互通验证工具（默认明文）",group(ArgGroup::new("mode").args(["probe","send","file","folder","image","receive_dir","reject_file"])))]
@@ -134,7 +135,7 @@ async fn transfer(
                             .map_err(|e| e.to_string())?;
                         node.offer_folder_for(&peer, tree).await
                     } else {
-                        node.offer(addr, peer.user, peer.host, path, image).await
+                        node.offer_for(&peer, path, image).await
                     }
                     .map_err(|e| e.to_string())?;
                 }
@@ -210,36 +211,40 @@ async fn run(
     node.discover().await.map_err(|e| e.to_string())?;
     loop {
         tokio::select! {
-            _=tokio::signal::ctrl_c()=>return if once{Err("已取消".into())}else{Ok(())},
-            _=&mut deadline,if once=>return Err("验证超时，未收到预期应答".into()),
-            line=lines.recv(),if !once=>{
-                let Some(line)=line.transpose().map_err(|e|e.to_string())? else{return Ok(())};
-                let result=match line.trim(){
-                    "/refresh"=>node.discover().await,
-                    "/quit"=>return Ok(()),
-                    line=>{
-                        let Some((addr,msg))=line.strip_prefix("/send ").and_then(|s|s.split_once(' ')) else{
-                            eprintln!("用法 /send IPv4:端口 消息");continue;
+            _ = tokio::signal::ctrl_c() => return if once { Err("已取消".into()) } else { Ok(()) },
+            _ = &mut deadline, if once => return Err("验证超时，未收到预期应答".into()),
+            line = lines.recv(), if !once => {
+                let Some(line) = line.transpose().map_err(|e| e.to_string())? else { return Ok(()) };
+                let result = match line.trim() {
+                    "/refresh" => node.discover().await,
+                    "/quit" => return Ok(()),
+                    line => {
+                        let Some((addr, msg)) = line.strip_prefix("/send ").and_then(|s| s.split_once(' ')) else {
+                            eprintln!("用法 /send IPv4:端口 消息");
+                            continue;
                         };
-                        let Ok(addr)=addr.parse() else{eprintln!("地址格式错误");continue;};
-                        node.send(addr,msg.into()).await
+                        let Ok(addr) = addr.parse() else {
+                            eprintln!("地址格式错误");
+                            continue;
+                        };
+                        node.send(addr, msg.into()).await
                     }
                 };
-                if let Err(e)=result{eprintln!("{e}")}
+                if let Err(e) = result { eprintln!("{e}") }
             }
-            event=events.recv()=>{
-                let Some(event)=event else{return Err("监听已结束".into())};
+            event = events.recv() => {
+                let Some(event) = event else { return Err("监听已结束".into()) };
                 report(&event);
-                match event{
-                    Event::Online{peer} if opts.peer.is_none_or(|a| a==peer.addr)=>{
-                        if opts.probe{return Ok(())}
-                        if let Some(msg)=text.take(){
-                            node.send(peer.addr,msg).await.map_err(|e|e.to_string())?;
+                match event {
+                    Event::Online { peer } if opts.peer.is_none_or(|a| a == peer.addr) => {
+                        if opts.probe { return Ok(()) }
+                        if let Some(msg) = text.take() {
+                            DirectText::new(&peer, msg, None).submit(node).await.map_err(|e| e.to_string())?;
                         }
                     }
-                    Event::Delivered{..} if once=>return Ok(()),
-                    Event::Timeout{..} if once=>return Err("未收到匹配回执，消息可能已送达".into()),
-                    _=>{}
+                    Event::Delivered { .. } if once => return Ok(()),
+                    Event::Timeout { .. } if once => return Err("未收到匹配回执，消息可能已送达".into()),
+                    _ => {}
                 }
             }
         }

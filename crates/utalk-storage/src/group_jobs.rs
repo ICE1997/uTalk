@@ -113,6 +113,25 @@ impl History {
         recipient: Option<&str>,
         member: Option<&str>,
     ) -> Result<Vec<Job>> {
+        self.scoped_group_jobs(trigger, card, recipient, member, None)
+            .await
+    }
+
+    /// A member may belong to many rooms. Each room worker should load only
+    /// its own authorized retries, in the original journal order.
+    pub async fn group_jobs_for_room(&self, key: &str, member: Option<&str>) -> Result<Vec<Job>> {
+        self.scoped_group_jobs(Trigger::Online, None, None, member, Some(key))
+            .await
+    }
+
+    async fn scoped_group_jobs(
+        &self,
+        trigger: Trigger,
+        card: Option<&str>,
+        recipient: Option<&str>,
+        member: Option<&str>,
+        key: Option<&str>,
+    ) -> Result<Vec<Job>> {
         let scope = match trigger {
             Trigger::Initial => "j.state='queued'",
             Trigger::Online => {
@@ -134,12 +153,14 @@ impl History {
             JOIN attachments a ON a.message_id=m.id
             WHERE m.status IS NOT NULL AND x.recalled=0 AND m.thread LIKE 'room:nwt:%'
             AND (?1 IS NULL OR a.uid=?1) AND (?2 IS NULL OR j.uid=?2)
-            AND (?3 IS NULL OR j.member=?3) AND {scope} ORDER BY j.message_id,j.position"
+            AND (?3 IS NULL OR j.member=?3) AND (?4 IS NULL OR m.thread=?4)
+            AND {scope} ORDER BY j.message_id,j.position"
         );
         let rows = sqlx::query(&query)
             .bind(card)
             .bind(recipient)
             .bind(member)
+            .bind(key)
             .fetch_all(&self.0)
             .await?;
         let mut jobs = vec![];
@@ -451,6 +472,16 @@ mod tests {
         );
         let online = db.group_jobs(Trigger::Online, None, None, None).await?;
         assert_eq!(online.len(), 3);
+        assert_eq!(
+            states(db.group_jobs_for_room(&key, Some(&others[3].id)).await?),
+            [uid(3)]
+        );
+        assert_eq!(db.group_jobs_for_room(&key, None).await?.len(), 3);
+        assert!(
+            db.group_jobs_for_room("room:nwt:other", None)
+                .await?
+                .is_empty()
+        );
         assert!(online[0].target.repeated);
         assert!(!online[1].target.repeated);
         // Both passes verified the same snapshot before either had claimed it.

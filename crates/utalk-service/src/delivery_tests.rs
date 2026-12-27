@@ -1,0 +1,450 @@
+//! Isolated engine + SQLite tests for the same driver used by the desktop.
+use crate::{
+    Delivery, Events as DeliveryEvents,
+    outbox::{check_recipient, prepare_choices, selected},
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{fs, time::Duration};
+use tokio::sync::mpsc;
+use utalk_core::{
+    Config, Event, Handle, Peer, Stage,
+    rooms::{self as room_core, Book},
+    secure::{self, Identity, Policy},
+};
+use utalk_storage::{
+    History,
+    journal::{ECHO_KEY, Journal, Notice, peer_key},
+    outbox::Schedule,
+};
+
+pub(super) struct Local;
+impl DeliveryEvents for Local {
+    fn policy(&self) -> Policy {
+        Policy::default()
+    }
+    fn notice(&self, n: Notice) {
+        if let Notice::Warning { detail } = n {
+            panic!("{detail}");
+        }
+    }
+    fn changed(&self, _: &str) {}
+}
+
+// The policy changes between the initial check and the handoff after SQLite
+// commits a claim. A refusal here is known to be safe to re-arm.
+struct Revoked {
+    allowed: AtomicBool,
+    peer: Peer,
+}
+impl DeliveryEvents for Revoked {
+    fn policy(&self) -> Policy {
+        if self.allowed.swap(false, Ordering::SeqCst) {
+            Policy::default()
+        } else {
+            Policy {
+                blocked: vec![self.peer.clone()],
+                ..Default::default()
+            }
+        }
+    }
+    fn notice(&self, n: Notice) {
+        Local.notice(n);
+    }
+    fn changed(&self, _: &str) {}
+}
+
+fn online(d: &Delivery, key: &str, p: &Peer) {
+    d.observe_mut(&mut Notice::Online {
+        key: key.to_owned(),
+        peer: p.clone(),
+    });
+}
+type Events = mpsc::UnboundedReceiver<Event>;
+pub(super) async fn launch(cfg: Config, id: Identity) -> (Handle, Events) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let book = Book {
+        me: room_core::new_id(),
+        ..Default::default()
+    };
+    let h = secure::start(cfg, book, id, Policy::default(), move |e| {
+        let _ = tx.send(e);
+    })
+    .await
+    .unwrap();
+    (h, rx)
+}
+async fn connect(b: &Handle) -> (Handle, Events, Peer) {
+    let mut cfg = Config::local("发件人".into());
+    cfg.targets.push(b.addr());
+    let (a, mut rx) = launch(cfg, Identity::generate().unwrap()).await;
+    a.discover().await.unwrap();
+    loop {
+        if let Event::Online { peer } = rx.recv().await.unwrap() {
+            return (a, rx, peer);
+        }
+    }
+}
+#[tokio::test]
+async fn offline_and_shutdown_invalidate_buffered_wakes_without_losing_waiting_items() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = History::open(&tmp.path().join("shutdown.db"))
+            .await
+            .unwrap();
+        let (receiver, _) = launch(
+            Config::local("收件人".into()),
+            Identity::generate().unwrap(),
+        )
+        .await;
+        let (handle, mut outgoing, peer) = connect(&receiver).await;
+        let key = peer_key(&peer).unwrap();
+        db.enqueue_text(&key, &peer, "next session").await.unwrap();
+        let driver = Delivery::start(
+            db.clone(),
+            handle.clone(),
+            String::new(),
+            Default::default(),
+            Local,
+        );
+        // The current-thread runtime cannot run a worker until the next await.
+        online(&driver, &key, &peer);
+        driver.observe_mut(&mut Notice::Offline {
+            key: key.clone(),
+            last_seen: None,
+        });
+        driver.text_committed(&key);
+        driver.idle().await;
+        assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "waiting");
+        online(&driver, &key, &peer);
+        driver.stop();
+        driver.text_committed(&key);
+        online(&driver, &key, &peer);
+        driver.shutdown().await;
+        assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "waiting");
+        let blocked = Delivery::start(
+            db.clone(),
+            handle.clone(),
+            String::new(),
+            Default::default(),
+            Revoked {
+                allowed: AtomicBool::new(true),
+                peer: peer.clone(),
+            },
+        );
+        online(&blocked, &key, &peer);
+        blocked.idle().await;
+        blocked.shutdown().await;
+        assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "waiting");
+        let next = Delivery::start(
+            db.clone(),
+            handle.clone(),
+            String::new(),
+            Default::default(),
+            Local,
+        );
+        let mut wrong = peer.clone();
+        wrong.fingerprint = Some("f".repeat(64));
+        online(&next, &key, &wrong);
+        next.idle().await;
+        assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "waiting");
+        online(&next, &key, &peer);
+        for _ in 0..20 {
+            next.text_committed(&key);
+        }
+        next.idle().await;
+        next.shutdown().await;
+        assert!(db.queued_texts(&key).await.unwrap().is_empty());
+        let mut sent = Vec::new();
+        while let Ok(event) = outgoing.try_recv() {
+            if let Event::Outgoing { text, .. } = event {
+                sent.push(text);
+            }
+        }
+        assert_eq!(sent, ["next session"]);
+        handle.stop().await.unwrap();
+        receiver.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn unrelated_room_posts_do_not_wait_for_another_recall() {
+    use crate::room_text::handoff;
+    let held = handoff(1).await;
+    let other = tokio::time::timeout(Duration::from_secs(1), handoff(2))
+        .await
+        .unwrap();
+    let pending = handoff(1);
+    tokio::pin!(pending);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(15), &mut pending)
+            .await
+            .is_err()
+    );
+    drop(held);
+    let _next = tokio::time::timeout(Duration::from_secs(1), pending)
+        .await
+        .unwrap();
+    drop(other);
+}
+
+#[tokio::test]
+async fn presence_and_post_commit_flush_send_once_to_the_original_echo_identity() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = History::open(&tmp.path().join("text.db")).await.unwrap();
+        let bot = Identity::generate().unwrap();
+        let (receiver, mut incoming) = launch(Config::local("回声助手".into()), bot.clone()).await;
+        let (handle, mut outgoing, peer) = connect(&receiver).await;
+        let mut wrong = peer.clone();
+        wrong.fingerprint = Some("0".repeat(64));
+        assert!(check_recipient(&Policy::default(), &bot.fingerprint(), ECHO_KEY, &wrong).is_err());
+        wrong = peer.clone();
+        wrong.addr = "192.0.2.5:2425".parse().unwrap();
+        assert!(check_recipient(&Policy::default(), &bot.fingerprint(), ECHO_KEY, &wrong).is_err());
+        let mut stale = peer.clone();
+        stale
+            .addr
+            .set_port(if peer.addr.port() == 1 { 2 } else { 1 });
+        for body in ["first", "second"] {
+            db.enqueue_text(ECHO_KEY, &stale, body).await.unwrap();
+        }
+        let manual = Schedule {
+            manual: true,
+            ..Default::default()
+        };
+        db.schedule_text(ECHO_KEY, &stale, "manual", manual)
+            .await
+            .unwrap();
+        db.queue_mcp_text(ECHO_KEY, &stale, "MCP", &"e".repeat(32), 300)
+            .await
+            .unwrap();
+        let delivery = Delivery::start(
+            db.clone(),
+            handle.clone(),
+            bot.fingerprint(),
+            Default::default(),
+            Local,
+        );
+        online(&delivery, ECHO_KEY, &stale);
+        delivery.idle().await;
+        assert_eq!(db.queued_texts(ECHO_KEY).await.unwrap()[0].state, "waiting");
+        online(&delivery, ECHO_KEY, &peer);
+        delivery.text_committed(ECHO_KEY);
+        delivery.idle().await;
+        let rows = db.queued_texts(ECHO_KEY).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].state, "manual");
+        assert!(rows[1].mcp);
+        let mut sent = vec![];
+        while let Ok(e) = outgoing.try_recv() {
+            if let Event::Outgoing { text, .. } = e {
+                sent.push(text);
+            }
+        }
+        assert_eq!(sent, ["first", "second"]);
+        let mut received = vec![];
+        while received.len() < 2 {
+            if let Event::Incoming { text, .. } = incoming.recv().await.unwrap() {
+                received.push(text);
+            }
+        }
+        received.sort();
+        assert_eq!(received, ["first", "second"]);
+        assert!(delivery.submit(ECHO_KEY, &stale, rows[0].id).await.is_err());
+        assert!(delivery.submit(ECHO_KEY, &peer, rows[1].id).await.is_err());
+        let submit = || delivery.submit(ECHO_KEY, &peer, rows[0].id);
+        let (first, second) = tokio::join!(submit(), submit());
+        assert_ne!(first.is_ok(), second.is_ok());
+        delivery.shutdown().await;
+        let left = db.queued_texts(ECHO_KEY).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert!(left[0].mcp);
+        let mut manual_count = 0;
+        while let Ok(event) = outgoing.try_recv() {
+            if let Event::Outgoing { text, .. } = event {
+                assert_eq!(text, "manual");
+                manual_count += 1;
+            }
+        }
+        assert_eq!(manual_count, 1);
+        handle.stop().await.unwrap();
+        receiver.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn post_commit_offers_only_the_new_batch_once() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("pending.bin");
+        fs::write(&file, b"synthetic").unwrap();
+        let db = History::open(&tmp.path().join("files.db")).await.unwrap();
+        let files = prepare_choices(vec![file]).await.unwrap();
+        let (receiver, _incoming) = launch(
+            Config::local("收件人".into()),
+            Identity::generate().unwrap(),
+        )
+        .await;
+        let (handle, _outgoing, peer) = connect(&receiver).await;
+        let key = peer_key(&peer).unwrap();
+        let delivery = Delivery::start(
+            db.clone(),
+            handle.clone(),
+            String::new(),
+            Default::default(),
+            Local,
+        );
+        online(&delivery, &key, &peer);
+        delivery.idle().await;
+        for manual in [false, true] {
+            db.schedule_files(
+                &key,
+                &peer,
+                &files,
+                Schedule {
+                    manual,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let ids = db
+            .schedule_files(&key, &peer, &files, Schedule::default())
+            .await
+            .unwrap();
+        delivery.files_committed(&key, &ids);
+        delivery.files_committed(&key, &ids);
+        delivery.idle().await;
+        delivery.shutdown().await;
+        let rows = db.queued_texts(&key).await.unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.state.as_str())
+                .collect::<Vec<_>>(),
+            ["waiting", "manual", "sending"]
+        );
+        handle.stop().await.unwrap();
+        receiver.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn deferred_attachments_resume_after_rebind_without_replaying_a_manual_or_changed_source() {
+    tokio::time::timeout(Duration::from_secs(20), round_trip())
+        .await
+        .unwrap();
+}
+async fn round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("history.db");
+    let file = tmp.path().join("task.bin");
+    let dir = tmp.path().join("tree");
+    let bad = tmp.path().join("changed.txt");
+    let saved = tmp.path().join("received");
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(&saved).unwrap();
+    fs::write(&file, vec![3; 32768]).unwrap();
+    fs::write(dir.join("nested"), b"folder").unwrap();
+    fs::write(&bad, b"old").unwrap();
+    let selection = prepare_choices(vec![file.clone(), dir, bad.clone()])
+        .await
+        .unwrap();
+    let choices = vec![("token".to_string(), selection[0].clone())];
+    assert!(selected(&choices, &["token".into(), "token".into()]).is_err());
+    assert!(selected(&choices, &["/not-a-token".into()]).is_err());
+    let (b, mut incoming) = launch(
+        Config::local("收件人".into()),
+        Identity::generate().unwrap(),
+    )
+    .await;
+    let (first, _, p) = connect(&b).await;
+    let key = peer_key(&p).unwrap();
+    first.stop().await.unwrap();
+    let db = History::open(&path).await.unwrap();
+    db.schedule_files(&key, &p, &selection, Schedule::default())
+        .await
+        .unwrap();
+    db.schedule_files(
+        &key,
+        &p,
+        &selection[..1],
+        Schedule {
+            manual: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    db.close().await;
+    fs::write(&bad, b"new").unwrap();
+    let db = History::open(&path).await.unwrap();
+    for round in 0..2 {
+        let (a, mut events, peer) = connect(&b).await;
+        let mut journal = Journal::new(db.clone(), None);
+        journal
+            .push(Event::Online { peer: peer.clone() })
+            .await
+            .unwrap();
+        let delivery = Delivery::start(
+            db.clone(),
+            a.clone(),
+            String::new(),
+            Default::default(),
+            Local,
+        );
+        online(&delivery, &key, &peer);
+        delivery.idle().await;
+        online(&delivery, &key, &peer);
+        delivery.idle().await;
+        delivery.shutdown().await;
+        let mut waiting = 0;
+        let mut finished = 0;
+        while finished < 2 {
+            tokio::select! {
+                e=events.recv()=>{
+                    let e=e.unwrap();
+                    if let Event::Transfer{item}=&e{
+                        if item.stage==Stage::Waiting {
+                            waiting+=1;
+                            if waiting==2 && round==0 {a.stop().await.unwrap();}
+                        }
+                        if matches!(item.stage,Stage::Completed|Stage::Cancelled){
+                            assert_eq!(item.interrupted,round==0);
+                            finished+=1;
+                        }
+                    }
+                    journal.push(e).await.unwrap();
+                }
+                e=incoming.recv(),if round==1=>{
+                    if let Event::Transfer{item}=e.unwrap() && item.stage==Stage::Waiting && item.addr==a.addr() {
+                        b.accept(item.uid,saved.clone()).await.unwrap();
+                    }
+                }
+            }
+        }
+        if round == 1 {
+            a.stop().await.unwrap();
+        }
+        journal.finish().await.unwrap();
+        let remaining = db.outbox_rows(None).await.unwrap();
+        assert_eq!(remaining.len(), if round == 0 { 4 } else { 2 });
+        assert_eq!(remaining.last().unwrap().state, "manual");
+        assert_eq!(remaining[remaining.len() - 2].state, "changed");
+    }
+    while !saved.join("tree/nested").exists() || !saved.join("task.bin").exists() {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(fs::read(saved.join("tree/nested")).unwrap(), b"folder");
+    assert_eq!(
+        fs::read(saved.join("task.bin")).unwrap(),
+        fs::read(file).unwrap()
+    );
+    b.stop().await.unwrap();
+}

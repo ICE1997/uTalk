@@ -448,6 +448,32 @@ impl History {
         Ok(true)
     }
 
+    /// Undo only an automatic claim known to have stopped before handoff.
+    /// The transfer UID is the claim token, so a late release can never
+    /// reset a new attempt. Once submitted, the engine/journal owns it.
+    pub async fn release_unsubmitted_attachment(&self, uid: &str) -> Result<()> {
+        let mut tx = self.0.begin().await?;
+        let updated = sqlx::query(
+            "UPDATE outbox SET state=CASE WHEN expires<=unixepoch() THEN 'expired' ELSE 'waiting' END
+             WHERE state='sending' AND id=(
+                 SELECT id FROM outbox_files WHERE transfer_uid=? AND recover=1 AND attempts>0
+             )",
+        )
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 1 {
+            sqlx::query(
+                "UPDATE outbox_files SET transfer_uid=NULL,attempts=attempts-1 WHERE transfer_uid=?",
+            )
+            .bind(uid)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn attachment_rejected(&self, uid: &str, uncertain: bool) -> Result<()> {
         let mut tx = self.0.begin().await?;
         sqlx::query("UPDATE outbox SET state=? WHERE state='sending' AND id=(SELECT id FROM outbox_files WHERE transfer_uid=?)")
@@ -502,6 +528,48 @@ pub(super) async fn complete_attachment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_current_unsubmitted_automatic_attachment_can_be_rearmed() -> Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("file.bin");
+        std::fs::write(&path, b"data").unwrap();
+        let file = utalk_core::CheckedOffer::inspect(&path).await.unwrap();
+        let db = History::open(&tmp.path().join("released.db")).await?;
+        let mut p = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
+        p.nwt_uid = Some("a".repeat(32));
+        let key = journal::peer_key(&p)?;
+        for manual in [false, true] {
+            let id = db
+                .schedule_files(
+                    &key,
+                    &p,
+                    std::slice::from_ref(file.snapshot()),
+                    Schedule {
+                        manual,
+                        ..Default::default()
+                    },
+                )
+                .await?[0];
+            assert!(db.claim_attachment(&key, &p, id, "first", manual).await?);
+            db.release_unsubmitted_attachment("first").await?;
+            let row = db.queued_texts(&key).await?.pop().unwrap();
+            if manual {
+                assert_eq!(row.state, "sending");
+                assert_eq!(row.file.unwrap().attempts, 1);
+                continue;
+            }
+            assert_eq!(row.state, "waiting");
+            assert_eq!(row.file.unwrap().attempts, 0);
+            assert!(db.claim_attachment(&key, &p, id, "next", false).await?);
+            db.release_unsubmitted_attachment("first").await?;
+            assert_eq!(db.queued_texts(&key).await?[0].state, "sending");
+            db.attachment_rejected("next", true).await?;
+            db.release_unsubmitted_attachment("next").await?;
+            assert_eq!(db.queued_texts(&key).await?[0].state, "unknown");
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn file_projection_excludes_text_and_submitted_offers_and_expires_only_files()
