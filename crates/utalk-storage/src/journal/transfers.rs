@@ -1,10 +1,36 @@
 use super::{Journal, Notice, Recipient};
 use crate::{Error, Extra, Result, rooms::MemberStatus};
-use utalk_domain::Stage;
-use utalk_domain::Transfer;
+use utalk_domain::{Stage, Transfer};
+
+fn sqlite_contention(error: &Error) -> bool {
+    let Error::Database(sqlx::Error::Database(db)) = error else {
+        return false;
+    };
+    // SQLite stores the primary result in the low byte of extended codes.
+    const SQLITE_BUSY: u32 = 5;
+    const SQLITE_LOCKED: u32 = 6;
+    db.code()
+        .and_then(|code| code.parse::<u32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, SQLITE_BUSY | SQLITE_LOCKED))
+}
 
 impl Journal {
     pub(super) async fn transfer(&mut self, item: Transfer) -> Result<Option<Notice>> {
+        if matches!(
+            item.stage,
+            Stage::Queued | Stage::Waiting | Stage::Transferring
+        ) {
+            return self.apply_transfer(item).await;
+        }
+        // Keep event order. Only retry the database operation, never the
+        // network offer. Each attempt already waits for SQLite's busy timeout.
+        match self.apply_transfer(item.clone()).await {
+            Err(e) if sqlite_contention(&e) => self.apply_transfer(item).await,
+            result => result,
+        }
+    }
+
+    async fn apply_transfer(&mut self, item: Transfer) -> Result<Option<Notice>> {
         // A repeated offer refers to the original group card. Never let stale
         // group traffic fall through to direct-message creation.
         if item.group_share.is_some() && item.stage == Stage::Waiting {
@@ -55,11 +81,11 @@ impl Journal {
         let Some(status) = MemberStatus::from_transfer(&item) else {
             return Ok(Notice::Transfer { key, item });
         };
-        self.uploads.remove(&item.uid);
         let message = self
             .db
             .delivered_to(&key, row, index, status, Some(&item))
             .await?;
+        self.uploads.remove(&item.uid);
         Ok(Notice::Revised { key, message })
     }
 
@@ -99,10 +125,13 @@ impl Journal {
             Stage::Waiting if item.image_acknowledged => self.db.record_image_ack(&item).await?,
             Stage::Queued | Stage::Waiting | Stage::Transferring => {}
             _ => {
-                self.transfers.remove(&item.uid);
                 self.db.finish_file(&mut item).await?;
+                self.transfers.remove(&item.uid);
             }
         }
         Ok(Notice::Transfer { key, item })
     }
 }
+
+#[cfg(test)]
+mod tests;

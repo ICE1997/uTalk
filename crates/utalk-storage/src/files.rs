@@ -189,7 +189,9 @@ impl History {
     }
 
     pub(super) async fn finish_file(&self, item: &mut Transfer) -> Result<()> {
-        let mut tx = self.0.begin().await?;
+        // Take the writer slot before reading the claim. Upgrading a stale
+        // WAL snapshot can fail immediately, even with a busy timeout.
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         if item.outgoing {
             outbox::complete_attachment(&mut tx, item).await?;
             let status = if item.stage == Stage::Completed || item.image_sent_without_download() {
