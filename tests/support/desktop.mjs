@@ -525,9 +525,12 @@ export function desktop() {
         }
       } else {
         row.images++;
+        row.body += "[图片]";
         row.expires = expires;
       }
     }
+    if (added.some((item) => item.file || item.images))
+      for (const row of added) row.expires = expires;
     window.outbox = [...previous, ...added];
     window.queueChanged(key);
   }

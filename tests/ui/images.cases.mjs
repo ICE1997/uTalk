@@ -146,7 +146,18 @@ test("内网通离线可截图粘贴、插入自定义表情、选图和拖入�
   });
   assert.equal(outbox.length, 2);
   assert.equal(outbox[0].images, 3);
-  assert.equal(outbox[0].body, "请看这张图");
+  assert.equal(outbox[0].body, "请看这张图[图片][图片][图片]");
+  const log = page.getByRole("log");
+  await log.getByText(outbox[0].body, { exact: true }).waitFor();
+  assert.equal(
+    await log.evaluate((el) =>
+      [...el.childNodes].some(
+        (node) =>
+          node.nodeType === Node.TEXT_NODE && node.textContent.trim() === "0",
+      ),
+    ),
+    false,
+  );
   assert.equal(outbox[1].file.items, 18);
   assert.equal(await edit.textContent(), "");
 });

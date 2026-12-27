@@ -193,7 +193,7 @@ export function MessageHistory({
   return (
     <>
       {searching && <SearchBar contact={contact} history={history} />}
-      {firstUnread && !anchor && !query && last && firstUnread < last && (
+      {!!firstUnread && !anchor && !query && !!last && firstUnread < last && (
         <button className="jump-unread" onClick={jumpUnread}>
           {contact.mentioned ? "有人 @ 我 · " : ""}跳到首条未读
         </button>
@@ -211,7 +211,7 @@ export function MessageHistory({
           </Button>
         )}
         {!page.messages.length &&
-          (!pendingMessages.length || query || anchor) && (
+          (!pendingMessages.length || !!query || !!anchor) && (
             <Empty>
               {loading ? (
                 "正在读取记录…"
