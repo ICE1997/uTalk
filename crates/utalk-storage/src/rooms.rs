@@ -1,13 +1,11 @@
 mod delivery;
+mod roster;
 mod status;
 pub(crate) use status::MemberStatus;
 
 use super::{Error, History, Message, Result, journal};
 use std::time::{SystemTime, UNIX_EPOCH};
-use utalk_domain::{
-    DocumentId, Peer, Seat,
-    rooms::{Book, State},
-};
+use utalk_domain::{DocumentId, Peer};
 
 impl History {
     pub(super) async fn has_received_post(
@@ -24,68 +22,6 @@ impl History {
         .bind(post)
         .fetch_one(&self.0)
         .await?)
-    }
-
-    pub async fn book(&self) -> Result<Book> {
-        let me = sqlx::query_scalar("SELECT device FROM installation WHERE singleton=1")
-            .fetch_one(&self.0)
-            .await?;
-        let rows: Vec<String> = sqlx::query_scalar("SELECT data FROM rooms ORDER BY rowid DESC")
-            .fetch_all(&self.0)
-            .await?;
-        let mut book = Book {
-            me,
-            ..Default::default()
-        };
-        for row in rows {
-            let seat: Seat = serde_json::from_str(&row)?;
-            book.seats.insert(seat.room.id.clone(), seat);
-        }
-        Ok(book)
-    }
-
-    pub(crate) async fn roster(&self, seat: &Seat) -> Result<()> {
-        let mut tx = self.0.begin().await?;
-        sqlx::query("INSERT INTO rooms(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
-            .bind(&seat.room.id).bind(serde_json::to_string(seat)?).execute(&mut *tx).await?;
-        sqlx::query("UPDATE conversations SET peer_json=? WHERE thread=?")
-            .bind(serde_json::to_string(&seat.peer())?)
-            .bind(seat.key())
-            .execute(&mut *tx)
-            .await?;
-        super::room_text::revoke(&mut tx, seat).await?;
-        if let Some(native) = &seat.native
-            && (native.synced || seat.state != State::Active)
-        {
-            let allowed: Vec<&str> = seat
-                .room
-                .members
-                .iter()
-                .filter(|m| m.joined && seat.state == State::Active && seat.room.joined(&seat.me))
-                .map(|m| m.id.as_str())
-                .collect();
-            // Removal permanently revokes even a later invitation to the same ID.
-            let removed:Vec<(i64,i64,String)>=sqlx::query_as("DELETE FROM group_jobs WHERE message_id IN (SELECT id FROM messages WHERE thread=?) AND member NOT IN (SELECT value FROM json_each(?)) RETURNING message_id,position,state")
-                .bind(seat.key()).bind(serde_json::to_string(&allowed)?).fetch_all(&mut *tx).await?;
-            for (row, pos, state) in removed {
-                if matches!(
-                    state.as_str(),
-                    "queued" | "claimed" | "pending" | "offline" | "interrupted" | "failed"
-                ) {
-                    sqlx::query("UPDATE message_context SET details=json_set(details,?,'cancelled') WHERE id=?")
-                        .bind(format!("$.deliveries[{pos}].status")).bind(row).execute(&mut *tx).await?;
-                    if pos == 0 {
-                        sqlx::query("UPDATE attachments SET data=json_set(data,'$.stage','cancelled') WHERE message_id=? AND json_extract(data,'$.stage')='queued'")
-                            .bind(row).execute(&mut *tx).await?;
-                    }
-                    sqlx::query("UPDATE messages SET status='timeout' WHERE id=? AND status='pending' AND NOT EXISTS
-                        (SELECT 1 FROM group_jobs WHERE message_id=? AND state IN ('queued','pending','claimed'))")
-                        .bind(row).bind(row).execute(&mut *tx).await?;
-                }
-            }
-        }
-        tx.commit().await?;
-        Ok(())
     }
 
     pub async fn classic_endpoint(&self, key: &str, uid: &str) -> Result<std::net::SocketAddrV4> {
