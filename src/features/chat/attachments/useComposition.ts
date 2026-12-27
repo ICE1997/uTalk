@@ -1,6 +1,11 @@
 import { transferApi } from "@/api/transfers";
 import { outboxApi } from "@/api/outbox";
-import { needsQueue, queueEntries, sameRecipient } from "./delivery";
+import {
+  lengthError,
+  needsQueue,
+  queueEntries,
+  sameRecipient,
+} from "./delivery";
 import { useRef, useState } from "react";
 import type { EditorControl } from "../RichText";
 import {
@@ -91,6 +96,10 @@ export function useComposition({
     parts: Block[];
   } | null>(null);
   const confirm = preview?.parts ?? null;
+  // 勾选“作为图片”会把原来由文件隔开的两段文字合成一条原生图文。
+  const tooLong = confirm
+    ? lengthError(contact, confirm, preview?.draft?.reply, waiting)
+    : "";
   function review(parts: Block[] | null) {
     setPreview((current) => (current && parts ? { ...current, parts } : null));
   }
@@ -154,7 +163,7 @@ export function useComposition({
     });
   }
   async function send() {
-    if (!confirm || busy || !canSend || pending.has(key)) return;
+    if (!confirm || busy || !canSend || tooLong || pending.has(key)) return;
     const { peers, selected } = useSession.getState();
     const current = peers[key];
     if (
@@ -277,8 +286,8 @@ export function useComposition({
       review,
       report,
       busy,
-      canSend,
-      error,
+      canSend: canSend && !tooLong,
+      error: tooLong || error,
       media,
       hasFolder,
       memberOption,

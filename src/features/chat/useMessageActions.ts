@@ -151,12 +151,8 @@ export function useMessageActions(
               m.transfer.stage === "completed"
                 ? m.transfer.uid
                 : undefined,
-            excerpt: Array.from(
-              (m.transfer ? m.transfer.file.name : m.text).replace(
-                /[\r\n]/g,
-                " ",
-              ),
-            )
+            // 和 Quote::excerpt 一致，附件的正文也包括原有的类型标记。
+            excerpt: Array.from(m.text.replace(/[\r\n]/g, " "))
               .slice(0, 120)
               .join(""),
           },

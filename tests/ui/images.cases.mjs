@@ -3,6 +3,63 @@ import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 import { pasteImages } from "../support/actions.mjs";
 
+test("连续图文仅第一条文字带引用，签名分段与原生拆分规则独立", async (t) => {
+  const { page } = await screen(t);
+  const results = await page.evaluate(async () => {
+    const { lengthError } =
+      await import("/src/features/chat/attachments/delivery.ts");
+    const native = { native_chat: true, native_file_port: 49201 };
+    const room = { seat: { native: {} } };
+    const signed = { fingerprint: "a".repeat(64) };
+    const reply = { excerpt: "源".repeat(120), name: "李川" };
+    const text = (size) => ({ kind: "text", text: "🍎".repeat(size) });
+    const images = Array.from({ length: 17 }, () => ({ kind: "image" }));
+    const fits = (contact, parts, queued = true) =>
+      !lengthError(contact, parts, reply, queued);
+    return {
+      joined: fits(native, [text(2000), images[0], text(1973)]),
+      overflow: fits(native, [text(2000), images[0], text(1974)]),
+      split: fits(native, [text(3973), ...images, text(4096)]),
+      firstText: fits(native, [...images, text(3974)]),
+      signed: fits(signed, [text(4096), images[0], text(4096)]),
+      room: fits(room, [text(3970), images[0]], false),
+      roomOverflow: fits(room, [text(3971), images[0]], false),
+    };
+  });
+  assert.deepEqual(results, {
+    joined: true,
+    overflow: false,
+    split: true,
+    firstText: false,
+    signed: true,
+    room: true,
+    roomOverflow: false,
+  });
+});
+
+test("内网通切换作为图片时重算连续图文字数，分开发送的正文各有上限", async (t) => {
+  const { page, click, edit } = await screen(t);
+  await page.evaluate(() => {
+    window.presence("media");
+    window.pickImage = true;
+  });
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await edit.fill("前".repeat(3000));
+  await edit.press("End");
+  await click("选择文件");
+  await edit.getByAltText("待发送图片").waitFor();
+  await edit.press("Control+End");
+  await page.keyboard.insertText("后".repeat(2000));
+  await click("发送");
+  const dialog = page.getByRole("dialog");
+  const send = dialog.getByRole("button", { name: "确认发送" });
+  await dialog.getByLabel("作为图片").check();
+  await dialog.getByText(/原生文字最多 4096/).waitFor();
+  assert.ok(await send.isDisabled());
+  await dialog.getByLabel("作为图片").uncheck();
+  assert.ok(await send.isEnabled());
+});
+
 test("内网通离线图文校验总字数，17 张图片占用两项且容量不足时整批不入队", async (t) => {
   const { page, click, edit } = await screen(t);
   await page.evaluate(() => {

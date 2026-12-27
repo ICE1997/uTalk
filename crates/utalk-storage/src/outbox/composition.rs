@@ -68,6 +68,11 @@ fn prepare(entries: &[Entry]) -> Result<Vec<Preview>> {
     Ok(previews)
 }
 
+// 原生单聊引用按 Quote::plain 的 “> 摘要\n” 计入正文。编辑器使用相同的上限。
+pub(super) fn native_reply_limit(original: &str) -> usize {
+    4096 - Quote::excerpt(original).chars().count() - 3
+}
+
 /// 内网通把引用写到第一段文字前，整条图文共享字数上限。
 pub(super) async fn validate_native_body(
     db: &mut SqliteConnection,
@@ -75,8 +80,7 @@ pub(super) async fn validate_native_body(
     reply: Option<i64>,
     text_chars: usize,
 ) -> Result<()> {
-    let mut total = text_chars;
-    if let Some(id) = reply {
+    let limit = if let Some(id) = reply {
         let original: String = sqlx::query_scalar(
             "SELECT body FROM message_details WHERE thread=? AND id=? AND recalled=0",
         )
@@ -85,10 +89,11 @@ pub(super) async fn validate_native_body(
         .fetch_optional(db)
         .await?
         .ok_or(Error::Missing)?;
-        // Quote::plain 的前缀为 “> 摘要\n”，图片占位符只在列表中展示。
-        total += Quote::excerpt(&original).chars().count() + 3;
-    }
-    if total > 4096 {
+        native_reply_limit(&original)
+    } else {
+        4096
+    };
+    if text_chars > limit {
         return Err(Error::InvalidPending);
     }
     Ok(())

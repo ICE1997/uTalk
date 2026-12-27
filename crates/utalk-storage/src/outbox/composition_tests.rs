@@ -190,6 +190,9 @@ async fn quoted_text_keeps_its_reference_and_cannot_fall_back_to_plain_text() ->
         ttl: None,
     };
     db.schedule_text(&key, &peer, "edited", edit).await?;
+    let rows = db.queued_texts(&key).await?;
+    assert_eq!(rows[0].body_limit, Some(4096 - 8 - 3));
+    assert!(!serde_json::to_string(&rows)?.contains("original"));
     assert!(!db.has_pending(&key).await?);
     assert!(
         db.claim_content(&key, &peer, id, Automatic)
@@ -219,7 +222,7 @@ async fn quoted_text_keeps_its_reference_and_cannot_fall_back_to_plain_text() ->
         db.queued_texts(&key)
             .await?
             .iter()
-            .all(|row| row.state == "changed")
+            .all(|row| row.state == "changed" && row.body_limit.is_none())
     );
     assert_eq!(stored_images(&db).await?, 0);
     assert!(db.claim_content(&key, &peer, id, Manual).await?.is_none());
@@ -292,6 +295,7 @@ async fn native_quote_limit_applies_offline_and_failed_edits_leave_the_row_uncha
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].body, "🍎".repeat(limit));
     assert_eq!(rows[0].reply, Some(original));
+    assert_eq!(rows[0].body_limit, Some(limit));
     assert_eq!(rows[0].state, "waiting");
     assert_eq!(rows[0].expires, None);
     db.schedule_text(&key, &peer, &"改".repeat(limit), edit)
@@ -317,6 +321,7 @@ async fn signed_reply_keeps_its_full_body_limit() -> Result<()> {
         reply: Some(original),
     };
     let id = db.schedule_composition(&key, &peer, &[entry]).await?[0];
+    assert_eq!(db.queued_texts(&key).await?[0].body_limit, None);
     db.schedule_text(
         &key,
         &peer,

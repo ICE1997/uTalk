@@ -33,7 +33,7 @@ import {
   saveText,
   submitItem,
   usedQueueSlots,
-  validBody,
+  editError,
   waiting as isWaiting,
 } from "./queueItems";
 export { describe, ready } from "./queueItems";
@@ -59,6 +59,7 @@ export default function Outbox({
   const [cancel, setCancel] = useState<number[]>([]);
   const waiting = items.filter(isWaiting);
   const edited = items.find((i) => i.id === editing && canEdit(person, i));
+  const invalid = edited ? editError(edited, body) : "";
   const working = useRef(false);
   const serial = useRef(0);
   const load = useCallback(async () => {
@@ -266,9 +267,9 @@ export default function Outbox({
             onChange={(e) => setBody(e.target.value)}
           />
         )}
-        {error && (
+        {(invalid || error) && (
           <p role="alert" className="text-sm text-destructive">
-            {error}
+            {invalid || error}
           </p>
         )}
         <DialogFooter>
@@ -281,7 +282,7 @@ export default function Outbox({
                 取消编辑
               </Button>
               <Button
-                disabled={busy || !validBody(body)}
+                disabled={busy || !!invalid}
                 onClick={() =>
                   void update(() => saveText(person, edited, body))
                 }

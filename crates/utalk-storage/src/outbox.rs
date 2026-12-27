@@ -37,6 +37,9 @@ pub struct Queued {
     pub mcp: bool,
     pub file: Option<FileInfo>,
     pub reply: Option<i64>,
+    /// 只给可编辑的内网通文字回复返回可用字数，不向界面附带被引用的原文。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_limit: Option<usize>,
     pub images: i64,
     pub body: String,
     pub state: String,
@@ -48,6 +51,11 @@ pub(super) const EXPIRE: &str = "UPDATE outbox SET state='expired'
 const MAX_PENDING: usize = 32;
 const QUEUED: &str = "SELECT o.id,thread,body,state,expires,attempts,identity GLOB 'mcp:*' AS mcp,
     c.reply, coalesce(c.images,0) AS images,
+    CASE WHEN c.reply IS NOT NULL AND c.images=0 AND o.state IN ('waiting','manual')
+              AND o.identity GLOB 'content:classic:*'
+         THEN (SELECT m.body FROM message_details m
+               WHERE m.thread=o.thread AND m.id=c.reply AND m.recalled=0)
+    END AS quoted_body,
     json_extract(snapshot,'$.size') AS bytes,json_extract(snapshot,'$.items') AS items";
 
 impl sqlx::FromRow<'_, SqliteRow> for Queued {
@@ -66,6 +74,9 @@ impl sqlx::FromRow<'_, SqliteRow> for Queued {
             key: row.try_get("thread")?,
             mcp: row.try_get("mcp")?,
             reply: row.try_get("reply")?,
+            body_limit: row
+                .try_get::<Option<&str>, _>("quoted_body")?
+                .map(composition::native_reply_limit),
             images: row.try_get("images")?,
             file,
             body: row.try_get("body")?,

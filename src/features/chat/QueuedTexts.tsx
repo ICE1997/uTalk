@@ -20,7 +20,7 @@ import {
   describe,
   saveText,
   submitItem,
-  validBody,
+  editError,
   waiting,
 } from "./queueItems";
 import "@/outbox.css";
@@ -106,6 +106,7 @@ export function QueuedMessage({
   const row = useRef<HTMLDivElement>(null);
   const editable = canEdit(person, item);
   const editing = editable && body !== null;
+  const invalid = editing ? editError(item, body) : "";
   const manual = item.state === "manual";
   const retry = (manual || item.state === "failed") && canSubmit(person, item);
   const issue = ["failed", "unknown", "changed"].includes(item.state);
@@ -176,7 +177,7 @@ export function QueuedMessage({
         />
         {item.mcp && <McpOrigin />}
         <span className={issue ? "text-destructive" : undefined}>
-          {describe(person, item)}
+          {invalid || describe(person, item)}
         </span>
         {editing ? (
           <>
@@ -189,7 +190,7 @@ export function QueuedMessage({
             </button>
             <button
               className="retry-message"
-              disabled={busy || !validBody(body)}
+              disabled={busy || !!invalid}
               onClick={() => void run(() => saveText(person, item, body))}
             >
               保存修改

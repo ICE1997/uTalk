@@ -11,6 +11,91 @@ async function offlineComposer(page) {
   assert.equal(await page.getByText(/上线后自动发送|待发设置/).count(), 0);
 }
 
+test("签名单聊切到离线保留完整引用正文，超限时阻止提交并保留草稿", async (t) => {
+  const { page, edit, menu, entry, click } = await screen(t);
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  const full = "字".repeat(4095) + "🍎";
+  await edit.fill(full + "末");
+  await page.getByText(/每段文字最多 4096/).waitFor();
+  assert.ok(await send.isDisabled());
+  await edit.fill(full);
+  await page.evaluate(() => window.mcpMessage(480, "源".repeat(130), false));
+  await menu(480);
+  await entry("引用");
+  await page
+    .locator(".reply-draft")
+    .getByText(/源{120}/)
+    .waitFor();
+  assert.ok(await send.isEnabled());
+  await page.evaluate(() => window.peerOffline());
+  await offlineComposer(page);
+  assert.ok(await send.isEnabled());
+  await edit.fill(full + "末");
+  await page.getByText(/离线文字最多 4096/).waitFor();
+  assert.ok(await send.isDisabled());
+  await edit.press("Enter");
+  assert.equal(await edit.innerText(), full + "末");
+  await edit.fill(full);
+  await click("发送");
+  await page.locator(".queued-line").waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls
+        .filter((c) => c.cmd === "enqueue_composition")
+        .map(({ args: { draft } }) => [
+          draft.reply,
+          Array.from(draft.parts[0].text).length,
+        ]),
+    ),
+    [[480, 4096]],
+  );
+  await click("编辑待发消息");
+  const save = page.getByRole("button", { name: "保存修改" });
+  assert.ok(await save.isEnabled());
+  await page.getByLabel("编辑待发文字").fill(full + "末");
+  assert.ok(await save.isDisabled());
+});
+
+test("内网通原生回复仅扣一次格式和摘要字数，两处编辑器能处理当前页外的引用", async (t) => {
+  const { page, edit, menu, entry, click } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.evaluate(() => window.receiveNative("🍎".repeat(130)));
+  await menu(90);
+  await entry("引用");
+  const full = "字".repeat(3972) + "🍎";
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  await edit.fill(full + "末");
+  await page.getByText(/原生文字最多 4096.*3973/).waitFor();
+  assert.ok(await send.isDisabled());
+  await page.evaluate(() => window.peerOffline("192.0.2.13:2425"));
+  await offlineComposer(page);
+  await page.getByText(/离线文字最多 4096.*3973/).waitFor();
+  assert.ok(await send.isDisabled());
+  await edit.fill(full);
+  await click("发送");
+  await page.locator(".queued-line").waitFor();
+  await page.evaluate(() => {
+    const [queued] = window.outbox;
+    window.outbox = [{ ...queued, reply: 899, body_limit: 3973 }];
+    window.queueChanged(queued.key);
+  });
+  await page.locator(".queued-line").getByText("引用消息").waitFor();
+  await click("编辑待发消息");
+  const save = page.getByRole("button", { name: "保存修改" });
+  assert.ok(await save.isEnabled());
+  await page.getByLabel("编辑待发文字").fill(full + "末");
+  assert.ok(await save.isDisabled());
+  await click("取消编辑");
+  await click("会话设置");
+  await entry("待发送消息");
+  await click("编辑待发送");
+  await page.getByLabel("待发送文字").fill(full + "末");
+  assert.ok(await save.isDisabled());
+  await page.getByLabel("待发送文字").fill(full);
+  assert.ok(await save.isEnabled());
+});
+
 test("过期记录可核对且不占用离线附件和会话待发名额", async (t) => {
   const { page, click, entry } = await screen(t);
   await page.evaluate(() => {

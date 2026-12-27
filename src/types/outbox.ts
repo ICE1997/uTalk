@@ -7,6 +7,7 @@ export type Item = {
   key: string;
   mcp?: boolean;
   reply?: number | null;
+  body_limit?: number;
   images?: number;
   file?: Attachment | null;
   id: number;

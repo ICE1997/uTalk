@@ -2,7 +2,11 @@ import { outboxApi } from "@/api/outbox";
 import { canFolders, peerInfo, useSession } from "@/stores/session";
 import type { Item } from "@/types/outbox";
 import type { Contact } from "@/types/session";
-import { acceptsQueue, sameRecipient } from "./attachments/delivery";
+import {
+  acceptsQueue,
+  sameRecipient,
+  TEXT_LIMIT,
+} from "./attachments/delivery";
 
 function expired(item: Item) {
   return item.expires != null && item.expires * 1000 <= Date.now();
@@ -114,8 +118,10 @@ export function describe(person: Contact | undefined, item: Item) {
   return person.online ? "等待发送" : "等待上线";
 }
 
-export function validBody(text: string) {
-  return !!text.trim() && Array.from(text).length <= 4096;
+export function editError(item: Item, text: string) {
+  if (!text.trim()) return "正文不能为空";
+  const limit = item.body_limit ?? TEXT_LIMIT;
+  return Array.from(text).length > limit ? "正文最多 " + limit + " 个字符" : "";
 }
 
 function currentRecipient(person: Contact) {
@@ -127,8 +133,9 @@ function currentRecipient(person: Contact) {
 
 export async function saveText(person: Contact, item: Item, text: string) {
   const current = currentRecipient(person);
-  if (!canEdit(current, item) || !validBody(text))
-    throw Error("无法编辑这条消息");
+  if (!canEdit(current, item)) throw Error("无法编辑这条消息");
+  const error = editError(item, text);
+  if (error) throw Error(error);
   // 更新原行，仅修改正文。原始引用和同批附件的有效期由存储层保留。
   await outboxApi.enqueueText({
     key: item.key,

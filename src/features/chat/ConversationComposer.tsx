@@ -3,8 +3,8 @@ import { messageApi } from "@/api/messages";
 import { outboxApi } from "@/api/outbox";
 import { X } from "lucide-react";
 import { states, localRoom, waitingForOwner } from "@/features/groups/rooms";
-import { useDrafts } from "@/stores/drafts";
-import { sameRecipient, needsQueue } from "./attachments/delivery";
+import { blocksOf, useDrafts } from "@/stores/drafts";
+import { lengthError, sameRecipient, needsQueue } from "./attachments/delivery";
 import { lazy, Suspense, useMemo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
@@ -186,15 +186,8 @@ export function ConversationComposer({
   const checkText = legacy ? (reply?.excerpt || "") + text : "";
   const incompatible = useEncodingCheck(checkText);
   const queuedDraft =
-    waiting || (canWait && draft?.parts && needsQueue(contact, draft.parts));
-  const tooLong =
-    queuedDraft || contact.native_chat || contact.seat?.native
-      ? Array.from(text).length +
-          (reply ? Array.from(reply.excerpt).length + 3 : 0) >
-        4096
-      : draft?.parts?.some(
-          (part) => part.kind === "text" && Array.from(part.text).length > 4096,
-        );
+    waiting || !!(canWait && draft?.parts && needsQueue(contact, draft.parts));
+  const tooLong = lengthError(contact, blocksOf(draft), reply, queuedDraft);
   const [automatic, setAutomatic] = useState(false);
   useEffect(() => {
     if (!text.trim() || draft?.parts || !contact.online) setAutomatic(false);
@@ -356,13 +349,7 @@ export function ConversationComposer({
         )}
         {tooLong && (
           <p role="status" className="file-error">
-            {queuedDraft
-              ? "离线文字"
-              : contact.native_chat || contact.seat?.native
-                ? "原生文字"
-                : "每段文字"}
-            最多 4096 个字符
-            {reply ? "（含引用）" : ""}，请分条发送。
+            {tooLong}
           </p>
         )}
         {incompatible && (
