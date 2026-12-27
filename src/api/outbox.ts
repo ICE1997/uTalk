@@ -15,6 +15,8 @@ export const outboxApi = {
   enqueueFiles: command<Offer & { tokens: string[] }>("enqueue_files"),
   enqueueText: command<Offer & { text: string }>("enqueue_text"),
   cancel: command<QueueEntry>("cancel_queued"),
-  cancelTexts: command<{ key: string; ids: number[] }>("cancel_pending_texts"),
+  cancelTexts: command<{ key: string; ids: number[] }, number>(
+    "cancel_pending_texts",
+  ),
   submit: command<QueueEntry & { peer: Peer }>("submit_queued"),
 };

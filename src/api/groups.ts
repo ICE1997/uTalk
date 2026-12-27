@@ -22,7 +22,7 @@ export const groupApi = {
   rooms: query<Seat[]>("room_list"),
   edit: command<{ edit: Edit }>("edit_room"),
   post: command<{
-    room?: RoomTarget;
+    room: RoomTarget;
     text: string;
     reply?: number | null;
     mentions: string[];

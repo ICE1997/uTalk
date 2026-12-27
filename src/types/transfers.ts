@@ -1,9 +1,12 @@
-export type Choice = {
-  kind: "file";
+export type PickedFile = {
   token: string;
   name: string;
   size: number;
   items?: number | null;
+};
+
+export type Choice = PickedFile & {
+  kind: "file";
   picture?: boolean;
   url?: string;
 };

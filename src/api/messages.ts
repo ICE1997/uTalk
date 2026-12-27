@@ -9,6 +9,7 @@ type Day = {
   previous: number | null;
   next: number | null;
 };
+export type SearchHit = ThreadKey & { message: Message };
 type Search = {
   query: string;
   before?: number;
@@ -26,9 +27,7 @@ export const messageApi = {
   ),
   after: command<ThreadKey & { after: number }, Page>("history_after"),
   day: command<ThreadKey & { start: number; end: number }, Day>("history_day"),
-  search: command<{ filter: Search }, { key: string; message: Message }[]>(
-    "search_messages",
-  ),
+  search: command<{ filter: Search }, SearchHit[]>("search_messages"),
   manage: command<ThreadKey & { change: Change }>("manage_messages"),
   read: command<ThreadKey & { through: number }, number>("mark_read"),
   unread: command<ThreadKey, number>("mark_unread"),

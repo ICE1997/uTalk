@@ -18,7 +18,7 @@ import { canFiles } from "@/stores/session";
 import type { Seat } from "@/types/rooms";
 import { waitingForOwner } from "./rooms";
 import { formatSize } from "@/features/transfers/Transfers";
-import type { Choice } from "@/types/transfers";
+import type { PickedFile } from "@/types/transfers";
 import { BatchResults, useBatchDelivery } from "./BatchDelivery";
 import { RoomRecipients } from "./RoomRecipients";
 import { useRoomRecipients } from "./roomContacts";
@@ -58,7 +58,7 @@ export function RoomForm({
   );
   const [name, setName] = useState(seat?.room.name || "");
   const [text, setText] = useState(seat?.room.announcement || "");
-  const [files, setFiles] = useState<Choice[]>([]);
+  const [files, setFiles] = useState<PickedFile[]>([]);
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

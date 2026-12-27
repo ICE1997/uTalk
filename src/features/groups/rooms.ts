@@ -46,8 +46,10 @@ export function classicMemberId(p: Contact) {
 export const groupType = (s: Seat) => (s.native ? "内网通原生群" : "uTalk 群");
 export const groupStatus = (s: Seat) =>
   waitingForOwner(s) ? "等待群主同步" : states[s.state];
-export const target = (s?: Seat) =>
-  s ? { id: s.room.id, version: s.room.version } : undefined;
+export const target = (s: Seat) => ({
+  id: s.room.id,
+  version: s.room.version,
+});
 export const mention = (s: Seat, m: Member) =>
   "@" +
   m.nick +

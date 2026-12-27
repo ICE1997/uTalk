@@ -1,8 +1,8 @@
-import { contactApi } from "@/api/contacts";
+import { contactApi, type Card } from "@/api/contacts";
 import { create } from "zustand";
 import { isTauri } from "@tauri-apps/api/core";
 
-export type Card = { avatar: string | null; signature: string; status: number };
+export type { Card } from "@/api/contacts";
 // Only saved changes should appear outside the profile editor.
 export const useOwnCard = create<{ card?: Card; error?: string }>(() => ({}));
 

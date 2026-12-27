@@ -1,6 +1,6 @@
 import { command, query } from "./transport";
 import type { Transfer, TransferRecord, Peer } from "@/types/session";
-import type { Choice, Filter, Limits } from "@/types/transfers";
+import type { PickedFile, Filter, Limits } from "@/types/transfers";
 import type { RoomTarget } from "./messages";
 type FileRef = { uid: string };
 type ImagePolicy = { key: string; scope: string; mib?: number };
@@ -22,7 +22,7 @@ export const transferApi = {
     "file_page",
   ),
   limits: query<Limits>("transfer_limits"),
-  setLimits: command<{ limits: Limits }>("transfer_limits"),
+  setLimits: command<{ limits: Limits }, Limits>("transfer_limits"),
   tune: command<FileRef & { first: boolean; rate: number | null }>(
     "tune_transfer",
   ),
@@ -45,15 +45,15 @@ export const transferApi = {
     "retry_group_file",
   ),
   cancelGroupJob: command<FileRef & { recipient: string }>("cancel_group_job"),
-  choose: query<Choice[]>("choose_files"),
-  chooseFiles: command<{ dropToken?: string; folder: boolean }, Choice[]>(
+  choose: query<PickedFile[]>("choose_files"),
+  chooseFiles: command<{ dropToken?: string; folder: boolean }, PickedFile[]>(
     "choose_files",
   ),
   previewSelection: command<{ token: string }, string>("preview_selection"),
   clip: query("screen_clip"),
   sendComposition: command<
     { draft: Composition },
-    { submitted: number; error?: string }
+    { submitted: number; error: string | null }
   >("send_composition"),
   imagePolicy: command<ImagePolicy, number>("image_policy"),
 };

@@ -63,17 +63,17 @@ export async function prepareFiles({
   textOnly: boolean;
   folders: boolean;
 }) {
-  const picked = await transferApi.chooseFiles({
+  const selected = await transferApi.chooseFiles({
     dropToken,
     folder,
   });
+  const picked = selected.map<Choice>((file) => ({ ...file, kind: "file" }));
   if (picked.some((file) => file.items) && !folders)
     throw Error("当前会话不支持文件夹传输");
   if (picked.some((file) => !file.items) && textOnly)
     throw Error("当前联系人不支持单文件传输");
   let remaining = 32 * 1024 * 1024;
   for (const file of picked) {
-    file.kind = "file";
     if (canPicture(file) && file.size <= remaining) {
       try {
         file.url = await transferApi.previewSelection({

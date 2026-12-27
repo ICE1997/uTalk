@@ -1,4 +1,4 @@
-import { messageApi } from "@/api/messages";
+import { messageApi, type SearchHit } from "@/api/messages";
 import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
@@ -22,7 +22,6 @@ import type { Message } from "@/types/session";
 import { displayName, displayEndpoint, useSession } from "@/stores/session";
 import { isImage } from "@/components/shared/ImagePreview";
 
-type Hit = { key: string; message: Message };
 const kinds = {
   all: "全部",
   contacts: "联系人",
@@ -50,7 +49,7 @@ function Results({
 }) {
   const peers = useSession((s) => s.peers);
   const manage = useSession((s) => s.manage);
-  const [hits, setHits] = useState<Hit[]>([]);
+  const [hits, setHits] = useState<SearchHit[]>([]);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

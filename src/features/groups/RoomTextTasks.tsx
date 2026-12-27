@@ -1,17 +1,8 @@
-import { groupApi } from "@/api/groups";
+import { groupApi, type RoomTask } from "@/api/groups";
 import { desktopEvents } from "@/api/events";
 import { useEffect, useState } from "react";
 import { UsersRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
-
-type RoomTask = {
-  id: number;
-  key: string;
-  nick: string;
-  member: string;
-  status: "offline" | "failed";
-  auto_until: number;
-};
 
 function RoomTextControls({
   rows,

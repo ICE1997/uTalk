@@ -169,7 +169,7 @@ export function useComposition({
         draft: {
           peer: peerInfo(contact),
           key,
-          room: target(contact.seat),
+          room: contact.seat && target(contact.seat),
           parts: encodeParts(
             confirm,
             contact,

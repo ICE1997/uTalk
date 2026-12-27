@@ -9,7 +9,7 @@ import {
   peerInfo,
   inProgress,
 } from "@/stores/session";
-import type { Choice } from "@/types/transfers";
+import type { PickedFile } from "@/types/transfers";
 
 type Report = Awaited<ReturnType<typeof groupApi.batch>>[number];
 type Tracker = { contact: Contact; messages: Message[]; report?: Report };
@@ -24,7 +24,11 @@ export function useBatchDelivery() {
     },
     [],
   );
-  async function send(recipients: Contact[], text: string, files: Choice[]) {
+  async function send(
+    recipients: Contact[],
+    text: string,
+    files: PickedFile[],
+  ) {
     stop.current?.();
     const tracker: Tracker[] = recipients.map((contact) => ({
       contact,

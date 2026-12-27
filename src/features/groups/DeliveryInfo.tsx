@@ -76,7 +76,7 @@ export function DeliveryInfo({
       await transferApi.retryGroupFile({
         uid: m.transfer.uid,
         recipient,
-        toDirect,
+        ...(toDirect ? { toDirect } : {}),
       });
       if (toDirect) select(undefined);
     } catch (e) {

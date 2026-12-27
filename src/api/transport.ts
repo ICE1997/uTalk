@@ -9,7 +9,7 @@ async function request<T>(
   try {
     return await invoke<T>(name, args);
   } catch (error) {
-    throw error instanceof Error ? error.message : String(error);
+    throw String(error);
   }
 }
 

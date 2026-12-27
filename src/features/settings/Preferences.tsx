@@ -1,4 +1,4 @@
-import { settingsApi } from "@/api/settings";
+import { settingsApi, type Settings } from "@/api/settings";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { SettingsNavigation, SettingsPage } from "./SettingsPage";
 import type { NetworkPage } from "./NetworkPanel";
@@ -65,10 +65,6 @@ const options = [
   },
 ] as const;
 type Option = (typeof options)[number]["id"];
-type Settings = Record<Option, boolean> & {
-  trayAvailable: boolean;
-  moved: boolean;
-};
 
 function DesktopOptions() {
   const [settings, setSettings] = useState<Settings>();

@@ -90,7 +90,7 @@ export async function submit(key: string, job: Job) {
     job.ids.some((id) => state.page.messages.find((m) => m.id === id)?.recalled)
   )
     throw Error("原消息已撤回或会话已切换");
-  const room = target(p.seat);
+  const room = p.seat && target(p.seat);
   if (job.text === undefined)
     return messageApi.forwardFile({
       key,
