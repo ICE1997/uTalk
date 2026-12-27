@@ -68,7 +68,18 @@ impl Client {
 
 fn check_tools(reply: Value) {
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 11);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let creates = matches!(name, "draft_message" | "draft_reply");
+        let cancels = name == "cancel_draft";
+        assert_eq!(tool["annotations"]["readOnlyHint"], !creates && !cancels);
+        assert_eq!(tool["annotations"]["destructiveHint"], cancels);
+        assert_eq!(tool["annotations"]["idempotentHint"], !creates);
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    }
     for name in [
         "list_contacts",
         "list_conversations",
@@ -78,15 +89,33 @@ fn check_tools(reply: Value) {
         "list_unread",
     ] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
-        assert_eq!(tool["annotations"]["readOnlyHint"], true);
-        assert_eq!(tool["annotations"]["openWorldHint"], false);
-        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert_eq!(tool["inputSchema"]["properties"]["limit"]["maximum"], 50);
+    }
+    for (name, required) in [
+        ("draft_message", json!(["conversation_id", "text"])),
+        ("draft_reply", json!(["reference", "text"])),
+        ("get_draft_status", json!(["draft_id"])),
+        ("list_drafts", json!([])),
+        ("cancel_draft", json!(["draft_id"])),
+    ] {
+        let schema = &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+        assert_eq!(schema["required"], required);
+        let declared = schema["properties"].as_object().unwrap();
+        let required = required.as_array().unwrap();
+        for k in required {
+            assert_eq!(declared[k.as_str().unwrap()]["type"], "string");
+        }
+        if name.starts_with("draft_") {
+            assert_eq!(declared["text"]["maxLength"], 2000);
+            assert_eq!(declared["request_id"]["type"], "string");
+            assert_eq!(declared.len(), required.len() + 1);
+        } else {
+            assert_eq!(declared.len(), required.len());
+        }
     }
 }
 
-#[tokio::test]
-async fn legacy_initialize_tools_validation_and_offline_error() {
+async fn initialized() -> Client {
     let mut c = Client::spawn();
     let start = c
         .request(
@@ -104,8 +133,20 @@ async fn legacy_initialize_tools_validation_and_offline_error() {
         start["result"]["serverInfo"]["version"],
         env!("CARGO_PKG_VERSION")
     );
+    assert!(
+        start["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("桌面端确认")
+    );
     c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
         .await;
+    c
+}
+
+#[tokio::test]
+async fn legacy_initialize_tools_validation_and_offline_error() {
+    let mut c = initialized().await;
     check_tools(c.request(2, "tools/list", json!({})).await);
     for (name, args) in [
         ("_session", json!({})),
@@ -128,6 +169,113 @@ async fn legacy_initialize_tools_validation_and_offline_error() {
         .request(4, "tools/call", json!({"name":"list_conversations"}))
         .await;
     assert_eq!(reply["result"]["isError"], true);
+    c.close().await;
+}
+
+#[tokio::test]
+async fn draft_tools_accept_only_declared_fields_and_never_approve_or_send() {
+    let mut c = initialized().await;
+    let id = "1234567890abcdef1234567890abcdef";
+    let reference = format!("utalk:{id}:9223372036854775807");
+    let text = "私密草稿样本";
+    for (name, args) in [
+        ("send_draft", json!({"draft_id":id})),
+        ("approve_draft", json!({"draft_id":id})),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":text,"send":true}),
+        ),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":text,"approved":true}),
+        ),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":text,"before":"1"}),
+        ),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":" \n\t "}),
+        ),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":"坏\0值"}),
+        ),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":"测".repeat(2001)}),
+        ),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":text,"request_id":""}),
+        ),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":text,"request_id":"中文"}),
+        ),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":text,"request_id":"dir/file"}),
+        ),
+        (
+            "draft_reply",
+            json!({"reference":reference,"text":text,"request_id":"X".repeat(65)}),
+        ),
+        (
+            "draft_reply",
+            json!({"reference":reference,"conversation_id":id,"text":text}),
+        ),
+        (
+            "draft_reply",
+            json!({"reference":format!("utalk:{id}:0"),"text":text}),
+        ),
+        (
+            "draft_reply",
+            json!({"reference":format!("utalk:{id}:9223372036854775808"),"text":text}),
+        ),
+        (
+            "draft_reply",
+            json!({"reference":"utalk:bad:9","text":text}),
+        ),
+        ("draft_reply", json!({"reference":reference})),
+        ("get_draft_status", json!({"draft_id":"bad"})),
+        ("list_drafts", json!({"limit":10})),
+        ("cancel_draft", json!({"draft_id":id,"status":"sent"})),
+    ] {
+        let reply = c
+            .request(2, "tools/call", json!({"name":name,"arguments":args}))
+            .await;
+        assert_eq!(reply["error"]["code"], -32602, "{name} {reply}");
+        assert!(!reply.to_string().contains(text));
+    }
+    c.close().await;
+}
+
+#[tokio::test]
+async fn valid_drafts_reach_the_offline_desktop_without_echoing_content() {
+    let mut c = initialized().await;
+    let id = "1234567890abcdef1234567890abcdef";
+    let text = "🙂".repeat(2000);
+    for (name, args) in [
+        ("draft_message", json!({"conversation_id":id,"text":text})),
+        (
+            "draft_message",
+            json!({"conversation_id":id,"text":text,"request_id":"_-Aa99"}),
+        ),
+        (
+            "draft_reply",
+            json!({"reference":format!("utalk:{id}:1"),"text":text,"request_id":"X".repeat(64)}),
+        ),
+        ("get_draft_status", json!({"draft_id":id})),
+        ("list_drafts", json!({})),
+        ("cancel_draft", json!({"draft_id":id})),
+    ] {
+        let reply = c
+            .request(2, "tools/call", json!({"name":name,"arguments":args}))
+            .await;
+        assert_eq!(reply["result"]["isError"], true, "{name} {reply}");
+        assert!(!reply.to_string().contains("🙂"));
+    }
     c.close().await;
 }
 

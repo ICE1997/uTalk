@@ -45,7 +45,7 @@ impl Bridge {
     }
 
     // One best-effort presence notification per process, independent of the
-    // MCP handshake. Normal queries also register this process on the desktop.
+    // MCP handshake. Tool calls also register this process on the desktop.
     pub fn announce(&self) {
         let bridge = self.clone();
         tokio::spawn(async move {
@@ -65,7 +65,7 @@ impl Bridge {
             exchange(stream, &request).await
         })
         .await
-        .map_err(|_| "uTalk 查询超时，请稍后重试")?
+        .map_err(|_| "uTalk 请求超时，操作结果未知。如涉及草稿，请先核对草稿状态。")?
     }
 }
 
@@ -73,11 +73,14 @@ async fn exchange(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     request: &Request<'_>,
 ) -> Result<Value, String> {
-    let mut bytes = Zeroizing::new(Vec::with_capacity(2048));
-    serde_json::to_writer(&mut *bytes, request).map_err(|_| "查询参数无法序列化")?;
+    // The largest draft can expand to 12,000 bytes with JSON escaping.
+    // Reserve the full request limit to avoid moving the token into a new buffer.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(16 * 1024));
+    serde_json::to_writer(&mut *bytes, request).map_err(|_| "请求参数无法序列化")?;
     bytes.push(b'\n');
     stream.write_all(&bytes).await.map_err(|_| OFFLINE)?;
     stream.flush().await.map_err(|_| OFFLINE)?;
+    drop(bytes);
     let mut buf = Vec::new();
     BufReader::new(stream)
         .take(MAX_REPLY as u64 + 1)
