@@ -4,8 +4,10 @@ import { useEffect, useMemo, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { usePersonal } from "@/stores/personal";
 import { useShallow } from "zustand/react/shallow";
-import type { Contact, TransferRecord } from "@/types/session";
-import { groupRecipients, useSession } from "@/stores/session";
+import type { Contact } from "@/types/session";
+import { useSession } from "@/stores/session";
+import { transferStatus } from "@/features/transfers/transferStatus";
+import { useTransferTime } from "@/features/transfers/useTransferTime";
 
 function useQueuedThreads(enabled: boolean) {
   const [queued, setQueued] = useState<string[]>([]);
@@ -55,25 +57,17 @@ function useQueuedThreads(enabled: boolean) {
   return { queued, warning: enabled && warning };
 }
 
-function needsAttention(row: TransferRecord) {
-  const { item } = row;
-  return (
-    (!item.outgoing && item.stage === "waiting") ||
-    item.interrupted ||
-    item.stage === "failed" ||
-    (item.group_share?.durable &&
-      groupRecipients(row).some((d) =>
-        ["failed", "interrupted", "changed"].includes(d.status),
-      ))
-  );
-}
-
 export function usePendingThreads(enabled: boolean, pending: boolean) {
   // Regular recents only need queued keys. Progress on unrelated files
   // should not invalidate the filtered list or its sort order either.
   const marks = usePersonal((s) => (pending ? s.marks : null));
+  const now = useTransferTime(pending ? "live" : null);
   const transfers = useSession(
-    useShallow((s) => (pending ? s.transfers.filter(needsAttention) : null)),
+    useShallow((s) =>
+      pending
+        ? s.transfers.filter((row) => transferStatus(row, now) === "attention")
+        : null,
+    ),
   );
   const { queued, warning } = useQueuedThreads(enabled);
   const reasons = useMemo(() => {

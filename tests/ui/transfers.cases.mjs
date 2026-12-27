@@ -2,6 +2,137 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 
+test("文件角标只计进行中卡片，收到图片回执、撤回和重新加载后同步更新", async (t) => {
+  const { page, click } = await screen(t);
+  const badge = page.locator('[aria-label="文件传输"] .nav-count');
+  await page.evaluate(() => {
+    window.photo = {
+      uid: "photo",
+      file: { name: "回执.png", size: 1024, image: true },
+      outgoing: true,
+      stage: "waiting",
+      done: 0,
+    };
+    window.mockTransfer({ id: 451, item: window.photo });
+    window.mockTransfer({
+      id: 452,
+      item: { ...window.photo, uid: "queued", stage: "queued" },
+    });
+  });
+  await badge.getByText("2", { exact: true }).waitFor();
+  await page.evaluate(() =>
+    window.mockProgress({ ...window.photo, image_acknowledged: true }),
+  );
+  await badge.getByText("1", { exact: true }).waitFor();
+  await page.evaluate(() => window.mockRecall(452));
+  await badge.waitFor({ state: "hidden" });
+  await page.evaluate(async () => {
+    const { reloadHistory, useSession } =
+      await import("/src/stores/session.ts");
+    const { transferApi } = await import("/src/api/transfers.ts");
+    const [photo] = useSession.getState().transfers;
+    transferApi.recent = async () => [
+      photo,
+      {
+        ...photo,
+        id: 453,
+        item: { ...window.photo, uid: "in", outgoing: false },
+      },
+    ];
+    await reloadHistory();
+  });
+  await click("会话");
+  await click("只看待处理");
+  await page.getByLabel("最近会话").getByText("[待接收]").waitFor();
+  assert.equal(await badge.count(), 0);
+  await click("文件传输");
+  await click("待处理 (1)");
+  await click("已完成");
+  await page.getByRole("dialog").getByText("回执.png").waitFor();
+});
+
+test("托管旧中断不提示异常，同名独立失败仍能在会话与文件页查到", async (t) => {
+  const { page, click } = await screen(t);
+  await click("会话");
+  await click("只看待处理");
+  const recent = page.getByLabel("最近会话");
+  await page.evaluate(() => {
+    window.partial = {
+      uid: "partial",
+      file: { name: "同名.zip", size: 1024 },
+      outgoing: true,
+      stage: "cancelled",
+      done: 128,
+      interrupted: true,
+      outbox_managed: true,
+    };
+    window.mockTransfer({ id: 461, item: window.partial });
+    window.mockTransfer({
+      id: 462,
+      item: {
+        uid: "new",
+        file: window.partial.file,
+        outgoing: true,
+        stage: "completed",
+        done: 1024,
+      },
+    });
+  });
+  await page.locator('.line[data-id="462"]').waitFor();
+  await recent.getByText("暂无待处理会话").waitFor();
+  await page.evaluate(() =>
+    window.mockTransfer({
+      id: 463,
+      item: { ...window.partial, uid: "separate", outbox_managed: false },
+    }),
+  );
+  await recent.getByText("[传输异常]").waitFor();
+  await click("文件传输");
+  await click("待处理 (1)");
+  await page.getByRole("dialog").getByText("同名.zip").waitFor();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.mockRecall(463));
+  await recent.getByText("暂无待处理会话").waitFor();
+});
+
+test("群文件按整张卡片计数，自动重邀过期后无需新事件即可提示处理", async (t) => {
+  const { page, click } = await screen(t);
+  await page.clock.install();
+  await click("会话");
+  await click("只看待处理");
+  const badge = page.locator('[aria-label="文件传输"] .nav-count');
+  const recent = page.getByLabel("最近会话");
+  await page.evaluate(() => window.groupTransfer());
+  await recent.getByText("[传输异常]").waitFor();
+  assert.equal(await badge.count(), 0);
+  await page.evaluate(async () => {
+    const { useSession } = await import("/src/stores/session.ts");
+    const [row] = useSession.getState().transfers;
+    const group_share = {
+      ...row.item.group_share,
+      auto_until: Math.floor(Date.now() / 1000) + 60,
+    };
+    // 部分成员已完成，另外两人等待自动重邀。
+    const deliveries = row.details.deliveries.filter((d) =>
+      ["delivered", "offline", "interrupted"].includes(d.status),
+    );
+    useSession.setState({
+      transfers: [
+        {
+          ...row,
+          item: { ...row.item, group_share },
+          details: { ...row.details, deliveries },
+        },
+      ],
+    });
+  });
+  await badge.getByText("1", { exact: true }).waitFor();
+  await recent.getByText("暂无待处理会话").waitFor();
+  await page.clock.fastForward(61000);
+  await badge.waitFor({ state: "hidden" });
+  await recent.getByText("[传输异常]").waitFor();
+});
+
 test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映最新状态", async (t) => {
   const { page, edit } = await screen(t);
   await edit.fill("输入中的草稿");

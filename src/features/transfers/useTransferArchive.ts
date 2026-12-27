@@ -7,6 +7,7 @@ import type { TransferRecord } from "@/types/session";
 import { isImage } from "@/components/shared/ImagePreview";
 import { usePendingFiles } from "@/features/chat/PendingFiles";
 import { transferStatus, pendingStatus, type Status } from "./transferStatus";
+import { useTransferTime } from "./useTransferTime";
 
 type Page = { before?: number; more: boolean };
 
@@ -70,26 +71,6 @@ function usePages(filter: Filter) {
   return { records, pages, busy, error, load };
 }
 
-function useDeadline(rows: TransferRecord[]) {
-  // 即使长时间没有收发事件，自动重邀到期后也要切到可手动处理的状态。
-  const [tick, refresh] = useState(0);
-  const now = Date.now();
-  let next = Infinity;
-  for (const row of rows) {
-    const until = (row.item.group_share?.auto_until ?? 0) * 1000;
-    if (until > now) next = Math.min(next, until);
-  }
-  useEffect(() => {
-    if (!Number.isFinite(next)) return;
-    const timer = setTimeout(
-      () => refresh((n) => n + 1),
-      Math.max(10, next - Date.now() + 5),
-    );
-    return () => clearTimeout(timer);
-  }, [next, tick]);
-  return now;
-}
-
 export function useTransferArchive(filter: Filter) {
   const { records, pages, ...requests } = usePages(filter);
   const live = useSession((s) => s.transfers);
@@ -108,7 +89,7 @@ export function useTransferArchive(filter: Filter) {
         r.item.file.name.toLowerCase().includes(search),
     );
   }, [records, live, key, outgoing, images, query]);
-  const now = useDeadline(rows);
+  const now = useTransferTime(rows);
   const counts = { active: 0, attention: 0 };
   const recent: TransferRecord[] = [];
   const history: TransferRecord[] = [];

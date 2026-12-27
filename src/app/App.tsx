@@ -26,7 +26,9 @@ import { Separator } from "@/components/ui/separator";
 import { UsersRound as GroupIcon } from "lucide-react";
 import { Contacts } from "@/features/contacts/Contacts";
 import { ListDivider } from "@/components/shared/PaneControls";
-import { useSession, inProgress } from "@/stores/session";
+import { useSession } from "@/stores/session";
+import { transferStatus } from "@/features/transfers/transferStatus";
+import { useTransferTime } from "@/features/transfers/useTransferTime";
 import { selectInvited, selectUnread } from "./navigation";
 import bubbles from "@/bubbles.svg";
 
@@ -123,8 +125,13 @@ function InviteBadge() {
 }
 
 function TransferBadge() {
+  // 只计最近传输中的进行中卡片。待发草稿、待接收和异常任务由会话提示。
+  const now = useTransferTime("live");
   const count = useSession((s) =>
-    s.transfers.reduce((n, r) => n + Number(inProgress(r.item)), 0),
+    s.transfers.reduce(
+      (n, r) => n + Number(transferStatus(r, now) === "active"),
+      0,
+    ),
   );
   return count > 0 && <span className="nav-count">{count}</span>;
 }
