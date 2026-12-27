@@ -23,6 +23,7 @@ import { MessageHistory } from "./MessageHistory";
 import { ConversationComposer } from "./ConversationComposer";
 import { useConversationHistory } from "./useConversationHistory";
 import { useMessageActions } from "./useMessageActions";
+import { usedQueueSlots } from "./queueItems";
 
 import { acceptsQueue } from "./attachments/delivery";
 
@@ -177,7 +178,7 @@ export function Conversation({
           contact={contact}
           revision={revision}
           jump={jump}
-          queuedCount={queue.length}
+          queuedCount={usedQueueSlots(queue)}
           canQueue={canQueue}
           hidden={checks !== null || searching}
           sending={sending}

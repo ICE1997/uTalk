@@ -32,6 +32,7 @@ import {
   orderedItems,
   saveText,
   submitItem,
+  usedQueueSlots,
   validBody,
   waiting as isWaiting,
 } from "./queueItems";
@@ -121,7 +122,7 @@ export default function Outbox({
           <DialogTitle className="flex gap-2 items-center">
             <Clock3 className="text-primary size-5" />
             待发送消息
-            <span className="queue-count">{items.length} / 32</span>
+            <span className="queue-count">{usedQueueSlots(items)} / 32</span>
           </DialogTitle>
           <DialogDescription>
             {person ? (

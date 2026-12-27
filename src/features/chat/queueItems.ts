@@ -28,6 +28,11 @@ export function orderedItems(rows: Item[]): Item[] {
     .sort((a, b) => a.id - b.id);
 }
 
+// 两处列表都先经过 orderedItems。过期记录可查看和移除，不再占用待发名额。
+export function usedQueueSlots(items: Item[]) {
+  return items.filter((item) => item.state !== "expired").length;
+}
+
 export function nextRefresh(items: Item[]) {
   let deadline = Infinity;
   for (const item of items) {

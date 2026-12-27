@@ -11,6 +11,34 @@ async function offlineComposer(page) {
   assert.equal(await page.getByText(/上线后自动发送|待发设置/).count(), 0);
 }
 
+test("过期记录可核对且不占用离线附件和会话待发名额", async (t) => {
+  const { page, click, entry } = await screen(t);
+  await page.evaluate(() => {
+    window.peerOffline();
+    window.outbox = Array.from({ length: 32 }, (_, n) => ({
+      key: "a",
+      id: n + 1,
+      body: "原记录" + n,
+      state: n % 2 ? "expired" : "waiting",
+      expires: 1,
+    }));
+    window.queueChanged();
+  });
+  await offlineComposer(page);
+  await page.locator(".queued-line").getByText("已过期").nth(31).waitFor();
+  await click("选择文件");
+  await click("发送");
+  await click("确认发送");
+  await page.locator(".queued-line").getByText("排期.xlsx").waitFor();
+  await click("会话设置");
+  await entry("待发送消息");
+  await page.getByText("1 / 32", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByLabel("待发送列表").getByRole("listitem").count(),
+    33,
+  );
+});
+
 test("离线单聊直接回车入队，防连发，切换与重载后仍能取消", async (t) => {
   const { page, click, edit, open } = await screen(t);
   await page.evaluate(() => {
