@@ -31,6 +31,7 @@ impl<'a> DirectText<'a> {
         handle.text_for(self.peer, self.text, self.quote).await
     }
 
+    #[cfg(feature = "history")]
     pub(crate) async fn batch(
         peer: &'a Peer,
         text: String,
