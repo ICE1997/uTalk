@@ -42,6 +42,7 @@ export function latestIssue(rows: TransferRecord[], p: Contact) {
     (r) =>
       r.key === p.key &&
       !r.item.file.image &&
+      !r.item.outbox_managed &&
       wasInterrupted(r.item) &&
       (!p.nwt_uid || !r.item.addr || r.item.addr === p.addr) &&
       !rows.some(

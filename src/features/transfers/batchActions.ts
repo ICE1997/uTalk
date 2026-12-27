@@ -1,5 +1,6 @@
 import { transferApi } from "@/api/transfers";
 import type { TransferRecord } from "@/types/session";
+import type { Filter } from "@/types/transfers";
 import { useSession } from "@/stores/session";
 import {
   eligible,
@@ -23,7 +24,10 @@ async function actOnMembers(op: Operation, uid: string, targets: Members) {
   const failed: string[] = [];
   for (const recipient of targets) {
     try {
-      if (op === "cancel" && recipient.status !== "pending")
+      if (
+        op === "cancelWaiting" ||
+        (op === "cancel" && recipient.status !== "pending")
+      )
         await transferApi.cancelGroupJob({ uid, recipient: recipient.uid });
       else if (op === "cancel")
         await transferApi.cancel({ uid: recipient.uid });
@@ -39,7 +43,8 @@ async function actOnMembers(op: Operation, uid: string, targets: Members) {
 async function applyAction(op: Operation, { item, key }: TransferRecord) {
   const uid = item.uid;
   if (op === "accept") return transferApi.accept({ uid, collision: "rename" });
-  if (op === "cancel") return transferApi.cancel({ uid });
+  if (op === "cancel" || op === "reject") return transferApi.cancel({ uid });
+  if (op === "cancelWaiting") throw Error("群成员任务已变化");
   if (op === "pause" || op === "continue")
     return transferApi.pause({ uid, paused: op === "pause" });
   if (item.outgoing) return transferApi.retry({ uid, key });
@@ -53,7 +58,7 @@ export type BatchPlan = { op: Operation; targets: Target[]; directory: string };
 async function executeTarget(
   op: Operation,
   target: Target,
-  scope: string,
+  scope: Filter["status"],
   confirmedDir: string,
 ) {
   const state = useSession.getState();
@@ -88,7 +93,7 @@ async function executeTarget(
 
 export async function runBatch(
   { op, targets, directory }: BatchPlan,
-  scope: string,
+  scope: Filter["status"],
 ) {
   let success = 0;
   const failures: string[] = [];

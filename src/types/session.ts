@@ -105,6 +105,7 @@ export type Transfer = {
   bps?: number;
   paused?: boolean;
   interrupted?: boolean;
+  outbox_managed?: boolean;
   items?: number;
   items_done?: number;
   path: string | null;

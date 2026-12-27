@@ -31,6 +31,7 @@ import {
   displayName,
 } from "@/stores/session";
 import { retainedHint } from "@/lib/recovery";
+import { deliveredImage } from "./transferStatus";
 import { TaskControls } from "./TaskControls";
 import { ImagePreview, isImage } from "@/components/shared/ImagePreview";
 
@@ -196,7 +197,8 @@ export function FileCard({
   const { stage, file, done, outgoing, resumed = 0, retained = 0 } = item;
   const groupUpload = outgoing && thread.startsWith("room:");
   const ask = stage === "waiting" && !outgoing;
-  const active = inProgress(item);
+  const delivered = compact && deliveredImage(item);
+  const active = inProgress(item) && !delivered;
   const percent = file.size
     ? " " + Math.min(99, Math.floor((100 * done) / file.size)) + "%"
     : "";
@@ -326,6 +328,7 @@ export function FileCard({
           <div className="file-meta">
             {item.folder && "文件夹 · "}
             {item.folder &&
+              (!compact || stage === "transferring") &&
               !!item.items &&
               !groupUpload &&
               `${item.items_done ?? 0}/${item.items} 项 · `}
@@ -379,6 +382,8 @@ export function FileCard({
         {!thread.startsWith("room:") &&
           !active &&
           !item.folder &&
+          !item.outbox_managed &&
+          !delivered &&
           outgoing &&
           stage !== "completed" &&
           (moved ? (
@@ -419,27 +424,29 @@ export function FileCard({
           曾保留 {formatSize(retainedBefore)}，选原目录接收时将校验断点
         </div>
       )}
-      {!groupUpload && stage === "transferring" && (
-        <>
-          <progress
-            max={file.size || undefined}
-            value={file.size ? done : undefined}
-            aria-label={label}
-          />
-          <div className="file-speed">
-            {item.paused
-              ? "已暂停读写，长时间暂停可能导致对方超时"
-              : file.size
-                ? estimate(file.size - done, item.bps ?? 0)
-                : item.folder
-                  ? "正在读取文件夹清单"
-                  : file.image
-                    ? "正在校验图片"
-                    : "正在读取文件信息"}
-          </div>
-        </>
-      )}
-      {!groupUpload && !!item.elapsed_ms && (
+      {!groupUpload &&
+        stage === "transferring" &&
+        !(compact && item.paused) && (
+          <>
+            <progress
+              max={file.size || undefined}
+              value={file.size ? done : undefined}
+              aria-label={label}
+            />
+            <div className="file-speed">
+              {item.paused
+                ? "已暂停读写，长时间暂停可能导致对方超时"
+                : file.size
+                  ? estimate(file.size - done, item.bps ?? 0)
+                  : item.folder
+                    ? "正在读取文件夹清单"
+                    : file.image
+                      ? "正在校验图片"
+                      : "正在读取文件信息"}
+            </div>
+          </>
+        )}
+      {!compact && !groupUpload && !!item.elapsed_ms && (
         <div className="file-speed">
           {metrics(item)}
           {stage === "completed" &&
@@ -476,16 +483,22 @@ export function FileCard({
           重新选择原文件夹发送，对方可在原目录尝试续传。
         </p>
       )}
-      {item.interrupted && !retained && (
-        <p className="hint mt-1">
-          {outgoing
-            ? "上次会话已结束，请重新选择原文件或文件夹发送。"
-            : item.group_share
-              ? "上次接收已中断。发送方仍在线且分享有效时，可从原卡片重试。"
-              : "上次接收已中断，请对方重新发送，再选择原接收目录。"}
-          {!outgoing && !image && " 此次未记录可用断点，可能需要从头接收。"}
-        </p>
-      )}
+      {item.interrupted &&
+        !retained &&
+        !item.outbox_managed &&
+        !delivered &&
+        (!compact ||
+          (outgoing && item.folder) ||
+          (!outgoing && !item.group_share)) && (
+          <p className="hint mt-1">
+            {outgoing
+              ? "上次会话已结束，请重新选择原文件或文件夹发送。"
+              : item.group_share
+                ? "上次接收已中断。发送方仍在线且分享有效时，可从原卡片重试。"
+                : "上次接收已中断，请对方重新发送，再选择原接收目录。"}
+            {!outgoing && !image && " 此次未记录可用断点，可能需要从头接收。"}
+          </p>
+        )}
       {ask && (
         <div className="file-actions">
           <span title={directory} className="truncate">
@@ -530,13 +543,15 @@ export function FileCard({
       {unconfirmedGroupImage && (
         <p className="hint mt-1">对方可能已有缓存，当前没有完整下载记录。</p>
       )}
-      {imageConfirmed && (stage === "waiting" || stage === "expired") && (
-        <p className="hint mt-1">
-          {stage === "waiting"
-            ? "对方尚未请求原图，可能已有缓存。"
-            : "对方未请求原图，下载邀请已过期。"}
-        </p>
-      )}
+      {!compact &&
+        imageConfirmed &&
+        (stage === "waiting" || stage === "expired") && (
+          <p className="hint mt-1">
+            {stage === "waiting"
+              ? "对方尚未请求原图，可能已有缓存。"
+              : "对方未请求原图，下载邀请已过期。"}
+          </p>
+        )}
       {(error || item.detail) && (
         <p className="file-error" role="status">
           {error || item.detail}

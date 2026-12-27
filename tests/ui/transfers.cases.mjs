@@ -105,7 +105,19 @@ test("传输中心调速、批量操作和恢复确认，不再提供断点管�
     await dialog.getByRole("button", { name: /断点管理|临时文件/ }).count(),
     0,
   );
-  await dialog.getByText(/平均 512 KB\/s · 完整传输/).waitFor();
+  await dialog.getByText("会议资料3.bin").waitFor();
+  assert.equal(await dialog.getByText(/平均 .*\/s/).count(), 0);
+  assert.equal(
+    await dialog.getByRole("group", { name: "批量操作" }).count(),
+    0,
+  );
+  assert.deepEqual(
+    await dialog
+      .getByRole("group", { name: "传输状态" })
+      .getByRole("button")
+      .allTextContents(),
+    ["全部", "进行中 (3)", "待处理 (2)", "已完成"],
+  );
   await dialog.getByRole("img", { name: "最近 45 秒实时传输速度" }).waitFor();
   await dialog.getByText("接收 512 KB/s").waitFor();
   await page.evaluate(() =>
@@ -138,7 +150,8 @@ test("传输中心调速、批量操作和恢复确认，不再提供断点管�
     uploadKib: 0,
     downloadKib: 256,
   });
-  await click("恢复中断任务（1）");
+  await page.getByLabel("选择 会议资料2.bin").check();
+  await click("批量恢复中断任务");
   await page.getByRole("button", { name: "确认恢复中断任务" }).waitFor();
   assert.equal(
     await page.evaluate(() => window.calls.some((c) => c.cmd === "retry_file")),
@@ -152,8 +165,8 @@ test("传输中心调速、批量操作和恢复确认，不再提供断点管�
     ),
     ["tx2"],
   );
-  await click("批量操作");
-  await page.getByLabel("全选（0）").check();
+  await page.getByLabel("选择 会议资料0.bin").check();
+  await page.getByLabel("全选（1）").check();
   await page.setViewportSize({ width: 760, height: 510 });
   await shot("batch-transfers");
   assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
@@ -169,7 +182,6 @@ test("传输中心调速、批量操作和恢复确认，不再提供断点管�
     ).sort(),
     ["tx0", "tx5"],
   );
-  await click("批量操作");
   await page.getByLabel("选择 会议资料1.bin").check();
   await click("批量继续");
   await page.getByText("已处理 1 项", { exact: true }).waitFor();
@@ -180,7 +192,6 @@ test("传输中心调速、批量操作和恢复确认，不再提供断点管�
     ),
     false,
   );
-  await click("批量操作");
   await page.getByLabel("选择 会议资料0.bin").check();
   await click("批量取消任务");
   await click("确认取消任务");
@@ -221,7 +232,7 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
   const dialog = page.getByRole("dialog").first();
   await dialog.getByText("离线资料", { exact: true }).waitFor();
   assert.equal(await dialog.getByText("只在会话中显示的文字").count(), 0);
-  await dialog.getByText("1 人等待上线").waitFor();
+  await dialog.getByText("3 人需处理").waitFor();
   await dialog.getByText("发送 128 KB/s").waitFor();
   await shot("group-queue");
   await click("优先传输");
@@ -257,7 +268,9 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
   await page.waitForFunction(() =>
     document.activeElement?.classList.contains("delivery-button"),
   );
-  await click("全部暂停");
+  const group = dialog.getByLabel("选择 项目资料.zip");
+  await group.check();
+  await click("批量暂停");
   await dialog.getByText("已处理 1 项", { exact: true }).waitFor();
   assert.deepEqual(
     await page.evaluate(() =>
@@ -267,11 +280,15 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
   );
   await click("已完成");
   assert.equal(await dialog.getByText("项目资料.zip").count(), 0);
-  await click("等待上线");
+  assert.equal(await dialog.locator(".traffic").count(), 0);
+  await click("进行中 (2)");
+  assert.equal(await dialog.getByText("项目资料.zip").count(), 0);
   await dialog.getByText("离线资料", { exact: true }).waitFor();
-  await click("取消等待任务");
+  await click("待处理 (1)");
+  await group.check();
+  await click("批量取消等待");
   await page.getByText("仅处理 小周").waitFor();
-  await click("确认取消任务");
+  await click("确认取消等待");
   await dialog.getByText("已处理 1 项", { exact: true }).waitFor();
   assert.deepEqual(
     await page.evaluate(() =>
@@ -281,13 +298,15 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
     ),
     [{ uid: "member0", recipient: "member1" }],
   );
+  await click("进行中 (2)");
   await click("取消待发");
   await click("确认移除");
   await dialog
     .getByText("离线资料", { exact: true })
     .waitFor({ state: "hidden" });
-  await click("已中断");
-  await click("恢复中断任务（1）");
+  await click("待处理 (1)");
+  await group.check();
+  await click("批量恢复中断任务");
   await page.getByText("仅处理 小赵").waitFor();
   await click("确认恢复中断任务");
   await dialog.getByText("已处理 1 项", { exact: true }).waitFor();
@@ -297,8 +316,8 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
     ),
     { uid: "member0", recipients: ["member3"], interruptedOnly: true },
   );
-  await click("失败");
-  await click("重试失败任务");
+  await group.check();
+  await click("批量重试");
   await page.getByText("仅处理 小王").waitFor();
   await click("确认重试");
   await dialog.getByText("已处理 1 项", { exact: true }).waitFor();
@@ -319,4 +338,165 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
     ),
   );
   await shot("group-queue-small");
+});
+
+test("文件传输四类区分收发、托管中断和已送达图片，筛选同步更新计数", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    window.tasks = [
+      ["等对方接收", "waiting"],
+      ["来件", "waiting", { outgoing: false }],
+      ["已托管", "cancelled", { interrupted: true, outbox_managed: true }],
+      ["取消", "cancelled"],
+      ["拒收", "rejected"],
+      ["过期", "expired"],
+      ["普通失败", "failed"],
+      ["待恢复", "cancelled", { interrupted: true }],
+      ["已完成", "completed"],
+      ["回执", "waiting", { image_acknowledged: true }],
+      ["已送达", "expired", { image_acknowledged: true }],
+    ].map(([name, stage, extra], i) => ({
+      id: 800 + i,
+      key: "a",
+      at: Date.now(),
+      item: {
+        uid: "status" + i,
+        stage,
+        outgoing: true,
+        done: 0,
+        file: {
+          name: name + (extra?.image_acknowledged ? ".png" : ".txt"),
+          image: !!extra?.image_acknowledged,
+          size: 512,
+        },
+        ...extra,
+      },
+    }));
+    window.outbox = ["waiting", "manual", "changed", "unknown", "expired"].map(
+      (state, i) => ({
+        key: "a",
+        id: 901 + i,
+        body: "排队" + i + ".zip",
+        state,
+        file: { size: 512, attempts: i === 0 ? 1 : 0 },
+      }),
+    );
+  });
+  await click("文件传输");
+  const dialog = page.getByRole("dialog").first();
+  const rows = dialog.locator(".task-list");
+  const files = () =>
+    rows.locator(".file-card strong, .pending-block [title]").allTextContents();
+  await dialog.getByText("排队4.zip").waitFor();
+  await dialog.getByText("来件.txt").waitFor();
+  assert.equal((await files()).length, 16);
+  assert.equal(
+    await dialog.getByRole("checkbox", { name: "选择 已托管.txt" }).count(),
+    0,
+  );
+  assert.equal(await dialog.locator(".traffic, progress").count(), 0);
+  await click("进行中 (2)");
+  assert.deepEqual(await files(), ["排队0.zip", "等对方接收.txt"]);
+  await click("待处理 (6)");
+  assert.deepEqual(await files(), [
+    "排队1.zip",
+    "排队2.zip",
+    "排队3.zip",
+    "待恢复.txt",
+    "普通失败.txt",
+    "来件.txt",
+  ]);
+  await dialog.getByLabel("选择 来件.txt").check();
+  await click("批量拒绝");
+  await page.getByRole("button", { name: "确认拒绝" }).waitFor();
+  await click("返回");
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "cancel_file").length,
+    ),
+    0,
+  );
+  await click("已完成");
+  assert.deepEqual(await files(), ["已送达.png", "回执.png", "已完成.txt"]);
+  assert.equal(
+    await rows.getByRole("button", { name: /取消|重新发送/ }).count(),
+    0,
+  );
+  assert.equal(await dialog.locator(".bulk-tools").count(), 0);
+  await dialog.getByRole("button", { name: "图片", exact: true }).click();
+  await dialog.getByText("回执.png").waitFor();
+  assert.deepEqual(await files(), ["已送达.png", "回执.png"]);
+  await dialog.getByRole("searchbox").fill("回执");
+  await dialog.getByText("回执.png").waitFor();
+  assert.deepEqual(await files(), ["回执.png"]);
+  await shot("filtered-transfer");
+});
+
+test("文件传输只对选中的任务生效，状态变化清除勾选，已暂停和排队隐藏速度", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 760, height: 510 });
+  await page.evaluate(() => {
+    window.outbox = ["年度计划.pdf", "项目清单.xlsx", "效果图.png"].map(
+      (body, i) => ({
+        key: "a",
+        id: 510 + i,
+        body,
+        state: "waiting",
+        file: { size: 91236, attempts: 0 },
+      }),
+    );
+    window.sample = {
+      uid: "live",
+      stage: "transferring",
+      outgoing: true,
+      done: 16384,
+      bps: 4096,
+      paused: true,
+      file: { name: "会议纪要.pdf", image: false, size: 131072 },
+    };
+    window.mockTransfer({ id: 55, item: window.sample });
+  });
+  await click("文件传输");
+  const dialog = page.getByRole("dialog").first();
+  await dialog.getByText("效果图.png").waitFor();
+  assert.equal(
+    await dialog.locator(".bulk-tools,.traffic, progress").count(),
+    0,
+  );
+  assert.equal(
+    await dialog.getByRole("button", { name: /批量取消待发/ }).count(),
+    0,
+  );
+  await dialog.getByLabel("选择待发 项目清单.xlsx").check();
+  await click("批量取消待发（1）");
+  const confirm = page.getByRole("dialog").last();
+  await confirm.getByText(/项目清单.xlsx/).waitFor();
+  assert.equal(await confirm.getByText(/年度计划.pdf|效果图.png/).count(), 0);
+  await click("确认移除");
+  await dialog.getByText("项目清单.xlsx").waitFor({ state: "hidden" });
+  assert.deepEqual(
+    await page.evaluate(() => window.outbox.map((i) => i.id)),
+    [510, 512],
+  );
+  await click("进行中 (3)");
+  await dialog.getByLabel("选择 会议纪要.pdf").check();
+  await dialog.getByRole("button", { name: "批量继续" }).waitFor();
+  await page.evaluate(() =>
+    window.mockProgress({
+      ...window.sample,
+      stage: "completed",
+      done: 131072,
+      paused: false,
+    }),
+  );
+  await dialog
+    .getByRole("button", { name: "进行中 (2)", pressed: true })
+    .waitFor();
+  assert.equal(await dialog.locator(".bulk-tools").count(), 0);
+  assert.equal(await dialog.getByText("会议纪要.pdf").count(), 0);
+  await shot("waiting-dark");
+  await click("已完成");
+  await dialog.getByText("会议纪要.pdf").waitFor();
+  assert.equal(await dialog.locator(".traffic, progress").count(), 0);
 });

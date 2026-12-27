@@ -14,7 +14,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 
-export { selectable } from "./batchTargets";
+export { BATCH_LIMIT, selectable } from "./batchTargets";
 export { TransferBatch } from "./TransferBatch";
 
 const defaults: Limits = { parallel: 3, uploadKib: 0, downloadKib: 0 };
@@ -135,9 +135,14 @@ export function TransferTools() {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        title="传输设置"
+        aria-label="传输设置"
+        onClick={() => setOpen(true)}
+      >
         <Gauge />
-        传输设置
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[94dvh] overflow-auto">

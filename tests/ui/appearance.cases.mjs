@@ -183,7 +183,9 @@ test("外观主题跟随系统、字号与密度重启后保留", async (t) => {
   await page.setViewportSize({ width: 760, height: 510 });
   await shot("dark760");
   await click("文件传输");
-  await dialog.getByText("文件传输中心", { exact: true }).waitFor();
+  await dialog
+    .getByRole("heading", { name: "文件传输", exact: true })
+    .waitFor();
   await shot("dark-transfers");
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });

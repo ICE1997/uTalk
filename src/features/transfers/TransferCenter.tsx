@@ -1,8 +1,6 @@
-import { transferApi } from "@/api/transfers";
 import type { Filter } from "@/types/transfers";
 import { Select } from "@/components/ui/select";
-import { useState, useEffect, useRef, useMemo } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import { useState, useMemo } from "react";
 import {
   Search,
   ArrowUpRight,
@@ -18,133 +16,77 @@ import {
   DialogHeader,
   DialogDescription,
 } from "@/components/ui/dialog";
-import type { TransferRecord } from "@/types/session";
 import {
   useSession,
-  activeRecord,
   groupRecipients,
   displayName,
   displayEndpoint,
 } from "@/stores/session";
-import { isImage } from "@/components/shared/ImagePreview";
-import { wasInterrupted } from "@/lib/recovery";
 import { Traffic } from "./TransferActivity";
 import { FileCard, formatSize } from "./Transfers";
 import { DeliveryInfo } from "@/features/groups/RoomActions";
-import { usePendingFiles, PendingFiles } from "@/features/chat/PendingFiles";
-import { TransferBatch, TransferTools, selectable } from "./TransferTools";
+import { PendingFiles } from "@/features/chat/PendingFiles";
+import {
+  BATCH_LIMIT,
+  TransferBatch,
+  TransferTools,
+  selectable,
+} from "./TransferTools";
 
-const statuses = {
-  all: "全部",
-  active: "进行中",
-  waiting: "等待接收",
-  offline: "等待上线",
-  interrupted: "已中断",
-  completed: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
-  rejected: "已拒绝",
-};
-type Status = keyof typeof statuses;
+import { memberStatus, statuses, type Status } from "./transferStatus";
+import { useTransferArchive } from "./useTransferArchive";
 
-function Archive({ filter }: { filter: Filter }) {
-  const peers = useSession((s) => s.peers);
-  const transfers = useSession((s) => s.transfers);
-  const lastRecall = useSession((s) => s.lastRecall);
-  const progressByMember = useSession((s) => s.progressByMember);
-  const queue = usePendingFiles(filter);
-  // SQLite removes recalled cards, but a page fetched before the recall
-  // may still be in flight. Keep tombstones only for this open archive.
-  const revoked = useRef(new Set<number>());
-  const [picked, choose] = useState<string[] | null>(null);
-  const [records, setRecords] = useState<TransferRecord[]>([]);
-  useEffect(() => {
-    if (lastRecall === undefined) return;
-    revoked.current.add(lastRecall);
-    setRecords((rows) => rows.filter((r) => r.id !== lastRecall));
-  }, [lastRecall]);
-  const [more, setMore] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const end = useRef(false);
-  async function load(before?: number) {
-    setBusy(true);
-    setError("");
-    try {
-      const rows = await transferApi.page({
-        filter: { ...filter, before },
-      });
-      if (!end.current) {
-        const visible = rows.filter((r) => !revoked.current.has(r.id));
-        setRecords((old) => (before ? [...old, ...visible] : visible));
-        setMore(rows.length === 100);
-      }
-    } catch (e) {
-      if (!end.current) setError(String(e));
-    } finally {
-      if (!end.current) setBusy(false);
-    }
-  }
-  useEffect(() => {
-    if (filter.status === "active" || !isTauri()) return;
-    end.current = false;
-    const timer = setTimeout(() => void load(), filter.query ? 180 : 0);
-    return () => {
-      clearTimeout(timer);
-      end.current = true;
-    };
-  }, [filter]);
-  // Apply journal events on top of stored records. Progress is deliberately
-  // kept out of SQLite until a task reaches its terminal state.
-  const rows = new Map<string, TransferRecord>();
-  for (const r of records) rows.set(r.item.uid, r);
-  for (const r of transfers) rows.set(r.item.uid, r);
-  const shown = [...rows.values()]
-    .filter((r) => {
-      const { item: t, key } = r;
-      if (
-        (filter.key && key !== filter.key) ||
-        (filter.outgoing !== undefined && filter.outgoing !== t.outgoing) ||
-        (filter.images && !isImage(t)) ||
-        !t.file.name.toLowerCase().includes(filter.query.toLowerCase())
-      )
-        return false;
-      if (filter.status === "all") return true;
-      if (filter.status === "active") return activeRecord(r);
-      const members = groupRecipients(r);
-      if (members.length) {
-        if (filter.status === "completed")
-          return members.every(
-            (d) => d.status === "delivered" || d.status === "sent",
-          );
-        if (filter.status === "waiting")
-          return members.some(
-            (d) =>
-              d.status === "pending" &&
-              (!progressByMember[d.uid!] ||
-                progressByMember[d.uid!].stage === "waiting"),
-          );
-        return members.some(
-          (d) =>
-            d.status === filter.status ||
-            (filter.status === "failed" && d.status === "changed"),
-        );
-      }
-      return (
-        (filter.status === "interrupted" && wasInterrupted(t)) ||
-        t.stage === filter.status ||
-        (filter.status === "failed" && t.stage === "expired")
-      );
-    })
-    .sort(
-      (a, b) =>
-        Number(activeRecord(b)) - Number(activeRecord(a)) || b.id - a.id,
-    );
+function Archive({
+  filter,
+  select,
+}: {
+  filter: Filter;
+  select: (status: Status) => void;
+}) {
+  const archive = useTransferArchive(filter);
   return (
     <div className="archive-content">
+      <div className="task-toggle" role="group" aria-label="传输状态">
+        {(Object.keys(statuses) as Status[]).map((id) => (
+          <button
+            key={id}
+            aria-pressed={filter.status === id}
+            onClick={() => select(id)}
+          >
+            {statuses[id]}
+            {archive.badge(id)}
+          </button>
+        ))}
+      </div>
+      <Results key={filter.status} filter={filter} archive={archive} />
+    </div>
+  );
+}
+
+function Results({
+  filter,
+  archive,
+}: {
+  filter: Filter;
+  archive: ReturnType<typeof useTransferArchive>;
+}) {
+  const peers = useSession((s) => s.peers);
+  const progressByMember = useSession((s) => s.progressByMember);
+  const [selection, choose] = useState<string[]>([]);
+  const { shown, pending: queue, now, more, busy, error, load } = archive;
+  const available = shown.filter((r) =>
+    selectable(r, peers, filter.status, progressByMember),
+  );
+  const ids = new Set(available.map((r) => r.item.uid));
+  const picked = selection.filter((uid) => ids.has(uid));
+  // 已完成或被撤回的选择不再占用 128 项上限，重新收到邀请也不自动勾选。
+  if (picked.length !== selection.length) choose(picked);
+  return (
+    <>
+      <Traffic rows={shown} />
       <TransferBatch
         scope={filter.status}
-        rows={shown}
+        available={available}
         picked={picked}
         choose={choose}
       />
@@ -153,24 +95,25 @@ function Archive({ filter }: { filter: Filter }) {
         {shown.map((r) => {
           const { item, key, at } = r;
           const members = groupRecipients(r);
-          const active = members.filter((d) =>
-            ["queued", "pending"].includes(d.status),
+          const active = members.filter(
+            (d) => d.status === "queued" || d.status === "pending",
           );
-          const waiting = members.filter((d) => d.status === "offline").length;
-          const failed = members.filter((d) =>
-            ["failed", "interrupted", "changed"].includes(d.status),
+          const waiting = members.filter(
+            (d) =>
+              (d.status === "offline" || d.status === "interrupted") &&
+              memberStatus(r, d, now) === "active",
+          ).length;
+          const failed = members.filter(
+            (d) => memberStatus(r, d, now) === "attention",
           ).length;
           const live = active
             .map((d) => progressByMember[d.uid!])
-            .filter((t) => t?.stage === "transferring");
-          const speed = live.reduce(
-            (sum, t) => sum + (t.paused ? 0 : (t.bps ?? 0)),
-            0,
-          );
+            .filter((t) => t?.stage === "transferring" && !t.paused);
+          const speed = live.reduce((sum, t) => sum + (t.bps ?? 0), 0);
           const done = members.reduce(
             (sum, d) =>
               sum +
-              (d.status === "delivered"
+              (d.status === "delivered" || d.status === "sent"
                 ? item.file.size
                 : d.status === "pending"
                   ? (progressByMember[d.uid!]?.done ?? 0)
@@ -180,14 +123,13 @@ function Archive({ filter }: { filter: Filter }) {
           return (
             <div key={item.uid}>
               <div className="task-peer">
-                {picked !== null && (
+                {ids.has(item.uid) && (
                   <input
                     type="checkbox"
                     aria-label={"选择 " + item.file.name}
                     checked={picked.includes(item.uid)}
                     disabled={
-                      !selectable(r, peers, filter.status, progressByMember) ||
-                      (!picked.includes(item.uid) && picked.length >= 128)
+                      !picked.includes(item.uid) && picked.length >= BATCH_LIMIT
                     }
                     onChange={(e) =>
                       choose(
@@ -231,7 +173,7 @@ function Archive({ filter }: { filter: Filter }) {
                       </span>
                     )}
                   </div>
-                  {item.file.size > 0 && (
+                  {live.length > 0 && item.file.size > 0 && (
                     <progress
                       aria-label={item.file.name + " 群发送进度"}
                       max={item.file.size * members.length}
@@ -246,6 +188,7 @@ function Archive({ filter }: { filter: Filter }) {
         {!shown.length &&
           !queue.items.length &&
           !queue.error &&
+          !more &&
           !busy &&
           !error && (
             <div className="empty-files">
@@ -254,7 +197,11 @@ function Archive({ filter }: { filter: Filter }) {
                 ? "没有匹配的文件"
                 : filter.status === "active"
                   ? "没有进行中的传输"
-                  : "暂无文件传输记录"}
+                  : filter.status === "attention"
+                    ? "没有待处理的文件"
+                    : filter.status === "completed"
+                      ? "暂无已完成的传输"
+                      : "暂无文件传输记录"}
             </div>
           )}
         {error && (
@@ -267,13 +214,13 @@ function Archive({ filter }: { filter: Filter }) {
             className="self-center shrink-0"
             variant="outline"
             disabled={busy}
-            onClick={() => load(records.at(-1)?.id)}
+            onClick={() => void load()}
           >
             {busy ? "加载中…" : error ? "重试" : "加载更早文件"}
           </Button>
         )}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -284,19 +231,11 @@ export default function Transfers({
   thread: string;
   recovery: boolean;
 }) {
-  const [status, setStatus] = useState<Status>(
-    recovery ? "interrupted" : "all",
-  );
+  const [status, setStatus] = useState<Status>(recovery ? "attention" : "all");
   const [query, setQuery] = useState("");
   const [direction, setDirection] = useState("");
   const [images, setImages] = useState(false);
   const peer = useSession((s) => s.peers[thread]);
-  const count = useSession(
-    (s) =>
-      s.transfers.filter(
-        (r) => (!thread || r.key === thread) && activeRecord(r),
-      ).length,
-  );
   const filter = useMemo<Filter>(
     () => ({
       key: thread || undefined,
@@ -313,18 +252,15 @@ export default function Transfers({
         <div className="flex items-center justify-between flex-wrap gap-1">
           <DialogTitle className="flex items-center gap-2 truncate">
             <Files className="size-5 text-primary" />
-            {thread ? "聊天文件" : "文件传输中心"}
+            {thread ? "聊天文件" : "文件传输"}
           </DialogTitle>
           <TransferTools />
         </div>
-        <DialogDescription className="truncate">
-          {thread && peer
-            ? displayName(peer) +
-              " · " +
-              (peer.seat ? "群聊" : displayEndpoint(peer))
-            : "单聊、群附件与离线待发 · 点击群文件的发送人数查看成员详情。"}
-        </DialogDescription>
-        {count > 0 && <Traffic thread={thread} key={thread} />}
+        {thread && peer && (
+          <DialogDescription className="truncate">
+            {displayName(peer)} · {peer.seat ? "群聊" : displayEndpoint(peer)}
+          </DialogDescription>
+        )}
       </DialogHeader>
       <div className="archive-filters">
         <div className="archive-search">
@@ -358,20 +294,17 @@ export default function Transfers({
             图片
           </Button>
         </div>
-        <div className="task-toggle">
-          {(Object.keys(statuses) as Status[]).map((id) => (
-            <button
-              key={id}
-              aria-pressed={status === id}
-              onClick={() => setStatus(id)}
-            >
-              {statuses[id]}
-              {id === "active" ? " (" + count + ")" : ""}
-            </button>
-          ))}
-        </div>
       </div>
-      <Archive key={JSON.stringify(filter)} filter={filter} />
+      <Archive
+        key={JSON.stringify([
+          filter.key,
+          filter.outgoing,
+          filter.query,
+          filter.images,
+        ])}
+        filter={filter}
+        select={setStatus}
+      />
     </>
   );
 }

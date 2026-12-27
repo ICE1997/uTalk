@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { useSession, displayName } from "@/stores/session";
 import type { Item } from "@/types/outbox";
+import type { Filter } from "@/types/transfers";
 import {
   describe,
   canSubmit,
@@ -24,14 +25,6 @@ import {
   waiting as waitingToSend,
 } from "./queueItems";
 import { formatSize } from "@/features/transfers/Transfers";
-
-type Filter = {
-  key?: string;
-  status: string;
-  images: boolean;
-  outgoing?: boolean;
-  query: string;
-};
 
 export function usePendingFiles(f: Filter) {
   const [rows, set] = useState<Item[]>([]);
@@ -53,10 +46,7 @@ export function usePendingFiles(f: Filter) {
       if (serial.current === id) report(String(e));
     }
   }, []);
-  const enabled =
-    !f.images &&
-    f.outgoing !== false &&
-    ["all", "offline", "failed", "interrupted"].includes(f.status);
+  const enabled = f.outgoing !== false;
   useEffect(() => {
     if (!enabled || !isTauri()) return;
     let live = true;
@@ -96,15 +86,9 @@ export function usePendingFiles(f: Filter) {
       (i) =>
         (!f.key || f.key === i.key) &&
         (!query || i.body.toLowerCase().includes(query)) &&
-        (f.status === "all" ||
-          (f.status === "offline" && i.state === "waiting") ||
-          (f.status === "interrupted" &&
-            i.state === "waiting" &&
-            !!i.file?.attempts) ||
-          (f.status === "failed" &&
-            ["failed", "unknown", "changed", "expired"].includes(i.state))),
+        (!f.images || (!i.file?.items && /\.(png|jpe?g|webp)$/i.test(i.body))),
     );
-  }, [enabled, f.key, f.query, f.status, rows]);
+  }, [enabled, f.key, f.query, f.images, rows]);
   return useMemo(() => ({ items, error, load }), [items, error, load]);
 }
 
@@ -115,6 +99,7 @@ export const PendingFiles = memo(function PendingFiles({
 }) {
   const peers = useSession((s) => s.peers);
   const focus = useDialogFocus();
+  const [checked, check] = useState<number[]>([]);
   const [confirm, ask] = useState<Item[]>([]);
   const [busy, lock] = useState(false);
   const running = useRef(false);
@@ -123,6 +108,10 @@ export const PendingFiles = memo(function PendingFiles({
     () => queue.items.filter(waitingToSend),
     [queue.items],
   );
+  const picked =
+    waiting.length > 1
+      ? waiting.filter((item) => checked.includes(item.id))
+      : [];
   async function run(items: Item[], send = false) {
     if (running.current) return;
     running.current = true;
@@ -140,6 +129,7 @@ export const PendingFiles = memo(function PendingFiles({
       report(String(e));
     } finally {
       ask([]);
+      check([]);
       await queue.load();
       running.current = false;
       lock(false);
@@ -157,20 +147,36 @@ export const PendingFiles = memo(function PendingFiles({
           <div className="flex justify-between items-center text-sm font-medium">
             <span className="flex items-center gap-2">
               <Clock3 size={15} />
-              单聊待发附件 · {queue.items.length}
+              待发附件 · {queue.items.length}
             </span>
-            {waiting.length > 1 && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => {
-                  focus.release();
-                  ask(waiting);
-                }}
-              >
-                批量取消待发（{waiting.length}）
-              </Button>
+            {picked.length > 0 && (
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1 text-xs">
+                  <input
+                    type="checkbox"
+                    aria-label="全选待发附件"
+                    disabled={busy}
+                    checked={picked.length === waiting.length}
+                    onChange={(e) =>
+                      check(
+                        e.target.checked ? waiting.map((item) => item.id) : [],
+                      )
+                    }
+                  />
+                  全选
+                </label>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    focus.release();
+                    ask(picked);
+                  }}
+                >
+                  批量取消待发（{picked.length}）
+                </Button>
+              </div>
             )}
           </div>
           {queue.items.map((i) => {
@@ -181,6 +187,21 @@ export const PendingFiles = memo(function PendingFiles({
                 key={i.id}
                 className="flex items-center gap-2 border-t mt-2 pt-2"
               >
+                {waiting.length > 1 && waitingToSend(i) && (
+                  <input
+                    type="checkbox"
+                    aria-label={"选择待发 " + i.body}
+                    disabled={busy}
+                    checked={checked.includes(i.id)}
+                    onChange={(e) =>
+                      check(
+                        e.target.checked
+                          ? [...checked, i.id]
+                          : checked.filter((id) => id !== i.id),
+                      )
+                    }
+                  />
+                )}
                 <Icon className="size-5 text-primary" />
                 <div className="flex-1 min-w-0 text-sm">
                   <div className="truncate" title={i.body}>

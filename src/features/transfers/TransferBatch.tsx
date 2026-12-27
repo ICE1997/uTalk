@@ -1,14 +1,6 @@
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useState } from "react";
-import {
-  Download,
-  ListChecks,
-  ListRestart,
-  Pause,
-  Play,
-  X,
-  RotateCcw,
-} from "lucide-react";
+import type { Filter } from "@/types/transfers";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,7 +16,6 @@ import { formatSize } from "./Transfers";
 import {
   BATCH_LIMIT,
   batchTargets,
-  selectable,
   type Operation,
   type Target,
 } from "./batchTargets";
@@ -32,115 +23,46 @@ import { runBatch, type BatchPlan } from "./batchActions";
 
 const actions = {
   accept: "接收",
+  reject: "拒绝",
   pause: "暂停",
   continue: "继续",
-  cancel: "取消任务",
   retry: "重试",
   recover: "恢复中断任务",
-};
-const icons = {
-  accept: Download,
-  pause: Pause,
-  continue: Play,
-  cancel: X,
-  retry: RotateCcw,
-  recover: ListRestart,
-};
+  cancelWaiting: "取消等待",
+  cancel: "取消任务",
+} satisfies Record<Operation, string>;
 
-function BatchShortcuts({
-  scope,
-  busy,
-  targetsFor,
-  start,
-}: {
-  scope: string;
-  busy: boolean;
-  targetsFor: (op: Operation) => Target[];
-  start: (op: Operation, targets: Target[]) => void;
-}) {
-  const recovery = targetsFor("recover");
-  const pause = targetsFor("pause");
-  const resume = targetsFor("continue");
-  const retry =
-    scope === "failed"
-      ? targetsFor("retry").filter(
-          (r) =>
-            r.recipients ||
-            r.item.stage === "failed" ||
-            r.item.stage === "expired",
-        )
-      : [];
-  const cancel = ["waiting", "offline"].includes(scope)
-    ? targetsFor("cancel")
-    : [];
-
-  return (
-    <>
-      {!!pause.length && (
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busy}
-          onClick={() => start("pause", pause)}
-        >
-          全部暂停
-        </Button>
-      )}
-      {!!resume.length && (
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busy}
-          onClick={() => start("continue", resume)}
-        >
-          全部继续
-        </Button>
-      )}
-      {!!retry.length && (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={() => start("retry", retry)}
-        >
-          重试失败任务
-        </Button>
-      )}
-      {!!cancel.length && (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={() => start("cancel", cancel)}
-        >
-          取消等待任务
-        </Button>
-      )}
-      {!!recovery.length && (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={() => start("recover", recovery)}
-        >
-          <ListRestart />
-          恢复中断任务（{recovery.length}）
-        </Button>
-      )}
-    </>
-  );
+function confirmation({ op, directory, targets }: BatchPlan) {
+  switch (op) {
+    case "accept":
+      return `接收至 ${directory}。同名项目自动编号，断点校验通过后继续接收。`;
+    case "reject":
+      return "拒绝以下接收邀请。";
+    case "cancel":
+      return "停止以下任务，不保存新断点。";
+    case "cancelWaiting":
+      return "停止等待以下成员上线，不影响其他成员。";
+    default:
+      return [
+        targets.some((t) => t.item.outgoing) && "重新邀请所列联系人。",
+        targets.some((t) => !t.item.outgoing) &&
+          `群附件接收至 ${directory}。同名项目自动编号，没有匹配断点时从头接收。`,
+      ]
+        .filter(Boolean)
+        .join("");
+  }
 }
 
 export function TransferBatch({
   scope,
-  rows,
+  available,
   picked,
   choose,
 }: {
-  scope: string;
-  rows: TransferRecord[];
-  picked: string[] | null;
-  choose: (v: string[] | null) => void;
+  scope: Filter["status"];
+  available: TransferRecord[];
+  picked: string[];
+  choose: (v: string[]) => void;
 }) {
   const peers = useSession((s) => s.peers);
   const directory = useSession((s) => s.directory);
@@ -149,14 +71,11 @@ export function TransferBatch({
   const focus = useDialogFocus();
   const [plan, review] = useState<BatchPlan | null>(null);
   const progress = useSession((s) => s.progressByMember);
-  const available = rows.filter((r) => selectable(r, peers, scope, progress));
   const selectedIds = new Set(picked);
-  const selected = picked
-    ? available.filter((record) => selectedIds.has(record.item.uid))
-    : [];
-  function forAction(list: TransferRecord[], op: Operation) {
-    return batchTargets(list, op, scope, peers, progress);
-  }
+  const selected = available.filter((record) =>
+    selectedIds.has(record.item.uid),
+  );
+  const all = selected.length === Math.min(BATCH_LIMIT, available.length);
 
   async function run(
     op: Operation,
@@ -168,7 +87,7 @@ export function TransferBatch({
     report("");
     try {
       report(await runBatch({ op, targets, directory: confirmedDir }, scope));
-      choose(null);
+      choose([]);
       review(null);
     } finally {
       lock(false);
@@ -183,84 +102,61 @@ export function TransferBatch({
   }
   return (
     <>
-      <div className="bulk-tools">
-        {picked === null ? (
-          <>
-            <Button
-              disabled={busy || !available.length}
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                choose([]);
-                report("");
-              }}
-            >
-              <ListChecks />
-              批量操作
-            </Button>
-            <BatchShortcuts
-              scope={scope}
-              busy={busy}
-              targetsFor={(op) => forAction(rows, op)}
-              start={start}
-            />
-          </>
-        ) : (
-          <>
-            <label className="flex gap-1.5 items-center text-xs">
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={
-                  selected.length > 0 &&
-                  selected.length === Math.min(BATCH_LIMIT, available.length)
-                }
-                onChange={(e) =>
-                  choose(
-                    e.target.checked
-                      ? available.slice(0, BATCH_LIMIT).map((r) => r.item.uid)
-                      : [],
-                  )
-                }
-              />
-              全选（{selected.length}）
-            </label>
-            {(["accept", "pause", "continue", "retry", "cancel"] as const).map(
-              (op) => {
-                const targets = forAction(selected, op);
-                const Icon = icons[op];
-                return (
-                  <Button
-                    key={op}
-                    disabled={busy || !targets.length}
-                    size="sm"
-                    variant="ghost"
-                    aria-label={"批量" + actions[op]}
-                    title={actions[op] + " " + targets.length + " 项"}
-                    onClick={() => start(op, targets)}
-                  >
-                    <Icon />
-                    {actions[op]}
-                  </Button>
-                );
-              },
-            )}
-            <Button
-              size="sm"
-              variant="ghost"
+      {selected.length > 0 ? (
+        <div className="bulk-tools" role="group" aria-label="批量操作">
+          <label
+            className="flex gap-1.5 items-center text-xs"
+            title={`全选已加载的可操作任务，最多 ${BATCH_LIMIT} 项`}
+          >
+            <input
+              type="checkbox"
               disabled={busy}
-              onClick={() => choose(null)}
-            >
-              完成
-            </Button>
-          </>
-        )}
-        {note && (
-          <span role="status" className="truncate text-xs" title={note}>
-            {note}
-          </span>
-        )}
-      </div>
+              checked={all}
+              ref={(node) => {
+                if (node) node.indeterminate = !all;
+              }}
+              onChange={(e) =>
+                choose(
+                  e.target.checked
+                    ? available.slice(0, BATCH_LIMIT).map((r) => r.item.uid)
+                    : [],
+                )
+              }
+            />
+            全选（{selected.length}）
+          </label>
+          {(Object.keys(actions) as Operation[]).map((op) => {
+            const targets = batchTargets(selected, op, scope, peers, progress);
+            if (!targets.length) return null;
+            return (
+              <Button
+                key={op}
+                disabled={busy}
+                size="sm"
+                variant="ghost"
+                aria-label={"批量" + actions[op]}
+                title={actions[op] + " " + targets.length + " 项"}
+                onClick={() => start(op, targets)}
+              >
+                {op === "recover" ? "恢复" : actions[op]}
+              </Button>
+            );
+          })}
+          <Button
+            className="ml-auto"
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => choose([])}
+          >
+            取消选择
+          </Button>
+        </div>
+      ) : note ? (
+        <span role="status" className="truncate text-xs" title={note}>
+          {note}
+        </span>
+      ) : null}
       <Dialog
         open={!!plan}
         onOpenChange={(v) => {
@@ -277,15 +173,7 @@ export function TransferBatch({
                 {actions[plan.op]}（{plan.targets.length}）
               </DialogTitle>
               <DialogDescription className="break-all">
-                {plan.op === "accept"
-                  ? "接收至 " +
-                    plan.directory +
-                    "。同名文件和文件夹自动编号，断点校验通过后继续接收。请核对每项来源。"
-                  : plan.op === "cancel"
-                    ? "将停止所列任务，待接收的邀请会被拒绝。主动取消不会保存新断点。"
-                    : "发送任务会重新邀请所列联系人。收到的群附件会重试接收至 " +
-                      plan.directory +
-                      "，同名自动编号。没有匹配断点时将从头接收。"}
+                {confirmation(plan)}
               </DialogDescription>
             </DialogHeader>
             <ul className="space-y-2 max-h-[34dvh] overflow-auto text-sm">
@@ -322,7 +210,11 @@ export function TransferBatch({
                 返回
               </Button>
               <Button
-                variant={plan.op === "cancel" ? "destructive" : "default"}
+                variant={
+                  ["cancel", "cancelWaiting", "reject"].includes(plan.op)
+                    ? "destructive"
+                    : "default"
+                }
                 disabled={busy}
                 onClick={() => void run(plan.op, plan.targets, plan.directory)}
               >

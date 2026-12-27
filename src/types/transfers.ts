@@ -13,16 +13,7 @@ export type Choice = PickedFile & {
 
 export type Filter = {
   key?: string;
-  status:
-    | "all"
-    | "active"
-    | "waiting"
-    | "offline"
-    | "interrupted"
-    | "completed"
-    | "failed"
-    | "cancelled"
-    | "rejected";
+  status: "all" | "active" | "attention" | "completed";
   query: string;
   outgoing?: boolean;
   images: boolean;

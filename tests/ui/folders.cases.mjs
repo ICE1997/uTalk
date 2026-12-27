@@ -239,7 +239,7 @@ test("重新上线后查看中断记录，收到同文件新邀请时收起提�
   await click("查看中断记录");
   const dialog = page.getByRole("dialog");
   await dialog
-    .getByRole("button", { name: "已中断", exact: true, pressed: true })
+    .getByRole("button", { name: "待处理 (1)", exact: true, pressed: true })
     .waitFor();
   await dialog.getByText("图纸.zip", { exact: true }).first().waitFor();
   await page.keyboard.press("Escape");
@@ -280,7 +280,7 @@ test("批量接收文件和文件夹，历史断点提示，跳过发送任务",
   });
   await page.getByText(/曾保留 64 KB/).waitFor();
   await click("文件传输");
-  await click("批量操作");
+  await page.getByLabel("选择 原始资料").check();
   const dialog = page.getByRole("dialog").first();
   await dialog.getByText(/全选（/).click();
   await click("批量接收");

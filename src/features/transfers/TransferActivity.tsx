@@ -1,67 +1,81 @@
 import { outboxApi } from "@/api/outbox";
 import { desktopEvents } from "@/api/events";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import type { Item } from "@/types/outbox";
 import { nextRefresh, orderedItems } from "@/features/chat/queueItems";
 import { ArrowUpRight, ArrowDownLeft, History, Clock3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { Contact } from "@/types/session";
+import type { Contact, TransferRecord, Transfer } from "@/types/session";
 import { useSession, groupRecipients } from "@/stores/session";
 import { latestIssue } from "@/lib/recovery";
 import { formatSize } from "./Transfers";
 
-function sample(thread: string) {
+function sample(
+  rows: TransferRecord[],
+  progressByMember: Record<string, Transfer>,
+) {
   let up = 0,
     down = 0,
-    total = 0,
-    waiting = 0;
-  const { transfers, progressByMember } = useSession.getState();
-  for (const r of transfers) {
-    const { item, key } = r;
-    if (thread && thread !== key) continue;
+    uploading = 0,
+    downloading = 0;
+  for (const r of rows) {
+    const { item } = r;
     const group = groupRecipients(r);
     if (group.length) {
       for (const d of group) {
         if (d.status !== "pending" || !d.uid) continue;
         const t = progressByMember[d.uid];
-        if (t?.stage === "transferring") {
-          total++;
-          if (!t.paused) up += t.bps ?? 0;
-        } else if (!t || t.stage === "waiting") waiting++;
+        if (t?.stage === "transferring" && !t.paused) {
+          uploading++;
+          up += t.bps ?? 0;
+        }
       }
       continue;
     }
-    if (item.stage === "waiting" && !item.outgoing) waiting++;
-    if (item.stage !== "transferring") continue;
-    total++;
-    if (item.paused) continue;
-    if (item.outgoing) up += item.bps ?? 0;
-    else down += item.bps ?? 0;
+    if (item.stage !== "transferring" || item.paused) continue;
+    if (item.outgoing) {
+      uploading++;
+      up += item.bps ?? 0;
+    } else {
+      downloading++;
+      down += item.bps ?? 0;
+    }
   }
-  return { up, down, total, waiting };
+  return { up, down, uploading, downloading, total: uploading + downloading };
 }
-export function Traffic({ thread }: { thread: string }) {
-  const [samples, set] = useState(() => [sample(thread)]);
+export function Traffic({ rows }: { rows: TransferRecord[] }) {
+  const progress = useSession((s) => s.progressByMember);
+  const current = sample(rows, progress);
+  return current.total ? <TrafficChart current={current} /> : null;
+}
+
+function TrafficChart({ current }: { current: ReturnType<typeof sample> }) {
+  const [samples, set] = useState(() => [current]);
+  const record = useEffectEvent(() => {
+    const next = current;
+    set((s) => [...s.slice(-44), next]);
+  });
   useEffect(() => {
-    const timer = setInterval(() => {
-      const next = sample(thread);
-      set((s) => [...s.slice(-44), next]);
-    }, 1000);
+    const timer = setInterval(() => record(), 1000);
     return () => clearInterval(timer);
-  }, [thread]);
+  }, []);
   const now = samples.at(-1)!;
   const peak = Math.max(1, ...samples.flatMap((s) => [s.up, s.down]));
   return (
     <div className="traffic">
       <div>
-        <span>
-          <ArrowUpRight size={14} />
-          发送 {formatSize(now.up)}/s
-        </span>
-        <span>
-          <ArrowDownLeft size={14} />
-          接收 {formatSize(now.down)}/s
-        </span>
+        {now.uploading > 0 && (
+          <span>
+            <ArrowUpRight size={14} />
+            发送 {formatSize(now.up)}/s
+          </span>
+        )}
+        {now.downloading > 0 && (
+          <span className="download-speed">
+            <ArrowDownLeft size={14} />
+            接收 {formatSize(now.down)}/s
+          </span>
+        )}
       </div>
       <svg
         role="img"
@@ -75,7 +89,15 @@ export function Traffic({ thread }: { thread: string }) {
           strokeDasharray="3 4"
         />
         {(["up", "down"] as const).map((k) => (
-          <g key={k} color={k === "up" ? "#147e6f" : "#446fc1"}>
+          <g
+            key={k}
+            display={
+              (k === "up" ? now.uploading : now.downloading)
+                ? undefined
+                : "none"
+            }
+            color={k === "up" ? "#147e6f" : "#446fc1"}
+          >
             <polyline
               points={samples
                 .map(
@@ -102,7 +124,7 @@ export function Traffic({ thread }: { thread: string }) {
       </svg>
       <small>
         近 45 秒<br />
-        {now.total} 项传输 · {now.waiting} 项待收
+        {now.total} 项传输
       </small>
     </div>
   );

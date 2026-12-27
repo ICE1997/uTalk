@@ -13,6 +13,7 @@
 | 聊天输入、回看与定位 | `features/chat/Conversation.tsx` 组装界面，`ConversationComposer` 订阅草稿，`MessageHistory` 渲染列表，`useConversationHistory` 维护阅读位置，`useMessageActions` 处理消息操作 |
 | 图片与附件 | `features/chat/attachments` 负责选择、预览和组合消息。原生文件选择结果只带令牌和元数据，转换成草稿时才标注内容类型 |
 | 建群、邀请、回执 | `features/groups/roomContacts.ts` 计算可选成员，`RoomForm` 管理确认流程，`BatchDelivery` 和 `DeliveryRow` 更新投递状态 |
+| 文件传输筛选 | `features/transfers/transferStatus.ts` 归类实时记录与待发附件，`useTransferArchive.ts` 合并分页和实时进度，`utalk-storage/src/files/scope.rs` 在分页前应用相同规则 |
 | 传输批量操作 | `features/transfers/batchTargets.ts` 筛选目标，`batchActions.ts` 执行操作，`TransferBatch.tsx` 显示确认和结果 |
 | MCP 客户端与授权 | `features/mcp/McpPanel.tsx` 管理面板，`GrantEditor` 编辑授权，`grantPolicy.ts` 生成和校验参数。实际权限由 Rust 端执行 |
 | 主题和窗口适配 | `styles.css` 定义全局加载次序。基础规则在前，桌面和窄窗口适配、深色主题及下拉框兼容规则在后。延迟加载的面板可保留局部样式 |
@@ -24,6 +25,13 @@
 3. 组件订阅需要展示的字段。更新联系人时替换发生变化的对象和外层映射，确保派生值可按引用复用。草稿、预览和传输进度只在相关组件更新。
 4. 运行 `pnpm check:frontend` 检查前端依赖方向、静态循环、命令注册和事件名称，并执行 TypeScript 类型检查。名称检查不会验证 Rust 序列化结果，修改接口仍需核对可选参数、空值和返回结构。
 5. `pnpm test:ui` 统一运行数据和界面测试。可用 `node --test tests/ui/native-groups.cases.mjs` 单独运行内网通群聊。浏览器场景使用 `tests/support/desktop.mjs` 提供的合成数据，覆盖真实 React 组件，不读本机用户数据库。
+
+### 文件传输的分类与操作
+
+- 同一文件只进入一个状态标签。收件邀请归「待处理」，发件邀请归「进行中」。群文件以需要手动处理的成员为先，全部成功才归「已完成」。自动重邀到期后根据成员状态重新分类。
+- `recent_transfers` 还要载入较早的活动任务，包括收到的邀请和仍有成员传输的群卡。启动时加载的范围比「进行中」更广。不要用界面筛选替代它。
+- 单聊中断时，存储层按传输 UID 确认是否已交由待发队列处理。标有 `outbox_managed` 的历史记录只在「全部」保留，继续发送和取消由待发任务负责。旧记录缺失关联信息时，不能凭文件名推断。
+- 操作栏根据当前勾选的任务和成员状态计算可用操作。确认后再次检查目标和接收目录，批量拒收、取消传输、取消等待分别执行。
 
 ## 单聊发送与恢复
 
