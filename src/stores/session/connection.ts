@@ -82,6 +82,7 @@ export function connectionActions(
               : s.log,
         }));
       } catch (e) {
+        requests.invalidate();
         set((s) => ({
           ...offline(s),
           error: String(e),
@@ -96,6 +97,8 @@ export function connectionActions(
       try {
         await networkApi.disconnect();
         const peers = await loadPeers();
+        // A history search may have started while the bridge was disconnecting.
+        requests.invalidate();
         set((s) => ({
           ...offline(s),
           peers,
@@ -103,6 +106,7 @@ export function connectionActions(
           log: addLog(s.log, "已断开连接"),
         }));
       } catch (e) {
+        requests.invalidate();
         set((s) => ({ ...offline(s), error: String(e) }));
       }
     },

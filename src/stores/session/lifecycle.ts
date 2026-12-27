@@ -7,6 +7,7 @@ import type { LinkStatus } from "@/types/session";
 import { addLog, type SessionStore } from "./access";
 import { loadPeers, preferredTab } from "./directory";
 import { offline } from "./connection";
+import { useDrafts } from "../drafts";
 import type { PageRequests } from "./paging";
 import { offlineFlags } from "./presence";
 
@@ -52,7 +53,7 @@ function openUnread(store: SessionStore) {
   // 通知不能覆盖编辑中的草稿或关闭未处理的文件弹窗。
   if (
     document.querySelector('[role="dialog"]') ||
-    document.querySelector<HTMLTextAreaElement>(".conversation textarea")?.value
+    useDrafts.getState().entries[state.selected]
   )
     return;
   state.select(target.key);

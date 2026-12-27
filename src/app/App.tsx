@@ -27,6 +27,7 @@ import { UsersRound as GroupIcon } from "lucide-react";
 import { Contacts } from "@/features/contacts/Contacts";
 import { ListDivider } from "@/components/shared/PaneControls";
 import { useSession, inProgress } from "@/stores/session";
+import { selectInvited, selectUnread } from "./navigation";
 import bubbles from "@/bubbles.svg";
 
 const Conversation = lazy(async () => ({
@@ -110,23 +111,15 @@ function Welcome() {
 
 // Keep background activity out of the component that owns the active chat.
 function UnreadBadge() {
-  const peers = useSession((s) => s.peers);
-  let count = 0;
-  for (const key in peers) {
-    count += peers[key].unread;
-    if (count > 99) break;
-  }
+  const count = useSession(selectUnread);
   return (
     count > 0 && <span className="nav-count">{count > 99 ? "99+" : count}</span>
   );
 }
 
 function InviteBadge() {
-  const peers = useSession((s) => s.peers);
-  for (const key in peers)
-    if (peers[key].seat?.state === "invited")
-      return <span className="nav-count">!</span>;
-  return null;
+  const invited = useSession(selectInvited);
+  return invited ? <span className="nav-count">!</span> : null;
 }
 
 function TransferBadge() {
