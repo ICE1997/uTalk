@@ -1,3 +1,4 @@
+import { Reminders } from "./Reminders";
 import { Portrait, loadPortrait } from "./OwnCard";
 import { Security } from "./Security";
 import { Library } from "./Library";
@@ -231,6 +232,7 @@ export function App() {
         >
           <Star />
         </Button>
+        <Reminders onJump={() => setDrawer(false)} />
         <Button
           size="icon"
           variant="ghost"

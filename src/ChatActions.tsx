@@ -1,7 +1,11 @@
+import { ForwardDialog } from "./ForwardDialog";
+import { usePersonal } from "./personal";
 import { useState, useRef, useEffect, type ReactNode } from "react";
 import { isImage } from "./ImagePreview";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  Pin,
+  Bell,
   ImageDown,
   Copy,
   Undo2,
@@ -16,7 +20,6 @@ import {
   Mail,
   Clock3,
   EyeOff,
-  Check,
   X,
 } from "lucide-react";
 import {
@@ -32,9 +35,6 @@ import { Input } from "@/components/ui/input";
 import {
   displayName,
   inProgress,
-  peerInfo,
-  canText,
-  canFiles,
   useSession,
   type Contact,
   type Message,
@@ -46,6 +46,8 @@ export type Action =
   | "sticker"
   | "reply"
   | "copy"
+  | "pin"
+  | "remind"
   | "forward"
   | "star"
   | "select"
@@ -106,6 +108,7 @@ export function Popup({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const m = at.message;
+  const marked = usePersonal((s) => s.marks.find((row) => row.id === m?.id));
   useEffect(() => {
     const el = ref.current!;
     el.style.top =
@@ -189,6 +192,8 @@ export function Popup({
               <X />,
             )}
           {entry("star", m.starred ? "取消收藏" : "收藏", <Star />)}
+          {entry("pin", marked?.pinned ? "取消置顶" : "个人置顶", <Pin />)}
+          {entry("remind", marked?.due ? "修改提醒" : "稍后提醒", <Bell />)}
           {entry("select", "多选", <CheckSquare />)}
           <hr />
           {entry("delete", "删除", <Trash2 />)}
@@ -303,9 +308,42 @@ export function SelectionBar({
   act: Act;
   close: () => void;
 }) {
+  const bar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if (
+        e.isComposing ||
+        document.querySelector(
+          '[role="dialog"]:not([data-closed]),[role="menu"]',
+        ) ||
+        (e.target instanceof Element &&
+          e.target.closest("input,textarea,[contenteditable=true]"))
+      )
+        return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "f"
+      ) {
+        e.preventDefault();
+        bar.current
+          ?.querySelector<HTMLButtonElement>("[data-forward]")
+          ?.click();
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [close]);
   return (
-    <section className="selection-bar">
+    <section ref={bar} className="selection-bar">
       <span>已选 {items.length} / 20</span>
+      <small className="selection-tips">
+        Shift 连选 · Ctrl + Shift + F 转发 · Esc 退出
+      </small>
       <Button
         size="sm"
         variant="ghost"
@@ -335,6 +373,8 @@ export function SelectionBar({
               (!!m.transfer.folder || m.transfer.stage !== "completed"),
           )
         }
+        data-forward=""
+        title="转发（Ctrl + Shift + F）"
         onClick={() => act("forward", items)}
       >
         转发
@@ -350,6 +390,7 @@ export function SelectionBar({
       <Button
         variant="ghost"
         size="icon-sm"
+        title="退出多选（Esc）"
         aria-label="退出多选"
         onClick={close}
       >
@@ -364,7 +405,6 @@ const titles = {
   delete: "删除消息",
   clear: "清空聊天记录",
   hide: "移除会话",
-  forward: "转发消息",
   export: "导出聊天记录",
 };
 const localDate = (date: string, next = false) => {
@@ -387,10 +427,7 @@ export function ConfirmAction({
   close: () => void;
 }) {
   const { action, items, through } = prompt;
-  const peers = useSession((s) => s.peers);
   const manage = useSession((s) => s.manage);
-  const [query, setQuery] = useState("");
-  const [to, setTo] = useState<string[]>([]);
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [html, setHtml] = useState(false);
@@ -399,20 +436,10 @@ export function ConfirmAction({
   const [result, setResult] = useState("");
   const name = displayName(person);
   const dangerous = action === "clear" || action === "delete";
-  const canForward = (p: Contact) =>
-    canText(p) && !(!canFiles(p) && items.some((m) => m.transfer));
-  const options = Object.values(peers).filter(
-    (p) =>
-      !p.seat &&
-      p.online &&
-      canForward(p) &&
-      !p.changed &&
-      p.key !== person.key &&
-      [displayName(p), p.nick, p.addr].some((value) =>
-        value.toLowerCase().includes(query.trim().toLowerCase()),
-      ),
-  );
+  if (action === "forward")
+    return <ForwardDialog person={person} items={items} close={close} />;
   async function confirm() {
+    if (action === "forward") return;
     setBusy(true);
     setError("");
     try {
@@ -443,47 +470,7 @@ export function ConfirmAction({
           setResult("已导出 " + output.count + " 条消息到 " + output.path);
         return;
       }
-      if (action === "forward") {
-        // Snapshot the confirmed recipients. Re-check live identities in Rust.
-        let sent = 0;
-        const failures: string[] = [];
-        for (const key of to) {
-          const peer = peers[key];
-          for (const m of items) {
-            try {
-              if (!peer?.online || !canForward(peer) || peer.changed)
-                throw Error("联系人暂时无法接收消息");
-              if (m.transfer)
-                await invoke("forward_file", {
-                  key: person.key,
-                  id: m.id,
-                  peer: peerInfo(peer),
-                });
-              else
-                await invoke("send_message", {
-                  peer: peerInfo(peer),
-                  text: m.text,
-                });
-              sent++;
-            } catch (e) {
-              failures.push(
-                (peer ? displayName(peer) : "离线联系人") + " · " + String(e),
-              );
-            }
-          }
-        }
-        if (failures.length) {
-          setResult(
-            "已提交 " +
-              sent +
-              " 条，失败 " +
-              failures.length +
-              " 条。" +
-              failures[0],
-          );
-          return;
-        }
-      } else if (action === "delete")
+      if (action === "delete")
         await manage(person.key, { action, ids: items.map((m) => m.id) });
       else await manage(person.key, { action, through });
       close();
@@ -518,22 +505,18 @@ export function ConfirmAction({
               : action === "clear"
                 ? "清空与 " +
                   name +
-                  " 的本地消息、收藏、文件记录和草稿。此操作无法撤销，磁盘文件和对方记录将保留。"
+                  " 的本地消息、收藏、提醒、置顶、文件记录和草稿。此操作无法撤销，磁盘文件和对方记录将保留。"
                 : action === "delete"
                   ? "删除所选 " +
                     items.length +
-                    " 条本地消息及其收藏，保留磁盘文件和对方记录。此操作无法撤销。"
+                    " 条本地消息及其收藏、提醒和置顶，保留磁盘文件和对方记录。此操作无法撤销。"
                   : action === "hide"
                     ? "从会话列表移除 " +
                       name +
                       " 并将当前消息标记为已读。历史记录和草稿保留，新消息会让会话重新出现。"
-                    : action === "export"
-                      ? "导出与 " +
-                        name +
-                        " 的本地消息。日期留空表示不限，附件仅记录名称，请妥善保管明文文件。"
-                      : "选择在线联系人，逐条发送 " +
-                        items.length +
-                        " 条消息。文字只转发正文，附件需要对方接收。"}
+                    : "导出与 " +
+                      name +
+                      " 的本地消息。日期留空表示不限，附件仅记录名称，请妥善保管明文文件。"}
           </DialogDescription>
         </DialogHeader>
         {result ? (
@@ -542,59 +525,12 @@ export function ConfirmAction({
           </div>
         ) : (
           <>
-            {(action === "delete" || action === "forward") && (
+            {action === "delete" && (
               <div className="message-review">
                 {items.map((m) => (
                   <p key={m.id}>{describe(m)}</p>
                 ))}
               </div>
-            )}
-            {action === "forward" && (
-              <>
-                <Input
-                  type="search"
-                  aria-label="搜索收件人"
-                  placeholder="搜索在线联系人或 IP"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-                <div className="recipient-list">
-                  {options.map((p) => (
-                    <button
-                      key={p.key}
-                      disabled={busy}
-                      aria-pressed={to.includes(p.key)}
-                      onClick={() =>
-                        setTo((v) =>
-                          v.includes(p.key)
-                            ? v.filter((k) => k !== p.key)
-                            : [...v, p.key],
-                        )
-                      }
-                    >
-                      <span className="avatar">
-                        {Array.from(displayName(p))[0]}
-                      </span>
-                      <span className="truncate">{displayName(p)}</span>
-                      <small>{p.addr.split(":")[0]}</small>
-                      {to.includes(p.key) && <Check className="size-4" />}
-                    </button>
-                  ))}
-                  {!options.length && (
-                    <p className="hint">暂无匹配的其他在线联系人</p>
-                  )}
-                </div>
-                {to.length > 0 && (
-                  <p className="text-sm wrap-anywhere text-primary">
-                    发送给{" "}
-                    {to
-                      .map((k) =>
-                        peers[k] ? displayName(peers[k]) : "离线联系人",
-                      )
-                      .join("、")}
-                  </p>
-                )}
-              </>
             )}
             {action === "export" && (
               <>
@@ -643,17 +579,7 @@ export function ConfirmAction({
           </Button>
           {!result && (
             <Button
-              disabled={
-                busy ||
-                (action === "forward" &&
-                  (!to.length ||
-                    to.some(
-                      (k) =>
-                        !peers[k]?.online ||
-                        !canForward(peers[k]) ||
-                        peers[k].changed,
-                    )))
-              }
+              disabled={busy}
               variant={dangerous ? "destructive" : "default"}
               onClick={confirm}
             >
@@ -661,15 +587,13 @@ export function ConfirmAction({
                 ? "处理中…"
                 : action === "recall"
                   ? "确认撤回"
-                  : action === "forward"
-                    ? "确认转发"
-                    : action === "export"
-                      ? "选择保存位置"
-                      : action === "hide"
-                        ? "确认移除"
-                        : action === "clear"
-                          ? "确认清空"
-                          : "确认删除"}
+                  : action === "export"
+                    ? "选择保存位置"
+                    : action === "hide"
+                      ? "确认移除"
+                      : action === "clear"
+                        ? "确认清空"
+                        : "确认删除"}
             </Button>
           )}
         </DialogFooter>

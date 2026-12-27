@@ -79,6 +79,12 @@ function desktop() {
     b: [msg(5, "今天先确定评审时间。"), msg(6, "收到", true)],
   };
   const handlers = {};
+  const marks = new Map();
+  let phrases = [{ id: 1, category: "日常", body: "收到，谢谢！" }];
+  window.fireReminders = () => {
+    for (const m of marks.values()) if (m.due) m.notified = true;
+    handlers["utalk-reminder"]();
+  };
   let currentListener = 0;
   let seat;
   const announce = (event) => handlers["utalk-event"](event);
@@ -414,6 +420,42 @@ function desktop() {
       calls.push({ cmd, args });
       const { key, change, id, text, filter } = args;
       switch (cmd) {
+        case "list_phrases":
+          return structuredClone(phrases);
+        case "save_phrase":
+          if (id) phrases = phrases.filter((p) => p.id !== id);
+          phrases.push({ ...args, id: id || phrases.length + 1 });
+          return;
+        case "remove_phrase":
+          phrases = phrases.filter((p) => p.id !== id);
+          return;
+        case "message_marks":
+          return structuredClone(
+            [...marks.values()].filter((r) =>
+              messages[r.key]?.some((m) => m.id === r.id),
+            ),
+          );
+        case "mark_message": {
+          const row = marks.get(id) || {
+            key,
+            id,
+            due: null,
+            pinned: false,
+            notified: false,
+            excerpt: messages[key].find((m) => m.id === id).text,
+          };
+          if (change.kind === "pin") {
+            if (change.pinned)
+              for (const item of marks.values())
+                if (item.key === key) item.pinned = false;
+            row.pinned = change.pinned;
+          } else {
+            row.due = change.due;
+            row.notified = false;
+          }
+          marks.set(id, row);
+          return;
+        }
         case "lock_status":
           if (args.lock) locked = true;
           return locked;
@@ -952,6 +994,11 @@ function desktop() {
           return;
         }
         case "forward_file":
+          if (window.failForward && args.room) {
+            window.failForward = false;
+            throw Error("接收方暂不可用");
+          }
+          return;
         case "reveal":
           return;
         default:
@@ -3567,4 +3614,218 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
     ),
   );
   await shot("group-queue-small");
+});
+
+test("常用语分类、编辑、删除、光标插入和斜杠选中不发送", async (t) => {
+  const { page, click, edit, shot } = await screen(t);
+  await edit.fill("进展 ");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Control+/");
+  await click("新增");
+  await page.getByLabel("分类", { exact: true }).fill("验收");
+  await page.getByLabel("正文", { exact: true }).fill("明天跟进");
+  await click("保存");
+  await click("验收");
+  await click("编辑常用语");
+  await page.getByLabel("正文", { exact: true }).fill("明天跟进\n收到后确认");
+  await click("保存");
+  await page.getByRole("searchbox", { name: "搜索常用语" }).fill("验收");
+  await shot("phrases");
+  await page.locator(".phrase-insert").click();
+  await page.waitForFunction(() =>
+    document.querySelector(".rich-editor").textContent.includes("收到后确认"),
+  );
+  assert.match(await edit.textContent(), /^进展 明天跟进\n收到后确认/);
+  await edit.fill("先看 https://");
+  assert.equal(
+    await page.getByRole("listbox", { name: "常用语建议" }).count(),
+    0,
+  );
+  await edit.fill("草稿 ");
+  await edit.press("End");
+  await page.keyboard.insertText("/验收");
+  await page.getByRole("listbox", { name: "常用语建议" }).waitFor();
+  await edit.press("Enter");
+  assert.equal(await edit.textContent(), "草稿 明天跟进\n收到后确认");
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) =>
+        ["send_message", "send_composition"].includes(c.cmd),
+      ),
+    ),
+    false,
+  );
+  await click("常用语");
+  await click("验收");
+  await click("删除常用语");
+  await click("确认删除");
+  await page.locator(".phrase-insert").first().waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "验收", exact: true }).count(),
+    0,
+  );
+});
+
+test("个人置顶和稍后提醒各自生效，定位、完成与删除同步", async (t) => {
+  const { page, menu, entry, click, shot } = await screen(t);
+  await menu(1);
+  await entry("个人置顶");
+  await page
+    .locator(".personal-pin")
+    .getByText(/明天上午/)
+    .waitFor();
+  await menu(1);
+  await entry("稍后提醒");
+  await click("5 分钟后");
+  await menu(4);
+  await entry("个人置顶");
+  await page.locator(".personal-pin").getByText(/周五/).waitFor();
+  await page.evaluate(() => window.fireReminders());
+  await page.locator(".due-toast").waitFor();
+  await shot("due");
+  await page.locator(".due-toast button").first().click();
+  await page.locator(".phrase-insert").click();
+  await page.locator('.located[data-id="1"]').waitFor();
+  await click("消息提醒");
+  await click("完成提醒");
+  await page.getByText(/暂无提醒/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await menu(4);
+  await entry("删除");
+  await click("确认删除");
+  await page.locator(".personal-pin").waitFor({ state: "detached" });
+});
+
+test("合并转发到联系人和原生群，按原顺序预览，仅重试失败的附件", async (t) => {
+  const { page, menu, entry, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    window.groupTransfer();
+    window.failForward = true;
+  });
+  await menu(4);
+  await entry("多选");
+  await page.locator('.line[data-id="3"]').click();
+  await page.locator('.line[data-id="2"]').click();
+  await page.keyboard.press("Control+Shift+f");
+  await click("合并转发");
+  const rows = page.locator(".recipient-list");
+  await rows.getByText("陈松").click();
+  await rows.getByText("绘图小组").click();
+  await shot("merged");
+  await click("确认转发");
+  await page.getByText("已提交 3 项，失败 1 项").waitFor();
+  await click("仅重试失败项（1）");
+  await page.getByText("已提交 4 项，失败 0 项").waitFor();
+  const calls = await page.evaluate(() =>
+    window.calls.filter((c) =>
+      ["post_room", "send_message", "forward_file"].includes(c.cmd),
+    ),
+  );
+  assert.deepEqual(
+    calls.map((c) => c.cmd),
+    [
+      "send_message",
+      "forward_file",
+      "post_room",
+      "forward_file",
+      "forward_file",
+    ],
+  );
+  assert.deepEqual(calls[3].args, calls[4].args);
+  assert.match(calls[3].args.room.id, /^nwt:/);
+  const text = calls[0].args.text;
+  assert.equal(text, calls[2].args.text);
+  assert.match(
+    text,
+    /^【聊天记录 · 1\/1】\nDESKTOP-UT01　\d{4}-.*\n│ 可以，我把排期发给你。\n林清　.*\n│ \[文件\] 排期.xlsx\n林清　.*\n│ 周五可以发第一版吗？$/u,
+  );
+  assert.ok(!text.includes("D:/"));
+  await click("完成");
+});
+
+test("逐条转发可选择群聊，合并卡片可展开且转发不触发提及", async (t) => {
+  const { page, menu, entry, click, shot } = await screen(t);
+  await page.evaluate(() => window.invite());
+  await click("群聊");
+  await page.getByText("绘图小组").click();
+  await click("查看邀请");
+  await click("接受邀请");
+  await page.getByLabel("输入消息").waitFor();
+  await click("会话");
+  await page.getByText("林清", { exact: true }).first().click();
+  await menu(2);
+  await entry("转发");
+  await page.locator(".recipient-list").getByText("绘图小组").click();
+  await click("确认转发");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await menu(4);
+  await entry("多选");
+  await page.locator('.line[data-id="1"]').click();
+  await click("转发");
+  await click("合并转发");
+  await page.locator(".recipient-list").getByText("绘图小组").click();
+  await click("确认转发");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  const posts = await page.evaluate(() =>
+    window.calls.filter((c) => c.cmd === "post_room").map((c) => c.args),
+  );
+  assert.equal(posts[0].text, "可以，我把排期发给你。");
+  assert.deepEqual(posts[1].mentions, []);
+  assert.match(posts[1].text, /^【uTalk 聊天记录 · 1\/1】/u);
+  await page.evaluate((body) => window.receiveText(body), posts[1].text);
+  await page.locator(".transcript-card").click();
+  await page.locator(".transcript-detail").getByText(/周五/).waitFor();
+  assert.equal(await page.locator(".transcript-detail time").count(), 2);
+  await shot("record");
+});
+
+test("合并转发按字节分段，保留换行与 Unicode，伪造格式按普通文本显示", async (t) => {
+  const { page } = await screen(t);
+  const result = await page.evaluate(async () => {
+    const { pages, parseTranscript, heading } =
+      await import("/src/transcript.ts");
+    const body = "群🙂<b>第一行</b>\n│ 下一行 & ".repeat(285);
+    const pagesOut = pages([
+      { author: "李工", time: "2026-12-26 01:02:03", body },
+    ]);
+    const data = pagesOut.map(
+      (p, i) => heading(i + 1, pagesOut.length, true) + p,
+    );
+    const invalid = data[0] + "\n未引用的内容";
+    return {
+      split: data.length > 1,
+      complete:
+        data.map((s) => parseTranscript(s).entries[0].body).join("") === body,
+      small: data.every((s) => new TextEncoder().encode(s).length <= 3100),
+      invalid: parseTranscript(invalid),
+    };
+  });
+  assert.deepEqual(result, {
+    split: true,
+    complete: true,
+    small: true,
+    invalid: null,
+  });
+});
+test("多选支持反向 Shift 连选与 Esc，撤回后拒绝提交", async (t) => {
+  const { page, menu, entry, click } = await screen(t);
+  await menu(4);
+  await entry("多选");
+  await page.locator('.line[data-id="1"]').click({ modifiers: ["Shift"] });
+  await page.getByText("已选 4 / 20").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByLabel("输入消息").waitFor();
+  await menu(4);
+  await entry("转发");
+  await page.locator(".recipient-list").getByText("陈松").click();
+  await page.evaluate(() => window.mockRecall(4));
+  await click("确认转发");
+  await page.getByText(/原消息已撤回或会话已切换/).waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "send_message"),
+    ),
+    false,
+  );
 });

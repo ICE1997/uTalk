@@ -7,6 +7,7 @@ import "./security.css";
 import "./directory.css";
 import "./desktop.css";
 import "./theme.css";
+import "./messaging.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -1,3 +1,4 @@
+import { refreshMarks } from "./personal";
 import {
   asRoom,
   refreshRooms,
@@ -450,6 +451,8 @@ export const useSession = create<Session>((set, get) => ({
   },
   async manage(key, change) {
     await invoke("manage_messages", { key, change });
+    if (change.action === "delete" || change.action === "clear")
+      void refreshMarks();
     if (change.action === "mute") {
       set((s) => ({
         muted: [
@@ -846,6 +849,7 @@ export const useSession = create<Session>((set, get) => ({
     }
     if (!current) return;
     if (event.type === "revised" && event.message.recalled) {
+      void refreshMarks();
       const drafts = useDrafts.getState();
       const draft = drafts.entries[key];
       if (draft?.reply?.id === event.message.id)

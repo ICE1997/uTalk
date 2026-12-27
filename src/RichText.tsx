@@ -1,3 +1,4 @@
+import { usePersonal, matching } from "./personal";
 import {
   useRef,
   useLayoutEffect,
@@ -207,13 +208,35 @@ const Attachment = Node.create({
   },
 });
 
-type Options = { from: number; to: number; values: string[]; active: number };
+type Options = {
+  categories?: string[];
+  from: number;
+  to: number;
+  values: string[];
+  active: number;
+};
 function candidates(editor: Editor, seat?: Seat): Options | null {
-  if (!seat || !editor.isFocused || editor.view.composing) return null;
+  if (!editor.isFocused || editor.view.composing) return null;
   const { selection, doc } = editor.state;
   if (!selection.empty) return null;
   const to = selection.from;
   const value = doc.textBetween(Math.max(0, to - 66), to, "", " ");
+  const slash = /(?:^|\s)\/([^\s/]{0,48})$/u.exec(value);
+  if (slash) {
+    const entries = matching(usePersonal.getState().phrases, slash[1]).slice(
+      0,
+      7,
+    );
+    if (entries.length)
+      return {
+        from: to - slash[1].length - 1,
+        to,
+        active: 0,
+        values: entries.map((p) => p.body),
+        categories: entries.map((p) => p.category),
+      };
+  }
+  if (!seat) return null;
   const match = /(?:^|[\s，。！？、,!?：:；;（）()])@([^\s@]{0,48})$/u.exec(
     value,
   );
@@ -244,13 +267,23 @@ export default function RichText(props: Props) {
   useLayoutEffect(() => {
     latest.current = props;
   });
+  useLayoutEffect(() => {
+    if (options)
+      root.current?.parentElement
+        ?.querySelector<HTMLElement>('[aria-selected="true"]')
+        ?.scrollIntoView({ block: "nearest" });
+  }, [options]);
   function choose(index: number) {
     const e = editor.current;
     const match = choices.current;
     if (!e || !match || !e.isEditable) return;
     e.view.dispatch(
       e.state.tr
-        .insertText(match.values[index] + " ", match.from, match.to)
+        .insertText(
+          match.values[index] + (match.categories ? "" : " "),
+          match.from,
+          match.to,
+        )
         .scrollIntoView(),
     );
     e.view.focus();
@@ -436,7 +469,11 @@ export default function RichText(props: Props) {
   return (
     <section className="rich-wrap">
       {options && (
-        <div role="listbox" aria-label="提及群成员" className="mention-options">
+        <div
+          role="listbox"
+          aria-label={options.categories ? "常用语建议" : "提及群成员"}
+          className="mention-options"
+        >
           {options.values.map((v, i) => (
             <button
               role="option"
@@ -445,7 +482,14 @@ export default function RichText(props: Props) {
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(i)}
             >
-              {v}
+              {options.categories ? (
+                <span className="phrase-option">
+                  <small>{options.categories[i]}</small>
+                  <span className="truncate">{v}</span>
+                </span>
+              ) : (
+                v
+              )}
             </button>
           ))}
         </div>

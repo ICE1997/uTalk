@@ -267,7 +267,7 @@ impl Picked {
 pub(crate) async fn verify_batch(
     app: &tauri::AppHandle,
     peer: utalk_core::Peer,
-) -> Result<(), String> {
+) -> Result<tempfile::TempDir, String> {
     use utalk_core::Stage;
     use utalk_storage::History;
     let win = app
@@ -453,7 +453,7 @@ pub(crate) async fn verify_batch(
                         return Err("forwarded the wrong file".into());
                     }
                     crate::files::cancel_file(app.state(), rows[0].item.uid.clone()).await?;
-                    return Ok(());
+                    return Ok(dir);
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(30)).await;
             }

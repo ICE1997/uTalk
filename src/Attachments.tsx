@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/dialog";
 import { MemberPicker } from "./RoomActions";
 import { target, mentionsFor } from "./rooms";
+import { Phrases } from "./Phrases";
 import { Emoji } from "./Emoji";
 import { formatSize } from "./Transfers";
 import {
@@ -468,6 +469,7 @@ export default function Composer({
       )}
       <div className="file-tools">
         {contact.seat && <MemberPicker seat={contact.seat} insert={insert} />}
+        <Phrases insert={insert} disabled={busy} />
         <Emoji
           sticker={
             textOnly

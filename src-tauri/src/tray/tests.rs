@@ -169,7 +169,8 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|_| "reply timeout")??;
-    tokio::time::timeout(
+    // Keep the original downloads available when forwarding into a room.
+    let _downloads = tokio::time::timeout(
         Duration::from_secs(12),
         crate::selection::verify_batch(app, thread.peer),
     )
@@ -266,8 +267,8 @@ fn shell_icon_and_close_to_tray() {
     assert_eq!(code, 31);
     tauri::async_runtime::block_on(async {
         let db = History::open(&db_path).await.unwrap();
-        // Direct text, reply, eight file returns, one batch text and a group reply.
-        assert_eq!(db.unread_total().await.unwrap(), 12);
+        // Direct text, reply, eight file returns, one batch text, a group reply and a returned group file.
+        assert_eq!(db.unread_total().await.unwrap(), 13);
         db.close().await;
     });
 }
@@ -282,7 +283,8 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
         .remove(0)
         .peer;
     let report =
-        crate::rooms::send_batch(app.state(), vec![peer], "群发测试".into(), vec![]).await?;
+        crate::rooms::send_batch(app.state(), vec![peer.clone()], "群发测试".into(), vec![])
+            .await?;
     if report[0].sent != 1 {
         return Err("batch failed".into());
     }
@@ -309,19 +311,40 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    let received = db
+        .recent_transfers()
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|r| !r.item.outgoing && r.item.stage == utalk_core::Stage::Completed)
+        .ok_or("missing completed download")?;
+    let transcript = format!(
+        "【uTalk 聊天记录 · 1/1】\n托盘测试　2026-12-26 12:00:00\n│ [文件] {}",
+        received.item.file.name
+    );
+    let room = crate::rooms::Target { id, version: 2 };
+    let source = |thread: &str, id: i64| {
+        serde_json::from_value::<crate::chat::ForwardSource>(
+            serde_json::json!({"key":thread,"ids":[id]}),
+        )
+        .unwrap()
+    };
     crate::rooms::post_room(
         app.state(),
         db.clone(),
-        crate::rooms::Target { id, version: 2 },
-        "回声测试".into(),
+        room.clone(),
+        transcript.clone(),
         None,
         vec![],
-        None,
+        Some(source(&received.key, received.id)),
     )
     .await?;
     loop {
         let page = db.page(&key, None, "").await.map_err(|e| e.to_string())?;
         if page.messages.len() == 2 && page.messages[0].status.as_deref() == Some("delivered") {
+            if page.messages[1].text != transcript {
+                return Err("transcript changed in room".into());
+            }
             if page.messages[1]
                 .details
                 .as_ref()
@@ -344,5 +367,40 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
     {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    Ok(())
+    let recalled = db
+        .page(&key, None, "")
+        .await
+        .map_err(|e| e.to_string())?
+        .messages[0]
+        .id;
+    if source(&key, recalled).check(&db).await.is_ok() {
+        return Err("recalled source accepted".into());
+    }
+    crate::chat::forward_file(
+        app.state(),
+        db.clone(),
+        received.key,
+        received.id,
+        peer,
+        Some(room),
+    )
+    .await?;
+    loop {
+        let page = db.page(&key, None, "").await.map_err(|e| e.to_string())?;
+        if let Some(item) = page
+            .messages
+            .iter()
+            .filter_map(|m| m.transfer.as_ref())
+            .find(|t| !t.outgoing && t.stage == utalk_core::Stage::Waiting)
+        {
+            if item.file.name != received.item.file.name
+                || item.file.size != received.item.file.size
+            {
+                return Err("wrong forwarded group file".into());
+            }
+            crate::files::cancel_file(app.state(), item.uid.clone()).await?;
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }

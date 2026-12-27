@@ -1,3 +1,7 @@
+import { TranscriptCard } from "./TranscriptCard";
+import { parseTranscript } from "./transcript";
+import { Pinned, Schedule } from "./Reminders";
+import { usePersonal, mark } from "./personal";
 import { Portrait } from "./OwnCard";
 import { GroupRoster } from "./GroupRoster";
 import { avatarTone } from "./appearance";
@@ -162,7 +166,7 @@ const MessageRow = memo(function MessageRow({
   selected: boolean | null;
   onMenu: (menu: MenuAt) => void;
   act: Act;
-  onToggle: (id: number) => void;
+  onToggle: (id: number, range: boolean) => void;
   name: string;
   thread: string;
   m: Message;
@@ -180,6 +184,13 @@ const MessageRow = memo(function MessageRow({
   const [expanded, setExpanded] = useState(false);
   const [unfolded, unfold] = useState(false);
   const body = expanded && m.original_text ? m.original_text : m.text;
+  const transcript = useMemo(
+    () =>
+      query || m.transfer || m.recalled || selected !== null
+        ? null
+        : parseTranscript(body),
+    [body, query, m.transfer, m.recalled, selected],
+  );
   const preview = useMemo(() => {
     if (query || m.transfer || m.recalled) return body;
     const lines = body.split("\n", 13);
@@ -213,7 +224,7 @@ const MessageRow = memo(function MessageRow({
         if (selected !== null) {
           e.preventDefault();
           e.stopPropagation();
-          onToggle(m.id);
+          if (!m.recalled) onToggle(m.id, e.shiftKey);
         }
       }}
     >
@@ -226,7 +237,7 @@ const MessageRow = memo(function MessageRow({
           {m.status ? <Portrait /> : Array.from(sender)[0]}
         </span>
       )}
-      {selected !== null && (
+      {selected !== null && !m.recalled && (
         <button
           role="checkbox"
           aria-label={"选择消息 " + m.id}
@@ -279,7 +290,9 @@ const MessageRow = memo(function MessageRow({
               <span>{m.quote.excerpt}</span>
             </button>
           )}
-          {index < 0 ? (
+          {transcript ? (
+            <TranscriptCard data={transcript} />
+          ) : index < 0 ? (
             folded ? (
               preview + "…"
             ) : (
@@ -292,7 +305,7 @@ const MessageRow = memo(function MessageRow({
               {body.slice(index + query.length)}
             </>
           )}
-          {preview !== body && (
+          {!transcript && preview !== body && (
             <button
               className="fold-toggle"
               aria-expanded={!folded}
@@ -430,21 +443,34 @@ export function Conversation({
   const [policy, setPolicy] = useState(false);
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const [reminder, schedule] = useState<number | null>(null);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [checks, setChecks] = useState<number[] | null>(null);
-  const toggle = useCallback(
-    (id: number) =>
-      setChecks((old) =>
-        !old
-          ? null
-          : old.includes(id)
-            ? old.filter((i) => i !== id)
-            : old.length >= 20
-              ? old
-              : [...old, id],
-      ),
-    [],
-  );
+  const toggle = useCallback((id: number, range: boolean) => {
+    const visible = useSession
+      .getState()
+      .page.messages.filter((m) => !m.recalled)
+      .map((m) => m.id);
+    setChecks((old) => {
+      if (!old) return null;
+      const next = old.filter((n) => visible.includes(n));
+      const anchor = next.at(-1);
+      if (range && anchor !== undefined) {
+        const from = visible.indexOf(anchor),
+          to = visible.indexOf(id);
+        if (to >= 0) {
+          const span = visible.slice(
+            Math.min(from, to),
+            Math.max(from, to) + 1,
+          );
+          if (to < from) span.reverse();
+          return [...new Set([...next, ...span])].slice(0, 20);
+        }
+      }
+      if (next.includes(id)) return next.filter((n) => n !== id);
+      return next.length < 20 ? [...next, id] : next;
+    });
+  }, []);
   const [unsupported, setUnsupported] = useState("");
   const legacy = !p.native_chat && p.charset === "Gbk";
   const checkText = legacy ? (reply?.excerpt || "") + text : "";
@@ -517,6 +543,18 @@ export function Conversation({
       const current = useDrafts.getState().entries[key];
       const fail = (error: unknown) =>
         useSession.setState({ error: String(error) });
+      if (action === "pin") {
+        const id = items[0].id;
+        const pinned = !usePersonal
+          .getState()
+          .marks.some((r) => r.id === id && r.pinned);
+        void mark(key, id, { kind: "pin", pinned }).catch(fail);
+        return;
+      }
+      if (action === "remind") {
+        schedule(items[0].id);
+        return;
+      }
       if (action === "outbox") {
         setOutbox(true);
         return;
@@ -1029,6 +1067,10 @@ export function Conversation({
             <Ellipsis />
           </Button>
         </header>
+        <Pinned thread={p.key} />
+        {reminder !== null && (
+          <Schedule thread={p.key} id={reminder} close={() => schedule(null)} />
+        )}
         {p.online &&
           !p.seat &&
           (canQueue && !outbox && !covered ? (
@@ -1283,7 +1325,9 @@ export function Conversation({
         {checks ? (
           <SelectionBar
             act={act}
-            items={page.messages.filter((m) => checks.includes(m.id))}
+            items={page.messages.filter(
+              (m) => !m.recalled && checks.includes(m.id),
+            )}
             close={() => setChecks(null)}
           />
         ) : (
