@@ -47,7 +47,12 @@ pub(super) struct NativeEvent {
 enum Command {
     Profile(OwnCard, String),
     Group(Ipv4Addr, String, Vec<(Option<u64>, Vec<u8>)>),
-    Observe(Ipv4Addr, String, Ipv4Addr),
+    Observe {
+        ip: Ipv4Addr,
+        uid: String,
+        subnet: Ipv4Addr,
+        seen: Instant,
+    },
     Send {
         ip: Ipv4Addr,
         uid: String,
@@ -154,7 +159,15 @@ impl Worker {
         let _ = self.queue(Command::Hold(ip, active));
     }
     pub fn observe(&self, ip: Ipv4Addr, uid: &str, subnet: Ipv4Addr) {
-        let _ = self.queue(Command::Observe(ip, uid.into(), subnet));
+        self.observe_at(ip, uid, subnet, Instant::now());
+    }
+    pub fn observe_at(&self, ip: Ipv4Addr, uid: &str, subnet: Ipv4Addr, seen: Instant) {
+        let _ = self.queue(Command::Observe {
+            ip,
+            uid: uid.into(),
+            subnet,
+            seen,
+        });
     }
     pub(crate) fn send(
         &self,
@@ -234,6 +247,11 @@ struct Connection {
     state: Session,
     last: Instant,
 }
+impl Connection {
+    fn handshake_expired(&self, now: Instant) -> bool {
+        !self.state.sent && now.duration_since(self.last) > Duration::from_secs(6)
+    }
+}
 struct Directory {
     next_sweep: Instant,
     host: Host<Socket>,
@@ -310,25 +328,21 @@ impl Directory {
                     c.held = held;
                 }
             }
-            Command::Refresh => {
-                // Wake only outstanding connection attempts. Do not rotate
-                // live sessions, reactivate idle slots or extend any lease.
-                let now = Instant::now();
-                for contact in self.contacts.values_mut() {
-                    if contact.dial_at.is_some() && now.duration_since(contact.seen) < TTL {
-                        contact.dial_at = Some(now);
-                    }
-                }
-                self.next_sweep = now;
-            }
+            Command::Refresh => self.refresh(),
             Command::Reset => {
                 for conn in self.sessions.drain().map(|(_, v)| v) {
                     self.host.peer_mut(conn.peer).reset()
                 }
                 self.contacts.clear();
             }
-            Command::Observe(ip, uid, subnet) => {
-                if ip == self.settings.bind
+            Command::Observe {
+                ip,
+                uid,
+                subnet,
+                seen,
+            } => {
+                if seen.elapsed() >= TTL
+                    || ip == self.settings.bind
                     || ip.is_unspecified()
                     || ip.is_multicast()
                     || ip.is_loopback() != self.settings.bind.is_loopback()
@@ -339,7 +353,7 @@ impl Directory {
                 }
                 if let Some(old) = self.contacts.get_mut(&ip) {
                     if old.uid == uid {
-                        old.seen = Instant::now();
+                        old.seen = old.seen.max(seen);
                         old.subnet = subnet;
                         if !self.sessions.contains_key(&ip) && old.dial_at.is_none() {
                             old.dial_at = Some(Instant::now())
@@ -356,7 +370,7 @@ impl Directory {
                     Contact {
                         uid,
                         subnet,
-                        seen: Instant::now(),
+                        seen,
                         dial_at: Some(Instant::now()),
                         failures: 0,
                         held: false,
@@ -391,6 +405,27 @@ impl Directory {
                 }
             }
         }
+    }
+
+    fn refresh(&mut self) {
+        let now = Instant::now();
+        // 休眠时未完成的握手可能已超时。先回收，再唤醒重试，避免刚恢复网络就进入退避。
+        // 保留已建立的文字会话、传输和主动让出的空闲名额。
+        let stalled: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|(&ip, conn)| conn.handshake_expired(now).then_some(ip))
+            .collect();
+        for ip in stalled {
+            self.settings.diagnostics.record(Signal::HandshakeTimeout);
+            self.close(ip, true);
+        }
+        for contact in self.contacts.values_mut() {
+            if contact.dial_at.is_some() && now.duration_since(contact.seen) < TTL {
+                contact.dial_at = Some(now);
+            }
+        }
+        self.next_sweep = now;
     }
 
     fn poll(&mut self) -> io::Result<()> {
@@ -428,7 +463,7 @@ impl Directory {
                 continue;
             }
             if let Some(conn) = self.sessions.get(&ip) {
-                if !conn.state.sent && now.duration_since(conn.last) > Duration::from_secs(6) {
+                if conn.handshake_expired(now) {
                     self.settings.diagnostics.record(Signal::HandshakeTimeout);
                     expired.push((ip, false));
                 }

@@ -155,13 +155,7 @@ impl Engine {
                 self.announce_native().await;
                 Ok(())
             }
-            Action::Discover => {
-                if self.discovery.recovery.next.is_some() {
-                    self.ensure_directory().await;
-                }
-                self.refresh_directory();
-                self.announce(self.online(Presence::Entry)).await
-            }
+            Action::Discover => self.refresh_discovery().await,
             Action::Targets {
                 targets,
                 department,
@@ -259,6 +253,15 @@ impl Engine {
     ) -> Result<()> {
         self.replace_targets(targets);
         self.change_department(department)?;
+        // 先撤销旧目标，再唤醒仍在等待的原生握手，避免重新连接已移除的地址。
+        self.refresh_discovery().await
+    }
+
+    async fn refresh_discovery(&mut self) -> Result<()> {
+        if self.discovery.recovery.next.is_some() {
+            self.ensure_directory().await;
+        }
+        self.refresh_directory();
         self.announce(self.online(Presence::Entry)).await
     }
 

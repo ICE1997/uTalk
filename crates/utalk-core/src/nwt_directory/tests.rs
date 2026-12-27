@@ -1,5 +1,104 @@
 use super::*;
 
+// 只绑定系统分配的回环端口。不启动工作线程，握手和租期由暂停的时钟驱动。
+fn recovery_directory() -> Directory {
+    let settings = Settings {
+        diagnostics: Default::default(),
+        bind: Ipv4Addr::LOCALHOST,
+        device: [b'a'; 32],
+        instance: [b'a'; 16],
+        name: "恢复测试".into(),
+        department: String::new(),
+        port: 0,
+    };
+    Directory {
+        host: Host::new(
+            Socket::bind((settings.bind, 0)).unwrap(),
+            HostSettings {
+                peer_limit: SLOTS,
+                channel_limit: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+        uid: "a".repeat(32),
+        settings,
+        hello: Default::default(),
+        contacts: HashMap::new(),
+        sessions: HashMap::new(),
+        tx: mpsc::channel(1).0,
+        next_sweep: Instant::now(),
+    }
+}
+
+fn observed(address: u8, seen: Instant) -> Command {
+    Command::Observe {
+        ip: Ipv4Addr::new(127, 0, 0, address),
+        uid: format!("{address:032x}"),
+        subnet: Ipv4Addr::new(127, 255, 255, 255),
+        seen,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_preserves_the_original_discovery_lease() {
+    let mut directory = recovery_directory();
+    let first = Instant::now();
+    tokio::time::advance(TTL - Duration::from_secs(1)).await;
+    directory.process(observed(2, first));
+    directory.process(Command::Refresh);
+    let ip = Ipv4Addr::new(127, 0, 0, 2);
+    assert_eq!(directory.contacts[&ip].seen, first);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    directory.sweep();
+    assert!(directory.contacts.is_empty());
+    directory.process(observed(2, first));
+    assert!(directory.contacts.is_empty());
+    directory.process(observed(2, Instant::now()));
+    assert_eq!(directory.contacts[&ip].seen, Instant::now());
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_wakes_backoff_and_expired_handshakes_without_disturbing_live_files() {
+    let mut directory = recovery_directory();
+    let ip = |address| Ipv4Addr::new(127, 0, 0, address);
+    let first = Instant::now();
+    for address in 2..=6 {
+        directory.process(observed(address, first));
+        directory.contacts.get_mut(&ip(address)).unwrap().dial_at = None;
+    }
+    tokio::time::advance(Duration::from_secs(7)).await;
+    let now = Instant::now();
+    for (address, last) in [(2, first), (3, first), (4, now)] {
+        let mut state = Session::default();
+        if address == 3 {
+            state.sent = true;
+            state.chat = true;
+            state.port = Some(6000);
+            directory.contacts.get_mut(&ip(address)).unwrap().held = true;
+        }
+        directory.sessions.insert(
+            ip(address),
+            Connection {
+                peer: PeerID(usize::from(address)),
+                state,
+                last,
+            },
+        );
+    }
+    directory.contacts.get_mut(&ip(5)).unwrap().dial_at = Some(now + Duration::from_secs(30));
+    directory.process(Command::Refresh);
+    assert!(!directory.sessions.contains_key(&ip(2)));
+    assert_eq!(directory.contacts[&ip(2)].dial_at, Some(now));
+    assert!(directory.contacts[&ip(3)].held);
+    assert!(directory.sessions[&ip(3)].state.chat);
+    assert_eq!(directory.sessions[&ip(3)].state.port, Some(6000));
+    assert!(directory.sessions.contains_key(&ip(4)));
+    assert_eq!(directory.contacts[&ip(5)].dial_at, Some(now));
+    assert_eq!(directory.contacts[&ip(6)].dial_at, None);
+    assert!(directory.contacts.values().all(|c| c.seen == first));
+}
+
 #[tokio::test]
 #[ignore = "requires loopback UDP 9012"]
 async fn directory_loopback_roundtrip() {
@@ -881,7 +980,7 @@ async fn directory_loopback_native_ports_retry_in_place() {
     let report = h.diagnostics().await.unwrap();
     assert!(!report.discovery && !report.sessions && report.retry_seconds.is_some());
     drop(discovery);
-    h.discover().await.unwrap();
+    h.set_discovery(vec![], "恢复测试".into()).await.unwrap();
     let report = h.diagnostics().await.unwrap();
     assert!(report.discovery && !report.sessions && report.retry_seconds.is_some());
     drop(service);

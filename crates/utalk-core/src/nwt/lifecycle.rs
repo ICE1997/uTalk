@@ -58,7 +58,8 @@ impl Discovery {
         worker.active = active.clone();
         for (&ip, seen) in &self.seen {
             if seen.transport && seen.when.elapsed() < TTL {
-                worker.observe(ip, &seen.uid, self.network(ip));
+                // 重建原生监听时沿用上次收到对方报文的时间，不能给旧地址续期。
+                worker.observe_at(ip, &seen.uid, self.network(ip), seen.when);
             }
         }
         self.worker = Some(worker);

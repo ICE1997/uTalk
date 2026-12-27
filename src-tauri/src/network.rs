@@ -25,7 +25,7 @@ pub struct Link {
     waiting: String,
     last_status: Option<Status>,
     recovery: Recovery,
-    pending_change: bool,
+    pending_change: Option<AdapterChange>,
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -55,21 +55,31 @@ pub struct Info {
     startup: bool,
 }
 
-// Don't tear down active transfers when a DHCP/VPN change reports a
-// temporary empty adapter list. A manual refresh always uses the latest plan.
-fn defer_change(pending: &mut bool, old: Option<&Plan>, next: &Result<Plan, String>) -> bool {
+#[derive(PartialEq, Eq)]
+enum AdapterChange {
+    Unavailable,
+    Replacement(Plan),
+}
+
+// DHCP/VPN 切换时可能依次读到空列表、临时地址、原地址。
+// 只有连续两次看到同一种变化，后台检查才会拆掉仍健康的监听。
+fn defer_change(
+    pending: &mut Option<AdapterChange>,
+    old: Option<&Plan>,
+    next: &Result<Plan, String>,
+) -> bool {
     let Some(old) = old else { return false };
-    let changed = !next
-        .as_ref()
-        .is_ok_and(|p| p.local == old.local && p.bind == old.bind);
-    if !changed {
-        return false;
+    let change = match next {
+        Ok(plan) if plan.local == old.local && plan.bind == old.bind => return false,
+        Ok(plan) => AdapterChange::Replacement(plan.clone()),
+        Err(_) => AdapterChange::Unavailable,
+    };
+    if pending.as_ref() == Some(&change) {
+        false
+    } else {
+        *pending = Some(change);
+        true
     }
-    if *pending {
-        return false;
-    }
-    *pending = true;
-    true
 }
 async fn adapters() -> Result<Vec<Interface>, String> {
     tokio::task::spawn_blocking(interfaces)
@@ -119,7 +129,7 @@ impl Link {
 
     pub async fn disconnect(&mut self) -> Result<(), String> {
         self.last_status = None;
-        self.pending_change = false;
+        self.pending_change = None;
         self.recovery = Recovery::default();
         self.lan = None;
         self.plan = None;
@@ -154,7 +164,7 @@ impl Link {
         }
         // DHCP or a VPN may briefly drop the interface then return on exactly
         // the same IP. Keep live transfers but refresh stale discovery state.
-        let resumed = std::mem::take(&mut self.pending_change) && plan.is_ok();
+        let resumed = self.pending_change.is_some() && plan.is_ok();
         self.reconcile(app, plan, wake, manual || resumed).await;
     }
 
@@ -176,6 +186,7 @@ impl Link {
         let Some((nick, prefs)) = &self.lan else {
             return;
         };
+        self.pending_change = None;
         let mode = if prefs.native_only {
             SessionMode::NativeOnly
         } else {
@@ -642,7 +653,7 @@ mod diagnostics_tests {
 
     #[test]
     fn transient_adapter_loss_gets_one_poll_to_recover() {
-        let mut pending = false;
+        let mut pending = None;
         let first = Plan {
             nwt: true,
             bind: "192.0.2.1:2425".parse().unwrap(),
@@ -662,9 +673,34 @@ mod diagnostics_tests {
             Some(&first),
             &Ok(first.clone())
         ));
-        pending = false;
+        pending = None;
         assert!(defer_change(&mut pending, Some(&first), &Ok(other.clone())));
         assert!(!defer_change(&mut pending, Some(&first), &Ok(other)));
+    }
+
+    #[test]
+    fn a_missing_adapter_does_not_confirm_an_unrelated_address_or_prefix() {
+        let old = Plan {
+            nwt: true,
+            bind: "192.0.2.1:2425".parse().unwrap(),
+            department: String::new(),
+            local: vec![("ethernet".into(), "192.0.2.1".parse().unwrap(), 24)],
+            targets: vec![],
+        };
+        let mut pending = None;
+        let missing = Err("DHCP".to_string());
+        let mut next = old.clone();
+        next.local[0].0 = "vpn".into();
+        assert!(defer_change(&mut pending, Some(&old), &missing));
+        assert!(defer_change(&mut pending, Some(&old), &Ok(next.clone())));
+        next.local[0].2 = 16;
+        assert!(defer_change(&mut pending, Some(&old), &Ok(next.clone())));
+        assert!(!defer_change(&mut pending, Some(&old), &Ok(next)));
+
+        // 初次上线及已断网后的恢复无需额外等待。持续不可用也只等一次。
+        assert!(!defer_change(&mut pending, None, &Ok(old.clone())));
+        assert!(defer_change(&mut pending, Some(&old), &missing));
+        assert!(!defer_change(&mut pending, Some(&old), &missing));
     }
     #[tokio::test]
     async fn only_transient_background_read_failures_get_one_retry() {
