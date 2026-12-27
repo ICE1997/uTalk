@@ -2,7 +2,8 @@
 //! identity pins are local only, and never reconstructed from a backup.
 use super::*;
 use std::collections::HashMap;
-use utalk_core::rooms::{self, Details, Post, Seat, State, TextIdentity, TextResult, TextRetry};
+use utalk_core::rooms::{self, Seat, TextIdentity, TextResult, TextRetry};
+use utalk_domain::rooms::{Details, Post, State};
 
 #[cfg(test)]
 mod tests;

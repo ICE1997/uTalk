@@ -2,7 +2,8 @@
 //! expected recipient address stay in SQLite, never in retry IPC arguments.
 use super::*;
 use std::net::SocketAddrV4;
-use utalk_core::{FileSnapshot, GroupTarget, rooms::Details};
+use utalk_core::{FileSnapshot, GroupTarget};
+use utalk_domain::rooms::Details;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {

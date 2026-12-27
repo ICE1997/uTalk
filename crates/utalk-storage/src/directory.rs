@@ -2,7 +2,7 @@
 //! A cached address can supply a display hint, never permission to send.
 use super::*;
 use serde::Deserialize;
-use utalk_core::Client;
+use utalk_domain::Client;
 
 const MAX_DIRECTORY: i64 = 16_384;
 

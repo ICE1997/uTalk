@@ -1,6 +1,7 @@
 use super::*;
 use sqlx::Row;
 use utalk_core::FileSnapshot;
+use utalk_domain::{Client, Stage};
 
 #[derive(Debug, Serialize)]
 pub struct FileInfo {
@@ -56,10 +57,7 @@ fn identity(p: &Peer) -> Option<String> {
         return Some(format!("secure:{fp}"));
     }
     let uid = p.nwt_uid.as_deref()?;
-    if p.client != utalk_core::Client::Nwt
-        || uid.len() != 32
-        || !uid.bytes().all(|c| c.is_ascii_hexdigit())
-    {
+    if p.client != Client::Nwt || uid.len() != 32 || !uid.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     Some(format!("classic:{}:{uid}", p.addr))

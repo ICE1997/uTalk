@@ -1,0 +1,144 @@
+//! End-to-end event ordering and storage boundaries for the per-connection journal.
+use utalk_core::{Event, Transfer};
+use utalk_domain::{DocumentId, Peer, Stage};
+use utalk_storage::{
+    History,
+    journal::{Journal, Notice, peer_key},
+};
+
+fn peer(last_octet: u8, uid: &str) -> Peer {
+    let addr = format!("192.0.2.{last_octet}:2425").parse().unwrap();
+    let mut peer = Peer::nwt_device(addr);
+    peer.nwt_uid = Some(uid.into());
+    peer.native_profile = true;
+    peer.native_chat = true;
+    peer.nwt_thread = true;
+    peer
+}
+
+fn image(peer: &Peer, doc: &str, uid: &str) -> Transfer {
+    serde_json::from_value(serde_json::json!({
+        "uid":uid, "classic_document":doc, "addr":peer.addr, "packet":7,
+        "file":{"id":301,"name":"示例.png","size":7,"modified":0,"image":true},
+        "stage":"waiting","done":0,"outgoing":false
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn interleaved_documents_keep_legacy_segment_ids_and_replay_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.db");
+    let db = History::open(&path).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let uid = "a".repeat(32);
+    let a = peer(1, &uid);
+    let b = peer(2, &"b".repeat(32));
+    for peer in [a.clone(), b.clone()] {
+        journal.push(Event::Online { peer }).await.unwrap();
+    }
+    let document = "Ab".repeat(16);
+    let scope = DocumentId::from_parts(&uid, &document).unwrap();
+    let segment = |peer: &Peer, position| Event::Incoming {
+        addr: peer.addr,
+        id: 7,
+        document: Some(document.clone()),
+        text: "片段".into(),
+        segment: position,
+    };
+    let events = [
+        segment(&a, 0),
+        segment(&b, 0),
+        Event::Transfer {
+            item: image(&a, &document, "image"),
+        },
+        segment(&a, u16::MAX),
+    ];
+    for event in events {
+        assert!(matches!(
+            journal.push(event).await.unwrap(),
+            Some(Notice::Message { .. })
+        ));
+    }
+    drop(journal);
+    db.close().await;
+    let db = History::open(&path).await.unwrap();
+    assert_eq!(db.unread_total().await.unwrap(), 2);
+    let key = peer_key(&a).unwrap();
+    let messages = db.page(&key, None, "").await.unwrap().messages;
+    assert_eq!(messages.len(), 3);
+    assert!(messages[1].transfer.is_some());
+    for (message, n) in messages.iter().zip([0, 0, u16::MAX]) {
+        let device = message.device.as_deref().unwrap();
+        assert_eq!(device, scope.segment(n));
+        assert_eq!(DocumentId::parse(device).as_ref(), Some(&scope));
+    }
+    let mut journal = Journal::new(db.clone(), None);
+    journal
+        .push(Event::Online { peer: a.clone() })
+        .await
+        .unwrap();
+    assert!(journal.push(segment(&a, u16::MAX)).await.unwrap().is_none());
+    assert_eq!(db.mark_read(&key, messages[1].id).await.unwrap(), 0);
+    assert_eq!(db.mark_read(&key, messages[2].id).await.unwrap(), 1);
+    assert_eq!(db.unread_total().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn attachment_constraint_failure_leaves_no_thread_or_pending_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("events.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(1, &"a".repeat(32));
+    let b = peer(2, &"b".repeat(32));
+    for peer in [a.clone(), b.clone()] {
+        journal.push(Event::Online { peer }).await.unwrap();
+    }
+    let doc = "c".repeat(32);
+    let mut first = image(&a, &doc, "collision");
+    let Some(Notice::Message { message, .. }) = journal
+        .push(Event::Transfer {
+            item: first.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("first transfer was not recorded");
+    };
+    first.stage = Stage::Completed;
+    first.done = first.file.size;
+    journal.push(Event::Transfer { item: first }).await.unwrap();
+
+    // Reusing a completed transfer ID should fail inside the transaction,
+    // after allocating the candidate conversation, row ID and device scope.
+    let duplicate = image(&b, &doc, "collision");
+    assert!(
+        journal
+            .push(Event::Transfer {
+                item: duplicate.clone()
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(db.threads().await.unwrap().len(), 1);
+    let stale = Transfer {
+        stage: Stage::Transferring,
+        ..duplicate
+    };
+    assert!(matches!(
+        journal.push(Event::Transfer { item: stale }).await,
+        Err(utalk_storage::Error::NoPeer)
+    ));
+    let Some(Notice::Message { key, message: next }) = journal
+        .push(Event::Transfer {
+            item: image(&b, &doc, "fresh"),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("next transfer was not recorded");
+    };
+    assert_eq!(key, peer_key(&b).unwrap());
+    assert_eq!(next.id, message.id + 1);
+    assert_eq!(db.unread_total().await.unwrap(), 2);
+}

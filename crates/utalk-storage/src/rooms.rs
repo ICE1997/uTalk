@@ -1,7 +1,27 @@
 use super::*;
 use utalk_core::rooms::{Book, Seat};
+use utalk_domain::{
+    DocumentId, Stage,
+    rooms::{State, TransferSummary},
+};
 
 impl History {
+    pub(super) async fn has_received_post(
+        &self,
+        thread: &str,
+        author: &str,
+        post: &str,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM received_posts WHERE thread=? AND author=? AND post=?)",
+        )
+        .bind(thread)
+        .bind(author)
+        .bind(post)
+        .fetch_one(&self.0)
+        .await?)
+    }
+
     pub async fn book(&self) -> Result<Book> {
         let me = sqlx::query_scalar("SELECT device FROM installation WHERE singleton=1")
             .fetch_one(&self.0)
@@ -31,17 +51,13 @@ impl History {
             .await?;
         super::room_text::revoke(&mut tx, seat).await?;
         if let Some(native) = &seat.native
-            && (native.synced || seat.state != utalk_core::rooms::State::Active)
+            && (native.synced || seat.state != State::Active)
         {
             let allowed: Vec<&str> = seat
                 .room
                 .members
                 .iter()
-                .filter(|m| {
-                    m.joined
-                        && seat.state == utalk_core::rooms::State::Active
-                        && seat.room.joined(&seat.me)
-                })
+                .filter(|m| m.joined && seat.state == State::Active && seat.room.joined(&seat.me))
                 .map(|m| m.id.as_str())
                 .collect();
             // Removal permanently revokes even a later invitation to the same ID.
@@ -99,7 +115,7 @@ impl History {
         // Store a local reason without copying raw OS paths or protocol data.
         let reason = match status {
             "interrupted" => Some("连接中断，等待重新邀请"),
-            "failed" if item.is_some_and(|t| t.stage == utalk_core::Stage::Expired) => {
+            "failed" if item.is_some_and(|t| t.stage == Stage::Expired) => {
                 Some("对方未在有效期内接收")
             }
             "failed"
@@ -115,7 +131,7 @@ impl History {
         };
         delivery.summary = item
             .filter(|t| t.elapsed_ms > 0 || reason.is_some())
-            .map(|t| utalk_core::rooms::TransferSummary {
+            .map(|t| TransferSummary {
                 reason: reason.map(str::to_owned),
                 done: t.done,
                 resumed: t.resumed,
@@ -202,6 +218,9 @@ impl History {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
+        let document = author
+            .strip_prefix("nwt:")
+            .and_then(|uid| DocumentId::from_parts(uid, target));
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
             "SELECT id, CASE WHEN details IS NULL AND ?4 LIKE 'nwt:%'
@@ -210,13 +229,20 @@ impl History {
              AND sent_at>=?3 AND recalled=0 AND (
                (details IS NULL AND data IS NULL AND device=?4 AND packet=?5 AND ?4 NOT LIKE 'nwt:%')
                OR (details IS NULL AND ?4 LIKE 'nwt:%'
-                   AND (device=(?4||':'||?5) OR instr(device,?4||':'||?5||':t')=1)
+                   AND (device=?6 OR instr(device,?6||':t')=1)
                    AND (data IS NULL OR json_extract(data,'$.classic_document')=?5))
                OR (json_extract(details,'$.author.id')=?4
                    AND coalesce(json_extract(details,'$.document'),json_extract(details,'$.id'))=?5
                    AND (data IS NULL OR (thread LIKE 'room:nwt:%' AND json_extract(data,'$.classic_document')=?5)))
              ) ORDER BY id DESC LIMIT 256")
-            .bind(key).bind(outgoing).bind(now-120_000).bind(author).bind(target).fetch_all(&mut *tx).await?;
+            .bind(key)
+            .bind(outgoing)
+            .bind(now - 120_000)
+            .bind(author)
+            .bind(target)
+            .bind(document.as_ref().map(DocumentId::as_str))
+            .fetch_all(&mut *tx)
+            .await?;
         let mut ids = Vec::new();
         for (id, document) in rows {
             // Only explicit Classic document segments may share a withdrawal.

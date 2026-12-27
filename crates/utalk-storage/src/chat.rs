@@ -1,20 +1,8 @@
 use super::{Error, History, Message, PAGE_SIZE, Page, Result, message};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use utalk_core::{Quote, Transfer};
 
 mod calendar;
-
-pub(crate) enum Extra {
-    File(Box<Transfer>),
-    Quote(Quote),
-    Classic(String, Option<Quote>),
-    Room(Box<utalk_core::rooms::Details>, Option<Box<Transfer>>),
-    RoomText(
-        Box<utalk_core::rooms::Details>,
-        super::room_text::Authorization,
-    ),
-}
 
 pub use utalk_domain::ReplyRef;
 #[derive(Debug, Serialize)]

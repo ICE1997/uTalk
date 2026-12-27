@@ -1,6 +1,8 @@
-use super::{History, Peer, Result, TransferRecord};
+use super::{Error, History, Peer, Result, TransferRecord, outbox};
 use serde::Deserialize;
 use sqlx::Row;
+use utalk_core::{GroupShare, Transfer};
+use utalk_domain::Stage;
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -31,53 +33,71 @@ pub enum FileStatus {
 const IMAGE_SQL: &str = "(NOT coalesce(json_extract(data,'$.folder'),0) AND (json_extract(data,'$.file.image') OR lower(substr(json_extract(data,'$.file.name'),-4)) IN ('.png','.jpg') OR lower(substr(json_extract(data,'$.file.name'),-5)) IN ('.jpeg','.webp')))";
 
 impl History {
-    pub async fn own_card(&self) -> Result<(u8, String, Option<Vec<u8>>)> {
-        Ok(
-            sqlx::query_as("SELECT status,signature,png FROM own_card WHERE singleton=1")
-                .fetch_optional(&self.0)
-                .await?
-                .unwrap_or_default(),
+    pub(super) async fn group_recipient(
+        &self,
+        key: &str,
+        link: &GroupShare,
+        uid: &str,
+    ) -> Result<(i64, usize)> {
+        let row: i64 = sqlx::query_scalar(
+            "SELECT m.id FROM messages m JOIN message_context x ON m.id=x.id
+             WHERE m.thread=? AND m.status IS NOT NULL
+               AND json_extract(x.details,'$.id')=? AND x.recalled=0",
         )
+        .bind(key)
+        .bind(&link.post)
+        .fetch_one(&self.0)
+        .await?;
+        let original = self.get_message(key, row).await?;
+        let index = original
+            .details
+            .as_ref()
+            .and_then(|d| {
+                d.deliveries
+                    .iter()
+                    .position(|d| d.uid.as_deref() == Some(uid) && d.member.id == link.member)
+            })
+            .ok_or(Error::Missing)?;
+        Ok((row, index))
     }
-    pub async fn store_card(&self, status: u8, signature: &str, png: Option<&[u8]>) -> Result<()> {
-        sqlx::query("INSERT OR REPLACE INTO own_card VALUES(1,?,?,?)")
-            .bind(status)
-            .bind(signature)
-            .bind(png)
+
+    pub(super) async fn group_download(
+        &self,
+        key: &str,
+        link: &GroupShare,
+        uid: &str,
+    ) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT m.id FROM messages m
+             JOIN attachments a ON a.message_id=m.id
+             JOIN message_context x ON x.id=m.id
+             WHERE a.uid=? AND m.thread=? AND m.status IS NULL
+               AND json_extract(x.details,'$.id')=?
+               AND json_extract(x.details,'$.author.id')=? AND x.recalled=0",
+        )
+        .bind(uid)
+        .bind(key)
+        .bind(&link.post)
+        .bind(&link.member)
+        .fetch_one(&self.0)
+        .await?)
+    }
+
+    pub(super) async fn record_image_ack(&self, item: &Transfer) -> Result<()> {
+        sqlx::query("UPDATE attachments SET data=? WHERE uid=?")
+            .bind(serde_json::to_string(item)?)
+            .bind(&item.uid)
             .execute(&self.0)
             .await?;
         Ok(())
     }
-    pub async fn set_image_rule(&self, key: &str, scope: &str, mib: u8) -> Result<()> {
-        if mib == 0 {
-            sqlx::query("DELETE FROM image_rules WHERE thread=?")
-                .bind(key)
-                .execute(&self.0)
-                .await?;
-        } else {
-            sqlx::query("INSERT OR REPLACE INTO image_rules(thread,scope,mib) VALUES(?,?,?)")
-                .bind(key)
-                .bind(scope)
-                .bind(mib)
-                .execute(&self.0)
-                .await?;
-        }
-        Ok(())
-    }
-    pub async fn image_rule(&self, key: &str) -> Result<Option<(String, u8)>> {
-        Ok(
-            sqlx::query_as("SELECT scope,mib FROM image_rules WHERE thread=?")
-                .bind(key)
-                .fetch_optional(&self.0)
-                .await?,
-        )
-    }
+
     // Bound the result even for a thread with years of pictures. Do not mix
     // conversations when navigating from the global transfer center.
-    pub async fn adjacent_images(&self, uid: &str) -> Result<[Option<utalk_core::Transfer>; 2]> {
+    pub async fn adjacent_images(&self, uid: &str) -> Result<[Option<Transfer>; 2]> {
         let mut pair = [None, None];
         for (index, (op, order)) in [("<", "DESC"), (">", "ASC")].iter().enumerate() {
-            let sql=format!("SELECT data FROM attachments JOIN messages ON message_id=id
+            let sql = format!("SELECT data FROM attachments JOIN messages ON message_id=id
                 WHERE thread=(SELECT thread FROM messages JOIN attachments ON id=message_id WHERE uid=?1)
                 AND id {op} (SELECT message_id FROM attachments WHERE uid=?1)
                 AND json_extract(data,'$.stage')='completed' AND json_extract(data,'$.file.size')<=16777216
@@ -105,7 +125,7 @@ impl History {
             FileStatus::Cancelled => "cancelled",
             FileStatus::Rejected => "rejected",
         };
-        let sql=format!(
+        let sql = format!(
             "SELECT m.id,thread,sent_at,data,x.details FROM attachments a JOIN messages m ON message_id=m.id
              LEFT JOIN message_context x ON x.id=m.id AND m.status IS NOT NULL
              WHERE m.id < ?1 AND (?2 IS NULL OR thread=?2)
@@ -170,38 +190,57 @@ impl History {
         ))
     }
 
-    pub async fn transfer_limits(&self) -> Result<utalk_core::TransferLimits> {
-        let value: Option<String> =
-            sqlx::query_scalar("SELECT data FROM transfer_limits WHERE id=1")
-                .fetch_optional(&self.0)
-                .await?;
-        Ok(value
-            .map(|json| serde_json::from_str(&json))
-            .transpose()?
-            .unwrap_or_default())
-    }
-    pub async fn store_transfer_limits(&self, limits: utalk_core::TransferLimits) -> Result<()> {
-        limits.validate().map_err(|_| crate::Error::InvalidLimits)?;
-        sqlx::query("INSERT INTO transfer_limits(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
-            .bind(serde_json::to_string(&limits)?).execute(&self.0).await?;
-        Ok(())
-    }
-    pub async fn download_dir(&self) -> Result<Option<String>> {
-        Ok(
-            sqlx::query_scalar("SELECT directory FROM downloads WHERE id=1")
-                .fetch_optional(&self.0)
-                .await?,
-        )
-    }
-    pub async fn set_download_dir(&self, dir: Option<&str>) -> Result<()> {
-        if let Some(path) = dir {
-            sqlx::query("INSERT INTO downloads(id,directory) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET directory=excluded.directory")
-                .bind(path).execute(&self.0).await?;
-        } else {
-            sqlx::query("DELETE FROM downloads WHERE id=1")
-                .execute(&self.0)
-                .await?;
+    pub(super) async fn finish_file(&self, item: &Transfer) -> Result<()> {
+        let mut tx = self.0.begin().await?;
+        sqlx::query("UPDATE attachments SET data=? WHERE uid=?")
+            .bind(serde_json::to_string(item)?)
+            .bind(&item.uid)
+            .execute(&mut *tx)
+            .await?;
+        if item.outgoing {
+            outbox::complete_attachment(&mut tx, item).await?;
+            let status = if item.stage == Stage::Completed || item.image_sent_without_download() {
+                "delivered"
+            } else {
+                "timeout"
+            };
+            sqlx::query("UPDATE messages SET status=? WHERE id=(SELECT message_id FROM attachments WHERE uid=?)")
+                .bind(status).bind(&item.uid)
+                .execute(&mut *tx).await?;
         }
+        tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn recent_transfers(&self) -> Result<Vec<TransferRecord>> {
+        let mut rows = self.file_page(FileFilter::default()).await?;
+        // A long-running transfer can be older than the latest page.
+        if rows.len() == 100 {
+            let mut before = rows.last().map(|r| r.id);
+            loop {
+                let active = self
+                    .file_page(FileFilter {
+                        before,
+                        status: FileStatus::Active,
+                        ..Default::default()
+                    })
+                    .await?;
+                let more = active.len() == 100;
+                before = active.last().map(|r| r.id);
+                rows.extend(active);
+                if !more {
+                    break;
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    pub async fn transfer(&self, uid: &str) -> Result<Transfer> {
+        let row = sqlx::query("SELECT data FROM attachments WHERE uid=?")
+            .bind(uid)
+            .fetch_one(&self.0)
+            .await?;
+        Ok(serde_json::from_str(row.try_get("data")?)?)
     }
 }
