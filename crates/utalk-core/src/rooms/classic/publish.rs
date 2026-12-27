@@ -328,10 +328,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(name);
         std::fs::write(&path, b"\x89PNG\r\n\x1a\nfixture").unwrap();
-        crate::transfer::GroupFiles::new(true, false)
-            .prepare(path, image)
-            .await
-            .unwrap()
+        let mut files = crate::transfer::GroupFiles::classic(crate::transfer::FileAccess::Local);
+        if image {
+            files.prepare_image(path).await.unwrap()
+        } else {
+            files.prepare_file(path).await.unwrap()
+        }
     }
 
     fn draft() -> (Room, Post) {

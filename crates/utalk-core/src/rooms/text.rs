@@ -1,8 +1,7 @@
-//! Durable room text keeps its original document ID. A retry never publishes
-//! another local message and never resolves an empty selection to the room.
+//! 群文字补发沿用原文档 ID。补发只投递到已认领的成员，不能创建新的本地消息。
 use super::{
-    Command, Delivery, Details, Post, Seat, State, TextIdentity, TextPlan, TextResult, TextRetry,
-    Update, Wire, check, classic, valid_id,
+    Command, Details, Post, Seat, State, TextAttempt, TextIdentity, TextPlan, TextResult,
+    TextRetry, Update, Wire, check, classic, publish::offline_delivery, valid_id,
 };
 use crate::{Addr, Engine, Error, Handle, Result};
 use std::{
@@ -12,16 +11,17 @@ use std::{
 
 impl Handle {
     pub async fn post_room_text(&self, post: Post, automatic: bool) -> Result<()> {
-        self.space(Command::Text(post, automatic, None)).await
+        self.space(Command::Text(post, TextAttempt::First { automatic }))
+            .await
     }
 
     pub async fn retry_room_text(&self, post: Post, retry: TextRetry) -> Result<()> {
-        self.space(Command::Text(post, false, Some(Box::new(retry))))
+        self.space(Command::Text(post, TextAttempt::Retry(Box::new(retry))))
             .await
     }
 }
 
-enum BodyText {
+enum TextBody {
     Classic(Vec<u8>),
     Room,
 }
@@ -29,17 +29,17 @@ enum BodyText {
 impl Engine {
     fn text_endpoint(&self, seat: &Seat, member: &str) -> Result<TextIdentity> {
         let peer = if seat.native.is_some() {
-            // share_peer also returns Offline for ambiguous or blocked peers.
-            // Those cases must not silently acquire a reconnect grant.
-            let mut seen = self.peers.values().map(|(p, _)| p).filter(|p| {
-                p.nwt_uid.as_deref() == Some(member) || p.node.as_deref() == Some(member)
+            // share_peer 会将多个匹配地址和被屏蔽的成员都标记为离线。
+            // 先排除这些情况，避免为他们自动创建上线补发任务。
+            let mut seen = self.peers.values().map(|(peer, _)| peer).filter(|peer| {
+                peer.nwt_uid.as_deref() == Some(member) || peer.node.as_deref() == Some(member)
             });
-            if let Some(p) = seen.next()
+            if let Some(peer) = seen.next()
                 && (seen.next().is_some()
-                    || p.changed
-                    || self.security.policy.blocked(p)
-                    || self.security.policy.changed(p)
-                    || (p.fingerprint.is_some() && p.node.as_deref() != Some(member)))
+                    || peer.changed
+                    || self.security.policy.blocked(peer)
+                    || self.security.policy.changed(peer)
+                    || (peer.fingerprint.is_some() && peer.node.as_deref() != Some(member)))
             {
                 return Err(Error::Identity);
             }
@@ -63,13 +63,13 @@ impl Engine {
 
     async fn send_room_text(
         &mut self,
-        body: &BodyText,
+        body: &TextBody,
         post: &Post,
         member: &str,
         addr: Addr,
     ) -> Result<Option<(Addr, u64)>> {
         match body {
-            BodyText::Classic(bytes) => {
+            TextBody::Classic(bytes) => {
                 self.discovery
                     .native
                     .as_ref()
@@ -78,7 +78,7 @@ impl Engine {
                     .group(*addr.ip(), member, vec![(None, bytes.clone())])?;
                 Ok(None)
             }
-            BodyText::Room => {
+            TextBody::Room => {
                 let packet = self.control(member, Wire::Post(post.clone())).await?;
                 self.messaging
                     .receipts
@@ -88,12 +88,7 @@ impl Engine {
         }
     }
 
-    pub(super) async fn room_text(
-        &mut self,
-        post: Post,
-        automatic: bool,
-        retry: Option<Box<TextRetry>>,
-    ) -> Result<()> {
+    pub(super) async fn room_text(&mut self, post: Post, attempt: TextAttempt) -> Result<()> {
         let seat = self
             .groups
             .book
@@ -109,6 +104,18 @@ impl Engine {
                 && seat.native.is_some() == post.room.starts_with("nwt:"),
         )?;
         let packet = classic::classic_packet();
+
+        let body = self.encode_room_text(&seat, &post, packet)?;
+        match attempt {
+            TextAttempt::Retry(retry) => self.retry_member_text(&seat, &post, &body, *retry).await,
+            TextAttempt::First { automatic } => {
+                self.publish_room_text(seat, post, body, packet, automatic)
+                    .await
+            }
+        }
+    }
+
+    fn encode_room_text(&self, seat: &Seat, post: &Post, packet: u64) -> Result<TextBody> {
         let body = if let Some(classic) = &seat.native {
             check(classic.synced && !self.security.policy.require_secure)?;
             let text = post.reply.as_ref().map_or_else(
@@ -118,71 +125,85 @@ impl Engine {
             if !crate::nwt_text::valid_text(&text) {
                 return Err(Error::Room("原生群文字须为 1 至 4096 字，包含引用"));
             }
-            BodyText::Classic(crate::nwt_codec::group::document(
+            TextBody::Classic(crate::nwt_codec::group::document(
                 &post.room,
                 packet,
                 serde_json::json!({"txt":{"t":"normal","v":text}}),
                 &post.id,
             ))
         } else {
-            // Validate the wire size even when every recipient is offline.
+            // 即使所有成员都离线，也要先核对信封长度。
             self.payload(&seat.me, Wire::Post(post.clone()))?;
-            BodyText::Room
+            TextBody::Room
         };
-        if let Some(r) = retry {
-            check(
-                r.author == seat.me
-                    && r.owner == seat.room.owner
-                    && r.member != seat.me
-                    && seat.room.joined(&r.member)
-                    && valid_id(&r.claim),
-            )?;
-            let identity = self.text_endpoint(&seat, &r.member)?;
-            if r.identity
-                .as_ref()
-                .is_some_and(|expected| *expected != identity)
-            {
-                return Err(Error::Identity);
-            }
-            if let Some(deadline) = r.deadline {
-                check(
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_err(|_| Error::Inactive)?
-                        .as_millis()
-                        < deadline.max(0) as u128,
-                )?;
-            }
-            let route = self
-                .send_room_text(&body, &post, &r.member, identity.addr)
-                .await?;
-            self.room_event(Update::TextResult(TextResult {
-                claim: r.claim,
-                identity,
-                route,
-            }));
-            return Ok(());
+
+        Ok(body)
+    }
+
+    async fn retry_member_text(
+        &mut self,
+        seat: &Seat,
+        post: &Post,
+        body: &TextBody,
+        retry: TextRetry,
+    ) -> Result<()> {
+        check(
+            retry.author == seat.me
+                && retry.owner == seat.room.owner
+                && retry.member != seat.me
+                && seat.room.joined(&retry.member)
+                && valid_id(&retry.claim),
+        )?;
+        let identity = self.text_endpoint(seat, &retry.member)?;
+        if retry
+            .identity
+            .as_ref()
+            .is_some_and(|expected| *expected != identity)
+        {
+            return Err(Error::Identity);
         }
+        if let Some(deadline) = retry.deadline {
+            check(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| Error::Inactive)?
+                    .as_millis()
+                    < deadline.max(0) as u128,
+            )?;
+        }
+        let route = self
+            .send_room_text(body, post, &retry.member, identity.addr)
+            .await?;
+        self.room_event(Update::TextResult(TextResult {
+            claim: retry.claim,
+            identity,
+            route,
+        }));
+
+        Ok(())
+    }
+
+    async fn publish_room_text(
+        &mut self,
+        seat: Seat,
+        post: Post,
+        body: TextBody,
+        packet: u64,
+        automatic: bool,
+    ) -> Result<()> {
         let mut author = seat.room.member(&seat.me).ok_or(Error::Inactive)?.clone();
         if seat.native.is_some() {
             author.nick = self.cfg.nick.clone();
         }
         let mut deliveries = Vec::new();
         let mut identities = HashMap::new();
-        for m in seat.recipients(None)? {
-            let mut delivery = Delivery {
-                member: m.clone(),
-                status: "offline".into(),
-                individual: false,
-                summary: None,
-                uid: None,
-                route: None,
-            };
-            match self.text_endpoint(&seat, &m.id) {
+        for member in seat.recipients(None)? {
+            let mut delivery = offline_delivery(member);
+            match self.text_endpoint(&seat, &member.id) {
                 Ok(identity) => {
                     let addr = identity.addr;
-                    identities.insert(m.id.clone(), identity);
-                    match self.send_room_text(&body, &post, &m.id, addr).await {
+                    identities.insert(member.id.clone(), identity);
+                    match self.send_room_text(&body, &post, &member.id, addr).await {
                         Ok(route) => {
                             delivery.route = route;
                             delivery.status =
@@ -199,7 +220,7 @@ impl Engine {
         check(!deliveries.is_empty())?;
         let packet = deliveries
             .iter()
-            .find_map(|d| d.route.map(|(_, p)| p))
+            .find_map(|delivery| delivery.route.map(|(_, packet)| packet))
             .unwrap_or(packet);
         self.room_event(Update::Text(Box::new(TextPlan {
             seat,

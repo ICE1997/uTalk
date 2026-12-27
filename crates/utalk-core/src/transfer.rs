@@ -14,7 +14,7 @@ mod group_file;
 pub(super) mod native;
 mod share;
 mod upload;
-pub(crate) use group_file::{GroupFile, GroupFiles};
+pub(crate) use group_file::{FileAccess, GroupFile, GroupFiles};
 pub(crate) use upload::Upload;
 pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
 use crate::{

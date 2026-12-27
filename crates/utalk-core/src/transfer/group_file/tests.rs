@@ -1,4 +1,4 @@
-use super::{GroupFiles, Source};
+use super::{FileAccess, GroupFiles, Source};
 use crate::nwt_streams::{self, IMAGE_BYTES};
 use std::{cell::Cell, collections::HashSet, fs, path::Path, time::Instant};
 
@@ -16,9 +16,9 @@ async fn one_image_snapshot_survives_overwrite_and_is_scoped_to_one_submission()
     let bytes = fixture(&path, 3 * 32768 + 7);
     IMAGE_BYTES
         .scope(Cell::new(0), async {
-            let mut group = GroupFiles::new(true, true);
-            let picture = group.prepare(path.clone(), true).await.unwrap();
-            let duplicate = group.prepare(path.clone(), true).await.unwrap();
+            let mut group = GroupFiles::classic(FileAccess::Reviewed);
+            let picture = group.prepare_image(path.clone()).await.unwrap();
+            let duplicate = group.prepare_image(path.clone()).await.unwrap();
             let mut ids = HashSet::new();
             for _ in 0..30 {
                 assert!(ids.insert(picture.for_member().uid));
@@ -38,8 +38,8 @@ async fn one_image_snapshot_survives_overwrite_and_is_scoped_to_one_submission()
                 .unwrap()
                 .set_modified(timestamp)
                 .unwrap();
-            let mut retry = GroupFiles::new(true, true);
-            let later = retry.prepare(path, true).await.unwrap();
+            let mut retry = GroupFiles::classic(FileAccess::Reviewed);
+            let later = retry.prepare_image(path).await.unwrap();
             assert_ne!(
                 later.image_digest().unwrap(),
                 picture.image_digest().unwrap()
@@ -62,8 +62,8 @@ async fn shared_file_reads_from_independent_resume_offsets_and_checks_revision()
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("file.bin");
     let bytes = fixture(&path, 128 * 1024);
-    let mut group = GroupFiles::new(false, false);
-    let source = group.prepare(path.clone(), false).await.unwrap();
+    let group = GroupFiles::utalk(FileAccess::Local);
+    let source = group.prepare_file(path.clone()).await.unwrap();
     let a = source.for_member();
     let b = source.for_member();
     let left = tokio::spawn(async move {
@@ -93,10 +93,10 @@ async fn invalid_source_never_prepares_an_invitation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("broken.png");
     fs::write(&path, b"not an image").unwrap();
-    let mut group = GroupFiles::new(true, true);
-    assert!(group.prepare(path.clone(), true).await.is_err());
+    let mut group = GroupFiles::classic(FileAccess::Reviewed);
+    assert!(group.prepare_image(path.clone()).await.is_err());
     fixture(&path, 8096);
-    assert!(group.prepare(path, true).await.is_ok());
+    assert!(group.prepare_image(path).await.is_ok());
 }
 
 // . .\scripts\env.ps1
@@ -124,8 +124,8 @@ async fn group_image_preparation_benchmark() {
             let old_bytes = IMAGE_BYTES.with(|v| v.replace(0));
 
             let start = Instant::now();
-            let mut group = GroupFiles::new(true, false);
-            let prepared = group.prepare(path, true).await.unwrap();
+            let mut group = GroupFiles::classic(FileAccess::Local);
+            let prepared = group.prepare_image(path).await.unwrap();
             let recipients: Vec<_> = (0..MEMBERS).map(|_| prepared.for_member()).collect();
             let new_time = start.elapsed();
             let new_bytes = IMAGE_BYTES.with(Cell::get);
@@ -143,4 +143,25 @@ async fn group_image_preparation_benchmark() {
             );
         })
         .await;
+}
+
+#[tokio::test]
+async fn only_classic_inline_images_have_a_digest_even_for_the_same_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.png");
+    fixture(&path, 4096);
+    let mut classic = GroupFiles::classic(FileAccess::Local);
+    let image = classic.prepare_image(path.clone()).await.unwrap();
+    assert!(image.image());
+    assert!(image.image_digest().is_ok());
+
+    // 同一路径作为普通附件时，不能误用前面已缓存的图片。
+    let file = classic.prepare_file(path.clone()).await.unwrap();
+    assert!(!file.image());
+    assert!(file.image_digest().is_err());
+
+    let mut utalk = GroupFiles::utalk(FileAccess::Local);
+    let image = utalk.prepare_image(path).await.unwrap();
+    assert!(image.image());
+    assert!(image.image_digest().is_err());
 }

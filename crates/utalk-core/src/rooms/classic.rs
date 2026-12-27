@@ -1,5 +1,5 @@
-//! Classic groups have an authoritative owner and two independent wire versions.
-//! Room.version is a local revision for stale UI commands, never a wire version.
+//! 经典版由群主维护群资料和成员表，两者独立计版本。
+//! Room.version 只用于拒绝过期的本地操作，不作为任何一个原生协议版本发送。
 mod edits;
 mod incoming;
 mod publish;
@@ -45,7 +45,7 @@ impl Engine {
         }
         match cmd {
             Command::Edit(edit) => self.edit_classic(edit),
-            Command::Text(post, automatic, retry) => self.room_text(post, automatic, retry).await,
+            Command::Text(post, attempt) => self.room_text(post, attempt).await,
             Command::Send(post, file, recipients) => {
                 let files = file
                     .into_iter()

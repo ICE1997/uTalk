@@ -1,5 +1,4 @@
-//! Only Handle prepares group files. The actor assigns per-member identifiers
-//! and routes; no filesystem lookup, image hashing or reopening is needed there.
+//! 在提交命令前准备群文件。引擎只分配成员各自的传输标识和路由。
 #[cfg(test)]
 mod tests;
 use super::{Source, Upload};
@@ -47,37 +46,71 @@ impl GroupFile {
     }
 }
 
-/// The cache is scoped to one command, never shared across grants or retries.
-/// Even duplicate pictures in a single document are read just once.
+/// 仅已完成路径校验的来源可以使用 Reviewed。Windows 上还要在打开后禁止其他写入。
+#[derive(Clone, Copy)]
+pub(crate) enum FileAccess {
+    Local,
+    Reviewed,
+}
+
+#[derive(Clone, Copy)]
+enum GroupProtocol {
+    Classic,
+    Utalk,
+}
+
+/// 图片缓存只在本次提交中复用。重试或更换授权都必须重新验证文件。
 pub(crate) struct GroupFiles {
-    classic: bool,
-    reviewed: bool,
+    protocol: GroupProtocol,
+    access: FileAccess,
     images: HashMap<PathBuf, GroupFile>,
 }
 
 impl GroupFiles {
-    pub(crate) fn new(classic: bool, reviewed: bool) -> Self {
+    pub(crate) fn classic(access: FileAccess) -> Self {
+        Self::new(GroupProtocol::Classic, access)
+    }
+
+    pub(crate) fn utalk(access: FileAccess) -> Self {
+        Self::new(GroupProtocol::Utalk, access)
+    }
+
+    fn new(protocol: GroupProtocol, access: FileAccess) -> Self {
         Self {
-            classic,
-            reviewed,
+            protocol,
+            access,
             images: HashMap::new(),
         }
     }
 
-    pub(crate) async fn prepare(&mut self, path: PathBuf, image: bool) -> Result<GroupFile> {
-        if image && let Some(held) = self.images.get(&path) {
+    pub(crate) async fn prepare_image(&mut self, path: PathBuf) -> Result<GroupFile> {
+        if let Some(held) = self.images.get(&path) {
             return Ok(held.clone());
         }
-        let mut source = if self.reviewed {
-            Source::open_reviewed(path, image).await?
-        } else {
-            Source::open(path, image).await?
-        };
+        let source = self.open(path, true).await?;
+        let image = self.prepare(source).await?;
+        self.images.insert(image.0.path.clone(), image.clone());
+        Ok(image)
+    }
+
+    pub(crate) async fn prepare_file(&self, path: PathBuf) -> Result<GroupFile> {
+        let source = self.open(path, false).await?;
+        self.prepare(source).await
+    }
+
+    async fn open(&self, path: PathBuf, image: bool) -> Result<Source> {
+        match self.access {
+            FileAccess::Local => Source::open(path, image).await,
+            FileAccess::Reviewed => Source::open_reviewed(path, image).await,
+        }
+    }
+
+    async fn prepare(&self, mut source: Source) -> Result<GroupFile> {
         let modified = source.file.metadata().await?.modified()?;
         let size = source.meta.size;
-        let (file, digest) = if self.classic && image {
-            // A digest is sent before the first pull. Always serve those exact
-            // bytes, even if an editor subsequently overwrites the original.
+        let (file, digest) = if matches!(self.protocol, GroupProtocol::Classic) && source.meta.image
+        {
+            // 经典版先发图片摘要，随后才按成员拉取。快照确保所有人拿到与摘要一致的内容。
             let (snapshot, digest) = nwt_streams::snapshot_image(&mut source.file, size).await?;
             let current = source.file.metadata().await?;
             if current.len() != size || current.modified()? != modified {
@@ -87,16 +120,11 @@ impl GroupFiles {
         } else {
             (Upload::pinned(source.file, size, modified), None)
         };
-        let prepared = GroupFile(Arc::new(Prepared {
+        Ok(GroupFile(Arc::new(Prepared {
             path: source.path,
             meta: source.meta,
             file,
             digest,
-        }));
-        if image {
-            self.images
-                .insert(prepared.0.path.clone(), prepared.clone());
-        }
-        Ok(prepared)
+        })))
     }
 }
