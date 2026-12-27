@@ -1,4 +1,5 @@
 import { command, query } from "./transport";
+import type { Composition } from "./transfers";
 import type { Peer } from "@/types/session";
 import type { Item, Attachment } from "@/types/outbox";
 type QueueEntry = { key: string; id: number };
@@ -12,6 +13,9 @@ export const outboxApi = {
     { folder: boolean },
     (Pick<Attachment, "size" | "items"> & { token: string; name: string })[]
   >("pick_pending"),
+  enqueueComposition: command<{ draft: Omit<Composition, "room"> }>(
+    "enqueue_composition",
+  ),
   enqueueFiles: command<Offer & { tokens: string[] }>("enqueue_files"),
   enqueueText: command<Offer & { text: string }>("enqueue_text"),
   cancel: command<QueueEntry>("cancel_queued"),

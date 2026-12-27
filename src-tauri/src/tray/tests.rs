@@ -137,7 +137,6 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
     }
     crate::chat::reply_message(
         app.state(),
-        db.clone(),
         thread.key.clone(),
         thread.peer.clone(),
         thread.last.id,

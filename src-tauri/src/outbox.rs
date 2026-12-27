@@ -64,7 +64,7 @@ pub(crate) fn start(app: &AppHandle, handle: &Handle, roster: Roster) -> Deliver
     )
 }
 
-async fn connected(state: &Connection) -> Option<Delivery> {
+pub(crate) async fn connected(state: &Connection) -> Option<Delivery> {
     state
         .lock()
         .await
@@ -73,7 +73,7 @@ async fn connected(state: &Connection) -> Option<Delivery> {
         .map(|s| s.delivery.clone())
 }
 
-fn check_recipient(vault: &Vault, key: &str, p: &Peer) -> Result<(), String> {
+pub(crate) fn check_recipient(vault: &Vault, key: &str, p: &Peer) -> Result<(), String> {
     utalk_service::outbox::check_recipient(&vault.policy(), &vault.bot.fingerprint(), key, p)
         .map_err(|e| e.to_string())
 }
@@ -140,6 +140,7 @@ pub(crate) async fn enqueue_files(
     schedule: Schedule,
 ) -> Result<(), String> {
     check_recipient(&app.state::<Vault>(), &key, &peer)?;
+    let _turn = utalk_service::outbox::sequence(&key).await;
     let mut choices = pool.0.lock().await;
     let files = selected(&choices, &tokens).map_err(|e| e.to_string())?;
     let ids = db
@@ -185,6 +186,7 @@ pub(crate) async fn enqueue_text(
     schedule: Option<Schedule>,
 ) -> Result<(), String> {
     check_recipient(&app.state::<Vault>(), &key, &peer)?;
+    let _turn = utalk_service::outbox::sequence(&key).await;
     let schedule = schedule.unwrap_or_default();
     db.schedule_text(&key, &peer, &text, schedule)
         .await
@@ -198,6 +200,14 @@ pub(crate) async fn enqueue_text(
     Ok(())
 }
 
+// Removing a waiting item can unblock a different channel at the head.
+pub(crate) async fn queue_changed(app: &AppHandle, key: &str) {
+    let _ = app.emit("utalk-outbox", key);
+    if let Some(delivery) = connected(&app.state::<Connection>()).await {
+        delivery.text_committed(key);
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn cancel_queued(
     app: AppHandle,
@@ -208,7 +218,7 @@ pub(crate) async fn cancel_queued(
     db.cancel_text(&key, id)
         .await
         .map_err(|_| "这条消息已开始发送或已被移除".to_string())?;
-    let _ = app.emit("utalk-outbox", key);
+    queue_changed(&app, &key).await;
     Ok(())
 }
 
@@ -223,7 +233,7 @@ pub(crate) async fn cancel_pending_texts(
         .cancel_pending_texts(&key, &ids)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = app.emit("utalk-outbox", key);
+    queue_changed(&app, &key).await;
     Ok(count)
 }
 

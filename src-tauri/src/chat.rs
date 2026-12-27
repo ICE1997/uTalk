@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, State, Window};
 use utalk_core::{Charset, Peer};
+use utalk_service::attachments;
 pub(crate) use utalk_service::compose::ForwardSource;
-use utalk_service::{attachments, compose::ReplyAccess, routing::DirectText};
 use utalk_storage::{
     Change, History, Hit, Message, Page, Search,
     journal::{ECHO_KEY, peer_key},
@@ -22,13 +22,42 @@ pub(super) async fn send_message(
     peer: utalk_core::Peer,
     text: String,
 ) -> Result<(), String> {
-    if let Some(source) = source {
-        source.check(&db).await.map_err(err)?;
+    let forwarding = source.is_some();
+    if let Some(origin) = source {
+        origin.check(&db).await.map_err(err)?;
     }
-    DirectText::new(&peer, text, None)
-        .submit(&node(&state).await?)
+    send_direct(&state, &peer, None, text, forwarding).await
+}
+
+// Use the same handoff for live text, replies and the reconnect drain.
+// A forwarded source stays an online-only operation.
+async fn send_direct(
+    state: &Connection,
+    peer: &Peer,
+    reply: Option<(String, i64)>,
+    text: String,
+    forwarding: bool,
+) -> Result<(), String> {
+    let (key, delivery) = {
+        let slot = state.lock().await;
+        let session = slot.session.as_ref().ok_or("已断开连接")?;
+        let key = if let Some(bot) = &session.echo {
+            if peer.addr != bot.addr() {
+                return Err("联系人不匹配".into());
+            }
+            ECHO_KEY.to_owned()
+        } else {
+            peer_key(peer).map_err(err)?
+        };
+        (key, session.delivery.clone())
+    };
+    if reply.as_ref().is_some_and(|(source, _)| source != &key) {
+        return Err("引用与会话不匹配".into());
+    }
+    delivery
+        .send_direct(&key, peer, text, reply.map(|(_, id)| id), !forwarding)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(err)
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -85,36 +114,12 @@ pub fn can_encode(text: String, charset: Charset) -> bool {
 #[tauri::command]
 pub async fn reply_message(
     state: State<'_, Connection>,
-    db: State<'_, History>,
     key: String,
     peer: Peer,
     id: i64,
     text: String,
 ) -> Result<(), String> {
-    let handle = {
-        let slot = state.lock().await;
-        let s = slot.session.as_ref().ok_or("已断开连接")?;
-        let expected = if let Some(bot) = &s.echo {
-            if peer.addr != bot.addr() {
-                return Err("联系人不匹配".into());
-            }
-            ECHO_KEY.to_owned()
-        } else {
-            peer_key(&peer).map_err(err)?
-        };
-        if expected != key {
-            return Err("引用与会话不匹配".into());
-        }
-        s.node.clone()
-    };
-    let quote = ReplyAccess::Local
-        .reply(&db, &key, Some(id))
-        .await
-        .map_err(err)?;
-    DirectText::new(&peer, text, quote)
-        .submit(&handle)
-        .await
-        .map_err(err)
+    send_direct(&state, &peer, Some((key, id)), text, false).await
 }
 
 #[tauri::command]

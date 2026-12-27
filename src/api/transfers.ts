@@ -9,7 +9,7 @@ export type CompositionPart =
   | { kind: "image"; data: string }
   | { kind: "file"; token: string; picture: boolean }
   | { kind: "memberFile"; token: string; automatic: boolean };
-type Composition = {
+export type Composition = {
   key: string;
   peer: Peer;
   room?: RoomTarget;

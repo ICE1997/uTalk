@@ -6,6 +6,8 @@ export type Attachment = {
 export type Item = {
   key: string;
   mcp?: boolean;
+  reply?: number | null;
+  images?: number;
   file?: Attachment | null;
   id: number;
   body: string;

@@ -135,6 +135,7 @@ fn main() {
             outbox::queued_thread_keys,
             outbox::queued_files,
             outbox::pick_pending,
+            composition::enqueue_composition,
             outbox::enqueue_files,
             outbox::enqueue_text,
             outbox::cancel_queued,

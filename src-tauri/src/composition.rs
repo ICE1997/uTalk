@@ -1,6 +1,8 @@
 //! Submit the editor document in order through the existing protocol transports.
 //! Only the acknowledged prefix is removed from the local composer. This is a
 //! submission cursor, not a guarantee of remote delivery.
+mod deferred;
+
 use crate::{
     Connection, files,
     rooms::Target,
@@ -292,6 +294,36 @@ pub(crate) async fn send_composition(
     db: State<'_, History>,
     draft: Composition,
 ) -> Result<Report, String> {
+    submit_request(app, state, db, draft, false).await
+}
+
+#[tauri::command]
+pub(crate) async fn enqueue_composition(
+    app: AppHandle,
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    draft: Composition,
+) -> Result<(), String> {
+    if draft.room.is_some() {
+        return Err("仅单聊支持待发图文".into());
+    }
+    submit_request(app, state, db, draft, true)
+        .await
+        .map(|_| ())
+}
+
+async fn submit_request(
+    app: AppHandle,
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    draft: Composition,
+    defer: bool,
+) -> Result<Report, String> {
+    let _turn = if draft.room.is_none() {
+        Some(utalk_service::outbox::sequence(&draft.key).await)
+    } else {
+        None
+    };
     let Composition {
         parts,
         reply,
@@ -323,6 +355,15 @@ pub(crate) async fn send_composition(
             .is_some_and(|r| r.id.starts_with("nwt:"))
     {
         return Err("逐人发送仅支持内网通原生群".into());
+    }
+    if defer
+        || (draft.room.is_none()
+            && db
+                .has_pending(&draft.key)
+                .await
+                .map_err(|e| e.to_string())?)
+    {
+        return deferred::enqueue(&app, &state, &db, draft, tokens).await;
     }
     let (handle, mut selected) = {
         let mut slot = state.lock().await;
