@@ -4,6 +4,8 @@ use sqlx::Row;
 use utalk_domain::Stage;
 use utalk_domain::{GroupShare, Transfer};
 
+#[cfg(test)]
+mod benchmark;
 mod scope;
 #[cfg(test)]
 mod tests;

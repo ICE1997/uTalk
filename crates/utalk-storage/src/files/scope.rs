@@ -4,23 +4,28 @@
 // 只有带 uid 的成员接收文件。没有此类成员时沿用原始附件状态。
 pub(super) const TAB: &str = "
     coalesce(
-        CASE WHEN m.thread GLOB 'room:*' AND json_array_length(x.details,'$.deliveries')>0 THEN (
-            SELECT CASE
-                WHEN count(*)=0 THEN NULL
-                WHEN max(state IN ('failed','changed')
-                    OR (state IN ('offline','interrupted') AND NOT automatic)) THEN 'attention'
-                WHEN max(state IN ('queued','pending','offline','interrupted')) THEN 'active'
-                WHEN min(state IN ('delivered','sent')) THEN 'completed'
-                ELSE ''
-            END
-            FROM (
-                SELECT json_extract(d.value,'$.status') AS state,
-                       coalesce(json_extract(d.value,'$.individual')
-                           AND json_extract(a.data,'$.group_share.durable')
-                           AND json_extract(a.data,'$.group_share.auto_until')>unixepoch(),0) AS automatic
-                FROM json_each(x.details,'$.deliveries') d
-                WHERE coalesce(json_extract(d.value,'$.uid'),'')<>''
+        CASE WHEN m.thread GLOB 'room:*' AND x.details IS NOT NULL THEN (
+            SELECT CASE max(
+                CASE json_extract(x.details,d.fullkey||'.status')
+                    WHEN 'delivered' THEN 1 WHEN 'sent' THEN 1
+                    WHEN 'queued' THEN 3 WHEN 'pending' THEN 3
+                    WHEN 'failed' THEN 4 WHEN 'changed' THEN 4
+                    ELSE CASE
+                        WHEN json_extract(x.details,d.fullkey||'.status') NOT IN ('offline','interrupted') THEN 2
+                        WHEN json_extract(x.details,d.fullkey||'.individual')
+                            AND json_extract(a.data,'$.group_share.durable')
+                            AND json_extract(a.data,'$.group_share.auto_until')>unixepoch() THEN 3
+                        ELSE 4
+                    END
+                END
             )
+                WHEN 4 THEN 'attention'
+                WHEN 3 THEN 'active'
+                WHEN 2 THEN ''
+                WHEN 1 THEN 'completed'
+            END
+            FROM json_each(x.details,'$.deliveries') d
+            WHERE coalesce(json_extract(x.details,d.fullkey||'.uid'),'')<>''
         ) END,
         CASE
             WHEN json_extract(data,'$.stage')='completed' THEN 'completed'

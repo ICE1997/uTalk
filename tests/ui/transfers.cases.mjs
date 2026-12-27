@@ -1,6 +1,47 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
+import cases from "../fixtures/file-status.json" with { type: "json" };
+
+test("群成员和单聊文件与 SQLite 分页使用同一套分类样本", async (t) => {
+  const { page } = await screen(t);
+  const statuses = await page.evaluate(async (rows) => {
+    const { transferStatus } =
+      await import("/src/features/transfers/transferStatus.ts");
+    return rows.map((row) => {
+      const deliveries = row.members?.map((status, i) => ({
+        status,
+        uid: String(i),
+        individual: !row.shared,
+      }));
+      deliveries?.push({ status: "failed", uid: null });
+      return transferStatus(
+        {
+          key: row.members ? "room:test" : "direct",
+          item: {
+            stage: row.stage,
+            outgoing: row.outgoing,
+            done: 0,
+            file: { image: row.image },
+            image_acknowledged: row.ack,
+            interrupted: row.interrupted,
+            outbox_managed: row.managed,
+            group_share: row.members && {
+              durable: true,
+              auto_until: row.until,
+            },
+          },
+          details: deliveries && { deliveries },
+        },
+        Date.now(),
+      );
+    });
+  }, cases);
+  assert.deepEqual(
+    statuses,
+    cases.map((r) => r.tab),
+  );
+});
 
 test("文件角标只计进行中卡片，收到图片回执、撤回和重新加载后同步更新", async (t) => {
   const { page, click } = await screen(t);

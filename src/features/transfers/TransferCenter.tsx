@@ -1,3 +1,5 @@
+import type { TransferRecord } from "@/types/session";
+import { useShallow } from "zustand/react/shallow";
 import type { Filter } from "@/types/transfers";
 import { Select } from "@/components/ui/select";
 import { useState, useMemo } from "react";
@@ -36,6 +38,13 @@ import {
 import { memberStatus, statuses, type Status } from "./transferStatus";
 import { useTransferArchive } from "./useTransferArchive";
 
+const timestamp = new Intl.DateTimeFormat("zh-CN", {
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function Archive({
   filter,
   select,
@@ -63,6 +72,65 @@ function Archive({
   );
 }
 
+// 只订阅当前卡片活跃成员的进度，其他成员更新不重绘整页历史记录。
+function GroupProgress({
+  row,
+  members,
+  now,
+}: {
+  row: TransferRecord;
+  members: ReturnType<typeof groupRecipients>;
+  now: number;
+}) {
+  const { item } = row;
+  const active = members.filter(
+    (d) => d.status === "queued" || d.status === "pending",
+  );
+  const waiting = members.filter(
+    (d) =>
+      (d.status === "offline" || d.status === "interrupted") &&
+      memberStatus(row, d, now) === "active",
+  ).length;
+  const failed = members.filter(
+    (d) => memberStatus(row, d, now) === "attention",
+  ).length;
+  const progress = useSession(
+    useShallow((s) => active.map((d) => s.progressByMember[d.uid])),
+  );
+  const live = progress.filter((t) => t?.stage === "transferring" && !t.paused);
+  const speed = live.reduce((sum, t) => sum + (t.bps ?? 0), 0);
+  const delivered = members.filter(
+    (d) => d.status === "delivered" || d.status === "sent",
+  ).length;
+  const done = active.reduce(
+    (sum, d, i) =>
+      sum + (d.status === "pending" ? (progress[i]?.done ?? 0) : 0),
+    delivered * item.file.size,
+  );
+  return (
+    <div className="group-task">
+      <div className="flex flex-wrap items-center gap-2">
+        <DeliveryInfo m={{ transfer: item, details: row.details }} />
+        {active.length > 0 && <span>{active.length} 人进行中</span>}
+        {waiting > 0 && <span>{waiting} 人等待上线</span>}
+        {failed > 0 && (
+          <span className="text-destructive">{failed} 人需处理</span>
+        )}
+        {speed > 0 && (
+          <span className="ml-auto tabular-nums">{formatSize(speed)}/s</span>
+        )}
+      </div>
+      {live.length > 0 && item.file.size > 0 && (
+        <progress
+          aria-label={item.file.name + " 群发送进度"}
+          max={item.file.size * members.length}
+          value={done}
+        />
+      )}
+    </div>
+  );
+}
+
 function Results({
   filter,
   archive,
@@ -71,12 +139,9 @@ function Results({
   archive: ReturnType<typeof useTransferArchive>;
 }) {
   const peers = useSession((s) => s.peers);
-  const progressByMember = useSession((s) => s.progressByMember);
   const [selection, choose] = useState<string[]>([]);
   const { shown, pending: queue, now, more, busy, error, load } = archive;
-  const available = shown.filter((r) =>
-    selectable(r, peers, filter.status, progressByMember),
-  );
+  const available = shown.filter((r) => selectable(r, peers, filter.status));
   const ids = new Set(available.map((r) => r.item.uid));
   const picked = selection.filter((uid) => ids.has(uid));
   // 已完成或被撤回的选择不再占用 128 项上限，重新收到邀请也不自动勾选。
@@ -95,31 +160,6 @@ function Results({
         {shown.map((r) => {
           const { item, key, at } = r;
           const members = groupRecipients(r);
-          const active = members.filter(
-            (d) => d.status === "queued" || d.status === "pending",
-          );
-          const waiting = members.filter(
-            (d) =>
-              (d.status === "offline" || d.status === "interrupted") &&
-              memberStatus(r, d, now) === "active",
-          ).length;
-          const failed = members.filter(
-            (d) => memberStatus(r, d, now) === "attention",
-          ).length;
-          const live = active
-            .map((d) => progressByMember[d.uid!])
-            .filter((t) => t?.stage === "transferring" && !t.paused);
-          const speed = live.reduce((sum, t) => sum + (t.bps ?? 0), 0);
-          const done = members.reduce(
-            (sum, d) =>
-              sum +
-              (d.status === "delivered" || d.status === "sent"
-                ? item.file.size
-                : d.status === "pending"
-                  ? (progressByMember[d.uid!]?.done ?? 0)
-                  : 0),
-            0,
-          );
           return (
             <div key={item.uid}>
               <div className="task-peer">
@@ -146,41 +186,11 @@ function Results({
                   {item.outgoing ? "发送给 " : "来自 "}
                   {peers[key] ? displayName(peers[key]) : "离线联系人"}
                 </span>
-                <time>
-                  {new Date(at).toLocaleString("zh-CN", {
-                    month: "numeric",
-                    day: "numeric",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </time>
+                <time>{timestamp.format(at)}</time>
               </div>
               <FileCard compact thread={key} item={item} />
               {members.length > 0 && (
-                <div className="group-task">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <DeliveryInfo m={{ transfer: item, details: r.details }} />
-                    {active.length > 0 && <span>{active.length} 人进行中</span>}
-                    {waiting > 0 && <span>{waiting} 人等待上线</span>}
-                    {failed > 0 && (
-                      <span className="text-destructive">
-                        {failed} 人需处理
-                      </span>
-                    )}
-                    {speed > 0 && (
-                      <span className="ml-auto tabular-nums">
-                        {formatSize(speed)}/s
-                      </span>
-                    )}
-                  </div>
-                  {live.length > 0 && item.file.size > 0 && (
-                    <progress
-                      aria-label={item.file.name + " 群发送进度"}
-                      max={item.file.size * members.length}
-                      value={done}
-                    />
-                  )}
-                </div>
+                <GroupProgress row={r} members={members} now={now} />
               )}
             </div>
           );

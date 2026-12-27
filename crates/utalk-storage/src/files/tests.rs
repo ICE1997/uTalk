@@ -48,6 +48,62 @@ async fn ids(db: &History, status: FileStatus) -> Result<Vec<i64>> {
 }
 
 #[tokio::test]
+async fn archive_matches_the_desktop_classification_fixture() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("parity.db")).await?;
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/file-status.json"))?;
+    for (index, row) in cases.iter().enumerate() {
+        let id = index as i64 + 1;
+        let mut extra = json!({
+            "file":{"id":1,"name":"file","size":3,"modified":10,"image":row["image"]==true},
+            "image_acknowledged":row["ack"]==true,
+            "outbox_managed":row["managed"]==true,"interrupted":row["interrupted"]==true
+        });
+        if row["members"].is_array() {
+            extra["group_share"] = json!({"room":"test","post":"p","member":"m","durable":true,
+                                           "auto_until":row["until"].as_i64().unwrap_or(0)});
+        }
+        card(
+            &db,
+            id,
+            row["outgoing"] == true,
+            row["stage"].as_str().unwrap(),
+            extra,
+        )
+        .await?;
+        if let Some(members) = row["members"].as_array() {
+            let member = json!({"id":"m","nick":"test","joined":true});
+            let mut deliveries:Vec<Value> = members.iter().enumerate().map(|(i,status)|{
+                json!({"member":member,"uid":i.to_string(),"status":status,"individual":row["shared"]!=true})
+            }).collect();
+            deliveries.push(json!({"member":member,"uid":null,"status":"failed"}));
+            let details = json!({"author":member,"id":"p","mentions":[],"deliveries":deliveries});
+            sqlx::query("INSERT INTO message_context(id,details) VALUES(?,?)")
+                .bind(id)
+                .bind(details.to_string())
+                .execute(&db.0)
+                .await?;
+        }
+    }
+    for (status, name) in [
+        (FileStatus::Active, "active"),
+        (FileStatus::Attention, "attention"),
+        (FileStatus::Completed, "completed"),
+    ] {
+        let expected: Vec<_> = cases
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, row)| row["tab"] == name)
+            .map(|(index, _)| index as i64 + 1)
+            .collect();
+        assert_eq!(ids(&db, status).await?, expected, "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn direct_tabs_separate_incoming_offers_from_automatic_and_final_states() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let db = History::open(&tmp.path().join("tabs.db")).await?;

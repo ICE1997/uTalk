@@ -86,7 +86,7 @@ export function memberTargets(
   record: TransferRecord,
   op: Operation,
   scope: Filter["status"],
-  progress: Record<string, Transfer>,
+  progress: Record<string, Transfer> = {},
 ) {
   // 一张群卡片可能包含多种进度。批量操作只影响当前筛选对应的成员。
   const now = Date.now();
@@ -119,12 +119,12 @@ export function selectable(
   record: TransferRecord,
   peers: Record<string, Contact>,
   scope: Filter["status"],
-  progress: Record<string, Transfer>,
 ) {
+  // Cancel eligibility depends on the member state, never on byte progress.
   if (record.item.outgoing && record.key.startsWith("room:"))
     return (
-      memberTargets(record, "cancel", scope, progress).length > 0 ||
-      memberTargets(record, "cancelWaiting", scope, progress).length > 0
+      memberTargets(record, "cancel", scope).length > 0 ||
+      memberTargets(record, "cancelWaiting", scope).length > 0
     );
   const { item } = record;
   if (inProgress(item))
