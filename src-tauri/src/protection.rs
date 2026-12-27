@@ -60,7 +60,113 @@ pub fn crypt(input: &[u8], purpose: &[u8], seal: bool) -> io::Result<Zeroizing<V
         Ok(data)
     }
 }
-#[cfg(not(windows))]
+/// macOS has no per-user DPAPI. A random 256-bit key lives in the login
+/// Keychain, which is unlocked with the macOS account. Each record is sealed
+/// with AES-256-GCM and bound to its purpose as associated data, the same
+/// separation DPAPI's optional entropy provides on Windows.
+#[cfg(target_os = "macos")]
+pub fn crypt(input: &[u8], purpose: &[u8], seal: bool) -> io::Result<Zeroizing<Vec<u8>>> {
+    use aes_gcm::{
+        Aes256Gcm, KeyInit,
+        aead::{Aead, AeadCore, OsRng, Payload},
+    };
+    const VERSION: u8 = 1;
+    const NONCE: usize = 12;
+    let key = keychain::master()?;
+    let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(io::Error::other)?;
+    if seal {
+        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let body = cipher
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: input,
+                    aad: purpose,
+                },
+            )
+            .map_err(|_| io::Error::other("无法加密本机记录"))?;
+        let mut out = Zeroizing::new(Vec::with_capacity(1 + NONCE + body.len()));
+        out.push(VERSION);
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&body);
+        Ok(out)
+    } else {
+        let (&version, rest) = input.split_first().ok_or(io::ErrorKind::InvalidData)?;
+        if version != VERSION || rest.len() < NONCE + 16 {
+            return Err(io::Error::other("无法识别的保护记录"));
+        }
+        let (nonce, body) = rest.split_at(NONCE);
+        cipher
+            .decrypt(
+                nonce.into(),
+                Payload {
+                    msg: body,
+                    aad: purpose,
+                },
+            )
+            .map(Zeroizing::new)
+            .map_err(|_| io::Error::other("保护记录已损坏，或不属于当前 macOS 账户"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod keychain {
+    use std::{io, sync::Mutex};
+    use zeroize::Zeroizing;
+
+    type Key = Zeroizing<[u8; 32]>;
+    // Read once per process. Creating the item is serialized so two first
+    // uses can never store different keys.
+    static KEY: Mutex<Option<Key>> = Mutex::new(None);
+
+    pub(super) fn master() -> io::Result<Key> {
+        let mut slot = KEY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(key) = slot.as_ref() {
+            return Ok(key.clone());
+        }
+        let key = load()?;
+        *slot = Some(key.clone());
+        Ok(key)
+    }
+
+    // Tests must never prompt for or write to the user's login Keychain.
+    #[cfg(test)]
+    fn load() -> io::Result<Key> {
+        let mut key = Zeroizing::new([0u8; 32]);
+        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut key[..]);
+        Ok(key)
+    }
+
+    #[cfg(not(test))]
+    fn load() -> io::Result<Key> {
+        use security_framework::passwords::{get_generic_password, set_generic_password};
+        const SERVICE: &str = "local.utalk.desktop";
+        const ACCOUNT: &str = "data-protection-v1";
+        // errSecItemNotFound
+        const NOT_FOUND: i32 = -25300;
+        let unavailable = |e: security_framework::base::Error| {
+            io::Error::other(format!("无法读取 macOS 钥匙串。{e}"))
+        };
+        let stored = match get_generic_password(SERVICE, ACCOUNT) {
+            Ok(bytes) => Some(Zeroizing::new(bytes)),
+            Err(e) if e.code() == NOT_FOUND => None,
+            Err(e) => return Err(unavailable(e)),
+        };
+        let mut key = Zeroizing::new([0u8; 32]);
+        match stored {
+            Some(bytes) if bytes.len() == 32 => key.copy_from_slice(&bytes),
+            // Never replace a damaged key: that would orphan every sealed record.
+            Some(_) => return Err(io::Error::other("钥匙串中的 uTalk 密钥已损坏")),
+            None => {
+                rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut key[..]);
+                set_generic_password(SERVICE, ACCOUNT, &key[..]).map_err(unavailable)?;
+            }
+        }
+        Ok(key)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn crypt(_: &[u8], _: &[u8], _: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     Err(io::Error::other("此构建缺少系统密钥保护，无法开启桌面会话"))
 }
@@ -90,7 +196,7 @@ pub fn identity(dir: &Path, name: &str) -> io::Result<Identity> {
     Ok(id)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     #[test]

@@ -122,7 +122,7 @@ impl Store {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use crate::mcp::tests::{call, config, expect_reply, pair, room, secret, seed};
     use crate::mcp::{Bridge, Rights};

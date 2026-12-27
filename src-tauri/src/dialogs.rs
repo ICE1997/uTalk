@@ -21,10 +21,67 @@ pub async fn pick(window: &tauri::Window, kind: Picker) -> Result<Vec<PathBuf>, 
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("无法选择文件或目录。{e}"))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let window = window.clone();
+        tokio::task::spawn_blocking(move || mac(&window, kind))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (window, kind);
-        Err("文件选择目前仅支持 Windows".into())
+        Err("文件选择目前仅支持 Windows 和 macOS".into())
+    }
+}
+
+/// NSOpenPanel and NSSavePanel run on the main thread; the blocking calls hand
+/// over to it and wait here. macOS always confirms replacing an existing name
+/// in a save panel. The callers still apply their own numbering or skip rule.
+#[cfg(target_os = "macos")]
+fn mac(window: &tauri::Window, kind: Picker) -> Result<Vec<PathBuf>, String> {
+    use tauri_plugin_dialog::{DialogExt, FilePath};
+    fn local(path: FilePath) -> Result<PathBuf, String> {
+        path.into_path()
+            .map_err(|_| "只能选择本机文件或目录".to_string())
+    }
+    let dialog = window.dialog().file().set_parent(window);
+    let (title, save) = match &kind {
+        Picker::SkipSave(name) => ("另存为（同名时跳过）", Some(name.clone())),
+        Picker::ConfirmSave(name) => ("选择接收位置（确认后覆盖同名文件）", Some(name.clone())),
+        Picker::Save(name) => ("另存为（同名时自动编号）", Some(name.clone())),
+        Picker::Backup => ("创建备份（请使用新文件名）", Some("uTalk.utbackup".into())),
+        Picker::Folder => ("选择默认接收目录", None),
+        Picker::AttachmentRoot => ("选择允许 MCP 创建附件草稿的目录", None),
+        Picker::Restore => ("选择本机的 uTalk 备份", None),
+        Picker::Files => ("选择要发送的文件", None),
+    };
+    let dialog = dialog.set_title(title);
+    if let Some(name) = save {
+        return dialog
+            .set_file_name(name)
+            .blocking_save_file()
+            .map(local)
+            .transpose()
+            .map(|p| p.into_iter().collect());
+    }
+    match kind {
+        Picker::Folder | Picker::AttachmentRoot => dialog
+            .blocking_pick_folder()
+            .map(local)
+            .transpose()
+            .map(|p| p.into_iter().collect()),
+        Picker::Restore => dialog
+            .blocking_pick_file()
+            .map(local)
+            .transpose()
+            .map(|p| p.into_iter().collect()),
+        _ => dialog
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(local)
+            .collect(),
     }
 }
 

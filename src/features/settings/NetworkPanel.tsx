@@ -487,7 +487,7 @@ export function NetworkPanel({
           refreshButton={refreshButton}
         />
       )}
-      {!isTauri() && <p className="hint">请在 Windows 桌面端管理网络设置。</p>}
+      {!isTauri() && <p className="hint">请在桌面端管理网络设置。</p>}
     </SettingsPage>
   );
 }

@@ -163,9 +163,14 @@ async fn hashed_content_guard_and_modified_time_are_independently_checked() {
     let guard = file.verified().await.unwrap();
     assert_eq!(guard.path(), path);
     assert_eq!(fs::read(guard.path()).unwrap(), b"before");
-    assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
-    assert!(fs::rename(&path, folder.join("renamed")).is_err());
-    assert!(fs::rename(&folder, root.path.join("改名")).is_err());
+    // Windows share modes lock the file and its parents while verified.
+    // macOS has no mandatory locks; the digest and stamp recheck cover it.
+    #[cfg(windows)]
+    {
+        assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
+        assert!(fs::rename(&path, folder.join("renamed")).is_err());
+        assert!(fs::rename(&folder, root.path.join("改名")).is_err());
+    }
     drop(guard);
     let original = file.stamp.modified;
     let set_time = |at| {
@@ -179,6 +184,17 @@ async fn hashed_content_guard_and_modified_time_are_independently_checked() {
     set_time(original - std::time::Duration::from_secs(30));
     assert!(file.verified().await.is_err());
     set_time(original);
+    // APFS moves the creation time back with an earlier modification time,
+    // so a backdated file stays unverifiable on macOS. Start from a new draft.
+    #[cfg(target_os = "macos")]
+    let file = {
+        assert!(file.verified().await.is_err());
+        Attachment::inspect(Some(&root), "资料/测试.txt", "file")
+            .await
+            .unwrap()
+    };
+    #[cfg(target_os = "macos")]
+    let original = file.stamp.modified;
     assert!(file.verified().await.is_ok());
     fs::write(&path, b"forged").unwrap();
     set_time(original);
@@ -223,6 +239,7 @@ async fn parent_replacements_and_hard_links_do_not_inherit_authorization() {
     );
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn junctions_cannot_authorize_or_redirect_an_attachment() {
     use std::{os::windows::process::CommandExt, process::Command};
@@ -256,6 +273,43 @@ async fn junctions_cannot_authorize_or_redirect_an_attachment() {
     assert!(draft.verified().await.is_err());
     assert!(
         Attachment::inspect(Some(&root), "link/data", "file")
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn symlinks_cannot_authorize_or_redirect_an_attachment() {
+    let (dir, root) = fixture();
+    let outside = fs::canonicalize(dir.path()).unwrap().join("other");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("data"), b"only outside").unwrap();
+    let linked = root.path.join("link");
+    fs::create_dir(&linked).unwrap();
+    fs::write(linked.join("data"), b"inside").unwrap();
+    let draft = Attachment::inspect(Some(&root), "link/data", "file")
+        .await
+        .unwrap();
+    fs::rename(&linked, root.path.join("original")).unwrap();
+    std::os::unix::fs::symlink("../other", &linked).unwrap();
+    assert_eq!(fs::read(linked.join("data")).unwrap(), b"only outside");
+    assert!(
+        Attachment::inspect(None, linked.join("data").to_str().unwrap(), "file")
+            .await
+            .is_err()
+    );
+    assert!(Root::new(linked.clone()).is_err());
+    assert!(draft.verified().await.is_err());
+    assert!(
+        Attachment::inspect(Some(&root), "link/data", "file")
+            .await
+            .is_err()
+    );
+    // A symlinked leaf is refused as well.
+    std::os::unix::fs::symlink(outside.join("data"), root.path.join("leaf")).unwrap();
+    assert!(
+        Attachment::inspect(Some(&root), "leaf", "file")
             .await
             .is_err()
     );

@@ -18,7 +18,23 @@ pub(super) fn available(dir: &Path) -> io::Result<u64> {
     Ok(free)
 }
 
-#[cfg(not(windows))]
+/// Blocks available to an unprivileged user, as GetDiskFreeSpaceExW reports
+/// the caller's quota rather than the volume total.
+#[cfg(target_os = "macos")]
+pub(super) fn available(dir: &Path) -> io::Result<u64> {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    let path = CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a NUL-terminated path and writable storage for one statvfs.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statvfs succeeded and initialized the structure.
+    let stat = unsafe { stat.assume_init() };
+    Ok(u64::from(stat.f_bavail).saturating_mul(stat.f_frsize))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn available(_: &Path) -> io::Result<u64> {
     Err(io::Error::other("此构建不支持 Windows 本机备份"))
 }

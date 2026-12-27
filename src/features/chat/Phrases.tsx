@@ -17,6 +17,7 @@ import {
   matching,
   type Phrase,
 } from "@/stores/personal";
+import { mod } from "@/lib/platform";
 
 export function Phrases({
   insert,
@@ -49,7 +50,7 @@ export function Phrases({
         variant="ghost"
         disabled={disabled}
         aria-label="常用语"
-        title="常用语（Ctrl + /）"
+        title={`常用语（${mod} + /）`}
         onClick={() => setOpen(true)}
       >
         <MessagesSquare />

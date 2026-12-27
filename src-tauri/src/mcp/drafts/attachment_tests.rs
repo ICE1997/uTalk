@@ -47,18 +47,20 @@ async fn secure_attachment_submission_and_delivery() {
 
 async fn run() {
     let temp = tempfile::tempdir().unwrap();
-    let src = temp.path().join("private-parent").join("已授权");
-    let dst = temp.path().join("received");
+    // Desktop paths are canonical; macOS reaches the temp folder via /var.
+    #[cfg(target_os = "macos")]
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    #[cfg(windows)]
+    let base = temp.path().to_path_buf();
+    let src = base.join("private-parent").join("已授权");
+    let dst = base.join("received");
     fs::create_dir_all(&src).unwrap();
     fs::create_dir(&dst).unwrap();
     let root = Root::new(src.clone()).unwrap();
-    let db = History::open(&temp.path().join("history")).await.unwrap();
-    let b = Bridge::load(
-        temp.path(),
-        db.clone(),
-        std::env::current_exe().unwrap(),
-        || Some((0, Policy::default())),
-    );
+    let db = History::open(&base.join("history")).await.unwrap();
+    let b = Bridge::load(&base, db.clone(), std::env::current_exe().unwrap(), || {
+        Some((0, Policy::default()))
+    });
     b.toggle(true).await.unwrap();
     let (peer, mut receiver) = launch(Config::local("接收测试".into())).await;
     let mut cfg = Config::local("发送测试".into());
@@ -220,11 +222,7 @@ async fn run() {
             true,
         ),
     ] {
-        let source = if any {
-            temp.path().join(name)
-        } else {
-            src.join(name)
-        };
+        let source = if any { base.join(name) } else { src.join(name) };
         fs::write(&source, &bytes).unwrap();
         let (token, request_args) = if any {
             (
@@ -258,6 +256,8 @@ async fn run() {
         assert_eq!(item.file.name, name);
         assert_eq!(item.file.image, kind == "image");
         // The transfer queue must still own a read-only handle after submission.
+        // Windows share modes enforce it; macOS has no mandatory file locks.
+        #[cfg(windows)]
         assert!(fs::OpenOptions::new().write(true).open(&source).is_err());
         peer.accept(item.uid, dst.clone()).await.unwrap();
         let saved = incoming(&mut receiver, Stage::Completed).await;

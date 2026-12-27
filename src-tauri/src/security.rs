@@ -312,7 +312,7 @@ pub async fn device_action(
     }
     Ok(info)
 }
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     #[test]

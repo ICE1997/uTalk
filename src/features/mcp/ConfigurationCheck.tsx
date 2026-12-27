@@ -1,5 +1,6 @@
 import type { Status } from "@/types/mcp";
 import { expired } from "./grantPolicy";
+import { isMac } from "@/lib/platform";
 
 export function ConfigurationCheck({
   status,
@@ -50,7 +51,9 @@ export function ConfigurationCheck({
       )}
       <p className="mcp-caption">
         {!status.available
-          ? "请将 utalk-mcp.exe 与桌面程序放在同一目录。"
+          ? isMac
+            ? "未找到 utalk-mcp，请重新安装 uTalk。"
+            : "请将 utalk-mcp.exe 与桌面程序放在同一目录。"
           : !status.enabled
             ? "启用本机 MCP 服务后再尝试连接。"
             : !status.clients.length

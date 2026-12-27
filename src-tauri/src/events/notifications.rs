@@ -30,7 +30,7 @@ impl Documents {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) async fn incoming(
     app: &super::AppHandle,
     notice: &super::Notice,

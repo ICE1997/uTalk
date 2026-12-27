@@ -172,14 +172,190 @@ mod windows {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod macos {
+    //! Preferences live next to the history. Launch at login uses a per-user
+    //! LaunchAgent that names the current executable, like the Windows Run key.
+    use super::*;
+    use std::{
+        io,
+        path::{Path, PathBuf},
+    };
+    use tauri::Manager;
+
+    const ENTRY: &str = "local.utalk.desktop";
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Prefs {
+        close_to_tray: bool,
+        notifications: bool,
+    }
+    impl Default for Prefs {
+        fn default() -> Self {
+            Self {
+                close_to_tray: true,
+                notifications: true,
+            }
+        }
+    }
+
+    fn home() -> io::Result<PathBuf> {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::other("无法确定用户目录"))
+    }
+    fn prefs_path() -> io::Result<PathBuf> {
+        Ok(home()?
+            .join("Library/Application Support")
+            .join(ENTRY)
+            .join("desktop.json"))
+    }
+    fn agent_path() -> io::Result<PathBuf> {
+        Ok(home()?
+            .join("Library/LaunchAgents")
+            .join(format!("{ENTRY}.plist")))
+    }
+
+    fn load() -> io::Result<Prefs> {
+        match std::fs::read(prefs_path()?) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Prefs::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn preferences() -> io::Result<(bool, bool)> {
+        let p = load()?;
+        Ok((p.close_to_tray, p.notifications))
+    }
+
+    fn escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    pub(super) fn agent(path: &Path) -> io::Result<String> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| io::Error::other("启动路径编码无效"))?;
+        Ok(format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{ENTRY}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
+"#,
+            escape(path)
+        ))
+    }
+
+    // Read back only the program this agent launches.
+    pub(super) fn program(plist: &str) -> Option<String> {
+        let args = plist.split("<key>ProgramArguments</key>").nth(1)?;
+        let value = args.split("<string>").nth(1)?.split("</string>").next()?;
+        Some(
+            value
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&"),
+        )
+    }
+
+    pub fn read(app: &AppHandle) -> io::Result<Settings> {
+        let (close_to_tray, notifications) = preferences()?;
+        let entry = match std::fs::read_to_string(agent_path()?) {
+            Ok(text) => Some(program(&text).unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let current = std::env::current_exe()?;
+        let moved = entry
+            .as_ref()
+            .is_some_and(|value| Path::new(value) != current);
+        Ok(Settings {
+            close_to_tray,
+            notifications,
+            tray_available: app.state::<crate::tray::Tray>().available(),
+            autostart: entry.is_some(),
+            moved,
+        })
+    }
+
+    pub fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> io::Result<Settings> {
+        match setting {
+            Setting::Autostart => {
+                let path = agent_path()?;
+                if enabled {
+                    std::fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+                    crate::protection::save(
+                        &path,
+                        agent(&std::env::current_exe()?)?.as_bytes(),
+                        true,
+                    )?;
+                } else {
+                    match std::fs::remove_file(&path) {
+                        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                        _ => {}
+                    }
+                }
+            }
+            Setting::Notifications | Setting::CloseToTray => {
+                let mut prefs = load()?;
+                if matches!(setting, Setting::Notifications) {
+                    prefs.notifications = enabled;
+                } else {
+                    prefs.close_to_tray = enabled;
+                }
+                let path = prefs_path()?;
+                std::fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+                crate::protection::save(&path, &serde_json::to_vec_pretty(&prefs)?, true)?;
+                app.state::<crate::tray::Tray>()
+                    .configure(prefs.close_to_tray, prefs.notifications);
+            }
+        }
+        read(app)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn launch_agent_round_trips_paths_with_markup_and_spaces() {
+            let path = Path::new("/Applications/办公 & <测试>/uTalk.app/Contents/MacOS/uTalk");
+            let plist = agent(path).unwrap();
+            assert!(plist.contains("&amp; &lt;测试&gt;"));
+            assert_eq!(program(&plist).as_deref(), path.to_str());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+use macos as platform;
 #[cfg(windows)]
-pub use windows::preferences;
+use windows as platform;
+
+#[cfg(any(windows, target_os = "macos"))]
+pub use platform::preferences;
 
 #[tauri::command]
 pub fn desktop_settings(app: AppHandle) -> Result<Settings, String> {
-    #[cfg(windows)]
-    return windows::read(&app).map_err(|e| format!("读取桌面设置失败。{e}"));
-    #[cfg(not(windows))]
+    #[cfg(any(windows, target_os = "macos"))]
+    return platform::read(&app).map_err(|e| format!("读取桌面设置失败。{e}"));
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = app;
         Err("桌面设置目前仅支持 Windows".into())
@@ -192,14 +368,14 @@ pub async fn set_desktop_setting(
     setting: Setting,
     enabled: bool,
 ) -> Result<Settings, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        let result =
-            windows::apply(&app, setting, enabled).map_err(|e| format!("保存桌面设置失败。{e}"))?;
+        let result = platform::apply(&app, setting, enabled)
+            .map_err(|e| format!("保存桌面设置失败。{e}"))?;
         crate::tray::refresh(&app, false).await;
         Ok(result)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, setting, enabled);
         Err("桌面设置目前仅支持 Windows".into())

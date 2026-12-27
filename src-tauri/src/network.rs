@@ -385,7 +385,7 @@ pub async fn merge_native(
         )
         .await?;
     drop(slot);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     crate::tray::refresh(&app, false).await;
     Ok(merged)
 }
@@ -403,7 +403,8 @@ pub async fn save_profile(
     db.save_profile(profile).await.map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
+// Driven by the Windows tray integration tests.
+#[cfg(all(test, windows))]
 pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
     use std::net::{Ipv4Addr, SocketAddrV4};
     use tokio::net::UdpSocket;

@@ -194,7 +194,8 @@ impl Picked {
     }
 }
 
-#[cfg(all(windows, test))]
+// Driven by the Windows tray integration tests.
+#[cfg(all(test, windows))]
 pub(crate) async fn verify_batch(
     app: &tauri::AppHandle,
     peer: utalk_core::Peer,

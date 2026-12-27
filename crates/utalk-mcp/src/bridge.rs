@@ -63,7 +63,7 @@ impl Bridge {
             return Err("uTalk 端点或令牌格式无效，请重新复制客户端配置");
         }
         Ok(Self {
-            pipe: format!(r"\\.\pipe\utalk.mcp.v1.{endpoint}"),
+            pipe: address(&endpoint),
             token: Arc::new(token),
         })
     }
@@ -216,9 +216,85 @@ fn same_installation(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) ->
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(windows)]
+fn address(endpoint: &str) -> String {
+    format!(r"\\.\pipe\utalk.mcp.v1.{endpoint}")
+}
+
+/// The desktop listens in the per-user temporary directory, which macOS
+/// creates with mode 0700. Must match `src-tauri/src/mcp/pipe/unix.rs`.
+#[cfg(target_os = "macos")]
+fn address(endpoint: &str) -> String {
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: the buffer is writable for its advertised length.
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    let dir = if n > 0 && n <= buf.len() {
+        String::from_utf8_lossy(&buf[..n - 1]).into_owned()
+    } else {
+        std::env::temp_dir().to_string_lossy().into_owned()
+    };
+    format!("{}/utalk.mcp.v1.{endpoint}.sock", dir.trim_end_matches('/'))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn address(endpoint: &str) -> String {
+    endpoint.to_owned()
+}
+
+#[cfg(target_os = "macos")]
+async fn connect(path: &str, _wait_busy: bool) -> Result<tokio::net::UnixStream, &'static str> {
+    // A Unix listener queues connections, so there is no busy state to poll.
+    let stream = tokio::net::UnixStream::connect(path)
+        .await
+        .map_err(|_| OFFLINE)?;
+    if !same_installation(&stream) {
+        return Err("无法验证桌面端，请确保 utalk-mcp 与 uTalk 位于同一目录");
+    }
+    Ok(stream)
+}
+
+/// Check the process holding this exact, still-open socket before sending the
+/// credential: same user, and the uTalk executable next to this bridge.
+#[cfg(target_os = "macos")]
+fn same_installation(stream: &tokio::net::UnixStream) -> bool {
+    let Ok(cred) = stream.peer_cred() else {
+        return false;
+    };
+    // SAFETY: geteuid has no preconditions.
+    if cred.uid() != unsafe { libc::geteuid() } {
+        return false;
+    }
+    let Some(pid) = cred.pid() else {
+        return false;
+    };
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is writable for its advertised length.
+    let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    if n <= 0 {
+        return false;
+    }
+    let server =
+        std::path::PathBuf::from(String::from_utf8_lossy(&path[..n as usize]).into_owned());
+    let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+        return false;
+    };
+    let expected = exe.with_file_name("uTalk");
+    let server = std::fs::canonicalize(&server).unwrap_or(server);
+    // APFS is case-insensitive by default; the development binary is `utalk`.
+    server
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&expected.to_string_lossy())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 async fn connect(_name: &str, _wait_busy: bool) -> Result<tokio::io::DuplexStream, &'static str> {
-    Err("此版本仅支持 Windows 桌面端")
+    Err("此版本仅支持 Windows 和 macOS 桌面端")
 }
 
 #[cfg(test)]
@@ -400,6 +476,27 @@ mod tests {
             server.connect().await.unwrap();
             server.read(&mut [0; 1]).await
         });
+        assert!(result.unwrap_err().contains("无法验证桌面端"));
+        assert!(!matches!(read, Ok(n) if n>0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn refuses_different_socket_owner_before_sending_credentials() {
+        use tokio::io::AsyncReadExt;
+        let client = Bridge::new(
+            format!("{:032x}", std::process::id() as u128 * 7919),
+            Zeroizing::new("1".repeat(64)),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&client.pipe);
+        let server = tokio::net::UnixListener::bind(&client.pipe).unwrap();
+        let args = JsonObject::new();
+        let (result, read) = tokio::join!(client.call("list_contacts", &args), async {
+            let (mut stream, _) = server.accept().await.unwrap();
+            stream.read(&mut [0; 1]).await
+        });
+        let _ = std::fs::remove_file(&client.pipe);
         assert!(result.unwrap_err().contains("无法验证桌面端"));
         assert!(!matches!(read, Ok(n) if n>0));
     }

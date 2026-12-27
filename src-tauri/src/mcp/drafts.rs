@@ -8,17 +8,17 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager, State};
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 use utalk_core::Handle;
 use utalk_core::{Peer, Quote, secure::Policy};
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 use utalk_storage::journal::Notice;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 use super::{Rights, Root, identifier};
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 use std::collections::HashMap;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 use utalk_storage::History;
 
 mod action;
@@ -37,13 +37,13 @@ use group::{Group, PERMISSION, ROOM_CHANGED};
 use progress::Progress;
 use proposal::validate;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod attachment_tests;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod group_tests;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod queued_tests;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 
 const TTL: Duration = Duration::from_secs(15 * 60);
@@ -159,7 +159,7 @@ fn recipient<'a>(live: &'a Live, policy: &Policy, scope: &Scope) -> Result<&'a P
     Ok(p)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 async fn stage(b: &Bridge, token: &str, tool: &str, args: Value) -> Result<Value, String> {
     let (client, version) = b.store.authenticate(token)?;
     let epoch = (b.store.access)().ok_or(DENIED)?.0;

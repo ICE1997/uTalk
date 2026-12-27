@@ -31,6 +31,7 @@ import { transferStatus } from "@/features/transfers/transferStatus";
 import { useTransferTime } from "@/features/transfers/useTransferTime";
 import { selectInvited, selectUnread } from "./navigation";
 import bubbles from "@/bubbles.svg";
+import { mod } from "@/lib/platform";
 
 const Conversation = lazy(async () => ({
   default: (await import("@/features/chat/Conversation")).Conversation,
@@ -230,7 +231,7 @@ export function App() {
           variant="ghost"
           size="icon"
           aria-label="全局搜索"
-          title="全局搜索 (Ctrl + K)"
+          title={`全局搜索 (${mod} + K)`}
           aria-pressed={modal === "search"}
           onClick={() => setModal("search")}
         >

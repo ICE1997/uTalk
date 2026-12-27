@@ -1,5 +1,5 @@
 //! 桌面端负责授权和本机管道。设置入口保留历史字段名，内部按实际权限命名。
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 use crate::{protection, security::Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,25 +13,26 @@ use std::{
 use tauri::State;
 use utalk_core::{Peer, secure::Policy};
 use utalk_storage::History;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 use utalk_storage::journal::Notice;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod assistant_tests;
 pub(crate) mod attachments;
 mod authorization;
 mod bridge;
+// Drives the Windows Codex app-server with a System32 sandbox.
 #[cfg(all(test, windows))]
 mod codex_tests;
 pub(crate) mod drafts;
 mod events;
 mod history;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod pipe;
 mod query;
 mod registry;
 mod scopes;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 mod transfers;
 mod workflow;
@@ -39,7 +40,10 @@ mod workflow;
 const DOMAIN: &[u8] = b"uTalk/local-mcp/v1";
 const DENIED: &str = "连接未授权、已过期或应用已锁定";
 const MISSING: &str = "找不到该 MCP 授权，请刷新后重试";
+#[cfg(not(target_os = "macos"))]
 const UNAVAILABLE: &str = "请将同版本的 utalk-mcp.exe 放在 uTalk.exe 旁边";
+#[cfg(target_os = "macos")]
+const UNAVAILABLE: &str = "未找到同版本的 utalk-mcp，请重新安装 uTalk";
 const BAD_QUERY: &str = "查询参数无效或超出授权范围";
 const STORAGE: &str = "无法读取本机记录";
 const DAY: i64 = 86_400_000;
@@ -137,7 +141,7 @@ struct Live {
     version: u64,
     logs: VecDeque<Log>,
     recent: HashMap<String, i64>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     clients: HashMap<String, Vec<pipe::Client>>,
     online: HashMap<String, Peer>,
     warning: Option<String>,
@@ -159,7 +163,7 @@ pub struct Bridge {
 
 impl Live {
     fn connected(&self, id: &str) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.registry.enabled
                 && self
@@ -167,7 +171,7 @@ impl Live {
                     .get(id)
                     .is_some_and(|clients| clients.iter().any(pipe::Client::running))
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = id;
             false
@@ -176,7 +180,7 @@ impl Live {
 
     fn forget(&mut self, id: &str) {
         self.recent.remove(id);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.clients.remove(id);
     }
 }
@@ -227,7 +231,7 @@ impl Bridge {
             .collect::<Vec<_>>();
         json!({
             "enabled": live.registry.enabled,
-            "available": cfg!(windows) && self.store.exe.is_file(),
+            "available": cfg!(any(windows, target_os = "macos")) && self.store.exe.is_file(),
             "clients": clients,
             "path": self.store.exe,
             "logs": live.logs,

@@ -1,5 +1,5 @@
 //! 桌面 MCP 管道生命周期与在线会话。授权落盘由 registry 模块负责。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use super::pipe;
 use super::{Bridge, Live, Store, UNAVAILABLE};
 use crate::security::Vault;
@@ -61,10 +61,15 @@ impl Store {
     }
 }
 
+#[cfg(windows)]
+const MCP_EXE: &str = "utalk-mcp.exe";
+#[cfg(not(windows))]
+const MCP_EXE: &str = "utalk-mcp";
+
 impl Bridge {
     pub fn open(dir: &Path, db: History, vault: &Vault) -> Self {
         let exe = std::env::current_exe()
-            .map(|p| p.with_file_name("utalk-mcp.exe"))
+            .map(|p| p.with_file_name(MCP_EXE))
             .unwrap_or_default();
         Self::load(dir, db, exe, vault.mcp_access())
     }
@@ -102,17 +107,17 @@ impl Bridge {
         if !self.store.exe.is_file() {
             return Err(UNAVAILABLE.into());
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let handle = pipe::start(endpoint, self.store.clone())
                 .map_err(|_| "无法独占本机 MCP 管道，请检查是否已有 uTalk 在运行")?;
             *self.listener.lock().unwrap() = Some(handle);
             Ok(())
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = endpoint;
-            Err("此版本仅支持 Windows".into())
+            Err("此版本仅支持 Windows 和 macOS".into())
         }
     }
 
@@ -165,7 +170,7 @@ impl Bridge {
         }
         if !enabled {
             live.recent.clear();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             live.clients.clear();
         }
         Ok(())

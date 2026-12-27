@@ -91,6 +91,11 @@ fn register(hwnd: HWND, tray: &Tray) -> bool {
     }
 }
 
+/// Shared with the macOS tray: the user can see new messages arrive.
+pub fn focused(window: &tauri::WebviewWindow) -> Result<bool, String> {
+    Ok(foreground(window.hwnd().map_err(|e| e.to_string())?.0))
+}
+
 pub fn foreground(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && GetForegroundWindow() == hwnd }
 }

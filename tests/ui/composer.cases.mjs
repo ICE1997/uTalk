@@ -167,7 +167,7 @@ test("编辑器图文混排、调整顺序、跨会话和部分提交后重试",
 test("编辑器快捷键、输入法确认和重启后的附件提示", async (t) => {
   const { page, click, edit, open } = await screen(t);
   await click("发送快捷键");
-  await click("Ctrl + Enter 发送");
+  await click(`${process.platform === "darwin" ? "⌘" : "Ctrl"} + Enter 发送`);
   await edit.fill("第一行");
   await edit.press("End");
   await edit.press("Enter");

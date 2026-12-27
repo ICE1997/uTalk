@@ -39,6 +39,20 @@ fn machine_name() -> Option<String> {
     let name = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"));
     #[cfg(target_os = "linux")]
     let name = name.or_else(|_| std::fs::read_to_string("/proc/sys/kernel/hostname"));
+    // macOS exports neither variable to apps. The kernel host name carries the
+    // Bonjour suffix, e.g. "Office-Mac.local"; peers expect the bare name.
+    #[cfg(target_os = "macos")]
+    let name = name.or_else(|_| {
+        let name = rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned();
+        Ok::<_, std::env::VarError>(
+            name.strip_suffix(".local")
+                .map(str::to_owned)
+                .unwrap_or(name),
+        )
+    });
     valid_machine_name(name.ok()?.trim()).map(str::to_owned)
 }
 

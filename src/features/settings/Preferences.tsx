@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { useSession } from "@/stores/session";
+import { isMac, tray } from "@/lib/platform";
 
 const NetworkPanel = lazy(async () => ({
   default: (await import("./NetworkPanel")).NetworkPanel,
@@ -54,8 +55,10 @@ const options = [
   {
     id: "closeToTray",
     icon: PanelBottomClose,
-    name: "关闭窗口时最小化到托盘",
-    hint: "后台收信，右键托盘图标可退出。",
+    name: `关闭窗口时最小化到${tray}`,
+    hint: isMac
+      ? "后台收信，可从菜单栏图标退出。"
+      : "后台收信，右键托盘图标可退出。",
   },
   {
     id: "autostart",
@@ -142,7 +145,7 @@ function DesktopOptions() {
         );
       })}
       {settings?.trayAvailable === false && (
-        <p role="status">系统托盘不可用，关闭窗口将直接退出。</p>
+        <p role="status">系统{tray}不可用，关闭窗口将直接退出。</p>
       )}
       {error && <p role="alert">{error}</p>}
     </section>

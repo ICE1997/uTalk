@@ -24,6 +24,9 @@ mod settings;
 mod timeline;
 #[cfg(windows)]
 mod tray;
+#[cfg(target_os = "macos")]
+#[path = "tray_mac.rs"]
+mod tray;
 
 use session::{Connection, Session, SessionMode, node, shutdown, start_session};
 use tauri::Manager;
@@ -31,12 +34,18 @@ use utalk_storage::History;
 
 fn main() {
     let builder = tauri::Builder::default();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             tray::show(app)
         }))
         .manage(tray::Tray::default());
+    // Windows keeps its own placement and shell notifications.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build());
     builder
         .manage(Connection::default())
         .manage(selection::DropSlot::default())
@@ -62,10 +71,11 @@ fn main() {
             app.manage(vault);
             app.manage(db);
             tauri::async_runtime::spawn(network::monitor(app.handle().clone()));
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let (close, notify) = settings::preferences().unwrap_or((true, false));
                 app.state::<tray::Tray>().configure(close, notify);
+                #[cfg(windows)]
                 placement::restore(app.handle());
                 tray::install(app.handle())?;
                 tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
@@ -178,8 +188,12 @@ fn main() {
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 placement::save(app);
             }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                tray::reopen(app);
+            }
             if matches!(event, tauri::RunEvent::Exit) {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 tray::remove(app);
                 app.state::<mcp::Bridge>().shutdown();
                 tauri::async_runtime::block_on(async {

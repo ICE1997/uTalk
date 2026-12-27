@@ -19,6 +19,7 @@ import { useComposition } from "./attachments/useComposition";
 import { useAttachmentSelection } from "./attachments/useAttachmentSelection";
 import { CompositionDialog } from "./attachments/CompositionDialog";
 import { ComposerFrame } from "./attachments/ComposerFrame";
+import { mod } from "@/lib/platform";
 
 const hotkey = "utalk.sendKey";
 
@@ -128,7 +129,7 @@ export default function Composer({
           <Button
             size="icon"
             variant="ghost"
-            title="截图后按 Ctrl + V 粘贴"
+            title={`截图后按 ${mod} + V 粘贴`}
             aria-label="截图"
             disabled={busy}
             onClick={screenshot}
@@ -151,10 +152,10 @@ export default function Composer({
       <div className="compose-toolbar">
         <small className={snipping ? "clip-hint" : ""} aria-live="polite">
           {snipping
-            ? "截图后按 Ctrl + V 粘贴"
+            ? `截图后按 ${mod} + V 粘贴`
             : (contact.online && textOnly ? "原生文字 · " : "") +
               (ctrl
-                ? "Ctrl + Enter 发送 · Enter 换行"
+                ? `${mod} + Enter 发送 · Enter 换行`
                 : "Enter 发送 · Shift + Enter 换行")}
         </small>
         <section className="compose-send">
@@ -192,7 +193,7 @@ export default function Composer({
                     editor.current?.focus();
                   }}
                 >
-                  {v ? "Ctrl + Enter 发送" : "Enter 发送"}
+                  {v ? `${mod} + Enter 发送` : "Enter 发送"}
                 </button>
               ))}
             </div>

@@ -36,6 +36,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Contact, Message } from "@/types/session";
 import { displayName, inProgress, useSession } from "@/stores/session";
+import { mod } from "@/lib/platform";
 
 export type Action =
   | "recall"
@@ -340,7 +341,7 @@ export function SelectionBar({
     <section ref={bar} className="selection-bar">
       <span>已选 {items.length} / 20</span>
       <small className="selection-tips">
-        Shift 连选 · Ctrl + Shift + F 转发 · Esc 退出
+        Shift 连选 · {mod} + Shift + F 转发 · Esc 退出
       </small>
       <Button
         size="sm"
@@ -372,7 +373,7 @@ export function SelectionBar({
           )
         }
         data-forward=""
-        title="转发（Ctrl + Shift + F）"
+        title={`转发（${mod} + Shift + F）`}
         onClick={() => act("forward", items)}
       >
         转发

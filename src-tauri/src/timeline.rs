@@ -1,5 +1,5 @@
 //! History commands and foreground/read-state integration.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::tray;
 use tauri::{AppHandle, Manager, State};
 use utalk_storage::{History, Page, Thread};
@@ -30,7 +30,7 @@ pub(super) async fn mark_unread(
         .await
         .map_err(|e| e.to_string())?
         .ok_or("暂无收到的消息")?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     tray::refresh(&app, false).await;
     Ok(id)
 }
@@ -42,15 +42,15 @@ pub(super) async fn mark_read(
     through: i64,
 ) -> Result<i64, String> {
     // WebView focus events can lag a native hide/minimize operation.
-    #[cfg(windows)]
-    if !tray::foreground(window.hwnd().map_err(|e| e.to_string())?.0) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if !tray::focused(&window)? {
         return Ok(0);
     }
     let changed = db
         .mark_read(&key, through)
         .await
         .map_err(|e| e.to_string())?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if changed > 0 {
         tray::refresh(window.app_handle(), false).await;
     }

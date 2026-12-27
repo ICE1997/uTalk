@@ -23,7 +23,7 @@ sha2 = "0.10"
 md-5 = "0.10.6"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "system"] }
 
 [dev-dependencies]
 utalk-protocol = { workspace = true, features = ["test-fixtures"] }

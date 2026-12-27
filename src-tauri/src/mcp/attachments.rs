@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 
 const FILE_LIMIT: u64 = 1024 * 1024 * 1024;
@@ -114,6 +114,7 @@ fn protected(path: &Path) -> bool {
     let mut parts = path.rsplit('\\');
     let name = parts.next().unwrap_or_default();
     if path.contains(r"\microsoft\credentials\")
+        || path.contains(r"\library\keychains\")
         || parts.any(|part| {
             matches!(
                 part,
@@ -338,8 +339,169 @@ mod local {
     }
 }
 
-// The desktop bridge and its handle protections are Windows-only.
-#[cfg(not(windows))]
+// Resolve one component at a time with openat(O_NOFOLLOW) from the held
+// parent descriptor, so a renamed parent or a swapped symlink cannot redirect
+// the walk. F_GETPATH then confirms the final location. Local volumes only.
+#[cfg(target_os = "macos")]
+mod local {
+    use super::*;
+    use std::{
+        ffi::CString,
+        fs::Metadata,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::{ffi::OsStrExt, fs::MetadataExt},
+        },
+    };
+
+    pub(super) fn stamp(file: &File) -> Option<Stamp> {
+        let m = file.metadata().ok()?;
+        if m.nlink() != 1 || !m.is_file() {
+            return None;
+        }
+        let ino = m.ino();
+        Some(Stamp {
+            identity: (m.dev() as u32, (ino >> 32) as u32, ino as u32),
+            created: m.created().ok()?,
+            modified: m.modified().ok()?,
+            size: m.len(),
+        })
+    }
+
+    // Do not bind directory modification times. A sibling may change.
+    fn record(hash: &mut Sha256, m: &Metadata) {
+        hash.update(m.dev().to_le_bytes());
+        hash.update(m.ino().to_le_bytes());
+        if let Ok(created) = m.created()
+            && let Ok(since) = created.duration_since(SystemTime::UNIX_EPOCH)
+        {
+            hash.update(since.as_nanos().to_le_bytes());
+        }
+    }
+
+    fn local_volume(file: &File) -> bool {
+        let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: a live descriptor and writable storage for one statfs.
+        if unsafe { libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: fstatfs succeeded and initialized the structure.
+        let stat = unsafe { stat.assume_init() };
+        stat.f_flags & libc::MNT_LOCAL as u32 != 0
+    }
+
+    fn canonical(file: &File) -> Option<PathBuf> {
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: F_GETPATH writes at most MAXPATHLEN bytes into the buffer.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+            return None;
+        }
+        let end = buf.iter().position(|&b| b == 0)?;
+        Some(PathBuf::from(std::str::from_utf8(&buf[..end]).ok()?))
+    }
+
+    // /var, /tmp and /etc are root-owned, SIP-protected links into /private.
+    // Resolve only such a top-level link; every other link is still refused.
+    fn system_prefix(text: &str) -> Option<String> {
+        let rest = text.strip_prefix('/')?;
+        let (first, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        let top = Path::new("/").join(first);
+        match std::fs::symlink_metadata(&top) {
+            Ok(m) if m.file_type().is_symlink() && m.uid() == 0 => {
+                let target = std::fs::canonicalize(&top).ok()?;
+                let target = target.to_str()?;
+                Some(if tail.is_empty() {
+                    target.to_owned()
+                } else {
+                    format!("{target}/{tail}")
+                })
+            }
+            _ => Some(text.to_owned()),
+        }
+    }
+
+    fn open_at(parent: Option<&File>, name: &str, dir: bool) -> Option<File> {
+        let name = CString::new(name).ok()?;
+        let flags = libc::O_RDONLY
+            | libc::O_NOFOLLOW
+            | libc::O_CLOEXEC
+            | if dir { libc::O_DIRECTORY } else { 0 };
+        let base = parent.map_or(libc::AT_FDCWD, |p| p.as_raw_fd());
+        // SAFETY: a NUL-terminated name and either a live directory descriptor
+        // or AT_FDCWD with the absolute root. The result is owned exactly once.
+        let fd = unsafe { libc::openat(base, name.as_ptr(), flags) };
+        (fd >= 0).then(|| File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    pub(super) fn open(path: &Path, target: Target<'_>) -> Option<Verified> {
+        let (directory, mut ancestor) = match target {
+            Target::Directory => (true, None),
+            Target::File(base) => (false, base),
+        };
+        let mut chain = Sha256::new();
+        // Clients may use either separator, as on Windows. `component` rejects
+        // a backslash inside a name, so this cannot merge two names.
+        let text = system_prefix(&path.to_str()?.replace('\\', "/"))?;
+        let relative = text.strip_prefix('/')?;
+        let relative = if directory {
+            relative.strip_suffix('/').unwrap_or(relative)
+        } else {
+            relative
+        };
+        if relative.is_empty() || path.as_os_str().as_bytes().contains(&0) {
+            return None;
+        }
+        let mut parts = relative.split('/').peekable();
+        let mut handles = vec![open_at(None, "/", true)?];
+        let mut p = PathBuf::from("/");
+        while let Some(part) = parts.next() {
+            if !component(part) {
+                return None;
+            }
+            if let Some((base, id)) = ancestor
+                && base == p
+            {
+                if <[u8; 32]>::from(chain.clone().finalize()) != id {
+                    return None;
+                }
+                ancestor = None;
+            }
+            p.push(part);
+            let dir = directory || parts.peek().is_some();
+            if let Some((base, _)) = ancestor
+                && (!dir || !base.starts_with(&p))
+            {
+                return None;
+            }
+            let f = open_at(handles.last(), part, dir)?;
+            let stat = f.metadata().ok()?;
+            if dir != stat.is_dir() || (!dir && !stat.is_file()) {
+                return None;
+            }
+            if dir {
+                record(&mut chain, &stat);
+            }
+            handles.push(f);
+        }
+        let file = handles.pop()?;
+        let actual = canonical(&file)?;
+        // APFS and HFS+ are case-insensitive by default.
+        if !local_volume(&file)
+            || !actual.to_str()?.eq_ignore_ascii_case(p.to_str()?)
+            || (!directory && protected(&actual))
+        {
+            return None;
+        }
+        Some(Verified {
+            path: actual,
+            file,
+            _parents: handles,
+            chain: chain.finalize().into(),
+        })
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod local {
     use super::*;
     pub(super) fn stamp(_: &File) -> Option<Stamp> {

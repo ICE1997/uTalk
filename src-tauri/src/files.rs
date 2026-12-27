@@ -233,6 +233,20 @@ pub(crate) async fn screen_clip() -> Result<(), String> {
             return Ok(());
         }
     }
+    // Interactive selection straight to the clipboard, like the Windows snip.
+    // Only this fixed system tool is launched; reading still needs a user paste.
+    #[cfg(target_os = "macos")]
+    {
+        if std::process::Command::new("/usr/sbin/screencapture")
+            .args(["-i", "-c"])
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        return Err("无法启动截图工具，请按 ⌘ + Ctrl + Shift + 4 截图后粘贴".into());
+    }
+    #[allow(unreachable_code)]
     Err("无法启动截图工具，请按 Win + Shift + S 截图后粘贴".into())
 }
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -506,10 +520,19 @@ pub(crate) async fn reveal(db: State<'_, History>, uid: String) -> Result<(), St
             .map_err(error)?;
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .map_err(error)?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
-        Err("显示位置目前仅支持 Windows".into())
+        Err("显示位置目前仅支持 Windows 和 macOS".into())
     }
 }
 #[cfg(test)]

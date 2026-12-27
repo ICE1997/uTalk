@@ -109,7 +109,7 @@ pub async fn manage_messages(
     for target in destinations {
         crate::outbox::queue_changed(&_app, &target).await;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     crate::tray::refresh(&_app, false).await;
     Ok(())
 }

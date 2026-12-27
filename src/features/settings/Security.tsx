@@ -24,6 +24,7 @@ import type { Peer } from "@/types/session";
 import { useSession, reloadHistory } from "@/stores/session";
 import { refreshMarks } from "@/stores/personal";
 import { Fingerprint } from "@/components/shared/DeviceBadge";
+import { isMac } from "@/lib/platform";
 
 function DeviceList({
   devices,
@@ -340,8 +341,8 @@ function Backups({ info }: { info: SecurityInfo }) {
           包含聊天、群组、联系人、收藏、附件记录、消息置顶、提醒和待办。原文件、草稿、待发任务、常用语、密钥、信任列表和设置不备份。
         </p>
         <p>
-          限本机当前 Windows 账户和本次安装恢复。请使用新文件名，新备份需要
-          uTalk 1.8.0 或更高版本。
+          限本机当前 {isMac ? "macOS 账户（钥匙串）" : "Windows 账户"}
+          和本次安装恢复。请使用新文件名，新备份需要 uTalk 1.8.0 或更高版本。
         </p>
         {mode && (
           <p className="security-note">

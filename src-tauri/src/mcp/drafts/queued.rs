@@ -167,8 +167,12 @@ impl Store {
                     } else if !l.online.contains_key(&key) || l.handle.is_none() {
                         continue;
                     } else if let Some(p) = l.online.get(&key)
-                        && !p.native_chat && p.fingerprint.is_none() && p.nwt_uid.is_some()
-                        && !p.changed && !policy.blocked(p) && !policy.changed(p)
+                        && !p.native_chat
+                        && p.fingerprint.is_none()
+                        && p.nwt_uid.is_some()
+                        && !p.changed
+                        && !policy.blocked(p)
+                        && !policy.changed(p)
                     {
                         // Native discovery may arrive before the text channel.
                         // Keep the original identity and wait for its next notice.
