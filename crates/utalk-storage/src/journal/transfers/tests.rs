@@ -1,7 +1,6 @@
 use super::*;
 use crate::{History, journal::peer_key, outbox::SubmissionMode};
 use serde_json::json;
-use std::time::Duration;
 use tokio::time::timeout;
 use utalk_domain::Peer;
 
@@ -26,6 +25,50 @@ async fn offer(journal: &mut Journal, uid: &str) -> Result<Transfer> {
     item.stage = Stage::Completed;
     item.done = 3;
     Ok(item)
+}
+
+#[tokio::test]
+async fn single_offer_and_completion_survive_temporary_write_failures() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("temporary.db")).await?;
+    let mut journal = Journal::new(db.clone(), None);
+    // The engine does not repeat either event. Drop the fault while the
+    // original future is pending, without calling transfer a second time.
+    sqlx::query("CREATE TRIGGER fail_offer BEFORE INSERT ON attachments BEGIN SELECT raise(ABORT,'test'); END")
+        .execute(&db.0).await?;
+    let item = {
+        let first = offer(&mut journal, "once");
+        tokio::pin!(first);
+        assert!(
+            timeout(Duration::from_millis(25), &mut first)
+                .await
+                .is_err()
+        );
+        sqlx::query("DROP TRIGGER fail_offer")
+            .execute(&db.0)
+            .await?;
+        first.await?
+    };
+    sqlx::query("CREATE TRIGGER fail_finish BEFORE UPDATE ON attachments BEGIN SELECT raise(ABORT,'test'); END")
+        .execute(&db.0).await?;
+    let completion = journal.transfer(item);
+    tokio::pin!(completion);
+    assert!(
+        timeout(Duration::from_millis(25), &mut completion)
+            .await
+            .is_err()
+    );
+    assert_eq!(db.transfer("once").await?.stage, Stage::Waiting);
+    sqlx::query("DROP TRIGGER fail_finish")
+        .execute(&db.0)
+        .await?;
+    assert!(matches!(completion.await?, Some(Notice::Transfer { .. })));
+    assert_eq!(db.transfer("once").await?.stage, Stage::Completed);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+        .fetch_one(&db.0)
+        .await?;
+    assert_eq!(rows, 1);
+    Ok(())
 }
 
 #[tokio::test]

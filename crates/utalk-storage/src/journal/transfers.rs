@@ -1,33 +1,29 @@
 use super::{Journal, Notice, Recipient};
 use crate::{Error, Extra, Result, rooms::MemberStatus};
+use tokio::time::{Duration, Instant, sleep};
 use utalk_domain::{Stage, Transfer};
-
-fn sqlite_contention(error: &Error) -> bool {
-    let Error::Database(sqlx::Error::Database(db)) = error else {
-        return false;
-    };
-    // SQLite stores the primary result in the low byte of extended codes.
-    const SQLITE_BUSY: u32 = 5;
-    const SQLITE_LOCKED: u32 = 6;
-    db.code()
-        .and_then(|code| code.parse::<u32>().ok())
-        .is_some_and(|code| matches!(code & 0xff, SQLITE_BUSY | SQLITE_LOCKED))
-}
 
 impl Journal {
     pub(super) async fn transfer(&mut self, item: Transfer) -> Result<Option<Notice>> {
-        if matches!(
-            item.stage,
-            Stage::Queued | Stage::Waiting | Stage::Transferring
-        ) {
+        if item.stage == Stage::Transferring {
             return self.apply_transfer(item).await;
         }
-        // Keep event order. Only retry the database operation, never the
-        // network offer. Each attempt already waits for SQLite's busy timeout.
-        match self.apply_transfer(item.clone()).await {
-            Err(e) if sqlite_contention(&e) => self.apply_transfer(item).await,
-            result => result,
+        // The engine emits an offer or terminal event only once. Retry the
+        // transaction in order, before a group can reuse the UID. Never send
+        // another network invitation. Allow one retry after a long lock wait.
+        let start = Instant::now();
+        for delay_ms in [50, 200] {
+            match self.apply_transfer(item.clone()).await {
+                Err(Error::Database(sqlx::Error::Database(_))) => {
+                    sleep(Duration::from_millis(delay_ms)).await;
+                    if start.elapsed() >= Duration::from_secs(1) {
+                        break;
+                    }
+                }
+                result => return result,
+            }
         }
+        self.apply_transfer(item).await
     }
 
     async fn apply_transfer(&mut self, item: Transfer) -> Result<Option<Notice>> {
