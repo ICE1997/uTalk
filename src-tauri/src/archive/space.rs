@@ -1,0 +1,59 @@
+//! Space checks are estimates. Atomic publication and the restore transaction
+//! remain responsible for a full disk or media removal after this preflight.
+use std::{io, path::Path};
+use utalk_storage::ArchiveManifest;
+
+const MIB: u64 = 1024 * 1024;
+
+#[cfg(windows)]
+pub(super) fn available(dir: &Path) -> io::Result<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0;
+    // Query the caller's quota, not the machine-wide free space.
+    if unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
+}
+
+#[cfg(not(windows))]
+pub(super) fn available(_: &Path) -> io::Result<u64> {
+    Err(io::Error::other("此构建不支持 Windows 本机备份"))
+}
+
+fn require(location: &str, free: u64, needed: u64) -> io::Result<()> {
+    if free < needed {
+        return Err(io::Error::other(format!(
+            "{location}磁盘空间不足，预计需要 {} MiB，当前可用 {} MiB",
+            needed.div_ceil(MIB),
+            free / MIB,
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn output(header: &ArchiveManifest, free: u64) -> io::Result<()> {
+    // DPAPI metadata per block, length prefixes and the manifest.
+    let reserve = header
+        .block_count()
+        .saturating_mul(1024)
+        .saturating_add(MIB);
+    require("备份目录", free, header.bytes().saturating_add(reserve))
+}
+
+pub(super) fn restore(dir: &Path, bytes: u64, free: u64) -> io::Result<()> {
+    let size = |name: &str| match dir.join(name).metadata() {
+        Ok(meta) => Ok(meta.len()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    };
+    // Replacing a large current history with a small one can still grow the
+    // WAL significantly. Include space for rebuilding indexes and search.
+    let current = size("history.sqlite3")?.saturating_add(size("history.sqlite3-wal")?);
+    let needed = current
+        .saturating_add(bytes.saturating_mul(2))
+        .saturating_add(MIB);
+    require("聊天记录所在", free, needed)
+}

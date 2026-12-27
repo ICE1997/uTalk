@@ -4,43 +4,55 @@ use super::{
     protection,
     security::Vault,
 };
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
-use tauri::State;
-use utalk_storage::MAX_ARCHIVE;
-use zeroize::Zeroizing;
-const PURPOSE: &[u8] = b"uTalk/archive/v1";
+use std::path::PathBuf;
+use stream::Source;
+use tauri::{Emitter, Manager, State};
+mod space;
+mod stream;
+#[cfg(all(test, windows))]
+mod tests;
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-async fn snapshot(db: &History, path: PathBuf) -> Result<(), String> {
-    let data = Zeroizing::new(db.backup().await.map_err(err)?);
+#[derive(Clone, serde::Serialize)]
+struct Progress {
+    stage: &'static str,
+    percent: u64,
+}
+
+fn reporter(window: tauri::Window, stage: &'static str) -> impl FnMut(u64, u64) {
+    let mut previous = None;
+    move |done, total| {
+        // 100% is reserved for a committed transaction or published file.
+        let percent = (done.saturating_mul(100) / total.max(1)).min(99);
+        if previous != Some(percent) {
+            let _ = window.emit("utalk-archive-progress", Progress { stage, percent });
+            previous = Some(percent);
+        }
+    }
+}
+
+// DPAPI and synchronous file I/O run on a blocking worker. Backpressure is
+// deliberate: the next batch is read only after this one has been persisted.
+async fn snapshot(
+    db: &History,
+    path: PathBuf,
+    progress: impl FnMut(u64, u64) + Send + 'static,
+) -> Result<(), String> {
+    let db = db.clone();
     tokio::task::spawn_blocking(move || {
-        let sealed = protection::crypt(&data, PURPOSE, true).map_err(err)?;
-        protection::save(&path, &sealed, false)
-            .map_err(|e| format!("无法保存备份，请选择新文件。{e}"))
+        tokio::runtime::Handle::current().block_on(stream::save(
+            &db,
+            &path,
+            progress,
+            space::available,
+        ))
     })
     .await
     .map_err(err)?
-}
-fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
-    let file = std::fs::File::open(path).map_err(err)?;
-    if !file.metadata().map_err(err)?.is_file() {
-        return Err("请选择备份文件".into());
-    }
-    let max = MAX_ARCHIVE + 1024 * 1024;
-    let mut bytes = vec![];
-    file.take(max as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(err)?;
-    if bytes.len() > max {
-        return Err("备份文件过大".into());
-    }
-    protection::crypt(&bytes, PURPOSE, false)
-        .map_err(|_| "无法打开备份，请检查文件完整性及 Windows 账户".into())
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -71,23 +83,51 @@ pub async fn history_archive(
         return Err("请解锁并断开连接".into());
     }
     if !restore {
-        snapshot(&db, path.clone()).await?;
+        snapshot(&db, path.clone(), reporter(window, "backup")).await?;
         return Ok(Some(path.to_string_lossy().into_owned()));
     }
+    let dir = window
+        .app_handle()
+        .path()
+        .app_local_data_dir()
+        .map_err(err)?;
     let src = path.clone();
-    let data = tokio::task::spawn_blocking(move || read(&src))
+    let source = tokio::task::spawn_blocking(move || Source::open(&src))
         .await
-        .map_err(err)??;
+        .map_err(err)?
+        .map_err(err)?;
+    let check_space = || {
+        let free = space::available(&dir)?;
+        space::restore(&dir, source.bytes(), free)
+    };
+    check_space().map_err(err)?;
     let guard = path.with_file_name(format!(
         "uTalk-before-restore-{}.utbackup",
         uuid::Uuid::new_v4().simple()
     ));
-    snapshot(&db, guard.clone()).await?;
+    snapshot(&db, guard.clone(), reporter(window.clone(), "safety"))
+        .await
+        .map_err(|e| format!("无法另存当前数据，未恢复。{e}"))?;
+    // The safety copy may be on the same volume. Recheck actual space after it
+    // has been flushed, before changing either MCP grants or chat records.
+    let with_guard = |e: String| format!("{e}。当前数据的保护副本位于 {}", guard.display());
+    check_space().map_err(err).map_err(with_guard)?;
     if vault.locked() {
         return Err("已锁定，恢复已取消".into());
     }
-    let bridge = tauri::Manager::state::<crate::mcp::Bridge>(&window);
-    bridge.change_history(&[], db.restore(&data)).await?;
+    let bridge = window.state::<crate::mcp::Bridge>();
+    let db = db.inner().clone();
+    let progress = reporter(window.clone(), "restore");
+    bridge
+        .change_history(&[], async move {
+            tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(source.restore(&db, progress))
+            })
+            .await
+            .map_err(|e| utalk_storage::Error::ArchiveIo(std::io::Error::other(e)))?
+        })
+        .await
+        .map_err(with_guard)?;
     #[cfg(windows)]
     crate::tray::refresh(tauri::Manager::app_handle(&window), false).await;
     Ok(Some(guard.to_string_lossy().into_owned()))
@@ -111,22 +151,4 @@ pub async fn expire_history(
     #[cfg(windows)]
     crate::tray::refresh(&app, false).await;
     Ok(n)
-}
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn encrypted_snapshot_refuses_overwrite_and_corruption() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = History::open(&dir.path().join("a.db")).await.unwrap();
-        let path = dir.path().join("a.utbackup");
-        snapshot(&db, path.clone()).await.unwrap();
-        assert!(snapshot(&db, path.clone()).await.is_err());
-        db.restore(&read(&path).unwrap()).await.unwrap();
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes.truncate(bytes.len() / 2);
-        std::fs::write(&path, bytes).unwrap();
-        assert!(read(&path).is_err());
-        db.close().await;
-    }
 }
