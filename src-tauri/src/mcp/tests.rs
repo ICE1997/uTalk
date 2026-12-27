@@ -457,12 +457,21 @@ impl ClientProcess {
         writeln!(self.process.stdin.as_mut().unwrap(), "{msg}").unwrap();
     }
     fn request(&mut self, id: u32, method: &str, params: Value) -> Value {
+        // Allow the real adapter's tool deadline and 5s for test host scheduling.
+        // Unrelated notifications must not extend the request deadline.
+        let tool = params.get("name").and_then(Value::as_str).unwrap_or(method);
+        let budget = match tool {
+            "send_attachment" | "retry_send" => 60,
+            "wait_for_events" => 35,
+            _ => 15,
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(budget);
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
         loop {
             let data = self
                 .receiver
-                .recv_timeout(Duration::from_secs(15))
-                .expect("missing stdio response");
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|e| panic!("stdio request {id} ({tool}) failed: {e}"));
             if data["id"] == id {
                 assert!(data["error"].is_null(), "request {id} rejected");
                 return data["result"].clone();
