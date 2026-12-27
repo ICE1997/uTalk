@@ -90,6 +90,12 @@ pub struct NativeInfo {
     pub signature: String,
     #[serde(skip_deserializing)]
     pub folder_port: Option<u16>,
+    // A dual-stack peer keeps encrypted direct messaging. Its Classic
+    // transfer endpoints are usable only within a validated group.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub group_port: Option<u16>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub group_folder_port: Option<u16>,
     pub groups: bool,
     pub status: Option<NativeStatus>,
     pub custom_avatar: bool,
@@ -568,6 +574,20 @@ enum Services {
     Standard,
     Secure(secure::Identity, secure::Policy),
     NativeOnly(secure::Policy),
+    #[cfg(test)]
+    ClassicFixture,
+}
+
+// A loopback-only fixture that speaks the Classic wire format without
+// advertising any uTalk extension or binding an IPMsg endpoint.
+#[cfg(test)]
+async fn start_classic_fixture(
+    cfg: Config,
+    book: rooms::Book,
+    emit: impl Fn(Event) + Send + Sync + 'static,
+) -> Result<Handle> {
+    assert!(cfg.bind.ip().is_loopback() && cfg.targets.iter().all(|t| t.ip().is_loopback()));
+    launch(cfg, None, Some(book), Services::ClassicFixture, emit).await
 }
 
 /// Classic discovery and direct sessions without binding or sending to IPMsg.
@@ -600,12 +620,14 @@ async fn launch(
 ) -> Result<Handle> {
     Config::validate_nick(&cfg.nick)?;
     check_targets(cfg.bind, &cfg.targets)?;
-    let native_only = matches!(services, Services::NativeOnly(_));
-    let (key, policy) = match services {
-        Services::Standard => (None, secure::Policy::default()),
-        Services::Secure(id, policy) => (Some(id), policy),
-        Services::NativeOnly(policy) => (None, policy),
+    let (key, policy, role) = match services {
+        Services::Standard => (None, secure::Policy::default(), nwt::Role::Legacy),
+        Services::Secure(id, policy) => (Some(id), policy, nwt::Role::GroupPeer),
+        Services::NativeOnly(policy) => (None, policy, nwt::Role::Standalone),
+        #[cfg(test)]
+        Services::ClassicFixture => (None, secure::Policy::default(), nwt::Role::ClassicFixture),
     };
+    let native_only = role.native_only();
     let (socket, reserved) = if native_only {
         (None, None)
     } else if codec.is_none() && cfg.bind.port() == 0 {
@@ -692,7 +714,7 @@ async fn launch(
     let files = pool.listener.is_some();
     let faulty = Arc::new(AtomicBool::new(false));
 
-    let recovery = nwt::Recovery::new(seed.as_ref().map(|s| s.me.clone()));
+    let recovery = nwt::Recovery::new(seed.as_ref().map(|s| s.me.clone()), role);
     let nwt = recovery.enabled.clone();
     let profiles = recovery.active.clone();
     let mut engine = Engine {
@@ -967,6 +989,7 @@ impl Engine {
     fn offline(&mut self, addr: Addr) {
         self.classic_lost(Some(addr));
         self.stop_native_files(Some(addr));
+        self.forget_group_peer(addr);
         self.peer_left(addr);
         if let Some((_, last)) = self.peers.remove(&addr) {
             let last_seen = SystemTime::now()
@@ -1064,6 +1087,7 @@ impl Engine {
                     self.ipmsg()?.send_to(&bytes, addr).await?;
                 }
                 if sync {
+                    self.probe_group_peer(addr).await;
                     self.sync_rooms(addr).await;
                 }
             }
@@ -1352,7 +1376,7 @@ impl Engine {
                         Action::Tune(uid,rate,first)=>self.tune(&uid,rate,first),
                         Action::Accept(uid,dir,name,policy)=>self.accept_file(uid,dir,name,policy).await,
                         Action::GroupEndpoint(room,member,folder,tx)=>self.share_peer(&room,&member).and_then(|addr| {
-                            self.native_endpoint(addr,&member,folder)?;
+                            self.group_file_endpoint(addr,&member,folder)?;
                             tx.send(addr).map_err(|_|Error::Closed)
                         }),
                         Action::PlanGroup(data,member,auto)=>self.plan_group(data.0,data.1,member,auto),

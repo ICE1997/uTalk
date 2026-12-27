@@ -7,6 +7,11 @@ fn packet_id() -> u64 {
     (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61)
 }
 
+pub(super) enum Destination {
+    Direct(Option<u64>),
+    GroupImage,
+}
+
 pub(crate) enum Prepared {
     Text(String, Option<Quote>),
     Image(Box<Source>, [u8; 16]),
@@ -117,7 +122,7 @@ impl Engine {
                             *src,
                             Some(digest),
                             Some(&mut dt),
-                            Some(id),
+                            Destination::Direct(Some(id)),
                         )?;
                         self.bind_classic_document(&mut item, &doc);
                         items.push(item.clone());
@@ -319,6 +324,49 @@ impl Engine {
             .ok_or(Error::Offline)?;
         Ok((service, port))
     }
+    /// A dual-protocol peer advertises separate endpoints for classic groups.
+    /// Never enable plaintext direct offers or chat based on group capability.
+    pub(crate) fn group_file_endpoint(
+        &self,
+        addr: Addr,
+        uid: &str,
+        folder: bool,
+    ) -> Result<(&nwt_directory::Worker, u16)> {
+        let peer = self
+            .group_peer(uid)
+            .filter(|peer| peer.addr == addr)
+            .ok_or(Error::Offline)?;
+        if peer.fingerprint.is_none() {
+            return self.native_endpoint(addr, uid, folder);
+        }
+        let port = if folder {
+            peer.native_info.group_folder_port
+        } else {
+            peer.native_info.group_port
+        }
+        .ok_or(Error::Offline)?;
+        let service = self
+            .native
+            .as_ref()
+            .and_then(|n| n.service(*addr.ip(), uid))
+            .ok_or(Error::Offline)?;
+        Ok((service, port))
+    }
+    pub(super) fn transfer_endpoint(
+        &self,
+        item: &Transfer,
+        device: &str,
+    ) -> Result<(&nwt_directory::Worker, u16)> {
+        if let Some((room, member)) = self.room_files.get(&item.uid) {
+            if member != device || self.share_peer(room, member)? != item.addr {
+                return Err(Error::Identity);
+            }
+            self.group_file_endpoint(item.addr, device, item.folder)
+        } else {
+            self.native_endpoint(item.addr, device, item.folder)
+        }
+    }
+
     pub(crate) fn offer_native(
         &mut self,
         addr: Addr,
@@ -333,7 +381,8 @@ impl Engine {
                 vec![Prepared::Image(Box::new(source), digest)],
             );
         }
-        let item = self.queue_native(addr, device, source, None, None, None)?;
+        let item =
+            self.queue_native(addr, device, source, None, None, Destination::Direct(None))?;
         (self.emit)(Event::Transfer { item });
         Ok(())
     }
@@ -351,7 +400,14 @@ impl Engine {
             Source::open(path, true).await?
         };
         let digest = tcp::image_digest(&mut source.file, source.meta.size).await?;
-        self.queue_native(addr, device, source, Some(digest), Some(parts), None)
+        self.queue_native(
+            addr,
+            device,
+            source,
+            Some(digest),
+            Some(parts),
+            Destination::GroupImage,
+        )
     }
     pub(super) fn queue_native(
         &mut self,
@@ -360,16 +416,23 @@ impl Engine {
         source: Source,
         digest: Option<[u8; 16]>,
         parts: Option<&mut Vec<serde_json::Value>>,
-        packet: Option<u64>,
+        destination: Destination,
     ) -> Result<Transfer> {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
         }
-        let (service, port) = self.native_route(addr, &device)?;
-        if digest.is_some() && !self.peers[&addr].0.native_chat {
-            return Err(Error::Offline);
-        }
-        let task = packet.unwrap_or_else(packet_id);
+        let ((service, port), task) = match destination {
+            Destination::GroupImage => {
+                (self.group_file_endpoint(addr, &device, false)?, packet_id())
+            }
+            Destination::Direct(packet) => {
+                let route = self.native_route(addr, &device)?;
+                if digest.is_some() && !self.peers[&addr].0.native_chat {
+                    return Err(Error::Offline);
+                }
+                (route, packet.unwrap_or_else(packet_id))
+            }
+        };
         let fid = if digest.is_some() {
             u64::from(source.meta.id.max(1))
         } else {
@@ -607,7 +670,7 @@ impl Engine {
     ) -> Result<()> {
         let a = &self.pool.active[&uid];
         let addr = a.item.addr;
-        let (service, port) = self.native_route(addr, &n.device)?;
+        let (service, port) = self.transfer_endpoint(&a.item, &n.device)?;
         if port != n.port {
             return Err(Error::Inactive);
         }
@@ -724,7 +787,7 @@ impl Engine {
             return;
         };
         let n = a.native.as_ref().unwrap();
-        if !matches!(self.native_route(a.item.addr,&n.device),Ok((_,port)) if port==n.port) {
+        if !matches!(self.transfer_endpoint(&a.item,&n.device),Ok((_,port)) if port==n.port) {
             return;
         }
         let uid = a.item.uid.clone();

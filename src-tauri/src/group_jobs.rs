@@ -157,20 +157,24 @@ impl Ready {
                 return;
             }
             Notice::Online { key, peer } => {
-                let Some(id) = peer.nwt_uid.clone().filter(|_| {
-                    peer.native_chat
-                        && peer.native_info.groups
-                        && !peer.changed
-                        && peer.fingerprint.is_none()
-                }) else {
+                let Some(id) = peer
+                    .classic_group_uid()
+                    .filter(|_| !peer.changed)
+                    .map(str::to_owned)
+                else {
                     self.live.remove(key);
                     return;
                 };
                 let route = (
                     peer.addr,
                     id.clone(),
-                    peer.native_file_port.is_some(),
-                    peer.native_info.folder_port.is_some(),
+                    peer.native_file_port
+                        .or(peer.native_info.group_port)
+                        .is_some(),
+                    peer.native_info
+                        .folder_port
+                        .or(peer.native_info.group_folder_port)
+                        .is_some(),
                 );
                 if self.live.insert(key.clone(), route.clone()).as_ref() == Some(&route)
                     || !route.2 && !route.3

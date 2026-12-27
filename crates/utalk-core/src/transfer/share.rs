@@ -56,7 +56,11 @@ impl Engine {
             return Err(Error::Room("仅能单聊补发传输中断的原生群文件"));
         }
         let addr = self.share_peer(&link.room, &link.member)?;
-        let (service, port) = self.native_endpoint(addr, &link.member, a.item.folder)?;
+        let (service, port) = if to_direct || link.ticket.is_none() {
+            self.native_endpoint(addr, &link.member, a.item.folder)?
+        } else {
+            self.group_file_endpoint(addr, &link.member, a.item.folder)?
+        };
         if addr != a.item.addr
             || port != a.native.as_ref().unwrap().port
             || a.since.elapsed() >= TTL
@@ -149,7 +153,7 @@ impl Engine {
                 folder: item.folder,
             };
             if let Err(e) = self
-                .native_endpoint(item.addr, &actual.member, item.folder)?
+                .group_file_endpoint(item.addr, &actual.member, item.folder)?
                 .0
                 .file(
                     *item.addr.ip(),
@@ -241,7 +245,14 @@ impl Engine {
         post: &rooms::Post,
     ) -> Result<Transfer> {
         let source = Source::open(path, false).await?;
-        let mut item = self.queue_native(addr, device.clone(), source, None, None, None)?;
+        let mut item = self.queue_native(
+            addr,
+            device.clone(),
+            source,
+            None,
+            None,
+            native::Destination::Direct(None),
+        )?;
         item.group_share = Some(Box::new(GroupShare {
             durable: false,
             auto_until: 0,
@@ -273,7 +284,7 @@ impl Engine {
             let source = Source::open(path, false).await?;
             (source.meta, Some((source.file, source.path)))
         };
-        let (_, port) = self.native_endpoint(addr, &device, tree.is_some())?;
+        let (_, port) = self.group_file_endpoint(addr, &device, tree.is_some())?;
         let offer = Attachment {
             id: Uuid::new_v4().simple().to_string(),
             name: meta.name.clone(),
@@ -299,8 +310,15 @@ impl Engine {
                 .values()
                 .any(|a| a.item.addr == t.addr && a.native.is_some())
                 && let Some(peer) = self.peers.get(&t.addr)
-                && let Some(id) = &peer.0.nwt_uid
-                && let Ok((service, _)) = self.native_endpoint(t.addr, id, t.folder)
+                && let Some(id) = peer
+                    .0
+                    .nwt_uid
+                    .as_deref()
+                    .or_else(|| peer.0.classic_group_uid())
+                && let Some(service) = self
+                    .native
+                    .as_ref()
+                    .and_then(|n| n.service(*t.addr.ip(), id))
             {
                 service.hold(*t.addr.ip(), false);
             }
@@ -316,7 +334,7 @@ impl Engine {
         {
             return None;
         }
-        self.native_endpoint(addr, device, offer.folder)
+        self.group_file_endpoint(addr, device, offer.folder)
             .ok()
             .map(|(_, port)| port)
     }
@@ -364,7 +382,7 @@ impl Engine {
         {
             return;
         }
-        let Ok((service, port)) = self.native_endpoint(addr, device, folder) else {
+        let Ok((service, port)) = self.group_file_endpoint(addr, device, folder) else {
             return;
         };
         let Some(a) = self.pool.active.values().find(|a| {

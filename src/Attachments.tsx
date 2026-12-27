@@ -36,7 +36,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { MemberPicker } from "./RoomActions";
-import { target, mentionsFor } from "./rooms";
+import { target, mentionsFor, utalkNodes } from "./rooms";
 import { Phrases } from "./Phrases";
 import { Emoji } from "./Emoji";
 import { formatSize } from "./Transfers";
@@ -160,8 +160,19 @@ export default function Composer({
   const preference = "utalk.groupFileMode." + key;
   const [remember, setRemember] = useState(false);
   const [automatic, setAutomatic] = useState(false);
+  // Classic's reliable option uses individual plaintext offers. A uTalk
+  // member in a mixed room only accepts the group attachment protocol.
+  const mixed = useSession((s) => {
+    const seat = contact.seat;
+    if (!confirm || !seat?.native) return false;
+    const nodes = utalkNodes(s.peers);
+    return seat.room.members.some(
+      (m) => m.joined && m.id !== seat.me && nodes.has(m.id),
+    );
+  });
   const memberOption =
     nativeRoom &&
+    !mixed &&
     confirm?.some((part) => part.kind === "file" && !part.picture);
   const recipient = useRef<Contact | null>(null);
   const [hover, setHover] = useState(false);

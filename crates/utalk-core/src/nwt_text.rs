@@ -139,6 +139,7 @@ impl Engine {
             if (peer.native_chat
                 || peer.native_file_port.is_some()
                 || peer.native_info.folder_port.is_some()
+                || peer.classic_group_uid().is_some()
                 || peer.native_info.status.is_some())
                 && target.is_none_or(|addr| addr == peer.addr)
             {
@@ -146,6 +147,11 @@ impl Engine {
                 peer.native_info.status = None;
                 peer.native_file_port = None;
                 peer.native_info.folder_port = None;
+                if peer.node.is_some() {
+                    peer.native_info.groups = false;
+                    peer.native_info.group_port = None;
+                    peer.native_info.group_folder_port = None;
+                }
                 (self.emit)(Event::Online { peer: peer.clone() });
             }
         }

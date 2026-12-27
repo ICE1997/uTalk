@@ -42,6 +42,8 @@ import {
 } from "./session";
 import {
   connected,
+  classicMemberId,
+  utalkNodes,
   joined,
   mention,
   groupStatus,
@@ -59,14 +61,11 @@ const live = (peers: Record<string, Contact>) =>
     (p) => !p.seat && p.online && canText(p) && !p.changed,
   );
 
-const nativePeer = (p: Contact) =>
-  !!(p.native_chat && p.native_info?.groups && p.nwt_uid && !p.fingerprint);
 const fileMembers = (peers: Record<string, Contact>, seat: Seat) =>
   live(peers).filter(
     (p) =>
-      nativePeer(p) &&
-      p.native_file_port &&
-      joined(seat).some((m) => m.id === p.nwt_uid && m.id !== seat.me),
+      canFiles(p) &&
+      joined(seat).some((m) => m.id === classicMemberId(p) && m.id !== seat.me),
   );
 
 type Picked = { token: string; name: string; size: number };
@@ -86,13 +85,11 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
   const [base] = useState(seat);
   const prefs = useSession((s) => s.network?.prefs);
   const only = mode === "lan" && !!prefs?.nativeOnly;
-  const [native, setNative] = useState(
-    () => !batch && (seat ? !!seat.native : only),
-  );
+  const creating = !batch && !base;
+  const allowClassic = mode === "lan" && prefs?.nwt !== false;
   const [token] = useState(
     () => seat?.room.id ?? crypto.randomUUID().replaceAll("-", ""),
   );
-  const id = !base && native ? "nwt:" + token : token;
   const [name, setName] = useState(seat?.room.name || "");
   const [text, setText] = useState(seat?.room.announcement || "");
   const [files, setFiles] = useState<Picked[]>([]);
@@ -114,8 +111,15 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
   useEffect(() => () => stop.current?.(), []);
   const recipients = scope
     ? fileMembers(peers, scope)
-    : live(peers).filter((p) => batch || (native ? nativePeer(p) : !!p.node));
-  const key = (p: Contact) => (batch ? p.key : native ? p.nwt_uid! : p.node!);
+    : live(peers).filter((p) => {
+        if (batch) return true;
+        if (base) return base.native ? !!classicMemberId(p) : !!p.node;
+        return (!only && !!p.node) || (allowClassic && !!classicMemberId(p));
+      });
+  // Select contacts by thread so two clients with colliding device numbers
+  // cannot silently select each other. Resolve wire IDs only for submission.
+  const key = (p: Contact) =>
+    batch || creating ? p.key : base?.native ? classicMemberId(p)! : p.node!;
   const groupList = Array.from(new Set(recipients.map(group)));
   const options = recipients.filter(
     (p) =>
@@ -130,6 +134,16 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
     p: recipients.find((p) => key(p) === id),
     m: base?.room.members.find((m) => m.id === id),
   }));
+  const native = base
+    ? !!base.native
+    : creating && (only || chosen.some(({ p }) => p && !p.node));
+  const id = creating && native ? "nwt:" + token : token;
+  const memberIds = creating
+    ? chosen.map(({ p }) => p && (native ? classicMemberId(p) : p.node))
+    : ids;
+  const incompatible =
+    creating && native && chosen.some(({ p }) => p && !classicMemberId(p));
+  const duplicate = creating && new Set(memberIds).size !== memberIds.length;
   const textOnlyWithFiles =
     files.length > 0 && chosen.some((x) => x.p && !canFiles(x.p));
   const invalid = chosen.some((x) => !x.p && !x.m);
@@ -152,6 +166,8 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
   }
   async function submit() {
     setError("");
+    if (invalid || incompatible || duplicate || memberIds.some((id) => !id))
+      return;
     if (!review) {
       setReview(true);
       return;
@@ -208,7 +224,7 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
             id,
             name: name.trim(),
             version: base?.room.version ?? 0,
-            members: ids,
+            members: memberIds,
             announcement: text.trim(),
           },
         });
@@ -251,8 +267,10 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
                 : batch
                   ? "分别发送到单聊，收件人看不到其他人。支持内网通和旧版 uTalk。"
                   : native
-                    ? "邀请支持原生群聊的内网通设备。含群主最多 32 人，群消息未端到端加密。"
-                    : "仅邀请支持群聊的在线 uTalk。受邀人确认后加入，含群主最多 32 人。"}
+                    ? "内网通互通群 · 使用内网通原生协议，群消息未加密。"
+                    : creating && allowClassic && !review
+                      ? "可同时邀请 uTalk 和内网通联系人，含群主最多 32 人。"
+                      : "uTalk 群 · 受邀人确认后加入，含群主最多 32 人。"}
           </DialogDescription>
         </DialogHeader>
         {results.length ? (
@@ -292,36 +310,6 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
           <>
             {!review && (
               <>
-                {!base &&
-                  !batch &&
-                  mode === "lan" &&
-                  !only &&
-                  prefs?.nwt !== false && (
-                    <div
-                      className="room-kind"
-                      role="group"
-                      aria-label="群聊协议"
-                    >
-                      {([false, true] as const).map((v) => (
-                        <button
-                          type="button"
-                          key={String(v)}
-                          aria-pressed={native === v}
-                          onClick={() => {
-                            if (v !== native) {
-                              setNative(v);
-                              setIds([]);
-                              setCategory("");
-                              setQuery("");
-                              setError("");
-                            }
-                          }}
-                        >
-                          {v ? "内网通原生群" : "uTalk 群"}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 {!batch && (
                   <Input
                     autoFocus
@@ -399,7 +387,7 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
                           ? "暂无匹配的在线联系人"
                           : native
                             ? "暂无支持原生群聊的在线设备"
-                            : "暂无匹配的在线 uTalk v0.8 联系人"}
+                            : "暂无匹配的在线群聊联系人"}
                     </p>
                   )}
                 </div>
@@ -484,6 +472,16 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
             部分联系人未提供文件传输，请移除文件或取消选择该联系人。
           </p>
         )}
+        {incompatible && (
+          <p role="alert" className="file-error">
+            部分 uTalk 成员暂不支持互通群，请升级并开启兼容模式，或取消选择。
+          </p>
+        )}
+        {duplicate && !incompatible && (
+          <p role="alert" className="file-error">
+            所选成员的设备编号重复，请核对后再邀请。
+          </p>
+        )}
         {invalid && !results.length && (
           <p className="file-error">有联系人已离线，请重新选择。</p>
         )}
@@ -509,6 +507,8 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
               disabled={
                 busy ||
                 invalid ||
+                incompatible ||
+                duplicate ||
                 textOnlyWithFiles ||
                 !mode ||
                 (!ids.length && !base) ||
@@ -610,7 +610,7 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const online = live(peers);
   const memberPeer = (id: string) =>
     online.find((p) =>
-      seat.native ? nativePeer(p) && p.nwt_uid === id : p.node === id,
+      seat.native ? classicMemberId(p) === id : p.node === id,
     );
   const [batch, setBatch] = useState(false);
   const owner = me === room.owner;
@@ -854,6 +854,8 @@ export function DeliveryInfo({
   const list = m.details!.deliveries;
   const focus = useDialogFocus();
   const share = m.transfer?.group_share;
+  const peers = useSession((s) => (open && share ? s.peers : null));
+  const nodes = peers && utalkNodes(peers);
   const until = share?.auto_until ?? 0;
   const [outcome, setOutcome] = useState("");
   const retryable = (status: string) =>
@@ -867,6 +869,7 @@ export function DeliveryInfo({
       d.uid &&
       d.uid === selected &&
       !d.individual &&
+      !nodes?.has(d.member.id) &&
       ["failed", "interrupted"].includes(d.status),
   );
   async function batch() {
@@ -1081,6 +1084,7 @@ export function DeliveryInfo({
                         (!m.transfer.folder || share?.durable) &&
                         ["failed", "interrupted"].includes(d.status) &&
                         !d.individual &&
+                        !nodes?.has(d.member.id) &&
                         (share?.durable || !!d.summary?.done) && (
                           <Button
                             size="sm"

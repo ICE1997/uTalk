@@ -197,19 +197,21 @@ impl Engine {
             .map(|p| p.addr)
             .ok_or(Error::Offline)
     }
-    fn group_peer(&self, uid: &str) -> Option<&Peer> {
+    pub(crate) fn group_peer(&self, uid: &str) -> Option<&Peer> {
         if self.policy.require_secure || uid == self.rooms.me {
             return None;
         }
-        let mut peers =
-            self.peers.values().map(|(p, _)| p).filter(|p| {
-                p.nwt_uid.as_deref() == Some(uid) && p.native_chat && p.native_info.groups
-            });
+        // A classic roster has a single UID namespace. Two devices claiming the
+        // same ID via different discovery protocols are not interchangeable.
+        let mut peers = self
+            .peers
+            .values()
+            .map(|(p, _)| p)
+            .filter(|p| p.nwt_uid.as_deref() == Some(uid) || p.node.as_deref() == Some(uid));
         let peer = peers.next()?;
         if peers.next().is_some()
-            || peer.client != Client::Nwt
+            || peer.classic_group_uid() != Some(uid)
             || peer.changed
-            || peer.fingerprint.is_some()
             || self.policy.blocked(peer)
             || self.policy.changed(peer)
         {
@@ -346,7 +348,10 @@ impl Engine {
         }
     }
     pub(crate) fn classic_lost(&mut self, addr: Option<Addr>) {
-        let uid = addr.and_then(|a| self.peers.get(&a)?.0.nwt_uid.clone());
+        let uid = addr.and_then(|a| {
+            let peer = &self.peers.get(&a)?.0;
+            peer.nwt_uid.clone().or_else(|| peer.node.clone())
+        });
         let mut updates = Vec::new();
         for s in self.rooms.seats.values_mut() {
             if s.room.owner != s.me
@@ -779,12 +784,17 @@ impl Engine {
         parts: Vec<Part>,
     ) {
         use md5::{Digest, Md5};
-        let uid = peer.nwt_uid.unwrap();
+        let Some(uid) = peer.classic_group_uid().map(str::to_owned) else {
+            return;
+        };
         let mut author = s.room.member(&uid).unwrap().clone();
         author.nick = peer.nick;
         let addr = peer.addr;
         let count = parts.iter().filter(|p| !matches!(p, Part::Text(_))).count();
-        let port = self.native_route(addr, &uid).ok().map(|(_, p)| p);
+        let port = self
+            .group_file_endpoint(addr, &uid, false)
+            .ok()
+            .map(|(_, p)| p);
         let admit = self.pool.has_capacity(count)
             && parts.iter().all(|part| match part {
                 Part::Text(_) => true,

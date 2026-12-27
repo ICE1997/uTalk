@@ -2,6 +2,8 @@ use super::*;
 use crate::rooms::{Book, Edit, Post, Seat, State, Update, new_id};
 use tokio::sync::mpsc::UnboundedReceiver as Rx;
 
+mod mixed;
+
 async fn next_room(events: &mut Rx<Event>) -> Update {
     loop {
         match events.recv().await.unwrap() {

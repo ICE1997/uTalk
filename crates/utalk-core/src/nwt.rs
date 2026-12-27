@@ -8,16 +8,37 @@ use tokio::sync::mpsc::error::TryRecvError;
 use utalk_protocol::nwt::{self as wire, Presence as Beacon};
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    Legacy,
+    Standalone,
+    GroupPeer,
+    #[cfg(test)]
+    ClassicFixture,
+}
+impl Role {
+    pub(super) fn native_only(self) -> bool {
+        match self {
+            Self::Standalone => true,
+            Self::Legacy | Self::GroupPeer => false,
+            #[cfg(test)]
+            Self::ClassicFixture => true,
+        }
+    }
+}
+
 pub(super) struct Recovery {
     pub enabled: Arc<AtomicBool>,
     pub active: Arc<AtomicBool>,
     pub next: Option<Instant>,
     attempts: u32,
     node: Option<String>,
+    role: Role,
 }
 impl Recovery {
-    pub fn new(node: Option<String>) -> Self {
+    pub fn new(node: Option<String>, role: Role) -> Self {
         Self {
+            role,
             enabled: Default::default(),
             active: Default::default(),
             next: None,
@@ -34,13 +55,26 @@ impl Recovery {
 struct Observation {
     transport: bool,
     uid: String,
+    // For dual-stack devices the announcement is valid only for this
+    // specific IPMsg identity. It never establishes trust in that identity.
+    companion_key: Option<String>,
     when: Instant,
     probed: Option<Instant>,
+}
+impl Observation {
+    fn matches(&self, peer: &Peer) -> bool {
+        match &self.companion_key {
+            Some(key) => {
+                peer.companion_id() == Some(&self.uid) && peer.fingerprint.as_ref() == Some(key)
+            }
+            None => peer.client == Client::Nwt && peer.nwt_uid.as_ref() == Some(&self.uid),
+        }
+    }
 }
 
 pub(super) struct Discovery {
     pub socket: UdpSocket,
-    standalone: bool,
+    role: Role,
     device: [u8; 32],
     session: [u8; 16],
     worker: Option<Worker>,
@@ -55,12 +89,7 @@ pub(super) struct Discovery {
     pub offers: RecentMessages,
 }
 impl Discovery {
-    pub async fn bind(
-        ip: Ipv4Addr,
-        port: u16,
-        node: Option<&str>,
-        standalone: bool,
-    ) -> io::Result<Self> {
+    pub async fn bind(ip: Ipv4Addr, port: u16, node: Option<&str>, role: Role) -> io::Result<Self> {
         let socket = UdpSocket::bind(Addr::new(ip, port)).await?;
         socket.set_broadcast(true)?;
         let networks = network::interfaces()?
@@ -78,7 +107,7 @@ impl Discovery {
         session.copy_from_slice(&Uuid::new_v4().simple().to_string().as_bytes()[..16]);
         Ok(Self {
             socket,
-            standalone,
+            role,
             device,
             session,
             worker: None,
@@ -229,8 +258,12 @@ impl Discovery {
     }
     async fn send(&self, ip: Ipv4Addr, kind: Beacon) -> io::Result<()> {
         let mut packet = wire::encode(kind, self.network(ip), &self.device, &self.session);
-        if self.standalone {
-            wire::mark_standalone(&mut packet)
+        match self.role {
+            Role::Standalone => wire::mark_standalone(&mut packet),
+            Role::GroupPeer if self.worker.is_some() => wire::mark_group_peer(&mut packet),
+            #[cfg(test)]
+            Role::ClassicFixture => packet[280..].fill(0),
+            _ => {}
         }
         self.socket
             .send_to(&packet, Addr::new(ip, wire::PORT))
@@ -253,6 +286,31 @@ impl Discovery {
     }
 }
 impl Peer {
+    fn companion_id(&self) -> Option<&str> {
+        if self.client != Client::IpMsg
+            || self.fingerprint.is_none()
+            || self.changed
+            || self.discovery_only
+            || self.native_chat
+            || self.nwt_uid.is_some()
+        {
+            return None;
+        }
+        self.node.as_deref()
+    }
+
+    /// Installation identifier of a live Classic group endpoint. This does
+    /// not grant direct messaging, file access, or permission to send.
+    pub fn classic_group_uid(&self) -> Option<&str> {
+        if self.changed || !self.native_info.groups {
+            return None;
+        }
+        if self.client == Client::Nwt && self.native_chat && self.fingerprint.is_none() {
+            return self.nwt_uid.as_deref();
+        }
+        self.companion_id()
+    }
+
     pub fn nwt_device(addr: Addr) -> Self {
         Self {
             addr,
@@ -389,7 +447,7 @@ impl Engine {
                 *self.cfg.bind.ip(),
                 wire::PORT,
                 self.recovery.node.as_deref(),
-                self.socket.is_none(),
+                self.recovery.role,
             )
             .await
             {
@@ -450,6 +508,44 @@ impl Engine {
             self.diagnostics.record(Signal::AnnouncementFailed)
         }
     }
+
+    // 9011 is normally announced before the IPMsg introduction. Once the
+    // endpoint exists, ask for a fresh beacon instead of caching unbound IDs.
+    pub(super) async fn probe_group_peer(&mut self, addr: Addr) {
+        let Some(n) = self.native.as_ref() else {
+            return;
+        };
+        let Some((peer, _)) = self.peers.get(&addr) else {
+            return;
+        };
+        if n.role == Role::GroupPeer
+            && n.worker.is_some()
+            && !self.policy.require_secure
+            && !self.policy.blocked(peer)
+            && !self.policy.changed(peer)
+            && peer.companion_id().is_some()
+            && !peer.native_info.groups
+            && n.targeted(*addr.ip(), &self.cfg.targets)
+        {
+            let _ = n.send(*addr.ip(), Beacon::Entry).await;
+        }
+    }
+
+    pub(super) fn forget_group_peer(&mut self, addr: Addr) {
+        let Some(n) = self.native.as_mut() else {
+            return;
+        };
+        if n.seen
+            .get(addr.ip())
+            .is_some_and(|s| s.companion_key.is_some())
+        {
+            n.seen.remove(addr.ip());
+            if let Some(worker) = &n.worker {
+                let _ = worker.forget(vec![*addr.ip()]);
+            }
+        }
+    }
+
     pub(super) async fn check_native_presence(&mut self, now: Instant) {
         if self.policy.require_secure {
             return;
@@ -471,9 +567,7 @@ impl Engine {
             if peer.changed
                 || self.policy.blocked(peer)
                 || self.policy.changed(peer)
-                || n.seen
-                    .get(&ip)
-                    .is_some_and(|s| peer.nwt_uid.as_ref() != Some(&s.uid))
+                || n.seen.get(&ip).is_some_and(|s| !s.matches(peer))
             {
                 continue;
             }
@@ -584,6 +678,22 @@ impl Engine {
     }
 
     pub(super) fn merge_nwt(&self, peer: &mut Peer) {
+        if let Some(node) = peer.companion_id()
+            && let Some((old, _)) = self.peers.get(&peer.addr)
+            && old.companion_id() == Some(node)
+            && old.fingerprint == peer.fingerprint
+            && old.user == peer.user
+            && old.host == peer.host
+            && !self.policy.changed(peer)
+            && self.native.as_ref().is_some_and(|n| {
+                n.seen.get(peer.addr.ip()).is_some_and(|s| s.matches(peer))
+                    && n.service(*peer.addr.ip(), node).is_some()
+            })
+        {
+            peer.native_info.groups = old.native_info.groups;
+            peer.native_info.group_port = old.native_info.group_port;
+            peer.native_info.group_folder_port = old.native_info.group_folder_port;
+        }
         if peer.client != Client::Nwt {
             return;
         }
@@ -639,8 +749,9 @@ impl Engine {
         let Some((peer, last)) = self.peers.get_mut(&addr) else {
             return;
         };
-        if peer.client != Client::Nwt
-            || peer.nwt_uid.as_ref() != Some(&uid)
+        let companion = peer.companion_id() == Some(uid.as_str());
+        if self.policy.require_secure
+            || (!companion && (peer.client != Client::Nwt || peer.nwt_uid.as_ref() != Some(&uid)))
             || peer.changed
             || self.policy.blocked(peer)
             || self.policy.changed(peer)
@@ -666,8 +777,28 @@ impl Engine {
         if self
             .native
             .as_ref()
+            .filter(|n| n.seen.get(&ip).is_some_and(|o| o.matches(peer)))
             .and_then(|n| n.service(ip, &uid))
             .is_none()
+        {
+            return;
+        }
+        // Failed is generated by the local ENet queue, never decoded from
+        // the wire. A rejected group attachment must not hang or renew a lease.
+        if let Payload::Failed { failed } = payload {
+            if !companion {
+                self.native_receipt(addr, failed, false);
+            }
+            self.native_operation(addr, failed, true, Stage::Failed);
+            return;
+        }
+        // Companion channels cannot introduce a second direct conversation or
+        // turn unauthenticated traffic into a receipt for an encrypted message.
+        if companion
+            && !matches!(
+                payload,
+                Payload::Profile { .. } | Payload::Group(_) | Payload::Share(_)
+            )
         {
             return;
         }
@@ -704,22 +835,40 @@ impl Engine {
                 // A new endpoint invalidates any requests bound to the old one.
                 let port =
                     port.filter(|_| self.native.as_ref().is_some_and(|n| n.listener.is_some()));
-                let group_change =
-                    (info.groups && chat) != (peer.native_info.groups && peer.native_chat);
+                let group_change = (info.groups && chat) != peer.classic_group_uid().is_some();
                 if self.native.as_ref().is_none_or(|n| n.listener.is_none()) {
                     info.folder_port = None;
                 }
-                let changed_port = (peer.native_file_port.is_some()
-                    && peer.native_file_port != port)
-                    || (peer.native_info.folder_port.is_some()
-                        && peer.native_info.folder_port != info.folder_port);
-                if !peer.native_profile
+                let changed_port;
+                if companion {
+                    let groups = info.groups && chat;
+                    let group_port = port.filter(|_| groups);
+                    let group_folder_port = info.folder_port.filter(|_| groups);
+                    let current = &mut peer.native_info;
+                    changed_port = (current.group_port.is_some()
+                        && current.group_port != group_port)
+                        || (current.group_folder_port.is_some()
+                            && current.group_folder_port != group_folder_port);
+                    if group_change
+                        || current.group_port != group_port
+                        || current.group_folder_port != group_folder_port
+                    {
+                        current.groups = groups;
+                        current.group_port = group_port;
+                        current.group_folder_port = group_folder_port;
+                        (self.emit)(Event::Online { peer: peer.clone() });
+                    }
+                } else if !peer.native_profile
                     || peer.nick != name
                     || peer.native_info != info
                     || peer.group != department
                     || peer.native_chat != chat
                     || peer.native_file_port != port
                 {
+                    changed_port = (peer.native_file_port.is_some()
+                        && peer.native_file_port != port)
+                        || (peer.native_info.folder_port.is_some()
+                            && peer.native_info.folder_port != info.folder_port);
                     if peer.native_profile
                         && (peer.nick != name
                             || peer.group != department
@@ -734,6 +883,8 @@ impl Engine {
                     peer.native_chat = chat;
                     peer.native_file_port = port;
                     (self.emit)(Event::Online { peer: peer.clone() });
+                } else {
+                    return;
                 }
                 if group_change {
                     if chat && peer.native_info.groups {
@@ -746,10 +897,10 @@ impl Engine {
                     self.stop_native_files(Some(addr))
                 }
             }
-            Payload::Share(control) if peer.native_chat && peer.native_info.groups => {
+            Payload::Share(control) if peer.classic_group_uid().is_some() => {
                 self.share_control(addr, &uid, control)
             }
-            Payload::Group(frame) if peer.native_chat && peer.native_info.groups => {
+            Payload::Group(frame) if peer.classic_group_uid().is_some() => {
                 self.classic_receive(&uid, *frame)
             }
             Payload::Message {
@@ -777,10 +928,6 @@ impl Engine {
                 }
             }
             Payload::Ack { ack } if peer.native_chat => self.native_receipt(addr, ack, true),
-            Payload::Failed { failed } => {
-                self.native_receipt(addr, failed, false);
-                self.native_operation(addr, failed, true, Stage::Failed)
-            }
             Payload::Folder(offer) => self.receive_folder(addr, uid, offer),
             Payload::FolderOp {
                 task,
@@ -812,8 +959,19 @@ impl Engine {
         }
         let ip = *from.ip();
         let addr = Addr::new(ip, self.port);
-        let Some(beacon) = wire::parse_for(data, self.socket.is_none()) else {
-            return;
+        let (beacon, companion) = match wire::parse_for(data, self.socket.is_none()) {
+            Some(beacon) => (beacon, false),
+            None => {
+                let Some(beacon) = wire::parse_group_peer(data) else {
+                    return;
+                };
+                match self.recovery.role {
+                    Role::GroupPeer => (beacon, true),
+                    #[cfg(test)]
+                    Role::ClassicFixture => (beacon, false),
+                    _ => return,
+                }
+            }
         };
         if from.port() != wire::PORT
             || self.local.iter().any(|a| a.ip() == &ip)
@@ -831,14 +989,31 @@ impl Engine {
         }
         let mut peer = Peer::nwt_device(addr);
         peer.nwt_uid = Some(beacon.uid.clone());
-        if self.policy.blocked(&peer) || self.policy.changed(&peer) {
-            return;
-        }
+        let companion_key = if companion {
+            // Require an existing matching 2425 endpoint. Do not create,
+            // replace, or refresh that endpoint from an unauthenticated UID.
+            let Some((known, _)) = self.peers.get(&addr) else {
+                return;
+            };
+            if known.companion_id() != Some(&beacon.uid)
+                || self.policy.blocked(known)
+                || self.policy.changed(known)
+            {
+                return;
+            }
+            known.fingerprint.clone()
+        } else {
+            if self.policy.blocked(&peer) || self.policy.changed(&peer) {
+                return;
+            }
+            None
+        };
         let Some(n) = &mut self.native else { return };
         let now = Instant::now();
         if n.device == beacon.uid.as_bytes()
             || n.seen.get(&ip).is_some_and(|last| {
                 last.uid == beacon.uid
+                    && last.companion_key == companion_key
                     && last.transport == (beacon.transport == wire::TRANSPORT)
                     && now.duration_since(last.when) < Duration::from_secs(3)
             })
@@ -849,11 +1024,21 @@ impl Engine {
         if self.peers.values().any(|(known, _)| {
             known.addr != addr
                 && (!known.discovery_only || known.native_chat || known.native_file_port.is_some())
-                && known.nwt_uid == peer.nwt_uid
+                && (known.nwt_uid == peer.nwt_uid || known.companion_id() == Some(&beacon.uid))
         }) {
             return;
         }
-        if let Some((known, _)) = self.peers.get(&addr) {
+        if companion {
+            // Don't let a recycled IP adopt a previous device's ENet session.
+            if n.seen
+                .get(&ip)
+                .is_some_and(|old| old.companion_key != companion_key)
+                && let Some(w) = &n.worker
+                && w.forget(vec![ip]).is_err()
+            {
+                return;
+            }
+        } else if let Some((known, _)) = self.peers.get(&addr) {
             if known.client != Client::Nwt
                 || known.changed
                 || self.policy.blocked(known)
@@ -865,10 +1050,11 @@ impl Engine {
         } else if self.peers.len() >= MAX_PEERS {
             return;
         }
-        if let Some((known, _)) = self
-            .peers
-            .values()
-            .find(|(p, _)| p.addr != addr && p.discovery_only && p.nwt_uid == peer.nwt_uid)
+        if !companion
+            && let Some((known, _)) = self
+                .peers
+                .values()
+                .find(|(p, _)| p.addr != addr && p.discovery_only && p.nwt_uid == peer.nwt_uid)
         {
             n.seen.remove(known.addr.ip());
             if let Some(w) = &n.worker {
@@ -886,6 +1072,7 @@ impl Engine {
             Observation {
                 transport: beacon.transport == wire::TRANSPORT,
                 uid: beacon.uid.clone(),
+                companion_key,
                 when: now,
                 probed: None,
             },
@@ -901,6 +1088,9 @@ impl Engine {
                 let _ = worker.forget(vec![ip]);
                 self.disable_native_chat(Some(addr));
             }
+        }
+        if companion {
+            return;
         }
         if let Some((known, last)) = self.peers.get_mut(&addr) {
             // A native heartbeat cannot refresh IPMsg reachability.
@@ -931,9 +1121,52 @@ impl Engine {
 mod tests {
     use super::*;
 
+    #[test]
+    fn companion_transport_is_bound_to_both_installation_and_fingerprint() {
+        let uid = "a".repeat(32);
+        let mut peer = Peer::nwt_device(Addr::new(Ipv4Addr::LOCALHOST, PORT));
+        peer.client = Client::IpMsg;
+        peer.discovery_only = false;
+        peer.node = Some(uid.clone());
+        peer.fingerprint = Some("1".repeat(64));
+        let seen = Observation {
+            transport: true,
+            uid: uid.clone(),
+            companion_key: peer.fingerprint.clone(),
+            when: Instant::now(),
+            probed: None,
+        };
+        assert!(seen.matches(&peer));
+        assert_eq!(peer.classic_group_uid(), None);
+        peer.native_info.groups = true;
+        assert_eq!(peer.classic_group_uid(), Some(uid.as_str()));
+        peer.changed = true;
+        assert!(!seen.matches(&peer));
+        assert_eq!(peer.classic_group_uid(), None);
+        peer.changed = false;
+        peer.node = Some("b".repeat(32));
+        assert!(!seen.matches(&peer));
+        peer.node = Some(uid.clone());
+        peer.fingerprint = Some("2".repeat(64));
+        assert!(!seen.matches(&peer));
+        peer.fingerprint = None;
+        assert!(!seen.matches(&peer));
+        assert_eq!(peer.classic_group_uid(), None);
+
+        let mut classic = Peer::nwt_device(peer.addr);
+        classic.nwt_uid = Some(uid.clone());
+        classic.native_info.groups = true;
+        assert_eq!(classic.classic_group_uid(), None);
+        classic.native_chat = true;
+        assert!(!seen.matches(&classic));
+        assert_eq!(classic.classic_group_uid(), Some(uid.as_str()));
+        classic.fingerprint = seen.companion_key;
+        assert_eq!(classic.classic_group_uid(), None);
+    }
+
     #[tokio::test]
     async fn silent_peers_are_rechecked_without_extending_their_lease() {
-        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, true)
+        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, Role::Standalone)
             .await
             .unwrap();
         let start = Instant::now();
@@ -946,6 +1179,7 @@ mod tests {
                 Ipv4Addr::new(192, 0, 2, i),
                 Observation {
                     transport: true,
+                    companion_key: None,
                     uid: i.to_string(),
                     when: start,
                     probed: None,
@@ -967,7 +1201,7 @@ mod tests {
 
     #[tokio::test]
     async fn directed_retry_is_bounded_and_drops_removed_or_answered_addresses() {
-        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, true)
+        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, Role::Standalone)
             .await
             .unwrap();
         let start = Instant::now();
@@ -987,6 +1221,7 @@ mod tests {
             answered,
             Observation {
                 uid: "a".repeat(32),
+                companion_key: None,
                 transport: true,
                 when: at(2),
                 probed: None,
@@ -1004,7 +1239,7 @@ mod tests {
 
     #[tokio::test]
     async fn directed_peers_across_subnets_do_not_expand_to_unrelated_hosts() {
-        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, true)
+        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, Role::Standalone)
             .await
             .unwrap();
         let broad = Ipv4Addr::new(10, 3, 255, 255);

@@ -195,7 +195,21 @@ function desktop() {
       announce({ type: "message", key, message });
     }
   };
-  window.presence = (state, info) => {
+  window.groupChannel = (groups) =>
+    announce({
+      type: "online",
+      key: "a",
+      peer: {
+        ...peers.a,
+        native_info: {
+          groups,
+          status: null,
+          signature: "",
+          custom_avatar: false,
+        },
+      },
+    });
+  window.presence = (state, info, uid = "a".repeat(32)) => {
     const addr = "192.0.2.13:2425";
     if (state === "ready" || state === "gone")
       announce({
@@ -217,7 +231,7 @@ function desktop() {
         peer: {
           ...peers.b,
           addr: state === "moved" ? "192.0.2.22:2425" : addr,
-          nwt_uid: state === "replacement" ? "b".repeat(32) : "a".repeat(32),
+          nwt_uid: state === "replacement" ? "b".repeat(32) : uid,
           native_profile: state !== "device",
           native_info: info,
           native_file_port: state === "media" ? 49201 : null,
@@ -866,9 +880,11 @@ function desktop() {
                 owner: me.id,
                 members: [
                   me,
-                  ...(edit.members.includes(lin.id)
-                    ? [classic ? { ...lin, nick: "李川" } : lin]
-                    : []),
+                  ...edit.members.map((id) =>
+                    !classic || (id === lin.id && edit.members.length > 1)
+                      ? lin
+                      : { id, nick: "李川", joined: true },
+                  ),
                 ],
               },
             };
@@ -3514,23 +3530,99 @@ test("原生群邀请要确认，等待群主期间禁发并可重试同步", as
   await page.locator(".offline-panel").getByText("已退出").waitFor();
 });
 
-test("两种群聊隔离设备，原生群只收录声明群消息能力的在线联系人", async (t) => {
+test("同一群邀请 uTalk 和内网通，能力丢失时禁止提交并保留选择", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    window.presence(
+      "media",
+      {
+        groups: true,
+        status: "available",
+        signature: "",
+        custom_avatar: false,
+      },
+      "c".repeat(32),
+    );
+  });
+  await click("群聊");
+  await click("创建群聊");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("群名称").fill("跨客户端项目组");
+  await dialog.getByText("林清").click();
+  await dialog.getByText("李川").click();
+  await dialog
+    .getByRole("alert")
+    .filter({ hasText: "暂不支持互通群" })
+    .waitFor();
+  assert.ok(await dialog.getByRole("button", { name: "下一步" }).isDisabled());
+  await page.evaluate(() => window.groupChannel(true));
+  await click("下一步");
+  await dialog.getByText(/内网通互通群.*未加密/).waitFor();
+  await page.evaluate(() => window.groupChannel(false));
+  await dialog
+    .getByRole("alert")
+    .filter({ hasText: "暂不支持互通群" })
+    .waitFor();
+  assert.ok(
+    await dialog.getByRole("button", { name: "创建并邀请" }).isDisabled(),
+  );
+  await page.evaluate(() => window.groupChannel(true));
+  await click("创建并邀请");
+  await dialog.waitFor({ state: "hidden" });
+  const edits = await page.evaluate(() =>
+    window.calls.filter((c) => c.cmd === "edit_room").map((c) => c.args.edit),
+  );
+  assert.equal(edits.length, 1);
+  assert.match(edits[0].id, /^nwt:[0-9a-f]{32}$/);
+  assert.deepEqual(edits[0].members, ["a".repeat(32), "c".repeat(32)]);
+  await click("群成员与管理");
+  await dialog.getByText(/3 人在线/).waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await click("选择文件");
+  await click("发送");
+  await dialog.getByText("发送文件", { exact: true }).waitFor();
+  assert.equal(await dialog.getByLabel(/可靠传输/).count(), 0);
+  await click("确认发送");
+  await dialog.waitFor({ state: "hidden" });
+  const draft = await page.evaluate(
+    () =>
+      window.calls.filter((c) => c.cmd === "send_composition").at(-1).args
+        .draft,
+  );
+  assert.equal(draft.parts[0].kind, "file");
+  await page.evaluate(() => {
+    window.groupChannel(false);
+    window.roomFile(false, true);
+  });
+  await page.locator('.line[data-id="124"]').getByText("已发送 0/1").click();
+  await dialog.getByRole("button", { name: "重试", exact: true }).waitFor();
+  assert.equal(await dialog.getByText("单聊补发").count(), 0);
+});
+
+test("统一建群只列出有群聊能力的设备，选择内网通成员后自动使用原生群", async (t) => {
   const { page, click, shot, menu, edit } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await click("群聊");
   await click("创建群聊");
   const dialog = page.getByRole("dialog");
-  await dialog.getByText("林清").click();
-  await click("内网通原生群");
-  await dialog.getByText("暂无支持原生群聊的在线设备").waitFor();
-  assert.equal(await dialog.getByText("林清").count(), 0);
+  await dialog.getByText("林清").waitFor();
+  assert.equal(await dialog.getByText("李川").count(), 0);
+  assert.equal(
+    await dialog.getByRole("group", { name: "群聊协议" }).count(),
+    0,
+  );
   await page.evaluate(() =>
-    window.presence("media", {
-      groups: true,
-      status: "available",
-      signature: "",
-      custom_avatar: false,
-    }),
+    window.presence(
+      "media",
+      {
+        groups: true,
+        status: "available",
+        signature: "",
+        custom_avatar: false,
+      },
+      "c".repeat(32),
+    ),
   );
   await dialog.getByText("李川").click();
   await dialog.getByLabel("群名称").fill("内网研发小组");
@@ -3548,7 +3640,7 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
     () => window.calls.find((c) => c.cmd === "edit_room").args.edit,
   );
   assert.match(create.id, /^nwt:[0-9a-f]{32}$/);
-  assert.deepEqual(create.members, ["a".repeat(32)]);
+  assert.deepEqual(create.members, ["c".repeat(32)]);
   await page.getByText("已发送 1/1").click();
   await dialog.getByText(/原生群文字无送达回执/).waitFor();
   await page.keyboard.press("Escape");
@@ -3717,7 +3809,7 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   const search = dialog.getByLabel("搜索群成员");
   await search.fill("没有这个人");
   await dialog.getByText("没有匹配的群成员").waitFor();
-  await search.fill("AAAAAA");
+  await search.fill("CCCCCC");
   await dialog.getByText("李川", { exact: true }).waitFor();
   assert.equal(await dialog.locator(".room-row").count(), 1);
   await click("分别发送文件");
@@ -3771,7 +3863,7 @@ test("仅内网通原生模式显示实际服务端口，可建原生群且保�
   await page.keyboard.press("Escape");
   await click("群聊");
   await click("创建群聊");
-  await modal.getByText(/邀请支持原生群聊的内网通设备/).waitFor();
+  await modal.getByText(/内网通互通群.*未加密/).waitFor();
   assert.equal(
     await modal.getByRole("button", { name: "uTalk 群" }).count(),
     0,

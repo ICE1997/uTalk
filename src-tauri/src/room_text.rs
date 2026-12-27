@@ -55,7 +55,7 @@ async fn dispatch(app: &AppHandle, h: &Handle, task: &Task, auto: bool) -> Resul
 
 #[derive(Default)]
 pub(super) struct Ready {
-    live: HashMap<String, (String, std::net::SocketAddrV4, Option<String>)>,
+    live: HashMap<String, (String, std::net::SocketAddrV4, Option<String>, bool)>,
     rooms: HashMap<String, u32>,
     scans: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
@@ -63,23 +63,22 @@ impl Ready {
     pub(super) fn observe(&mut self, app: &AppHandle, h: &Handle, n: &Notice) {
         let (member, room) = match n {
             Notice::Online { key, peer } => {
-                let id = if peer.changed {
-                    None
-                } else if peer.native_chat && peer.native_info.groups && peer.fingerprint.is_none()
-                {
-                    peer.nwt_uid.as_ref()
-                } else {
-                    peer.node.as_ref()
-                };
-                let Some(id) = id else {
+                let classic = peer.classic_group_uid();
+                let Some(id) = classic.or(peer.node.as_deref()).filter(|_| !peer.changed) else {
                     self.live.remove(key);
                     return;
                 };
-                let route = (id.clone(), peer.addr, peer.fingerprint.clone());
+                // A uTalk contact can gain a group channel after direct discovery.
+                let route = (
+                    id.to_owned(),
+                    peer.addr,
+                    peer.fingerprint.clone(),
+                    classic.is_some(),
+                );
                 if self.live.insert(key.clone(), route.clone()).as_ref() == Some(&route) {
                     return;
                 }
-                (Some(id.clone()), None)
+                (Some(id.to_owned()), None)
             }
             Notice::Offline { key, .. } => {
                 self.live.remove(key);

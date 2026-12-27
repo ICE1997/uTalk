@@ -56,17 +56,15 @@ impl Engine {
         let peer = if seat.native.is_some() {
             // share_peer also returns Offline for ambiguous or blocked peers.
             // Those cases must not silently acquire a reconnect grant.
-            let mut seen = self
-                .peers
-                .values()
-                .map(|(p, _)| p)
-                .filter(|p| p.nwt_uid.as_deref() == Some(member));
+            let mut seen = self.peers.values().map(|(p, _)| p).filter(|p| {
+                p.nwt_uid.as_deref() == Some(member) || p.node.as_deref() == Some(member)
+            });
             if let Some(p) = seen.next()
                 && (seen.next().is_some()
                     || p.changed
                     || self.policy.blocked(p)
                     || self.policy.changed(p)
-                    || p.fingerprint.is_some())
+                    || (p.fingerprint.is_some() && p.node.as_deref() != Some(member)))
             {
                 return Err(Error::Identity);
             }

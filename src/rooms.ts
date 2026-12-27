@@ -54,6 +54,30 @@ export const connected = (s: Seat, mode: Mode | null, prefs?: NetworkPrefs) =>
       !(mode === "lan" && prefs?.nativeOnly);
 export const waitingForOwner = (s: Seat) =>
   !!s.native && s.state === "active" && !s.native.synced;
+
+// Direct Classic offers cannot go to a uTalk ID, even when its group
+// channel has disconnected. The engine checks the same rule on dispatch.
+export function utalkNodes(peers: Record<string, Contact>) {
+  const ids = new Set<string>();
+  for (const p of Object.values(peers)) if (p.node) ids.add(p.node);
+  return ids;
+}
+
+// The native group handshake shares the installation ID with a uTalk peer.
+// It never switches their direct chat or direct file transport to Classic.
+export function classicMemberId(p: Contact) {
+  if (!p.online || p.changed || !p.native_info?.groups) return;
+  if (p.client === "内网通" && p.native_chat && !p.fingerprint)
+    return p.nwt_uid ?? undefined;
+  if (
+    p.client === "IPMsg" &&
+    p.fingerprint &&
+    !p.discovery_only &&
+    !p.native_chat &&
+    !p.nwt_uid
+  )
+    return p.node ?? undefined;
+}
 export const groupType = (s: Seat) => (s.native ? "内网通原生群" : "uTalk 群");
 export const groupStatus = (s: Seat) =>
   waitingForOwner(s) ? "等待群主同步" : states[s.state];

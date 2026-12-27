@@ -1804,27 +1804,6 @@ mark {
   padding: 2rem 1.4rem 1.4rem;
   gap: 0.8rem;
 }
-.room-kind {
-  display: flex;
-  gap: 4px;
-  border-radius: 10px;
-  background: var(--color-muted);
-  padding: 4px;
-}
-.room-kind button {
-  flex: 1;
-  border-radius: 7px;
-  color: var(--color-muted-foreground);
-  font-size: 0.875rem;
-  font-weight: 500;
-  padding: 0.45rem;
-}
-.room-kind button[aria-pressed="true"] {
-  font-weight: 600;
-  color: var(--color-primary);
-  background: var(--color-background);
-  box-shadow: 0 1px 3px #0001;
-}
 .room-filter {
   display: flex;
   gap: 0.5rem;

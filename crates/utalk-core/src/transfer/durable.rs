@@ -127,6 +127,15 @@ impl Engine {
         }
         let mut deliveries = Vec::new();
         let mut addresses = HashMap::new();
+        if individual
+            && self.peers.values().any(|(p, _)| {
+                p.node
+                    .as_deref()
+                    .is_some_and(|id| seat.room.joined(id) && id != seat.me)
+            })
+        {
+            return Err(Error::Room("互通群包含 uTalk 成员，请使用群文件卡片"));
+        }
         for member in seat
             .room
             .members
@@ -135,7 +144,11 @@ impl Engine {
         {
             let available = self.share_peer(&post.room, &member.id).is_ok_and(|addr| {
                 addresses.insert(member.id.clone(), addr);
-                self.native_endpoint(addr, &member.id, folder).is_ok()
+                if individual {
+                    self.native_endpoint(addr, &member.id, folder).is_ok()
+                } else {
+                    self.group_file_endpoint(addr, &member.id, folder).is_ok()
+                }
             });
             deliveries.push(rooms::Delivery {
                 member: member.clone(),
@@ -237,12 +250,23 @@ impl Engine {
             return Err(Error::Identity);
         }
         let folder = offer.snapshot.items.is_some();
-        let (_, port) = self.native_endpoint(addr, &target.member, folder)?;
+        let (_, port) = if target.individual {
+            self.native_endpoint(addr, &target.member, folder)?
+        } else {
+            self.group_file_endpoint(addr, &target.member, folder)?
+        };
         let mut item = if target.individual {
             match offer.content {
                 Content::File(mut source) => {
                     source.uid = id;
-                    self.queue_native(addr, target.member.clone(), source, None, None, None)?
+                    self.queue_native(
+                        addr,
+                        target.member.clone(),
+                        source,
+                        None,
+                        None,
+                        native::Destination::Direct(None),
+                    )?
                 }
                 Content::Folder(tree) => {
                     self.queue_native_folder(addr, target.member.clone(), tree, id)?
@@ -273,7 +297,7 @@ impl Engine {
             } else {
                 group::document(&target.room, packet, card.part(), doc)
             };
-            self.native_endpoint(addr, &target.member, folder)?
+            self.group_file_endpoint(addr, &target.member, folder)?
                 .0
                 .group(*addr.ip(), &target.member, vec![(Some(packet), frame)])?;
             let mut t = self.invite_with_id(id, addr, packet, meta, source, None);

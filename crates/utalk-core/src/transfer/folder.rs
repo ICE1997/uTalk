@@ -257,8 +257,7 @@ impl Engine {
             return;
         };
         let n = a.native.as_ref().unwrap();
-        if !matches!(self.native_endpoint(a.item.addr,&n.device,true),Ok((_,port)) if port==n.port)
-        {
+        if !matches!(self.transfer_endpoint(&a.item,&n.device),Ok((_,port)) if port==n.port) {
             return;
         }
         let uid = a.item.uid.clone();
@@ -284,7 +283,7 @@ impl Engine {
                 .map(|(room, _)| format!("{room}/"))
                 .unwrap_or_default();
             let sender = format!("{prefix}folder/{}/{}\0{root}", addr.ip(), n.device);
-            let (service, port) = self.native_endpoint(addr, &n.device, true)?;
+            let (service, port) = self.transfer_endpoint(&a.item, &n.device)?;
             if n.port != port {
                 return Err(Error::Inactive);
             }

@@ -57,17 +57,35 @@ const STANDALONE: &[u8] = b"NWT/uTalk/1";
 pub fn mark_standalone(bytes: &mut [u8; SIZE]) {
     bytes[SIZE - STANDALONE.len()..].copy_from_slice(STANDALONE)
 }
+
+// Older clients still ignore this suffix. This is an extra transport for
+// group frames, never an invitation to create a second, plaintext contact.
+const GROUP_PEER: &[u8] = b"GROUP/uTalk/1";
+pub fn mark_group_peer(bytes: &mut [u8; SIZE]) {
+    bytes[SIZE - GROUP_PEER.len()..].copy_from_slice(GROUP_PEER)
+}
+pub fn parse_group_peer(bytes: &[u8]) -> Option<Announcement> {
+    if !bytes.ends_with(GROUP_PEER) {
+        return None;
+    }
+    parse_announcement(bytes).filter(|p| p.transport == TRANSPORT)
+}
 pub fn parse(bytes: &[u8]) -> Option<Announcement> {
     parse_for(bytes, false)
 }
 pub fn parse_for(bytes: &[u8], standalone: bool) -> Option<Announcement> {
+    if bytes.ends_with(MARKER) && !(standalone && bytes.ends_with(STANDALONE)) {
+        return None;
+    }
+    parse_announcement(bytes)
+}
+fn parse_announcement(bytes: &[u8]) -> Option<Announcement> {
     if bytes.len() != SIZE
         || bytes[..4] != (SIZE as u32).to_be_bytes()
         || bytes[24..26] != PORT.to_be_bytes()
         || bytes[8..12] != 1u32.to_be_bytes()
         || bytes[12..16] != 0x5fc1d8ecu32.to_be_bytes()
         || bytes[62] != 0
-        || (bytes.ends_with(MARKER) && !(standalone && bytes.ends_with(STANDALONE)))
     {
         return None;
     }
@@ -85,6 +103,29 @@ pub fn parse_for(bytes: &[u8], standalone: bool) -> Option<Announcement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn group_transport_does_not_advertise_a_standalone_contact() {
+        let mut data = encode(
+            Presence::Answer,
+            Ipv4Addr::BROADCAST,
+            &[b'c'; 32],
+            &[b'1'; 16],
+        );
+        assert!(parse_group_peer(&data).is_none());
+        mark_standalone(&mut data);
+        assert!(parse_group_peer(&data).is_none());
+        mark_group_peer(&mut data);
+        assert!(data.ends_with(MARKER));
+        assert!(parse(&data).is_none());
+        assert!(parse_for(&data, true).is_none());
+        assert_eq!(parse_group_peer(&data).unwrap().uid, "c".repeat(32));
+        assert!(parse_group_peer(&data[1..]).is_none());
+        for offset in [7, 13, 26, 42] {
+            let mut invalid = data;
+            invalid[offset] = 0xff;
+            assert!(parse_group_peer(&invalid).is_none());
+        }
+    }
     #[test]
     fn presence_has_bounded_fields_and_ignores_our_companion_advertisement() {
         let mut data = encode(
