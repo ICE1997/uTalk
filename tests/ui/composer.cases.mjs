@@ -3,6 +3,90 @@ import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 import { pasteImages } from "../support/actions.mjs";
 
+test("单聊断线重连不重建编辑器，保留焦点、选区、附件和撤销记录", async (t) => {
+  const { page, edit, click } = await screen(t);
+  await edit.fill("甲乙丙丁");
+  await edit.press("End");
+  await click("选择文件");
+  await edit.getByText("排期.xlsx").waitFor();
+  await edit.evaluate((el) => {
+    window.originalEditor = el;
+    el.focus();
+    const text = el.firstChild;
+    getSelection().setBaseAndExtent(text, 0, text, 2);
+  });
+  const selection = () =>
+    edit.evaluate((el) => ({
+      same: window.originalEditor === el,
+      focused: document.activeElement === el,
+      text: getSelection().toString(),
+    }));
+  const before = { same: true, focused: true, text: "甲乙" };
+  assert.deepEqual(await selection(), before);
+  await page.evaluate(() => window.peerOffline());
+  await page.locator(".peer-security").getByText(/^离线/).waitFor();
+  assert.deepEqual(await selection(), before);
+  await page.evaluate(() => window.peerOnline());
+  await page
+    .locator(".peer-security")
+    .getByText(/^IPMsg/)
+    .waitFor();
+  assert.deepEqual(await selection(), before);
+  await page.keyboard.insertText("新的");
+  assert.match(await edit.textContent(), /^新的丙丁/);
+  await edit.press("Control+z");
+  assert.match(await edit.textContent(), /^甲乙丙丁/);
+  await edit.getByText("排期.xlsx").waitFor();
+  await click("发送");
+  await click("确认发送");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls
+        .filter((c) =>
+          ["send_composition", "enqueue_composition"].includes(c.cmd),
+        )
+        .map((c) => c.cmd),
+    ),
+    ["send_composition"],
+  );
+});
+
+test("已经在线提交的图文断线后保留草稿，不自动重复排队", async (t) => {
+  const { page, edit, click } = await screen(t);
+  await edit.fill("只发一次");
+  await edit.press("End");
+  await pasteImages(edit, 1);
+  await edit.getByAltText("待发送图片").waitFor();
+  await page.evaluate(() => (window.pauseComposition = true));
+  await click("发送");
+  await click("确认发送");
+  await page.waitForFunction(() => !!window.releaseComposition);
+  await page.evaluate(() => {
+    window.peerOffline();
+    window.releaseComposition();
+  });
+  await page
+    .getByRole("dialog")
+    .getByText(/请核对发送结果/)
+    .waitFor();
+  await click("返回编辑");
+  await edit.getByAltText("待发送图片").waitFor();
+  assert.match(await edit.textContent(), /只发一次/);
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls
+        .filter((c) =>
+          ["send_composition", "enqueue_text", "enqueue_composition"].includes(
+            c.cmd,
+          ),
+        )
+        .map((c) => c.cmd),
+    ),
+    ["send_composition"],
+  );
+});
+
 test("编辑器拖动附件改变顺序且可以撤销", async (t) => {
   const { page, edit } = await screen(t);
   await pasteImages(edit);

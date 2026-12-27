@@ -4,16 +4,11 @@ import { outboxApi } from "@/api/outbox";
 import { X } from "lucide-react";
 import { states, localRoom, waitingForOwner } from "@/features/groups/rooms";
 import { useDrafts } from "@/stores/drafts";
+import { sameRecipient, needsQueue } from "./attachments/delivery";
 import { lazy, Suspense, useMemo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
-import {
-  useSession,
-  canText,
-  canFiles,
-  peerInfo,
-  displayName,
-} from "@/stores/session";
+import { useSession, canText, peerInfo, displayName } from "@/stores/session";
 
 const Composer = lazy(() => import("./Attachments"));
 function ReplyImage({ uid }: { uid: string }) {
@@ -173,16 +168,33 @@ export function ConversationComposer({
       ),
     [peers, contact.nwt_uid, contact.addr],
   );
-  const offline = !contact.online && canQueue && !contact.changed && !relocated;
-  const legacy =
-    contact.online && !contact.native_chat && contact.charset === "Gbk";
+  // 两个不同 UID 共用过同一地址时，旧会话仍可阅读，但不能给新设备提交草稿。
+  const replaced =
+    peers &&
+    !relocated &&
+    Object.values(peers).some(
+      (other) =>
+        other.online &&
+        other.addr === contact.addr &&
+        other.nwt_uid &&
+        other.nwt_uid !== contact.nwt_uid,
+    );
+  const canWait = canQueue && !contact.changed && !relocated && !replaced;
+  const online = contact.online && canText(contact);
+  const waiting = !online && canWait;
+  const legacy = online && !contact.native_chat && contact.charset === "Gbk";
   const checkText = legacy ? (reply?.excerpt || "") + text : "";
   const incompatible = useEncodingCheck(checkText);
+  const queuedDraft =
+    waiting || (canWait && draft?.parts && needsQueue(contact, draft.parts));
   const tooLong =
-    (!contact.online || contact.native_chat || !!contact.seat?.native) &&
-    Array.from(text).length +
-      (reply ? Array.from(reply.excerpt).length + 3 : 0) >
-      4096;
+    queuedDraft || contact.native_chat || contact.seat?.native
+      ? Array.from(text).length +
+          (reply ? Array.from(reply.excerpt).length + 3 : 0) >
+        4096
+      : draft?.parts?.some(
+          (part) => part.kind === "text" && Array.from(part.text).length > 4096,
+        );
   const [automatic, setAutomatic] = useState(false);
   useEffect(() => {
     if (!text.trim() || draft?.parts || !contact.online) setAutomatic(false);
@@ -195,35 +207,58 @@ export function ConversationComposer({
     !!(text.trim() || draft?.parts) &&
     !incompatible &&
     !tooLong &&
-    ((contact.online && canText(contact)) ||
-      (offline && !reply && !draft?.parts)) &&
+    (online || waiting) &&
+    !(waiting && contact.key === "local:echo" && draft?.parts) &&
     !contact.changed &&
     !sending &&
     !busy;
   async function submit() {
+    const { selected, peers } = useSession.getState();
     if (
       !canSend ||
       !draft ||
       draft.parts ||
       submitting.has(contact.key) ||
       useDrafts.getState().entries[contact.key] !== draft ||
-      useSession.getState().selected !== contact.key
+      selected !== contact.key ||
+      !sameRecipient(contact, peers[contact.key])
     )
       return;
     submitting.add(contact.key);
     setSending(true);
     try {
-      if (offline) {
-        await outboxApi.enqueueText({
-          key: contact.key,
-          peer: peerInfo(contact),
-          text,
-          schedule: { id: null, manual: false, ttl: 0 },
-        });
+      if (waiting) {
+        const recipient = { key: contact.key, peer: peerInfo(contact) };
+        if (reply) {
+          await outboxApi.enqueueComposition({
+            draft: {
+              ...recipient,
+              reply: reply.id,
+              parts: [{ kind: "text", text, mentions: [] }],
+            },
+          });
+        } else {
+          await outboxApi.enqueueText({
+            ...recipient,
+            text,
+            schedule: { id: null, manual: false, ttl: 0 },
+          });
+        }
       } else if (
         !(await send(contact.key, text, reply?.id, !!contact.seat && automatic))
-      )
+      ) {
+        const current = useSession.getState();
+        if (
+          canWait &&
+          current.selected === contact.key &&
+          !current.peers[contact.key]?.online
+        ) {
+          useSession.setState({
+            error: "连接中断，请核对发送结果后再试。" + current.error,
+          });
+        }
         return;
+      }
       setAutomatic(false);
       if (useDrafts.getState().entries[contact.key] === draft)
         update(contact, "");
@@ -238,19 +273,19 @@ export function ConversationComposer({
 
   // 搜索或多选期间隐藏编辑器，保留本次的自动补发选择。
   if (hidden) return null;
-  if (contact.changed)
+  if (contact.changed || replaced)
     return (
       <div className="offline-panel" role="alert">
         设备身份有变，已暂停收发。请先核对指纹。
       </div>
     );
-  if (contact.online && !canText(contact))
+  if (contact.online && !online && !waiting)
     return (
       <div className="offline-panel nwt-pending" role="status">
         暂未建立原生文字连接。请检查 UDP 9012 后刷新联系人。
       </div>
     );
-  if (!contact.online && !offline)
+  if (!contact.online && !waiting)
     return (
       <OfflinePanel
         contact={contact}
@@ -262,40 +297,31 @@ export function ConversationComposer({
   return (
     <Suspense fallback={<footer>正在加载编辑器…</footer>}>
       <Composer
-        key={
-          contact.key +
-          (!contact.online || !canFiles(contact) ? ":text" : ":full") +
-          ":" +
-          revision
-        }
+        key={contact.key + ":" + revision}
         contact={contact}
         jump={jump}
         submit={submit}
         sending={sending}
         canSend={canSend}
-        offlineFileSlots={
-          offline && contact.key !== "local:echo" ? 32 - queuedCount : undefined
+        queueSlots={
+          canWait && contact.key !== "local:echo" ? 32 - queuedCount : undefined
         }
       >
-        {offline && (reply || draft?.parts || !mode) && (
+        {waiting && !mode && (
           <section className="flex flex-wrap gap-2 items-center px-1 pb-1 text-xs text-muted-foreground">
-            {reply ? (
-              <span>离线时请取消引用后发送</span>
-            ) : (
-              draft?.parts && <span>草稿附件需重新选择或等待对方上线</span>
-            )}
-            {!mode && (
-              <button
-                className="retry-message"
-                disabled={busy}
-                onClick={() =>
-                  connect(contact.key === "local:echo" ? "local" : "lan")
-                }
-              >
-                {contact.key === "local:echo" ? "本机测试" : "开始发现"}
-              </button>
-            )}
+            <button
+              className="retry-message"
+              disabled={busy}
+              onClick={() =>
+                connect(contact.key === "local:echo" ? "local" : "lan")
+              }
+            >
+              {contact.key === "local:echo" ? "本机测试" : "开始发现"}
+            </button>
           </section>
+        )}
+        {waiting && contact.key === "local:echo" && draft?.parts && (
+          <p className="hint">回声助手仅在线时接收附件。</p>
         )}
         {contact.seat && !draft?.parts && !!text.trim() && (
           <label className="flex items-center gap-2 px-1 pb-1 text-xs text-muted-foreground">
@@ -325,12 +351,17 @@ export function ConversationComposer({
             </button>
           </section>
         )}
-        {reply && contact.online && !contact.replies && (
+        {reply && online && !contact.replies && (
           <p className="hint">引用将转为普通文字。</p>
         )}
         {tooLong && (
           <p role="status" className="file-error">
-            {offline ? "离线文字" : "原生文字"}最多 4096 个字符
+            {queuedDraft
+              ? "离线文字"
+              : contact.native_chat || contact.seat?.native
+                ? "原生文字"
+                : "每段文字"}
+            最多 4096 个字符
             {reply ? "（含引用）" : ""}，请分条发送。
           </p>
         )}

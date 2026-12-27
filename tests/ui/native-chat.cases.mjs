@@ -204,26 +204,30 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   );
   await page.evaluate(() => window.presence("chat"));
   await page.getByText(/内网通 · 原生文字 ·/).waitFor();
+  await click("选择文件");
+  await click("发送");
+  await page
+    .getByRole("dialog")
+    .getByText(/附件待发/)
+    .waitFor();
+  await click("确认发送");
+  await page.locator(".queued-line").getByText("等待文件通道").waitFor();
   assert.equal(
-    await page.getByRole("button", { name: "选择文件", exact: true }).count(),
-    0,
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "enqueue_composition").length,
+    ),
+    1,
   );
 });
 
-test("原生聊天无需互通即可发送中文、换行和表情，并隔离文件入口", async (t) => {
+test("原生聊天无需互通即可发送中文、换行和表情，通道未就绪时排队", async (t) => {
   const { page, shot, edit } = await screen(t);
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("chat"));
   await list.getByText("李川").click();
   await page.getByText(/内网通 · 原生文字 · 192.0.2.13:9012 · UTF-8/).waitFor();
-  assert.equal(
-    await page.getByRole("button", { name: "选择文件", exact: true }).count(),
-    0,
-  );
-  assert.equal(
-    await page.getByRole("button", { name: "截图", exact: true }).count(),
-    0,
-  );
+  await page.getByRole("button", { name: "选择文件", exact: true }).waitFor();
+  await page.getByRole("button", { name: "截图", exact: true }).waitFor();
   await page.evaluate(() =>
     window.receiveNative("开发环境已经更新，下午一起看下？"),
   );
@@ -255,8 +259,21 @@ test("原生聊天无需互通即可发送中文、换行和表情，并隔离�
   await page.setViewportSize({ width: 820, height: 580 });
   await shot("native-chat-small");
   await page.evaluate(() => window.presence("native"));
-  await page.getByText(/暂未建立原生文字连接/).waitFor();
-  assert.equal(await edit.count(), 0);
+  await page
+    .locator(".peer-security")
+    .getByText(/在线 · 仅名片/)
+    .waitFor();
+  await edit.fill("连接中 🐦");
+  await edit.press("Enter");
+  await page.locator(".queued-line").getByText("等待文字通道").waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls
+        .filter((c) => ["send_message", "enqueue_text"].includes(c.cmd))
+        .map((c) => c.cmd),
+    ),
+    ["send_message", "enqueue_text"],
+  );
 });
 
 test("内网通推广默认折叠，原文可展开，复制、引用和最近会话只显示正文", async (t) => {

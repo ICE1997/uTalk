@@ -1,6 +1,155 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
+import { pasteImages } from "../support/actions.mjs";
+
+test("内网通离线图文校验总字数，17 张图片占用两项且容量不足时整批不入队", async (t) => {
+  const { page, click, edit } = await screen(t);
+  await page.evaluate(() => {
+    window.presence("native");
+    window.outbox = Array.from({ length: 31 }, (_, index) => ({
+      key: "192.0.2.13:2425",
+      id: index + 1,
+      body: "排队" + index,
+      state: "waiting",
+    }));
+  });
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.locator(".queued-line").nth(30).waitFor();
+  await edit.fill("字".repeat(4097));
+  await edit.press("End");
+  await pasteImages(edit, 17);
+  await edit.getByAltText("待发送图片").nth(16).waitFor();
+  await page.getByText(/离线文字最多 4096/).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "发送", exact: true }).isDisabled(),
+    true,
+  );
+  await edit.fill("字".repeat(4096));
+  await edit.press("End");
+  await pasteImages(edit, 17);
+  await edit.getByAltText("待发送图片").nth(16).waitFor();
+  await click("发送");
+  await click("确认发送");
+  await page
+    .getByRole("dialog")
+    .getByText(/最多保留 32 项/)
+    .waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "enqueue_composition"),
+    ),
+    false,
+  );
+  await page.evaluate(() => {
+    window.outbox = [];
+    window.queueChanged("192.0.2.13:2425");
+  });
+  await page.locator(".queued-line").first().waitFor({ state: "detached" });
+  assert.equal(await page.locator(".queued-line").count(), 0);
+  await click("确认发送");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.deepEqual(
+    await page.evaluate(() => window.outbox.map((item) => item.images)),
+    [16, 1],
+  );
+});
+
+test("在线选图确认时掉线仍保留文件令牌、名称和图片选择", async (t) => {
+  const { page, click, edit } = await screen(t);
+  await page.evaluate(() => (window.pickImage = true));
+  await click("选择文件");
+  await edit.getByAltText("待发送图片").waitFor();
+  await click("发送");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("作为图片").check();
+  await page.evaluate(() => window.peerOffline());
+  await dialog.getByText(/附件待发/).waitFor();
+  await dialog.getByText("设计稿.png").waitFor();
+  assert.ok(await dialog.getByLabel("作为图片").isChecked());
+  await click("确认发送");
+  await dialog.waitFor({ state: "hidden" });
+  const calls = await page.evaluate(() =>
+    window.calls.filter((c) =>
+      ["send_composition", "enqueue_composition"].includes(c.cmd),
+    ),
+  );
+  assert.deepEqual(
+    calls.map((c) => c.cmd),
+    ["enqueue_composition"],
+  );
+  assert.deepEqual(calls[0].args.draft.parts, [
+    { kind: "file", token: "photo-token", picture: true },
+  ]);
+});
+
+test("内网通离线可截图粘贴、插入自定义表情、选图和拖入文件夹，图文按顺序入队", async (t) => {
+  const { page, click, menu, entry, edit } = await screen(t);
+  await page.evaluate(() => window.imagePost());
+  await menu(36);
+  await entry("收藏为表情");
+  await page.getByText("已添加到自定义表情").waitFor();
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.evaluate(() => window.peerOffline("192.0.2.13:2425"));
+  await page.locator(".peer-security").getByText(/^离线/).waitFor();
+  await edit.fill("请看这张图");
+  await edit.press("End");
+  await click("截图");
+  await page.locator(".clip-hint").waitFor();
+  await pasteImages(edit, 1);
+  const images = edit.getByAltText("待发送图片");
+  await images.first().waitFor();
+  await click("表情");
+  await click("发送自定义表情 1");
+  await images.nth(1).waitFor();
+  await page.evaluate(() => (window.pickImage = true));
+  await click("选择文件");
+  await images.nth(2).waitFor();
+  await page.locator(".messages").evaluate((el) => {
+    const { x, y } = el.getBoundingClientRect();
+    window.dropTest([(x + 40) * devicePixelRatio, (y + 36) * devicePixelRatio]);
+  });
+  await edit.getByText("设计资料").waitFor();
+  await click("发送");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("作为图片").check();
+  assert.equal(await dialog.getByAltText("图片预览").count(), 3);
+  await click("确认发送");
+  await dialog.waitFor({ state: "hidden" });
+  const { calls, outbox } = await page.evaluate(() => ({
+    calls: window.calls,
+    outbox: window.outbox,
+  }));
+  const sent = calls.filter((c) =>
+    ["send_composition", "enqueue_composition", "enqueue_text"].includes(c.cmd),
+  );
+  assert.deepEqual(
+    sent.map((c) => c.cmd),
+    ["enqueue_composition"],
+  );
+  const { parts } = sent[0].args.draft;
+  assert.deepEqual(
+    parts.map((p) => p.kind),
+    ["text", "image", "image", "file", "file"],
+  );
+  assert.ok(parts[1].data && parts[2].data);
+  assert.deepEqual(parts[3], {
+    kind: "file",
+    token: "photo-token",
+    picture: true,
+  });
+  assert.deepEqual(parts[4], {
+    kind: "file",
+    token: "folder-token",
+    picture: false,
+  });
+  assert.equal(outbox.length, 2);
+  assert.equal(outbox[0].images, 3);
+  assert.equal(outbox[0].body, "请看这张图");
+  assert.equal(outbox[1].file.items, 18);
+  assert.equal(await edit.textContent(), "");
+});
 
 test("会话增强：连续按方向键看图，双向旋转，切换时复位，窄窗口可操作", async (t) => {
   const { page, click, shot } = await screen(t);

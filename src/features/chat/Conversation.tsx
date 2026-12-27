@@ -24,18 +24,7 @@ import { ConversationComposer } from "./ConversationComposer";
 import { useConversationHistory } from "./useConversationHistory";
 import { useMessageActions } from "./useMessageActions";
 
-function acceptsQueue(contact: Contact) {
-  return (
-    !contact.seat &&
-    (contact.key === "local:echo"
-      ? !!contact.fingerprint &&
-        !contact.native_chat &&
-        contact.addr.startsWith("127.")
-      : !!contact.fingerprint ||
-        (contact.client === "内网通" &&
-          /^[a-f0-9]{32}$/i.test(contact.nwt_uid ?? "")))
-  );
-}
+import { acceptsQueue } from "./attachments/delivery";
 
 export function Conversation({
   contact,

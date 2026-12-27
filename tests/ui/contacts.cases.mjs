@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 
-test("仅发现的内网通设备不开放发送，互通后合并为一个联系人并按上级部门筛选", async (t) => {
+test("仅发现的内网通设备不开放发送，收到有效名片才允许待发，互通后合并联系人并按上级部门筛选", async (t) => {
   const { page, click, shot } = await screen(t);
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("device"));
@@ -14,9 +14,16 @@ test("仅发现的内网通设备不开放发送，互通后合并为一个联�
   await list.getByText("李川").waitFor();
   await page.getByText("已收到内网通名片").waitFor();
   await list.getByText("在线 · 仅名片 · 192.0.2.13").waitFor();
-  assert.equal(await page.getByLabel("输入消息").count(), 0);
+  await page.getByLabel("输入消息").waitFor();
   assert.equal(await list.locator(".person").count(), 3);
-  await page.getByText(/暂未建立原生文字连接/).waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) =>
+        ["send_message", "enqueue_text"].includes(c.cmd),
+      ),
+    ),
+    false,
+  );
   await shot("native");
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("输入消息").waitFor();
@@ -147,9 +154,13 @@ test("同地址更换设备后保留离线名片，原设备换地址后按设�
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("native"));
   await list.getByText("李川").waitFor();
+  await list.getByText("李川").click();
+  await page.getByLabel("输入消息").waitFor();
   await page.evaluate(() => window.presence("replacement"));
   await list.getByText(/离线 · 192.0.2.13/).waitFor();
   await list.getByText("王丹").waitFor();
+  await page.getByText(/设备身份有变/).waitFor();
+  assert.equal(await page.getByLabel("输入消息").count(), 0);
   await page.evaluate(() => window.presence("moved"));
   await list.getByText(/仅名片 · 192.0.2.22/).waitFor();
   assert.equal(await list.getByText("李川").count(), 1);

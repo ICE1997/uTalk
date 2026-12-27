@@ -2,13 +2,28 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 
-test("单聊按原生文件夹能力显示入口，确认后只发送令牌，接收须手动选择", async (t) => {
+test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发送令牌，接收须手动选择", async (t) => {
   const { page, click, shot } = await screen(t);
   const button = page.getByRole("button", { name: "选择文件夹", exact: true });
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.getByText(/内网通 · 原生图文与文件/).waitFor();
-  assert.equal(await button.count(), 0);
+  await button.click();
+  await page.getByText(/文件夹 · 18 项/).waitFor();
+  await click("发送");
+  await page
+    .getByRole("dialog")
+    .getByText(/附件待发/)
+    .waitFor();
+  await click("返回编辑");
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) =>
+        ["send_composition", "enqueue_composition"].includes(c.cmd),
+      ),
+    ),
+    false,
+  );
   await page.evaluate(() =>
     window.presence("media", {
       folder_port: 49202,
@@ -17,7 +32,6 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
       custom_avatar: false,
     }),
   );
-  await button.click();
   await page.getByText(/文件夹 · 18 项/).waitFor();
   await click("发送");
   await page.getByText(/包含隐藏文件|包括隐藏文件/).waitFor();
@@ -99,7 +113,20 @@ test("单聊按原生文件夹能力显示入口，确认后只发送令牌，�
     ),
   );
   await page.evaluate(() => window.presence("media"));
-  await button.waitFor({ state: "detached" });
+  await button.click();
+  await click("发送");
+  await page
+    .getByRole("dialog")
+    .getByText(/附件待发/)
+    .waitFor();
+  await click("确认发送");
+  await page.locator(".queued-line").getByText("等待文件夹通道").waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "send_composition").length,
+    ),
+    1,
+  );
   await page.evaluate(() =>
     window.receiveNative("[文件夹] 中断", {
       uid: "dir-break",

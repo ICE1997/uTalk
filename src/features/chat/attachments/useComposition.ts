@@ -1,4 +1,6 @@
 import { transferApi } from "@/api/transfers";
+import { outboxApi } from "@/api/outbox";
+import { needsQueue, queueEntries, sameRecipient } from "./delivery";
 import { useRef, useState } from "react";
 import type { EditorControl } from "../RichText";
 import {
@@ -7,6 +9,7 @@ import {
   blocksOf,
   type Media,
   type Block,
+  type Draft,
 } from "@/stores/drafts";
 import { target, mentionsFor, utalkNodes } from "@/features/groups/rooms";
 import type { Contact } from "@/types/session";
@@ -49,34 +52,20 @@ function rememberFileMode(
   }
 }
 
-function recipientChanged(
-  before: Contact | null,
-  current: Contact | undefined,
-) {
-  return (
-    !current?.online ||
-    current.changed ||
-    !before ||
-    before.addr !== current.addr ||
-    before.nwt_uid !== current.nwt_uid ||
-    before.fingerprint !== current.fingerprint ||
-    before.node !== current.node ||
-    before.seat?.room.version !== current.seat?.room.version
-  );
-}
-
 export function useComposition({
   contact,
   canSend,
   submit,
   sending,
   jump,
+  queueSlots,
 }: {
   contact: Contact;
   canSend: boolean;
   submit: () => Promise<void>;
   sending: boolean;
   jump: () => void;
+  queueSlots?: number;
 }) {
   const editor = useRef<EditorControl>(null);
   const key = contact.key;
@@ -84,14 +73,27 @@ export function useComposition({
   const parts = blocksOf(draft);
   const media = parts.filter((p): p is Media => p.kind !== "text");
   const hasFolder = media.some((p) => p.kind === "file" && p.items);
-  const textOnly = !contact.online || !canFiles(contact);
-  const folders = canFolders(contact);
+  const canWait = queueSlots !== undefined;
+  const textOnly = !canWait && (!contact.online || !canFiles(contact));
+  const folders =
+    canFolders(contact) ||
+    (canWait &&
+      (!contact.online || !contact.fingerprint || contact.folders !== false));
+  const waiting = canWait && needsQueue(contact, media);
   const nativeRoom = !!contact.seat?.native;
   const [revision, reset] = useState(0);
   const [working, lock] = useState(false);
   const busy = working || sending;
   const [error, report] = useState("");
-  const [confirm, review] = useState<Block[] | null>(null);
+  const [preview, setPreview] = useState<{
+    contact: Contact;
+    draft?: Draft;
+    parts: Block[];
+  } | null>(null);
+  const confirm = preview?.parts ?? null;
+  function review(parts: Block[] | null) {
+    setPreview((current) => (current && parts ? { ...current, parts } : null));
+  }
   const [individually, setIndividually] = useState(false);
   const preference = "utalk.groupFileMode." + key;
   const [remember, setRemember] = useState(false);
@@ -110,7 +112,6 @@ export function useComposition({
     nativeRoom &&
     !mixed &&
     confirm?.some((part) => part.kind === "file" && !part.picture);
-  const recipient = useRef<Contact | null>(null);
   function change(list: Block[]) {
     const store = useDrafts.getState();
     store.update(contact, plain(list), store.entries[key]?.reply, list);
@@ -146,38 +147,58 @@ export function useComposition({
     setIndividually(saved === "direct");
     setRemember(!!saved);
     setAutomatic(false);
-    recipient.current = contact;
-    review(parts.filter((p) => p.kind !== "text" || p.text.trim()));
+    setPreview({
+      contact,
+      draft,
+      parts: parts.filter((p) => p.kind !== "text" || p.text.trim()),
+    });
   }
   async function send() {
     if (!confirm || busy || !canSend || pending.has(key)) return;
-    const current = useSession.getState().peers[key];
-    const before = recipient.current;
+    const { peers, selected } = useSession.getState();
+    const current = peers[key];
     if (
-      recipientChanged(before, current) ||
-      useDrafts.getState().entries[key] !== draft
+      !preview ||
+      selected !== key ||
+      !sameRecipient(preview.contact, current) ||
+      useDrafts.getState().entries[key] !== preview.draft ||
+      waiting !== needsQueue(current, media)
     ) {
       review(null);
       report("会话已变化，请重新确认");
+      return;
+    }
+    if (waiting && queueEntries(current, confirm) > queueSlots) {
+      report("当前会话最多保留 32 项待发消息");
       return;
     }
     pending.add(key);
     lock(true);
     report("");
     try {
+      const outgoing = {
+        peer: peerInfo(current),
+        key,
+        parts: encodeParts(
+          confirm,
+          current,
+          !!memberOption && individually,
+          automatic,
+        ),
+        reply: draft?.reply?.id,
+      };
+      // 发送路径只选一次。在线请求中断时无法确认对方是否已收到，不能自动再排队。
+      if (waiting) {
+        await outboxApi.enqueueComposition({ draft: outgoing });
+        const store = useDrafts.getState();
+        if (store.entries[key] === draft) store.update(contact, "");
+        review(null);
+        reset((v) => v + 1);
+        if (useSession.getState().selected === key) jump();
+        return;
+      }
       const result = await transferApi.sendComposition({
-        draft: {
-          peer: peerInfo(contact),
-          key,
-          room: contact.seat && target(contact.seat),
-          parts: encodeParts(
-            confirm,
-            contact,
-            !!memberOption && individually,
-            automatic,
-          ),
-          reply: draft?.reply?.id,
-        },
+        draft: { ...outgoing, room: current.seat && target(current.seat) },
       });
       if (result.submitted > 0) {
         if (
@@ -204,7 +225,7 @@ export function useComposition({
         }
         review(null);
         reset((v) => v + 1);
-        jump();
+        if (useSession.getState().selected === key) jump();
       }
       if (result.error)
         report(
@@ -214,7 +235,11 @@ export function useComposition({
             result.error,
         );
     } catch (e) {
-      report(String(e));
+      report(
+        !waiting && !useSession.getState().peers[key]?.online
+          ? "连接中断，请核对发送结果后再试。" + String(e)
+          : String(e),
+      );
     } finally {
       pending.delete(key);
       lock(false);
@@ -246,6 +271,7 @@ export function useComposition({
       folders,
     },
     dialog: {
+      waiting,
       contact,
       confirm,
       review,

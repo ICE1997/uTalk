@@ -133,6 +133,7 @@ export function CompositionDialog({ dialog }: { dialog: DialogState }) {
     hasFolder,
     memberOption,
     nativeRoom,
+    waiting,
     send,
   } = dialog;
   return (
@@ -173,7 +174,16 @@ export function CompositionDialog({ dialog }: { dialog: DialogState }) {
               </p>
             )}
             {memberOption && <MemberOptions dialog={dialog} />}
-            {media.some((p) => p.kind === "image") &&
+            {waiting && (
+              <p className="hint">
+                附件待发 24 小时，源文件变更后不会发送。
+                {contact.nwt_uid &&
+                  !contact.fingerprint &&
+                  "内网通身份未经验证，请勿发送敏感内容。"}
+              </p>
+            )}
+            {!waiting &&
+              media.some((p) => p.kind === "image") &&
               !nativeRoom &&
               !contact.native_file_port &&
               !contact.clipboard && (
@@ -181,7 +191,7 @@ export function CompositionDialog({ dialog }: { dialog: DialogState }) {
                   这张图片将作为 PNG 文件发送，对方接收后即可查看。
                 </p>
               )}
-            {confirm.length > 1 && (
+            {!waiting && confirm.length > 1 && (
               <p className="hint">
                 {nativeRoom
                   ? "连续的文字和图片合成群图文，每条最多 16 张图片。文件和文件夹单独发送。"

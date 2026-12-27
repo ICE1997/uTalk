@@ -82,11 +82,19 @@ export function desktop() {
   window.openUnread = () => handlers["utalk-unread"]();
   window.queueChanged = (key = "a") => handlers["utalk-outbox"](key);
   window.peerOffline = (key = "a") => announce({ type: "offline", key });
+  window.peerOnline = (key = "a") =>
+    announce({ type: "online", key, peer: peers[key] });
   window.echoOnline = () =>
     announce({
       type: "online",
       key: "local:echo",
       peer: { ...peers.a, nick: "回声助手", addr: "127.0.0.1:31000" },
+    });
+  window.echoMessage = () =>
+    announce({
+      type: "message",
+      key: "local:echo",
+      message: msg(34, "回声测试"),
     });
   window.mockProgress = (item) =>
     announce({ type: "transfer", key: "a", item });
@@ -455,6 +463,74 @@ export function desktop() {
     department: "",
   };
   const calls = (window.calls = []);
+  const picks = {
+    picked: { token: "picked", name: "排期.xlsx", size: 20387 },
+    folder: {
+      token: "folder-token",
+      name: "设计资料",
+      size: 1540096,
+      items: 18,
+    },
+    image: { token: "photo-token", name: "设计稿.png", size: 512 },
+  };
+  async function queueComposition({ key, peer, parts, reply }) {
+    if (window.failQueue) throw Error(window.failQueue);
+    if (window.pauseQueue)
+      await new Promise((done) => (window.releaseQueue = done));
+    const previous = window.outbox ?? [];
+    const added = [];
+    let id = Math.max(0, ...previous.map((item) => item.id));
+    const expires = Math.floor(Date.now() / 1000) + 86400;
+    const native = !!peer.nwt_uid && !peer.fingerprint;
+    let documentEnd = 0;
+    for (const [i, part] of parts.entries()) {
+      const file = part.kind === "file" && !part.picture;
+      let row = added.at(-1);
+      if (i >= documentEnd) {
+        let images = 0;
+        let end = i;
+        while (native && end < parts.length && end - i < 33) {
+          const next = parts[end];
+          if (next.kind === "file" && !next.picture) break;
+          if (next.kind !== "text" && ++images > 16) break;
+          end++;
+        }
+        documentEnd = images ? end : i + 1;
+        row = {
+          id: ++id,
+          key,
+          body: "",
+          state: "waiting",
+          reply: null,
+          images: 0,
+        };
+        added.push(row);
+      }
+      if (file) {
+        const choice = Object.values(picks).find(
+          (item) => item.token === part.token,
+        );
+        row.body = choice.name;
+        row.file = {
+          size: choice.size,
+          items: choice.items ?? null,
+          attempts: 0,
+        };
+        row.expires = expires;
+      } else if (part.kind === "text") {
+        row.body += part.text;
+        if (reply) {
+          row.reply = reply;
+          reply = null;
+        }
+      } else {
+        row.images++;
+        row.expires = expires;
+      }
+    }
+    window.outbox = [...previous, ...added];
+    window.queueChanged(key);
+  }
   Object.defineProperty(navigator.clipboard, "writeText", {
     value: async (t) => {
       window.copied = t;
@@ -758,39 +834,8 @@ export function desktop() {
           );
         case "queued_texts":
           return (window.outbox ?? []).filter((i) => i.key === args.key);
-        case "pick_pending":
-          return args.folder
-            ? [{ name: "设计素材", items: 3, size: 24576, token: "tree-id" }]
-            : [
-                {
-                  name: "下周排期.xlsx",
-                  items: null,
-                  size: 8192,
-                  token: "file-id",
-                },
-              ];
-        case "enqueue_files":
-          if (window.failQueue) throw Error(window.failQueue);
-          window.outbox ??= [];
-          for (const token of args.tokens) {
-            const folder = token === "tree-id";
-            window.outbox.push({
-              key: args.key,
-              id: Math.max(0, ...window.outbox.map((i) => i.id)) + 1,
-              body: folder ? "设计素材" : "下周排期.xlsx",
-              file: {
-                size: folder ? 24576 : 8192,
-                items: folder ? 3 : null,
-                attempts: 0,
-              },
-              state: args.schedule.manual ? "manual" : "waiting",
-              expires: args.schedule.ttl
-                ? Math.floor(Date.now() / 1000) + args.schedule.ttl
-                : null,
-            });
-          }
-          window.queueChanged(args.key);
-          return;
+        case "enqueue_composition":
+          return queueComposition(args.draft);
         case "enqueue_text":
           if (window.failQueue) throw Error(window.failQueue);
           if (window.pauseQueue)
@@ -798,6 +843,11 @@ export function desktop() {
           window.outbox ??= [];
           const next = {
             key: args.key,
+            reply:
+              args.schedule.id != null
+                ? window.outbox.find((item) => item.id === args.schedule.id)
+                    ?.reply
+                : undefined,
             id:
               args.schedule.id ??
               Math.max(0, ...window.outbox.map((i) => i.id)) + 1,
@@ -848,6 +898,8 @@ export function desktop() {
           return [];
         case "save_profile":
           return args.profile;
+        case "preview_selection":
+          return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         case "native_avatar":
           if (window.avatarError) throw "头像不可用";
           return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -1029,6 +1081,10 @@ export function desktop() {
           return;
         }
         case "send_composition":
+          if (window.pauseComposition) {
+            await new Promise((done) => (window.releaseComposition = done));
+            throw Error("模拟提交中断");
+          }
           return window.report ?? { submitted: args.draft.parts.length };
         case "transfer_limits":
           if (args?.limits) window.limits = args.limits;
@@ -1056,17 +1112,12 @@ export function desktop() {
           delete messages[source];
           return { muted: false, unread: 0, first_unread: null };
         }
+        case "screen_clip":
+          return;
         case "choose_files":
           if (args?.folder || args?.dropToken === "drop-folder")
-            return [
-              {
-                token: "folder-token",
-                name: "设计资料",
-                size: 1540096,
-                items: 18,
-              },
-            ];
-          return [{ token: "picked", name: "排期.xlsx", size: 20387 }];
+            return [picks.folder];
+          return [window.pickImage ? picks.image : picks.picked];
         case "send_batch":
           return args.peers.map((p, i) => {
             const key = Object.keys(peers).find(

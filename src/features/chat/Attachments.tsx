@@ -11,10 +11,10 @@ import RichText from "./RichText";
 import { Button } from "@/components/ui/button";
 import { MemberPicker } from "@/features/groups/RoomActions";
 import { Phrases } from "./Phrases";
-import { OfflineFiles } from "./OfflineFiles";
 import { Emoji } from "./Emoji";
 import type { Contact } from "@/types/session";
-import { displayName } from "@/stores/session";
+import { canText, displayName } from "@/stores/session";
+import "@/outbox.css";
 import { useComposition } from "./attachments/useComposition";
 import { useAttachmentSelection } from "./attachments/useAttachmentSelection";
 import { CompositionDialog } from "./attachments/CompositionDialog";
@@ -29,7 +29,7 @@ export default function Composer({
   submit,
   sending,
   jump,
-  offlineFileSlots,
+  queueSlots,
 }: {
   contact: Contact;
   children: ReactNode;
@@ -37,7 +37,7 @@ export default function Composer({
   submit: () => Promise<void>;
   sending: boolean;
   jump: () => void;
-  offlineFileSlots?: number;
+  queueSlots?: number;
 }) {
   const composition = useComposition({
     contact,
@@ -45,6 +45,7 @@ export default function Composer({
     submit,
     sending,
     jump,
+    queueSlots,
   });
   const {
     editor,
@@ -93,17 +94,12 @@ export default function Composer({
           sticker={textOnly ? undefined : sticker}
           insert={insert}
           legacy={
-            contact.online && !contact.native_chat && contact.charset === "Gbk"
+            contact.online &&
+            canText(contact) &&
+            !contact.native_chat &&
+            contact.charset === "Gbk"
           }
         />
-        {offlineFileSlots !== undefined && (
-          <OfflineFiles
-            person={contact}
-            slots={offlineFileSlots}
-            disabled={busy}
-            jump={jump}
-          />
-        )}
         {!textOnly && (
           <Button
             size="icon"
