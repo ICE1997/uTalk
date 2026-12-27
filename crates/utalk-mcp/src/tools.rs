@@ -27,6 +27,10 @@ enum Effect {
 const DIRECTORY: &[&str] = &["query", "limit", "before"];
 const WINDOW: &[&str] = &["conversation_id", "since", "until", "limit", "before"];
 const STATUS: [&str; 4] = ["active", "waiting", "completed", "failed"];
+const ATTACHMENT_KINDS: [&str; 2] = ["image", "file"];
+const MAX_MENTIONS: usize = 16;
+const MAX_PATH_CHARS: usize = 512;
+const ID_PATTERN: &str = "^[0-9a-f]{32}$";
 
 pub const ALL: &[Definition] = &[
     Definition {
@@ -86,22 +90,57 @@ pub const ALL: &[Definition] = &[
         effect: Effect::Read,
     },
     Definition {
+        name: "list_group_members",
+        description: "省略 conversation_id 时列出允许提交群聊草稿或查询成员的授权群聊，含无历史消息的群。指定 conversation_id 时须具备成员查询权限，可获取本群 member_id 用于提及。",
+        fields: &["conversation_id"],
+        required: &[],
+        effect: Effect::Read,
+    },
+    Definition {
+        name: "list_attachment_roots",
+        description: "列出允许创建附件草稿的目录，仅返回 root_id 和名称，不提供本机路径或文件列表。",
+        fields: &[],
+        required: &[],
+        effect: Effect::Read,
+    },
+    Definition {
         name: "draft_message",
-        description: "为已授权的会话创建文字草稿。仅在用户明确要求时使用。须由用户在 uTalk 桌面端审核并确认发送。",
+        description: "为已授权的单聊创建文字草稿。仅在用户明确要求时使用。须由用户在 uTalk 桌面端审核并确认发送。",
         fields: &["conversation_id", "text", "request_id"],
         required: &["conversation_id", "text"],
         effect: Effect::CreateDraft,
     },
     Definition {
+        name: "draft_group_message",
+        description: "为已授权的群聊创建文字草稿，可提及本群成员。仅在用户明确要求时使用。须由用户在 uTalk 桌面端审核并确认发送。",
+        fields: &["conversation_id", "text", "mentions", "request_id"],
+        required: &["conversation_id", "text"],
+        effect: Effect::CreateDraft,
+    },
+    Definition {
         name: "draft_reply",
-        description: "根据单聊消息的完整 reference 创建引用回复草稿。仅限已授权的单聊，须由用户在 uTalk 桌面端审核并确认发送。",
-        fields: &["reference", "text", "request_id"],
+        description: "根据单聊或群聊原消息的完整 reference 创建引用回复草稿。仅群聊可提及成员。须由用户在 uTalk 桌面端审核并确认发送。",
+        fields: &["reference", "text", "mentions", "request_id"],
         required: &["reference", "text"],
         effect: Effect::CreateDraft,
     },
     Definition {
+        name: "draft_attachment",
+        description: "为已授权的单聊或群聊创建一张图片或一个文件的草稿，可附说明。仅使用用户指定的附件，须由用户在 uTalk 桌面端审核并确认发送。",
+        fields: &[
+            "conversation_id",
+            "root_id",
+            "path",
+            "kind",
+            "text",
+            "request_id",
+        ],
+        required: &["conversation_id", "root_id", "path", "kind"],
+        effect: Effect::CreateDraft,
+    },
+    Definition {
         name: "get_draft_status",
-        description: "查询本客户端的草稿状态。pending 表示等待用户审核，sent 表示已发出，delivered 表示已送达。",
+        description: "查询本客户端的草稿状态。pending 表示等待用户审核，sent 表示已发出，delivered 表示已送达。群聊可查看 deliveries 中各成员的投递状态。",
         fields: &["draft_id"],
         required: &["draft_id"],
         effect: Effect::Read,
@@ -139,6 +178,24 @@ fn valid_reference(s: &str) -> bool {
         .is_some_and(|(scope, id)| is_hex(scope, 32) && positive_id(id))
 }
 
+fn valid_mentions(members: &[Value]) -> bool {
+    members.len() <= MAX_MENTIONS
+        && members.iter().enumerate().all(|(i, member)| {
+            member.as_str().is_some_and(|s| is_hex(s, 32)) && !members[..i].contains(member)
+        })
+}
+
+// Check syntax here. Only the desktop can resolve a path under an approved root.
+fn valid_path(path: &str) -> bool {
+    path.chars().count() <= MAX_PATH_CHARS
+        && path.split(['/', '\\']).all(|part| {
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && !part.contains([':', '*', '?', '"', '<', '>', '|'])
+                && !part.chars().any(char::is_control)
+        })
+}
+
 impl Definition {
     pub fn describe(&self) -> Tool {
         let mut properties = json!({});
@@ -154,7 +211,7 @@ impl Definition {
                     json!({"type":"string","minLength":1,"maxLength":256,"description":"字面关键词，最多 256 字"})
                 }
                 "conversation_id" => {
-                    json!({"type":"string","pattern":"^[0-9a-f]{32}$","description":"list_conversations 返回的授权会话标识"})
+                    json!({"type":"string","pattern":ID_PATTERN,"description":"list_conversations 或 list_group_members 返回的授权会话标识"})
                 }
                 "since" => {
                     json!({"type":"integer","minimum":0,"description":"起始时间，含此时刻，UTC Unix 毫秒"})
@@ -166,16 +223,28 @@ impl Definition {
                     json!({"type":"string","enum":STATUS,"description":"按进行中、等待中、已完成或失败筛选"})
                 }
                 "text" => {
-                    json!({"type":"string","minLength":1,"maxLength":2000,"description":"草稿正文，最多 2000 字，不能全为空白"})
+                    json!({"type":"string","minLength":1,"maxLength":2000,"description":"草稿正文或附件说明，最多 2000 字，不能全为空白"})
                 }
                 "reference" => {
-                    json!({"type":"string","pattern":"^utalk:[0-9a-f]{32}:[1-9][0-9]{0,18}$","description":"由单聊原消息返回的完整 reference 字段"})
+                    json!({"type":"string","pattern":"^utalk:[0-9a-f]{32}:[1-9][0-9]{0,18}$","description":"单聊或群聊原消息返回的完整 reference 字段"})
+                }
+                "mentions" => {
+                    json!({"type":"array","items":{"type":"string","pattern":ID_PATTERN},"maxItems":MAX_MENTIONS,"uniqueItems":true,"description":"仅群聊可用。填写 list_group_members 返回的本群 member_id，最多 16 个，不可重复。"})
+                }
+                "root_id" => {
+                    json!({"type":"string","pattern":ID_PATTERN,"description":"list_attachment_roots 返回的授权目录标识"})
+                }
+                "path" => {
+                    json!({"type":"string","minLength":1,"maxLength":MAX_PATH_CHARS,"description":"授权目录内的文件相对路径，可用正斜杠或反斜杠分隔。不可含盘符、冒号、空路径段、. 或 .. 路径段，段末不可有点或空格。"})
+                }
+                "kind" => {
+                    json!({"type":"string","enum":ATTACHMENT_KINDS,"description":"image 表示图片，file 表示文件"})
                 }
                 "request_id" => {
                     json!({"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"本次请求的唯一标识。重试同一请求时请原样复用。"})
                 }
                 "draft_id" => {
-                    json!({"type":"string","pattern":"^[0-9a-f]{32}$","description":"创建或列出草稿时返回的 draft_id"})
+                    json!({"type":"string","pattern":ID_PATTERN,"description":"创建或列出草稿时返回的 draft_id"})
                 }
                 _ => unreachable!(),
             };
@@ -213,8 +282,15 @@ impl Definition {
             "query" => value.as_str().is_some_and(|s| {
                 !s.trim().is_empty() && s.chars().count() <= 256 && !s.contains('\0')
             }),
-            "conversation_id" | "draft_id" => value.as_str().is_some_and(|s| is_hex(s, 32)),
+            "conversation_id" | "draft_id" | "root_id" => {
+                value.as_str().is_some_and(|s| is_hex(s, 32))
+            }
             "reference" => value.as_str().is_some_and(valid_reference),
+            "mentions" => value.as_array().is_some_and(|a| valid_mentions(a)),
+            "path" => value.as_str().is_some_and(valid_path),
+            "kind" => value
+                .as_str()
+                .is_some_and(|s| ATTACHMENT_KINDS.contains(&s)),
             "request_id" => value.as_str().is_some_and(|s| {
                 (1..=64).contains(&s.len())
                     && s.bytes()

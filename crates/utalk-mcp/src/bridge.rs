@@ -30,8 +30,18 @@ struct Reply {
 
 const MAX_REPLY: usize = 1024 * 1024;
 const SESSION: &str = "_session";
+const ATTACHMENT: &str = "draft_attachment";
 const INVALID: &str = "uTalk 返回的数据无效";
 const OFFLINE: &str = "无法连接桌面端，请确认 uTalk 已启动并开启 MCP 服务";
+
+fn call_timeout(tool: &str) -> Duration {
+    Duration::from_secs(match tool {
+        SESSION => 2,
+        // The desktop allows 45 s for file verification plus 3 s for pipe I/O.
+        ATTACHMENT => 55,
+        _ => 10,
+    })
+}
 
 impl Bridge {
     pub fn new(endpoint: String, token: Zeroizing<String>) -> Result<Self, &'static str> {
@@ -54,9 +64,17 @@ impl Bridge {
     }
 
     pub async fn call(&self, tool: &str, args: &JsonObject) -> Result<Value, String> {
-        let probe = tool == SESSION;
-        tokio::time::timeout(Duration::from_secs(if probe { 2 } else { 10 }), async {
-            let stream = connect(&self.pipe, !probe).await?;
+        tokio::time::timeout(call_timeout(tool), async {
+            let connection = connect(&self.pipe, tool != SESSION);
+            // Leave the full desktop deadline available after connecting. Once
+            // submitted a request is never replayed, even on a broken pipe.
+            let stream = if tool == ATTACHMENT {
+                tokio::time::timeout(Duration::from_secs(5), connection)
+                    .await
+                    .map_err(|_| "uTalk 连接繁忙，附件草稿尚未提交")??
+            } else {
+                connection.await?
+            };
             let request = Request {
                 token: &self.token,
                 tool,
@@ -177,6 +195,19 @@ async fn connect(_name: &str, _wait_busy: bool) -> Result<tokio::io::DuplexStrea
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_attachment_creation_gets_time_to_hash() {
+        assert_eq!(call_timeout(SESSION), Duration::from_secs(2));
+        for tool in crate::tools::ALL {
+            let seconds = if tool.name == "draft_attachment" {
+                55
+            } else {
+                10
+            };
+            assert_eq!(call_timeout(tool.name), Duration::from_secs(seconds));
+        }
+    }
 
     async fn answer(bytes: &[u8]) -> Result<Value, String> {
         let (client, mut server) = tokio::io::duplex(128);

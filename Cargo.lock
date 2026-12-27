@@ -4785,7 +4785,7 @@ dependencies = [
 
 [[package]]
 name = "utalk"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4812,7 +4812,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-cli"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "clap",
  "tokio",
@@ -4821,7 +4821,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-core"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "hex",
  "if-addrs",
@@ -4844,7 +4844,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-mcp"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "clap",
  "rmcp",
@@ -4857,7 +4857,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-protocol"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "encoding_rs",
  "serde",
@@ -4866,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-storage"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "serde",
  "serde_json",
