@@ -57,6 +57,8 @@ pub enum Notice {
     Receipt {
         key: String,
         id: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        batch_item: Option<String>,
         delivered: bool,
     },
     Transfer {
@@ -112,9 +114,17 @@ impl Journal {
                 id,
                 text,
                 document,
+                batch_item,
             } => {
-                self.direct(addr, id, text, document, Direction::Outgoing, None)
-                    .await
+                self.direct(
+                    addr,
+                    id,
+                    text,
+                    document,
+                    Direction::Outgoing(batch_item),
+                    None,
+                )
+                .await
             }
             Event::Reply {
                 addr,
@@ -125,7 +135,7 @@ impl Journal {
                 quote,
             } => {
                 let direction = if outgoing {
-                    Direction::Outgoing
+                    Direction::Outgoing(None)
                 } else {
                     Direction::Incoming(0)
                 };

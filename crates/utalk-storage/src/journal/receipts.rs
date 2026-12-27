@@ -7,13 +7,15 @@ pub(super) type Route = (SocketAddrV4, u64);
 /// All local text segments sharing a single wire acknowledgement.
 pub(super) struct PendingText {
     key: String,
+    batch_item: Option<String>,
     pub(super) rows: Vec<i64>,
 }
 
 impl PendingText {
-    pub(super) fn new(key: &str, id: i64) -> Self {
+    pub(super) fn new(key: &str, id: i64, batch_item: Option<String>) -> Self {
         Self {
             key: key.to_owned(),
+            batch_item,
             rows: vec![id],
         }
     }
@@ -52,7 +54,12 @@ impl Journal {
             let message = self.db.delivered_to(&key, row, index, status, None).await?;
             return Ok(Some(Notice::Revised { key, message }));
         }
-        let Some(PendingText { key, rows }) = self.pending.remove(&route) else {
+        let Some(PendingText {
+            key,
+            rows,
+            batch_item,
+        }) = self.pending.remove(&route)
+        else {
             return Ok(None);
         };
         for &row in &rows {
@@ -62,6 +69,7 @@ impl Journal {
             return Ok(Some(Notice::Receipt {
                 key,
                 id: *id,
+                batch_item,
                 delivered,
             }));
         }

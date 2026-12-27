@@ -69,13 +69,14 @@ impl Engine {
         text: String,
         expected: Option<(String, String)>,
         quote: Option<Quote>,
+        batch_item: Option<String>,
     ) -> Result<u64> {
         let peer = &self.peers.get(&to).ok_or(Error::Offline)?.0;
         if expected.is_none()
             && peer.native_chat
             && let Some(uid) = peer.nwt_uid.clone()
         {
-            return self.send_native(to, &uid, text, quote);
+            return self.send_native(to, &uid, text, quote, batch_item);
         }
         if expected.is_some_and(|(user, host)| peer.user != user || peer.host != host) {
             return Err(Error::Offline);
@@ -114,6 +115,7 @@ impl Engine {
         };
         let id = self.send_packet(to, &msg, charset).await?;
         (self.emit)(Event::Outgoing {
+            batch_item,
             document: None,
             addr: to,
             id,

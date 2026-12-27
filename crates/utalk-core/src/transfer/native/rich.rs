@@ -107,6 +107,7 @@ impl Engine {
                             }
                         } else {
                             Event::Outgoing {
+                                batch_item: None,
                                 addr,
                                 id,
                                 text,

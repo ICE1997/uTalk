@@ -624,6 +624,19 @@ async fn native_files(standalone: bool) {
         other.ack(a, &uid, id);
         assert!(matches!(events.recv().await, Some(Event::Delivered { .. })));
         receipt.await.unwrap();
+        let item = handle
+            .batch_text_for(&peer, "原生双向验证".into())
+            .await
+            .unwrap();
+        let Some(Event::Outgoing { id, batch_item, .. }) = events.recv().await else {
+            panic!()
+        };
+        assert_eq!(batch_item, Some(item));
+        assert!(
+            matches!(receive_event(&mut other).await,Payload::Message{message,..} if message==id)
+        );
+        other.ack(a, &uid, id);
+        assert!(matches!(events.recv().await, Some(Event::Delivered { .. })));
         other.message(a, &uid, 42, "收到").unwrap();
         assert!(matches!(events.recv().await,Some(Event::Incoming{text,..}) if text=="收到"));
         assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 42 });

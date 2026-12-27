@@ -46,12 +46,17 @@ pub(crate) enum TextRoute {
     Classic(String),
 }
 
+pub(crate) enum TextTracking {
+    Receipt(oneshot::Sender<()>),
+    BatchItem(String),
+}
+
 pub(crate) enum Direct {
     Text {
         route: TextRoute,
         text: String,
         quote: Option<Quote>,
-        receipt: Option<oneshot::Sender<()>>,
+        tracking: Option<TextTracking>,
     },
     NativeRich {
         device: String,
@@ -213,13 +218,21 @@ impl Engine {
                 route,
                 text,
                 quote,
-                receipt,
+                tracking,
             } => {
+                let (batch_item, receipt) = match tracking {
+                    Some(TextTracking::BatchItem(uid)) => (Some(uid), None),
+                    Some(TextTracking::Receipt(tx)) => (None, Some(tx)),
+                    None => (None, None),
+                };
                 let id = match route {
-                    TextRoute::Classic(uid) => self.send_native(to, &uid, text, quote)?,
-                    TextRoute::Automatic => self.send(to, text, None, quote).await?,
+                    TextRoute::Classic(uid) => {
+                        self.send_native(to, &uid, text, quote, batch_item)?
+                    }
+                    TextRoute::Automatic => self.send(to, text, None, quote, batch_item).await?,
                     TextRoute::Login { user, host } => {
-                        self.send(to, text, Some((user, host)), quote).await?
+                        self.send(to, text, Some((user, host)), quote, batch_item)
+                            .await?
                     }
                 };
                 if let Some(tx) = receipt {

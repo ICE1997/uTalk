@@ -96,6 +96,53 @@ async fn online(j: &mut Journal, peer: Peer) -> String {
 }
 
 #[tokio::test]
+async fn batch_receipts_follow_rows_across_reordered_acks_and_reused_packet_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("batch.db")).await.unwrap();
+    let mut journal = Journal::new(db, None);
+    let p = peer(2425);
+    let addr = p.addr;
+    online(&mut journal, p).await;
+    let outgoing = |id, uid: Option<&str>| Event::Outgoing {
+        addr,
+        id,
+        text: "相同正文".into(),
+        document: None,
+        batch_item: uid.map(String::from),
+    };
+    let mut rows = vec![];
+    for event in [
+        outgoing(8, Some("first")),
+        outgoing(9, Some("second")),
+        outgoing(10, None),
+    ] {
+        let Some(Notice::Message { message, .. }) = journal.push(event).await.unwrap() else {
+            panic!("expected a committed row");
+        };
+        rows.push(message.id);
+    }
+    for (id, uid, row) in [
+        (9, Some("second"), rows[1]),
+        (10, None, rows[2]),
+        (8, Some("first"), rows[0]),
+    ] {
+        let event = Event::Delivered { addr, id };
+        assert!(matches!(
+            journal.push(event.clone()).await.unwrap(),
+            Some(Notice::Receipt { batch_item, id, delivered: true, .. })
+                if id == row && batch_item.as_deref() == uid
+        ));
+        assert!(journal.push(event).await.unwrap().is_none());
+    }
+    journal.push(outgoing(8, Some("third"))).await.unwrap();
+    assert!(matches!(
+        journal.push(Event::Timeout { addr, id: 8 }).await.unwrap(),
+        Some(Notice::Receipt { batch_item, delivered: false, .. })
+            if batch_item.as_deref() == Some("third")
+    ));
+}
+
+#[tokio::test]
 async fn unread_and_native_quotes_survive_reload_without_matching_ambiguous_text() {
     let dir = tempfile::tempdir().unwrap();
     let db = History::open(&dir.path().join("unread.db")).await.unwrap();
@@ -144,6 +191,7 @@ async fn reopen_preserves_unread_order_and_ack_without_packet_collision() {
     assert!(db.threads().await.unwrap().is_empty());
     for p in [&a, &b] {
         j.push(Event::Outgoing {
+            batch_item: None,
             document: None,
             addr: p.addr,
             id: 71,
@@ -263,6 +311,7 @@ async fn loopback_keeps_a_single_thread_across_ports_and_recovers_pending() {
         );
         assert_eq!(online(&mut j, a.clone()).await, ECHO_KEY);
         j.push(Event::Outgoing {
+            batch_item: None,
             document: None,
             addr: a.addr,
             id: 1,
@@ -639,6 +688,7 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
     .await
     .unwrap();
     j.push(Event::Outgoing {
+        batch_item: None,
         document: None,
         addr,
         id: 8,
@@ -1031,6 +1081,7 @@ async fn direct_recall_requires_original_device_and_direction() {
     .await
     .unwrap();
     j.push(Event::Outgoing {
+        batch_item: None,
         document: None,
         addr,
         id: 1,
@@ -1074,6 +1125,7 @@ async fn device_history_moves_and_restore_rolls_back_on_partial_failure() {
     p.addr.set_port(2426);
     assert_eq!(online(&mut j, p.clone()).await, key);
     j.push(Event::Outgoing {
+        batch_item: None,
         document: None,
         addr: p.addr,
         id: 72,
@@ -1194,6 +1246,7 @@ async fn older_chat_seeds_last_nwt_user_once_and_clear_keeps_history() {
         p.user = user.into();
         online(&mut j, p.clone()).await;
         j.push(Event::Outgoing {
+            batch_item: None,
             document: None,
             addr: p.addr,
             id,
@@ -1314,6 +1367,7 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     for event in [
         incoming(b.addr, 8),
         Event::Outgoing {
+            batch_item: None,
             document: None,
             addr: a.addr,
             id: 9,
@@ -1580,6 +1634,7 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     let id = (1u64 << 61) + 127;
     journal
         .push(Event::Outgoing {
+            batch_item: None,
             document: None,
             addr,
             id,
@@ -1880,6 +1935,7 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
     assert!(j.push(incoming(80, doc.clone())).await.unwrap().is_none());
     assert_eq!(db.classic_endpoint(&key, &uid).await.unwrap(), addr);
     let output = Event::Outgoing {
+        batch_item: None,
         addr,
         id: 7,
         text: "自己的文字".into(),
@@ -1892,6 +1948,7 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
     })).unwrap();
     j.push(Event::Transfer { item: image }).await.unwrap();
     j.push(Event::Outgoing {
+        batch_item: None,
         addr,
         id: 7,
         text: "后文".into(),

@@ -49,6 +49,7 @@ impl Engine {
         uid: &str,
         text: String,
         quote: Option<Quote>,
+        batch_item: Option<String>,
     ) -> Result<u64> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
         if !peer.native_chat || peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
@@ -89,6 +90,7 @@ impl Engine {
             }
         } else {
             Event::Outgoing {
+                batch_item,
                 addr,
                 id,
                 text,

@@ -35,6 +35,9 @@ pub enum Event {
         outgoing: bool,
     },
     Outgoing {
+        /// Local correlation only. Neither packet numbers nor text identify a batch item.
+        #[serde(skip)]
+        batch_item: Option<String>,
         /// Classic direct document UUID, independent of the receipt counter.
         document: Option<String>,
         addr: Addr,

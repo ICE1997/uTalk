@@ -11,7 +11,7 @@ mod runtime;
 mod security;
 mod startup;
 
-pub(crate) use commands::{Action, Direct, ExpectedIdentity, Request, TextRoute};
+pub(crate) use commands::{Action, Direct, ExpectedIdentity, Request, TextRoute, TextTracking};
 #[cfg(test)]
 pub(crate) use startup::start_classic_fixture;
 pub(crate) use startup::{Services, launch};

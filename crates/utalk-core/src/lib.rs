@@ -27,7 +27,9 @@ pub use utalk_protocol::encodable;
 use diagnostics::Signal;
 #[cfg(test)]
 use engine::start_classic_fixture;
-use engine::{Action, Direct, Engine, ExpectedIdentity, Request, Services, TextRoute, launch};
+use engine::{
+    Action, Direct, Engine, ExpectedIdentity, Request, Services, TextRoute, TextTracking, launch,
+};
 use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4},
@@ -163,7 +165,7 @@ impl Handle {
         route: TextRoute,
         text: String,
         quote: Option<Quote>,
-        receipt: Option<oneshot::Sender<()>>,
+        tracking: Option<TextTracking>,
     ) -> Result<()> {
         self.direct(
             to,
@@ -171,7 +173,7 @@ impl Handle {
                 route,
                 text,
                 quote,
-                receipt,
+                tracking,
             },
         )
         .await
@@ -192,6 +194,15 @@ impl Handle {
         self.send_text(peer, text, quote, None).await
     }
 
+    /// The local ID follows this one committed message through the journal.
+    /// It is independent of the remote client's receipt counter.
+    pub async fn batch_text_for(&self, peer: &Peer, text: String) -> Result<String> {
+        let uid = uuid::Uuid::new_v4().to_string();
+        self.send_text(peer, text, None, Some(TextTracking::BatchItem(uid.clone())))
+            .await?;
+        Ok(uid)
+    }
+
     /// Observe this specific packet, even when identical texts are sent concurrently.
     /// The channel closes without a value on timeout, disconnection or shutdown.
     pub async fn tracked_text_for(
@@ -201,7 +212,8 @@ impl Handle {
         quote: Option<Quote>,
     ) -> Result<oneshot::Receiver<()>> {
         let (tx, rx) = oneshot::channel();
-        self.send_text(peer, text, quote, Some(tx)).await?;
+        self.send_text(peer, text, quote, Some(TextTracking::Receipt(tx)))
+            .await?;
         Ok(rx)
     }
 
@@ -210,7 +222,7 @@ impl Handle {
         peer: &Peer,
         text: String,
         quote: Option<Quote>,
-        receipt: Option<oneshot::Sender<()>>,
+        tracking: Option<TextTracking>,
     ) -> Result<()> {
         let route = if peer.native_chat {
             TextRoute::Classic(peer.nwt_uid.clone().ok_or(Error::Offline)?)
@@ -221,7 +233,7 @@ impl Handle {
             }
         };
         self.expecting(peer.fingerprint.clone())
-            .text(peer.addr, route, text, quote, receipt)
+            .text(peer.addr, route, text, quote, tracking)
             .await
     }
     /// Bind native sends to the device selected by the user, even on a reused IP.

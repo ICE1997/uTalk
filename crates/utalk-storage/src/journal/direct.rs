@@ -5,7 +5,7 @@ use utalk_domain::{DocumentId, Quote};
 
 pub(super) enum Direction {
     Incoming(u16),
-    Outgoing,
+    Outgoing(Option<String>),
 }
 
 impl Journal {
@@ -22,9 +22,9 @@ impl Journal {
             return Ok(None);
         }
         let (key, peer) = self.live.get(&addr).ok_or(Error::NoPeer)?;
-        let (outgoing, segment) = match direction {
-            Direction::Outgoing => (true, 0),
-            Direction::Incoming(segment) => (false, segment),
+        let (outgoing, segment, batch_item) = match direction {
+            Direction::Outgoing(batch_item) => (true, 0, batch_item),
+            Direction::Incoming(segment) => (false, segment, None),
         };
 
         // Wire packets can repeat. The durable segment ID is the replay key,
@@ -51,7 +51,7 @@ impl Journal {
             self.pending
                 .entry((addr, packet))
                 .and_modify(|pending| pending.rows.push(message.id))
-                .or_insert_with(|| PendingText::new(key, message.id));
+                .or_insert_with(|| PendingText::new(key, message.id, batch_item));
         }
         Ok(Some(Notice::Message {
             key: key.clone(),
