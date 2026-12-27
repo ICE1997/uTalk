@@ -424,7 +424,7 @@ Windows 内网通经典版 3.4.3055 与 WSL2 的 uTalk Rust 测试端，仅启�
 
 ### 复测群附件
 
-1. 运行 `cargo test --locked -p utalk-core --lib nwt_codec::share` 检查卡片、字段和单聊隔离。在回环 UDP 9011、9012 空闲的环境中运行 `cargo test --locked -p utalk-core --lib directory_loopback_native_group -- --ignored --test-threads=1`，检查并发双向传输、断点、空目录和移出成员后的撤销。
+1. 运行 `cargo test --locked -p utalk-protocol --lib nwt::codec::share` 检查卡片、字段和单聊隔离。在回环 UDP 9011、9012 空闲的环境中运行 `cargo test --locked -p utalk-core --lib directory_loopback_native_group -- --ignored --test-threads=1`，检查并发双向传输、断点、空目录和移出成员后的撤销。
 2. 手工复测可沿用下方 v0.10.0 的隔离网络及 `qgroup_lab`。在临时目录准备 `sample.png`、`sample.bin` 和 `sample-tree`。加入测试群后，分别输入 `image`、`file`、`folder`。收到反向邀请后输入 `accept`，逐次核对 `received` 下的文件和目录。示例只保留最近一条待接收邀请。
 3. 运行 `pnpm test:ui` 验证在原生群选择附件后，确认操作提交对应的群标识、版本和选择凭据。测试使用模拟桌面接口。实际网络验证由 Rust 端点和 Windows 客户端完成。
 

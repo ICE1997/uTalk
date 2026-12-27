@@ -529,12 +529,15 @@ pnpm tauri build --no-bundle
 
 ## 代码结构
 
+[架构与维护指南](docs/architecture.md) 包含各层依赖、消息流转、重试与退出顺序。运行 `scripts/check-architecture.ps1` 可检查依赖边界。
+
 | 路径 | 职责 |
 | --- | --- |
-| `crates/utalk-core/src/nwt*.rs` | 内网通公告、ENet 会话、原生文字、图片与文件传输 |
-| `crates/utalk-protocol` | `Codec`、`Packet`、IPMsg 编解码和内网通版本处理 |
+| `crates/utalk-domain` | 联系人、群成员、消息、文档标识、传输状态与共享校验 |
+| `crates/utalk-protocol` | IPMsg、内网通原生报文、uTalk 群消息信封和兼容样本 |
 | `crates/utalk-core` | UDP 发现、Noise 加密通道、信任策略、去重、重试、TCP 文件收发和事件 |
 | `crates/utalk-storage` | SQLite 事务、回执匹配、未读进度、文件索引、分页和检索 |
+| `crates/utalk-service` | 单聊投递、引用转发、离线补发、群成员重试和会话调度 |
 | `crates/utalk-mcp` | MCP 查询、发送和待办工具、标准输入输出和 Windows 本机管道客户端 |
 | `crates/utalk-cli` | 定向探测、交互文字收发和单次附件验证 |
 | `src-tauri` | 桌面生命周期、命令、事件和本机回声助手 |
