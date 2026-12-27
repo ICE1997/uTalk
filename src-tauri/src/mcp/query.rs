@@ -4,7 +4,27 @@ use std::time::Duration;
 pub(super) const ATTACHMENT: &str = "draft_attachment";
 pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(6);
 
-const TOOLS: [&str; 6] = [
+pub(super) const WAIT: &str = "wait_for_events";
+pub(super) fn known(tool: &str) -> bool {
+    tool == WAIT || TOOLS.contains(&tool) || drafts::TOOLS.contains(&tool)
+}
+impl Grant {
+    pub(super) fn active(&self) -> bool {
+        self.rights.expires_at.is_none_or(|t| t > now())
+    }
+    pub(super) fn allows(&self, tool: &str) -> bool {
+        self.rights.tools.as_ref().map_or(
+            !matches!(tool, "list_pending_actions" | "draft_action" | WAIT),
+            |list| list.iter().any(|t| t == tool),
+        )
+    }
+}
+const TOOLS: [&str; 11] = [
+    "get_new_messages",
+    "list_mentions",
+    "get_conversation_context",
+    "get_transfer_status",
+    "list_pending_actions",
     "list_contacts",
     "list_conversations",
     "search_messages",
@@ -40,6 +60,8 @@ impl Request {
         // Local files up to 1 GiB must be read in full before a draft can exist.
         if self.tool == ATTACHMENT {
             Duration::from_secs(45)
+        } else if self.tool == WAIT {
+            Duration::from_secs(21)
         } else {
             QUERY_TIMEOUT
         }
@@ -121,6 +143,7 @@ impl Store {
                 if let Some(id) = key.strip_prefix("room:")
                     && let Some(seat) = book.seats.get(id)
                     && seat.state == utalk_core::rooms::State::Active
+                    && seat.room.joined(&seat.me)
                 {
                     result.insert(
                         key.clone(),
@@ -165,7 +188,7 @@ impl Store {
             .registry
             .grants
             .iter()
-            .find(|g| bool::from(g.digest.ct_eq(&hash)))
+            .find(|g| bool::from(g.digest.ct_eq(&hash)) && g.active())
             .ok_or(DENIED)?;
         Ok((client.clone(), l.version))
     }
@@ -206,6 +229,18 @@ impl Store {
                 .ok_or(BAD_QUERY)?;
             *id = json!((i + 1).to_string());
         }
+        if let Some(reference) = args.get_mut("reference") {
+            let (scope, row) = reference
+                .as_str()
+                .and_then(|s| s.strip_prefix("utalk:"))
+                .and_then(|s| s.split_once(':'))
+                .ok_or(BAD_QUERY)?;
+            let index = targets
+                .iter()
+                .position(|(s, _)| s.id == scope)
+                .ok_or(BAD_QUERY)?;
+            *reference = json!(format!("utalk:{}:{row}", index + 1));
+        }
         let earliest = now() - i64::from(grant.days) * DAY;
         let mut data = self.db.mcp_query(&keys, &req.tool, &args, earliest).await?;
         for item in data["items"].as_array_mut().ok_or(STORAGE)? {
@@ -216,7 +251,12 @@ impl Store {
                 .ok_or(STORAGE)?;
             let (scope, person) = targets.get(n).ok_or(STORAGE)?;
             let id = item["message_id"].as_str().ok_or(STORAGE)?;
-            item["reference"] = json!(format!("utalk:{}:{id}", scope.id));
+            let reference = format!("utalk:{}:{id}", scope.id);
+            if req.tool == "get_transfer_status" {
+                self.current_transfer(&scope.key, id.parse().map_err(|_| STORAGE)?, item)
+                    .await?;
+            }
+            item["reference"] = json!(reference);
             item["conversation_id"] = json!(scope.id);
             item["name"] = json!(person.name);
             item["group"] = json!(scope.key.starts_with("room:"));
@@ -228,14 +268,20 @@ impl Store {
         let (client, version) = self.authenticate(&request.token)?;
         let epoch = (self.access)().map(|(epoch, _)| epoch);
         let draft = drafts::TOOLS.contains(&request.tool.as_str());
-        let valid = draft || TOOLS.contains(&request.tool.as_str());
+        let valid = known(&request.tool);
+        let started = std::time::Instant::now();
         let answer = if epoch.is_none() {
             Err(DENIED.into())
+        } else if valid && !client.allows(&request.tool) {
+            Err("此工具未获授权".into())
         } else if valid {
             // Keep draft insertion in this future. A detached blocking hash can
             // finish after timeout, but its result can no longer create a draft.
             tokio::time::timeout(request.timeout(), async {
-                if draft {
+                if request.tool == WAIT {
+                    self.wait_for_events(&client, &request.args, epoch.ok_or(DENIED)?, version)
+                        .await
+                } else if draft {
                     self.draft_command(&client, &request, epoch.ok_or(DENIED)?, version)
                         .await
                 } else {
@@ -256,7 +302,8 @@ impl Store {
         };
         // A query may have crossed an automatic lock or permission change.
         let mut l = self.live.lock().unwrap();
-        let answer = if l.version != version
+        let answer = if !client.active()
+            || l.version != version
             || !l.registry.enabled
             || epoch.is_none()
             || (self.access)().map(|(epoch, _)| epoch) != epoch
@@ -284,6 +331,15 @@ impl Store {
             },
             count,
             ok: answer.is_ok(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            error: answer.as_ref().err().map(|err| match err.as_str() {
+                DENIED => "授权已变化、过期或应用锁定",
+                STORAGE => "读取本机记录失败",
+                "此工具未获授权" => "工具未授权",
+                e if e.contains("超时") => "请求超时",
+                e if e.contains("文件") || e.contains("目录") => "文件或目录校验失败",
+                _ => "参数或访问范围不符",
+            }),
         });
         l.logs.truncate(100);
         answer
@@ -309,6 +365,7 @@ impl Store {
             l.registry
                 .grants
                 .iter()
+                .filter(|g| g.active())
                 .find_map(|g| {
                     g.scopes
                         .iter()

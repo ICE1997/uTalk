@@ -173,7 +173,7 @@ env = {{ UTALK_MCP_TOKEN = {} }}
         let entry = &list["result"]["data"][0];
         assert_eq!(entry["name"], c.server);
         let tools = entry["tools"].as_object().unwrap();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 22);
         assert!(!tools.contains_key("send_message"));
         c
     }
@@ -275,6 +275,27 @@ async fn real_codex_stdio() {
     let hits = codex.tool("search_messages", json!({"query":"本机"}));
     assert_eq!(hits["items"].as_array().unwrap().len(), 1);
     let reference = &hits["items"][0]["reference"];
+    let delta = codex.tool("get_new_messages", json!({"after":"0"}));
+    assert_eq!(delta["items"][0]["reference"], *reference);
+    assert_eq!(
+        codex.tool("get_new_messages", json!({"after":delta["next_after"]}))["items"],
+        json!([])
+    );
+    assert_eq!(
+        codex.tool(
+            "get_conversation_context",
+            json!({"reference":reference,"radius":2})
+        )["items"][0]["is_center"],
+        true
+    );
+    assert_eq!(codex.tool("list_mentions", json!({}))["items"], json!([]));
+    assert_eq!(
+        codex.call(
+            "draft_action",
+            json!({"reference":reference,"text":"确认本机待办"})
+        )["result"]["isError"],
+        true
+    );
     let blocked = codex.call(
         "send_message",
         json!({"conversation_id":id,"text":"不可发送"}),
@@ -294,7 +315,7 @@ async fn real_codex_stdio() {
         .grant(
             Some(client.clone()),
             "Codex 测试".into(),
-            vec![key],
+            vec![key.clone()],
             7,
             true,
         )
@@ -360,6 +381,60 @@ async fn real_codex_stdio() {
             .await
             .is_err()
     );
+    let rights = Rights {
+        tools: Some(
+            [
+                "draft_action",
+                "get_draft_status",
+                "list_pending_actions",
+                "wait_for_events",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        ),
+        ..Default::default()
+    };
+    bridge
+        .authorize(
+            Some(client.clone()),
+            "Codex 测试".into(),
+            vec![key],
+            7,
+            false,
+            rights,
+        )
+        .await
+        .unwrap();
+    let watch = codex.tool("wait_for_events", json!({"timeout_ms":150}));
+    let action = codex.tool(
+        "draft_action",
+        json!({"reference":reference,"text":"确认本机待办"}),
+    );
+    assert_eq!(action["status"], "pending");
+    bridge
+        .accept_action(
+            action["draft_id"].as_str().unwrap(),
+            "本机已核对".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        codex.tool(
+            "wait_for_events",
+            json!({"after":watch["cursor"],"timeout_ms":200})
+        )["events"],
+        json!(["actions"])
+    );
+    assert_eq!(
+        codex.tool("list_pending_actions", json!({}))["items"][0]["title"],
+        "本机已核对"
+    );
+    assert_eq!(
+        codex.tool("get_draft_status", json!({"draft_id":action["draft_id"]}))["status"],
+        "accepted"
+    );
     sender.stop().await.unwrap();
     receiver.stop().await.unwrap();
     let seat = tests::room(&bridge).await;
@@ -371,6 +446,7 @@ async fn real_codex_stdio() {
         can_attach: true,
         can_members: true,
         roots: vec![Root::new(files).unwrap()],
+        ..Default::default()
     };
     bridge
         .authorize(

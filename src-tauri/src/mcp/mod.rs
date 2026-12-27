@@ -16,15 +16,20 @@ use utalk_core::{Peer, secure::Policy};
 use utalk_storage::{History, journal::Notice};
 use zeroize::Zeroizing;
 
+#[cfg(all(test, windows))]
+mod assistant_tests;
 pub(crate) mod attachments;
 #[cfg(all(test, windows))]
 mod codex_tests;
 pub(crate) mod drafts;
+mod events;
 #[cfg(windows)]
 mod pipe;
 mod query;
 #[cfg(all(test, windows))]
 mod tests;
+mod transfers;
+mod workflow;
 
 const DOMAIN: &[u8] = b"uTalk/local-mcp/v1";
 const DENIED: &str = "连接未授权、已过期或应用已锁定";
@@ -56,7 +61,11 @@ struct Root {
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct Rights {
+    action_keyword: Option<String>,
+    tools: Option<Vec<String>>,
+    expires_at: Option<i64>,
     can_group: bool,
     can_members: bool,
     can_attach: bool,
@@ -98,9 +107,14 @@ struct Log {
     tool: String,
     count: usize,
     ok: bool,
+    elapsed_ms: u64,
+    error: Option<&'static str>,
 }
 #[derive(Default)]
 struct Live {
+    rules: VecDeque<workflow::Candidate>,
+    active_transfers: HashMap<String, transfers::Snapshot>,
+    feeds: HashMap<String, events::Feed>,
     drafts: VecDeque<drafts::Draft>,
     announce_draft: bool,
     registry: Registry,
@@ -175,6 +189,9 @@ impl Store {
         if live.invalidate_drafts(&registry) {
             self.draft_signal.notify_one();
         }
+        live.feeds.clear();
+        live.rules.clear();
+        live.active_transfers.clear();
         live.registry = registry;
         live.warning = None;
         Ok(())
@@ -277,6 +294,9 @@ impl Bridge {
         let mut l = self.store.live.lock().unwrap();
         l.registry.enabled = false;
         l.drafts.clear();
+        l.feeds.clear();
+        l.rules.clear();
+        l.active_transfers.clear();
         l.version = l.version.wrapping_add(1);
         self.stop();
     }
@@ -317,6 +337,16 @@ impl Bridge {
     }
     pub fn observe(&self, notice: &Notice) {
         let mut live = self.store.live.lock().unwrap();
+        live.publish(notice);
+        if live.registry.enabled {
+            live.track(notice);
+            if let Notice::Message { key, message } = notice
+                && let Some((epoch, _)) = (self.store.access)()
+                && live.match_rule(key, message, epoch)
+            {
+                self.store.draft_signal.notify_one();
+            }
+        }
         if live.on_notice(notice) {
             self.store.draft_signal.notify_one();
         }
@@ -354,6 +384,7 @@ impl Bridge {
     pub fn offline(&self) {
         let mut live = self.store.live.lock().unwrap();
         live.online.clear();
+        live.active_transfers.clear();
         if live.cancel_pending() {
             self.store.draft_signal.notify_one();
         }
@@ -368,10 +399,10 @@ impl Bridge {
                 let keys = client.scopes.iter().map(|s| &s.key).collect::<Vec<_>>();
                 json!({
                     "id":client.id, "name":client.name, "days":client.days, "keys":keys,
-                    "can_draft":client.can_draft,
+                    "can_draft":client.can_draft, "tools":client.rights.tools, "expires_at":client.rights.expires_at,"action_keyword":client.rights.action_keyword,
                     "can_group":client.rights.can_group, "can_members":client.rights.can_members,
                     "can_attach":client.rights.can_attach, "roots":client.rights.roots.iter().map(|r|json!({"id":r.id,"path":r.path})).collect::<Vec<_>>(),
-                    "last_used":l.recent.get(&client.id), "connected":l.connected(&client.id)
+                    "last_used":l.recent.get(&client.id), "connected":client.active() && l.connected(&client.id)
                 })
             })
             .collect();
@@ -414,6 +445,22 @@ impl Bridge {
         {
             return Err("请设置 1–32 字的名称、1–90 天时间范围，并选择 1–128 个不同的会话".into());
         }
+        if rights
+            .expires_at
+            .is_some_and(|t| t <= now() || t > 253402300799999)
+        {
+            return Err("授权到期时间必须在未来".into());
+        }
+        if let Some(tools) = &mut rights.tools {
+            tools.sort_unstable();
+            if tools.is_empty()
+                || tools.windows(2).any(|w| w[0] == w[1])
+                || tools.iter().any(|t| !query::known(t))
+            {
+                return Err("请至少选择一个有效工具，且不可重复".into());
+            }
+        }
+        workflow::validate(&mut rights)?;
         if can_draft && keys.iter().all(|k| k.starts_with("room:")) {
             return Err("草稿权限需要至少选择一个单聊会话".into());
         }
@@ -592,8 +639,14 @@ pub async fn mcp_grant(
     can_members: Option<bool>,
     can_attach: Option<bool>,
     roots: Option<Vec<PathBuf>>,
+    tools: Option<Vec<String>>,
+    expires_at: Option<i64>,
+    action_keyword: Option<String>,
 ) -> Result<Value, String> {
     let mut rights = Rights {
+        action_keyword,
+        tools,
+        expires_at,
         can_group: can_group.unwrap_or(false),
         can_members: can_members.unwrap_or(false),
         can_attach: can_attach.unwrap_or(false),

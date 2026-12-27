@@ -30,14 +30,20 @@ pub async fn message_marks(db: State<'_, History>) -> Result<Vec<Mark>, String> 
 }
 #[tauri::command]
 pub async fn mark_message(
+    bridge: State<'_, crate::mcp::Bridge>,
     db: State<'_, History>,
     key: String,
     id: i64,
     change: Marker,
 ) -> Result<(), String> {
+    let task = matches!(change, Marker::FinishAction);
     db.set_mark(&key, id, change)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if task {
+        bridge.action_changed(&key);
+    }
+    Ok(())
 }
 
 // Use wall time after resume. The WebView can be suspended or locked in the tray.

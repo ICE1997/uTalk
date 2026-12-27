@@ -1,6 +1,9 @@
 //! Test the actual executable as a client would, without using a live user profile.
 use serde_json::{Value, json};
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::Stdio,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
@@ -73,11 +76,20 @@ impl Client {
         assert_eq!(reply["error"]["code"], -32602, "{name} {args} {reply}");
         assert!(!reply.to_string().contains(PRIVATE));
     }
+
+    async fn offline(&mut self, name: &str, args: Value) {
+        let reply = self
+            .request(2, "tools/call", json!({"name":name,"arguments":args}))
+            .await;
+        assert_eq!(reply["result"]["isError"], true, "{name} {reply}");
+        assert!(!reply.to_string().contains("🙂"));
+        assert!(!reply.to_string().contains(PRIVATE));
+    }
 }
 
 fn check_tools(reply: Value) {
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 22);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let creates = name.starts_with("draft_");
@@ -96,16 +108,70 @@ fn check_tools(reply: Value) {
         "get_messages",
         "list_transfers",
         "list_unread",
+        "get_new_messages",
+        "list_mentions",
+        "list_pending_actions",
     ] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         assert_eq!(tool["inputSchema"]["properties"]["limit"]["maximum"], 50);
     }
+    let schema =
+        |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+    for (name, fields, required) in [
+        (
+            "get_new_messages",
+            &["conversation_id", "after", "limit"][..],
+            false,
+        ),
+        (
+            "list_mentions",
+            &["conversation_id", "since", "until", "limit", "before"][..],
+            false,
+        ),
+        (
+            "list_pending_actions",
+            &["conversation_id", "before", "limit"][..],
+            false,
+        ),
+        (
+            "get_conversation_context",
+            &["reference", "radius"][..],
+            true,
+        ),
+        ("get_transfer_status", &["reference"][..], true),
+        ("wait_for_events", &["after", "timeout_ms"][..], false),
+    ] {
+        let input = schema(name);
+        let properties = input["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), fields.len());
+        assert!(fields.iter().all(|key| properties.contains_key(*key)));
+        assert_eq!(
+            input["required"],
+            if required {
+                json!(["reference"])
+            } else {
+                json!([])
+            }
+        );
+    }
+    let radius = &schema("get_conversation_context")["properties"]["radius"];
+    assert_eq!(radius["minimum"], 1);
+    assert_eq!(radius["maximum"], 20);
+    assert_eq!(radius["default"], 5);
+    let wait = &schema("wait_for_events")["properties"];
+    assert_eq!(wait["timeout_ms"]["minimum"], 100);
+    assert_eq!(wait["timeout_ms"]["maximum"], 20000);
+    assert_eq!(wait["timeout_ms"]["default"], 10000);
+    assert_eq!(wait["after"]["maxLength"], 128);
+    let after = &schema("get_new_messages")["properties"]["after"];
+    assert!(after["pattern"].as_str().unwrap().contains("latest"));
     for (name, required) in [
         ("list_group_members", json!([])),
         ("list_attachment_roots", json!([])),
         ("draft_message", json!(["conversation_id", "text"])),
         ("draft_group_message", json!(["conversation_id", "text"])),
         ("draft_reply", json!(["reference", "text"])),
+        ("draft_action", json!(["reference", "text"])),
         (
             "draft_attachment",
             json!(["conversation_id", "root_id", "path", "kind"]),
@@ -122,9 +188,16 @@ fn check_tools(reply: Value) {
             assert_eq!(declared[k.as_str().unwrap()]["type"], "string");
         }
         if name.starts_with("draft_") {
-            assert_eq!(declared["text"]["maxLength"], 2000);
+            assert_eq!(
+                declared["text"]["maxLength"],
+                if name == "draft_action" { 200 } else { 2000 }
+            );
             assert_eq!(declared["request_id"]["type"], "string");
             let optional = match name {
+                "draft_action" => {
+                    assert_eq!(declared["due_at"]["type"], "integer");
+                    2
+                }
                 "draft_reply" | "draft_group_message" => {
                     let mentions = &declared["mentions"];
                     assert_eq!(mentions["type"], "array");
@@ -176,6 +249,11 @@ async fn initialized() -> Client {
         "list_group_members",
         "list_attachment_roots",
         "deliveries",
+        "wait_for_events",
+        "get_new_messages",
+        "draft_action",
+        "accepted",
+        "外部脚本",
     ] {
         assert!(instructions.contains(phrase));
     }
@@ -209,6 +287,142 @@ async fn legacy_initialize_tools_validation_and_offline_error() {
         .request(4, "tools/call", json!({"name":"list_conversations"}))
         .await;
     assert_eq!(reply["result"]["isError"], true);
+    c.close().await;
+}
+
+#[tokio::test]
+async fn incremental_queries_and_event_wait_use_independent_cursors() {
+    let mut c = initialized().await;
+    let id = "1234567890abcdef1234567890abcdef";
+    let reference = format!("utalk:{id}:41");
+    for (name, args) in [
+        ("get_new_messages", json!({})),
+        (
+            "get_new_messages",
+            json!({"after":"latest","conversation_id":id}),
+        ),
+        ("get_new_messages", json!({"after":"0","limit":1})),
+        (
+            "get_new_messages",
+            json!({"after":"9223372036854775807","limit":50}),
+        ),
+        ("list_mentions", json!({})),
+        (
+            "list_mentions",
+            json!({"conversation_id":id,"since":0,"until":2,"before":"99","limit":4}),
+        ),
+        ("get_conversation_context", json!({"reference":reference})),
+        (
+            "get_conversation_context",
+            json!({"reference":reference,"radius":1}),
+        ),
+        (
+            "get_conversation_context",
+            json!({"reference":reference,"radius":20}),
+        ),
+        ("get_transfer_status", json!({"reference":reference})),
+        ("list_pending_actions", json!({})),
+        (
+            "list_pending_actions",
+            json!({"conversation_id":id,"before":"85","limit":4}),
+        ),
+        ("wait_for_events", json!({})),
+        (
+            "wait_for_events",
+            json!({"after":"opaque:a-b_1","timeout_ms":100}),
+        ),
+        (
+            "wait_for_events",
+            json!({"after":"x".repeat(128),"timeout_ms":20000}),
+        ),
+    ] {
+        c.offline(name, args).await;
+    }
+    for after in [
+        json!(""),
+        json!(1),
+        json!("LATEST"),
+        json!("00"),
+        json!("-1"),
+        json!("9223372036854775808"),
+        json!("opaque:a-b_1"),
+    ] {
+        c.reject("get_new_messages", json!({"after":after})).await;
+    }
+    for (name, args) in [
+        ("get_new_messages", json!({"before":"1"})),
+        ("get_new_messages", json!({"limit":0})),
+        ("list_mentions", json!({"since":10,"until":10})),
+        ("list_mentions", json!({"conversation_id":"group"})),
+        ("get_conversation_context", json!({"radius":1})),
+        (
+            "get_conversation_context",
+            json!({"reference":reference,"radius":0}),
+        ),
+        (
+            "get_conversation_context",
+            json!({"reference":reference,"radius":21}),
+        ),
+        ("get_transfer_status", json!({})),
+        (
+            "get_transfer_status",
+            json!({"reference":"utalk:invalid:10"}),
+        ),
+        (
+            "get_transfer_status",
+            json!({"reference":reference,"retry":true}),
+        ),
+        ("list_pending_actions", json!({"before":5})),
+        ("list_pending_actions", json!({"since":1})),
+        ("wait_for_events", json!({"after":1})),
+        ("wait_for_events", json!({"after":""})),
+        ("wait_for_events", json!({"after":"x".repeat(129)})),
+        ("wait_for_events", json!({"timeout_ms":99})),
+        ("wait_for_events", json!({"timeout_ms":20001})),
+        ("wait_for_events", json!({"timeout_ms":100.5})),
+        ("wait_for_events", json!({"include_text":true})),
+        ("wait_for_events", json!({"script":PRIVATE})),
+    ] {
+        c.reject(name, args).await;
+    }
+    c.close().await;
+}
+
+#[tokio::test]
+async fn action_is_a_reviewable_draft_with_a_future_optional_deadline() {
+    let mut c = initialized().await;
+    let reference = "utalk:1234567890abcdef1234567890abcdef:41";
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    c.offline("draft_action", json!({"reference":reference,"text":"办"}))
+        .await;
+    c.offline("draft_action",json!({"reference":reference,"text":"🙂".repeat(200),"due_at":now+86400000,"request_id":"act-1"})).await;
+    for args in [
+        json!({"text":PRIVATE}),
+        json!({"reference":reference}),
+        json!({"reference":"bad","text":PRIVATE}),
+        json!({"reference":reference,"text":" \n "}),
+        json!({"reference":reference,"text":"🙂".repeat(201)}),
+        json!({"reference":reference,"text":PRIVATE,"due_at":now-1}),
+        json!({"reference":reference,"text":PRIVATE,"due_at":"tomorrow"}),
+        json!({"reference":reference,"text":PRIVATE,"due_at":null}),
+        json!({"reference":reference,"text":PRIVATE,"request_id":"bad id"}),
+        json!({"reference":reference,"text":PRIVATE,"approve":true}),
+        json!({"reference":reference,"text":PRIVATE,"command":"script"}),
+    ] {
+        c.reject("draft_action", args).await;
+    }
+    for name in [
+        "send_message",
+        "approve_action",
+        "execute_action",
+        "run_script",
+        "complete_action",
+    ] {
+        c.reject(name, json!({})).await;
+    }
     c.close().await;
 }
 
@@ -438,12 +652,7 @@ async fn valid_drafts_reach_the_offline_desktop_without_echoing_content() {
         ("list_drafts", json!({})),
         ("cancel_draft", json!({"draft_id":id})),
     ] {
-        let reply = c
-            .request(2, "tools/call", json!({"name":name,"arguments":args}))
-            .await;
-        assert_eq!(reply["result"]["isError"], true, "{name} {reply}");
-        assert!(!reply.to_string().contains("🙂"));
-        assert!(!reply.to_string().contains(PRIVATE));
+        c.offline(name, args).await;
     }
     c.close().await;
 }
@@ -462,6 +671,41 @@ async fn inline_discovery_and_tool_list() {
         "{discovery}"
     );
     check_tools(c.request(2, "tools/list", params).await);
+    c.close().await;
+}
+
+#[tokio::test]
+async fn cli_help_and_version_are_available_without_an_endpoint() {
+    for (flag, expected) in [
+        ("--help", "--endpoint"),
+        ("--version", env!("CARGO_PKG_VERSION")),
+    ] {
+        let output = Command::new(BIN)
+            .arg(flag)
+            .env("UTALK_MCP_TOKEN", TOKEN)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(expected));
+        assert!(!text.contains(TOKEN));
+    }
+}
+
+#[tokio::test]
+async fn repeated_tool_discovery_stays_responsive() {
+    let mut c = initialized().await;
+    let start = Instant::now();
+    timeout(TIMEOUT, async {
+        for id in 2..102 {
+            let result = c.request(id, "tools/list", json!({})).await;
+            assert_eq!(result["result"]["tools"].as_array().unwrap().len(), 22);
+        }
+    })
+    .await
+    .expect("100 local tool listings exceeded the latency budget");
+    eprintln!("100 stdio tools/list calls took {:?}", start.elapsed());
     c.close().await;
 }
 

@@ -251,6 +251,7 @@ impl Progress {
                 use utalk_core::Stage;
                 let state = match item.stage {
                     Stage::Completed => "delivered",
+                    _ if item.image_sent_without_download() => "sent",
                     Stage::Cancelled => "cancelled",
                     Stage::Rejected => "rejected",
                     Stage::Expired | Stage::Failed => "failed",

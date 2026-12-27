@@ -1,6 +1,6 @@
 //! One authenticated request per connection. Opening the database here would bypass
 //! the desktop lock, permission checks and revocation.
-use crate::tools::is_hex;
+use crate::tools::{WAIT, is_hex, valid_event_cursor};
 use rmcp::model::JsonObject;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +28,16 @@ struct Reply {
     error: Option<String>,
 }
 
+// Project wakeups onto the four notification fields, even if a newer desktop
+// adds more payload. The caller must use authorized queries to read messages.
+#[derive(Deserialize, Serialize)]
+struct Wakeup {
+    cursor: String,
+    events: Vec<String>,
+    reset: bool,
+    timed_out: bool,
+}
+
 const MAX_REPLY: usize = 1024 * 1024;
 const SESSION: &str = "_session";
 const ATTACHMENT: &str = "draft_attachment";
@@ -39,6 +49,8 @@ fn call_timeout(tool: &str) -> Duration {
         SESSION => 2,
         // The desktop allows 45 s for file verification plus 3 s for pipe I/O.
         ATTACHMENT => 55,
+        // Up to 20 s of polling, plus connection and desktop IPC overhead.
+        WAIT => 30,
         _ => 10,
     })
 }
@@ -68,10 +80,10 @@ impl Bridge {
             let connection = connect(&self.pipe, tool != SESSION);
             // Leave the full desktop deadline available after connecting. Once
             // submitted a request is never replayed, even on a broken pipe.
-            let stream = if tool == ATTACHMENT {
+            let stream = if matches!(tool, ATTACHMENT | WAIT) {
                 tokio::time::timeout(Duration::from_secs(5), connection)
                     .await
-                    .map_err(|_| "uTalk 连接繁忙，附件草稿尚未提交")??
+                    .map_err(|_| "uTalk 连接繁忙，请求尚未提交")??
             } else {
                 connection.await?
             };
@@ -83,7 +95,10 @@ impl Bridge {
             exchange(stream, &request).await
         })
         .await
-        .map_err(|_| "uTalk 请求超时，操作结果未知。如涉及草稿，请先核对草稿状态。")?
+        .map_err(|_| match tool {
+            WAIT => "uTalk 事件连接超时，请核对最新消息后继续等待",
+            _ => "uTalk 请求超时，操作结果未知。如涉及草稿，请先核对草稿状态。",
+        })?
     }
 }
 
@@ -110,6 +125,13 @@ async fn exchange(
     }
     let reply: Reply = serde_json::from_slice(&buf).map_err(|_| INVALID)?;
     match (reply.ok, reply.data, reply.error) {
+        (true, Some(data), None) if request.tool == WAIT => {
+            let wakeup: Wakeup = serde_json::from_value(data).map_err(|_| INVALID)?;
+            if !valid_event_cursor(&wakeup.cursor) {
+                return Err(INVALID.into());
+            }
+            serde_json::to_value(wakeup).map_err(|_| INVALID.into())
+        }
         (true, Some(data @ Value::Object(_)), None) => Ok(data),
         (false, None, Some(reason)) => Err(reason),
         _ => Err(INVALID.into()),
@@ -197,24 +219,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_attachment_creation_gets_time_to_hash() {
+    fn long_calls_are_bounded_without_extending_regular_queries() {
         assert_eq!(call_timeout(SESSION), Duration::from_secs(2));
         for tool in crate::tools::ALL {
-            let seconds = if tool.name == "draft_attachment" {
-                55
-            } else {
-                10
+            let seconds = match tool.name {
+                "draft_attachment" => 55,
+                "wait_for_events" => 30,
+                _ => 10,
             };
             assert_eq!(call_timeout(tool.name), Duration::from_secs(seconds));
         }
     }
 
-    async fn answer(bytes: &[u8]) -> Result<Value, String> {
+    async fn answer_for(tool: &str, args: JsonObject, bytes: &[u8]) -> Result<Value, String> {
         let (client, mut server) = tokio::io::duplex(128);
-        let args = JsonObject::from_iter([("query".into(), json!("项目\n进度"))]);
         let request = Request {
             token: "private",
-            tool: "search_messages",
+            tool,
             args: &args,
         };
         let (result, ()) = tokio::join!(exchange(client, &request), async {
@@ -225,12 +246,40 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 serde_json::from_str::<Value>(&line).unwrap(),
-                json!({"token":"private","tool":"search_messages","args":args})
+                json!({"token":"private","tool":tool,"args":args})
             );
             server.write_all(bytes).await.unwrap();
             server.shutdown().await.unwrap();
         });
         result
+    }
+
+    async fn answer(bytes: &[u8]) -> Result<Value, String> {
+        let args = JsonObject::from_iter([("query".into(), json!("项目\n进度"))]);
+        answer_for("search_messages", args, bytes).await
+    }
+
+    #[tokio::test]
+    async fn event_wakeups_do_not_forward_messages_or_extra_fields() {
+        let expected =
+            json!({"cursor":"opaque:2","events":["message"],"reset":false,"timed_out":false});
+        let mut data = expected.clone();
+        data["text"] = json!("private");
+        data["items"] = json!([{"text":"private"}]);
+        let reply = |v: &Value| format!("{}\n", json!({"ok":true,"data":v}));
+        assert_eq!(
+            answer_for(WAIT, JsonObject::new(), reply(&data).as_bytes())
+                .await
+                .unwrap(),
+            expected
+        );
+        data["events"] = json!([{"text":"private"}]);
+        assert_eq!(
+            answer_for(WAIT, JsonObject::new(), reply(&data).as_bytes())
+                .await
+                .unwrap_err(),
+            INVALID
+        );
     }
 
     #[tokio::test]

@@ -141,14 +141,14 @@ fn server(name: &str, sddl: &[u16], first: bool) -> io::Result<NamedPipeServer> 
 
 const WORKERS: usize = 8;
 
-// At most half the connections can wait for attachment hashing. The desktop
+// At most half the connections can wait for file hashing or subscriptions. The desktop
 // separately limits blocking file reads, including any still finishing on timeout.
 fn reserve<'a>(slots: &'a Semaphore, tool: &str) -> Result<Option<SemaphorePermit<'a>>, String> {
-    if tool == query::ATTACHMENT {
+    if matches!(tool, query::ATTACHMENT | query::WAIT) {
         Ok(Some(
             slots
                 .try_acquire()
-                .map_err(|_| "附件校验繁忙，请稍后再试")?,
+                .map_err(|_| "长时间请求繁忙，请稍后再试")?,
         ))
     } else {
         Ok(None)
@@ -209,7 +209,7 @@ async fn exchange(mut pipe: NamedPipeServer, store: &Store, slots: &Semaphore) -
         });
     drop(line);
     // The original 9 s covers 2 s for reading, 6 s for dispatch and 1 s
-    // for replying. Only admitted attachment requests extend that deadline.
+    // for replying. Only admitted attachment and subscription requests extend that deadline.
     let budget = request
         .as_ref()
         .map_or(query::QUERY_TIMEOUT, |(r, _)| r.timeout());
@@ -246,6 +246,7 @@ fn attachment_deadlines_and_slots_leave_regular_requests_available() {
         .map(|_| reserve(&slots, "draft_attachment").unwrap().unwrap())
         .collect();
     assert!(reserve(&slots, "draft_attachment").is_err());
+    assert!(reserve(&slots, "wait_for_events").is_err());
     let mut request = query::Request {
         token: String::new(),
         tool: "draft_attachment".into(),

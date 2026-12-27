@@ -4,6 +4,7 @@ use super::*;
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use utalk_core::{Handle, Quote};
+mod action;
 mod group;
 mod progress;
 mod send;
@@ -22,7 +23,8 @@ const TTL: Duration = Duration::from_secs(15 * 60);
 const INVALID: &str = "草稿不存在、已处理或已失效";
 const RECIPIENT: &str = "仅支持已授权的在线 uTalk 安全单聊和内网通原生单聊，请核实接收人";
 const SOURCE: &str = "原消息已变化、不可引用或超出授权范围";
-pub(super) const TOOLS: [&str; 9] = [
+pub(super) const TOOLS: [&str; 10] = [
+    "draft_action",
     "list_group_members",
     "draft_group_message",
     "list_attachment_roots",
@@ -46,6 +48,7 @@ enum Status {
     Cancelled,
     Rejected,
     Expired,
+    Accepted,
 }
 
 #[derive(Clone)]
@@ -58,6 +61,8 @@ pub(super) struct Draft {
     text: String,
     group: Option<Group>,
     attachment: Option<Attachment>,
+    action: bool,
+    due_at: Option<i64>,
     actions: Vec<Value>,
     progress: Progress,
     error: Option<String>,
@@ -87,6 +92,9 @@ impl Draft {
             "draft_id": self.id, "conversation_id": self.scope.id, "status": self.status,
             "created_at": self.created_at, "expires_at": self.expires()
         });
+        if self.action {
+            data["kind"] = json!("action");
+        }
         if let Some(id) = self.source() {
             data["reference"] = json!(format!("utalk:{}:{id}", self.scope.id));
         }
@@ -129,6 +137,12 @@ impl Draft {
                 "name":f.name,"size":f.size,"kind":f.kind,"path":f.path()
             }))
         });
+        if self.action {
+            data["kind"] = json!("action");
+            data["due_at"] = json!(self.due_at);
+            data["protocol"] = json!("本机待办");
+            data["address"] = json!("");
+        }
         if let Some(group) = &self.group {
             data["member_count"] = json!(group.recipients.len());
             data["mentions"] = json!(group.mentions());
@@ -197,11 +211,21 @@ struct Proposal {
     root_id: Option<String>,
     path: Option<String>,
     kind: Option<String>,
+    due_at: Option<i64>,
 }
 
 impl Proposal {
     fn parse(client: &Grant, req: &query::Request) -> Result<(Self, Scope, Option<i64>), String> {
         let p: Self = serde_json::from_value(req.args.clone()).map_err(|_| BAD_QUERY)?;
+        let action = req.tool == "draft_action";
+        if action {
+            if req.args.get("mentions").is_some() || !client.allows("draft_action") {
+                return Err(PERMISSION.into());
+            }
+            action::validate_action(&p.text, p.due_at)?;
+        } else if req.args.get("due_at").is_some() {
+            return Err(BAD_QUERY.into());
+        }
         let attachment = req.tool == "draft_attachment";
         if !attachment || !p.text.is_empty() {
             validate(&p.text)?;
@@ -231,7 +255,7 @@ impl Proposal {
             ("draft_message" | "draft_group_message" | "draft_attachment", Some(id), None) => {
                 (id.as_str(), None)
             }
-            ("draft_reply", None, Some(r)) => {
+            ("draft_reply" | "draft_action", None, Some(r)) => {
                 let (id, n) = r
                     .strip_prefix("utalk:")
                     .and_then(|s| s.split_once(':'))
@@ -251,6 +275,9 @@ impl Proposal {
             .find(|s| s.id == id)
             .ok_or(BAD_QUERY)?
             .clone();
+        if action {
+            return Ok((p, scope, source));
+        }
         if scope.key.starts_with("room:") {
             if !client.rights.can_group || req.tool == "draft_message" {
                 return Err(PERMISSION.into());
@@ -281,7 +308,7 @@ impl Proposal {
         .await
         .map(Some)
     }
-    fn digest(&self, file: &Option<Attachment>) -> [u8; 32] {
+    fn digest(&self, file: &Option<Attachment>, action: bool) -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(
             serde_json::to_vec(&(
@@ -290,6 +317,8 @@ impl Proposal {
                 &self.root_id,
                 &self.path,
                 &self.kind,
+                action,
+                self.due_at,
             ))
             .unwrap(),
         );
@@ -315,7 +344,7 @@ impl Live {
     pub(super) fn cancel_pending(&mut self) -> bool {
         let mut cancelled = false;
         for d in &mut self.drafts {
-            if d.status == Status::Pending {
+            if d.status == Status::Pending && !d.action {
                 d.cancel("网络已断开");
                 cancelled = true;
             } else if d.progress.interrupt() {
@@ -327,7 +356,16 @@ impl Live {
         cancelled
     }
     pub(super) fn prune(&mut self) -> bool {
-        let mut changed = false;
+        let n = self.drafts.len();
+        let valid = |id: &str| {
+            self.registry
+                .grants
+                .iter()
+                .any(|g| g.id == id && g.active())
+        };
+        self.drafts.retain(|d| valid(&d.owner));
+        self.feeds.retain(|id, _| valid(id));
+        let mut changed = n != self.drafts.len();
         for d in &mut self.drafts {
             if d.status == Status::Pending && d.timed_out() {
                 d.status = Status::Expired;
@@ -354,6 +392,9 @@ impl Live {
         let mut changed = false;
         self.drafts.retain_mut(|d| {
             let removed = match notice {
+                Notice::Room { seat } if d.action && d.scope.key == seat.key() => {
+                    seat.state != utalk_core::rooms::State::Active || !seat.room.joined(&seat.me)
+                }
                 Notice::Revised { key, message } if key == &d.scope.key => {
                     message.recalled && Some(message.id) == d.source()
                 }
@@ -393,6 +434,7 @@ impl Live {
                 changed = true;
             }
             if d.status == Status::Pending
+                && !d.action
                 && d.group.is_none()
                 && match notice {
                     Notice::Online { key, peer }
@@ -410,6 +452,15 @@ impl Live {
             true
         });
         changed
+    }
+    pub(super) fn note_rule(&mut self, id: &str) {
+        if let Ok(d) = self.find_draft(id)
+            && d.action
+            && d.status == Status::Pending
+            && d.actions.len() == 1
+        {
+            d.record("本机关键词规则匹配");
+        }
     }
     fn find_draft(&mut self, id: &str) -> Result<&mut Draft, String> {
         self.drafts
@@ -457,15 +508,27 @@ impl Store {
         if matches!(&*req.tool, "list_attachment_roots" | "list_group_members") {
             return self.directory_tool(client, req).await;
         }
-        if !client.can_draft && !client.rights.can_group {
+        if !client.can_draft && !client.rights.can_group && !client.allows("draft_action") {
             return Err(PERMISSION.into());
         }
+        let action = req.tool == "draft_action";
         let creation = if matches!(
             &*req.tool,
-            "draft_message" | "draft_reply" | "draft_group_message" | "draft_attachment"
+            "draft_message"
+                | "draft_reply"
+                | "draft_group_message"
+                | "draft_attachment"
+                | "draft_action"
         ) {
             let (proposal, scope, source) = Proposal::parse(client, req)?;
-            let group = if scope.key.starts_with("room:") {
+            let local = if action {
+                Some(self.action_peer(&scope.key).await?)
+            } else {
+                None
+            };
+            let group = if action {
+                None
+            } else if scope.key.starts_with("room:") {
                 Some(self.group(client, &scope, &proposal.mentions).await?)
             } else {
                 let l = self.live.lock().unwrap();
@@ -481,7 +544,7 @@ impl Store {
             };
             let quote = self.draft_quote(&scope.key, source, client.days).await?;
             let file = proposal.attachment(client).await?;
-            Some((proposal, scope, quote, group, file))
+            Some((proposal, scope, quote, group, file, local))
         } else {
             None
         };
@@ -494,13 +557,21 @@ impl Store {
         if l.prune() {
             self.draft_signal.notify_one();
         }
-        if let Some((p, scope, quote, group, file)) = creation {
-            let peer = if let Some(g) = &group {
+        if !client.active() {
+            return Err(DENIED.into());
+        }
+        if let Some((p, scope, quote, group, file, local)) = creation {
+            let peer = if let Some(peer) = local {
+                if policy.changed(&peer) || policy.blocked(&peer) {
+                    return Err(DENIED.into());
+                }
+                peer
+            } else if let Some(g) = &group {
                 g.seat.peer()
             } else {
                 recipient(&l, &policy, &scope)?.clone()
             };
-            let digest = p.digest(&file);
+            let digest = p.digest(&file, action);
             let mut pending = 0;
             let mut mine = 0;
             for d in &l.drafts {
@@ -544,6 +615,8 @@ impl Store {
                 scope,
                 peer,
                 text: p.text,
+                action,
+                due_at: p.due_at,
                 group,
                 attachment: file,
                 progress: Progress::default(),
@@ -712,7 +785,8 @@ impl Bridge {
             let (epoch, _) = (self.store.access)().ok_or(DENIED)?;
             l.prune();
             let d = l.find_draft(&id)?.clone();
-            if selection.is_none() != (d.status == Status::Pending)
+            if d.action
+                || selection.is_none() != (d.status == Status::Pending)
                 || d.progress.busy
                 || d.progress.stale
             {
@@ -807,7 +881,8 @@ impl Bridge {
             let matches = proposal.group.is_some()
                 || recipient(&l, &policy, &proposal.scope).is_ok_and(|p| proposal.matches_peer(p));
             let d = l.find_draft(&id)?;
-            if selection.is_none() != (d.status == Status::Pending)
+            if d.action
+                || selection.is_none() != (d.status == Status::Pending)
                 || d.progress.busy
                 || d.progress.stale
             {
@@ -935,7 +1010,17 @@ pub(crate) async fn mcp_approve(
     state: State<'_, crate::Connection>,
     id: String,
     text: String,
+    due_at: Option<i64>,
 ) -> Result<(), String> {
+    let action = bridge.store.live.lock().unwrap().find_draft(&id)?.action;
+    if action {
+        bridge.accept_action(&id, text, due_at).await?;
+        let _ = app.emit("utalk-reminder", ());
+        return Ok(());
+    }
+    if due_at.is_some() {
+        return Err(INVALID.into());
+    }
     let handle = crate::node(&state).await?;
     bridge
         .review(&handle, Some(&app), id, Some(text), None)
@@ -952,6 +1037,7 @@ pub(crate) async fn monitor(app: tauri::AppHandle) {
         )
         .await
         .is_ok();
+        bridge.store.run_rules().await;
         let (changed, announce) = {
             let mut l = bridge.store.live.lock().unwrap();
             let changed = l.prune();

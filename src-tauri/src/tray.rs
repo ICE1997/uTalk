@@ -173,7 +173,7 @@ pub fn approval(app: &AppHandle) {
                 &handle,
                 APPROVAL,
                 "uTalk · AI 审批",
-                "有新的单聊草稿待审批，点击核对并处理。",
+                "有新的消息或待办草稿，点击核对并处理。",
             );
         }
     });

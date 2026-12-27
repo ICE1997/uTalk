@@ -98,6 +98,7 @@ async fn exercise_group() {
         can_members: true,
         can_attach: true,
         roots: vec![root.clone()],
+        ..Default::default()
     };
     let grant = b
         .authorize(None, "AI".into(), vec![seat.key()], 7, false, rights)

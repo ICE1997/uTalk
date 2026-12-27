@@ -1,6 +1,7 @@
 //! A closed tool list. Every field is both advertised to the model and checked before IPC.
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn is_hex(value: &str, len: usize) -> bool {
     value.len() == len
@@ -26,11 +27,16 @@ enum Effect {
 
 const DIRECTORY: &[&str] = &["query", "limit", "before"];
 const WINDOW: &[&str] = &["conversation_id", "since", "until", "limit", "before"];
-const STATUS: [&str; 4] = ["active", "waiting", "completed", "failed"];
+const STATUS: [&str; 5] = ["active", "waiting", "completed", "failed", "sent"];
 const ATTACHMENT_KINDS: [&str; 2] = ["image", "file"];
 const MAX_MENTIONS: usize = 16;
 const MAX_PATH_CHARS: usize = 512;
 const ID_PATTERN: &str = "^[0-9a-f]{32}$";
+const ACTION: &str = "draft_action";
+pub const WAIT: &str = "wait_for_events";
+const CURSOR_LEN: usize = 128;
+const MIN_WAIT_MS: u64 = 100;
+const MAX_WAIT_MS: u64 = 20_000;
 
 pub const ALL: &[Definition] = &[
     Definition {
@@ -69,6 +75,27 @@ pub const ALL: &[Definition] = &[
         effect: Effect::Read,
     },
     Definition {
+        name: "get_new_messages",
+        description: "按行号递增读取已授权会话的新消息。省略 after 从授权时间窗口起读取，传 latest 获取当前进度。保存 next_after 用于下次增量读取。",
+        fields: &["conversation_id", "after", "limit"],
+        required: &[],
+        effect: Effect::Read,
+    },
+    Definition {
+        name: "list_mentions",
+        description: "分页列出已授权群聊中提及本人的消息。可限定会话和时间范围。",
+        fields: WINDOW,
+        required: &[],
+        effect: Effect::Read,
+    },
+    Definition {
+        name: "get_conversation_context",
+        description: "根据消息的完整 reference 读取同一授权会话内的原消息及前后文。",
+        fields: &["reference", "radius"],
+        required: &["reference"],
+        effect: Effect::Read,
+    },
+    Definition {
         name: "list_transfers",
         description: "查询已授权会话的文件和图片传输进度及状态。无法读取文件内容。",
         fields: &[
@@ -83,9 +110,30 @@ pub const ALL: &[Definition] = &[
         effect: Effect::Read,
     },
     Definition {
+        name: "get_transfer_status",
+        description: "使用附件消息的完整 reference 查询该次传输的进度与状态。无法读取文件内容。",
+        fields: &["reference"],
+        required: &["reference"],
+        effect: Effect::Read,
+    },
+    Definition {
         name: "list_unread",
         description: "列出已授权会话的未读消息。只读查询，不会将消息标为已读。",
         fields: WINDOW,
+        required: &[],
+        effect: Effect::Read,
+    },
+    Definition {
+        name: "list_pending_actions",
+        description: "分页列出授权范围内尚未完成的本地待办。待审批的草稿请用 list_drafts 查询。",
+        fields: &["conversation_id", "before", "limit"],
+        required: &[],
+        effect: Effect::Read,
+    },
+    Definition {
+        name: WAIT,
+        description: "等待授权范围内的事件或超时。只返回 cursor、events 种类、reset 和 timed_out，不含消息正文。醒来后用 get_new_messages 等查询变化，传回 cursor 继续等待。",
+        fields: &["after", "timeout_ms"],
         required: &[],
         effect: Effect::Read,
     },
@@ -139,8 +187,15 @@ pub const ALL: &[Definition] = &[
         effect: Effect::CreateDraft,
     },
     Definition {
+        name: ACTION,
+        description: "仅在用户明确要求时，依据一条已授权消息创建待办草稿。用户在 uTalk 桌面端确认后才生成本地待办。不会发送消息或执行脚本。",
+        fields: &["reference", "text", "due_at", "request_id"],
+        required: &["reference", "text"],
+        effect: Effect::CreateDraft,
+    },
+    Definition {
         name: "get_draft_status",
-        description: "查询本客户端的草稿状态。pending 表示等待用户审核，sent 表示已发出，delivered 表示已送达。群聊可查看 deliveries 中各成员的投递状态。",
+        description: "查询本客户端的草稿状态。pending 表示等待审核，accepted 表示已创建本地待办。消息的 sent 表示已发出，delivered 表示已送达。群聊可查看 deliveries 中各成员的投递状态。",
         fields: &["draft_id"],
         required: &["draft_id"],
         effect: Effect::Read,
@@ -178,6 +233,10 @@ fn valid_reference(s: &str) -> bool {
         .is_some_and(|(scope, id)| is_hex(scope, 32) && positive_id(id))
 }
 
+pub fn valid_event_cursor(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= CURSOR_LEN && !s.chars().any(char::is_control)
+}
+
 fn valid_mentions(members: &[Value]) -> bool {
     members.len() <= MAX_MENTIONS
         && members.iter().enumerate().all(|(i, member)| {
@@ -197,6 +256,10 @@ fn valid_path(path: &str) -> bool {
 }
 
 impl Definition {
+    fn text_limit(&self) -> usize {
+        if self.name == ACTION { 200 } else { 2000 }
+    }
+
     pub fn describe(&self) -> Tool {
         let mut properties = json!({});
         for &name in self.fields {
@@ -206,6 +269,18 @@ impl Definition {
                 }
                 "before" => {
                     json!({"type":"string","pattern":"^[1-9][0-9]{0,18}$","description":"上一页返回的 next_before 字符串，首页省略"})
+                }
+                "after" if self.name == WAIT => {
+                    json!({"type":"string","minLength":1,"maxLength":CURSOR_LEN,"description":"上次 wait_for_events 返回的 cursor，原样传回。省略时从现在开始等待。"})
+                }
+                "after" => {
+                    json!({"type":"string","pattern":"^(latest|0|[1-9][0-9]{0,18})$","description":"上次 get_new_messages 返回的 next_after 十进制字符串，不含该行。传 latest 从当前进度开始。"})
+                }
+                "timeout_ms" => {
+                    json!({"type":"integer","minimum":MIN_WAIT_MS,"maximum":MAX_WAIT_MS,"default":10000,"description":"本次等待的最长毫秒数，超时后可继续等待"})
+                }
+                "radius" => {
+                    json!({"type":"integer","minimum":1,"maximum":20,"default":5,"description":"原消息之前、之后各取的最大消息数"})
                 }
                 "query" => {
                     json!({"type":"string","minLength":1,"maxLength":256,"description":"字面关键词，最多 256 字"})
@@ -220,10 +295,18 @@ impl Definition {
                     json!({"type":"integer","minimum":0,"description":"截止时间，不含此时刻，UTC Unix 毫秒"})
                 }
                 "status" => {
-                    json!({"type":"string","enum":STATUS,"description":"按进行中、等待中、已完成或失败筛选"})
+                    json!({"type":"string","enum":STATUS,"description":"按进行中、等待中、已完成、失败或已发出（未确认下载）筛选"})
                 }
                 "text" => {
-                    json!({"type":"string","minLength":1,"maxLength":2000,"description":"草稿正文或附件说明，最多 2000 字，不能全为空白"})
+                    let description = if self.name == ACTION {
+                        "本地待办内容，最多 200 字，不能全为空白"
+                    } else {
+                        "草稿正文或附件说明，最多 2000 字，不能全为空白"
+                    };
+                    json!({"type":"string","minLength":1,"maxLength":self.text_limit(),"description":description})
+                }
+                "due_at" => {
+                    json!({"type":"integer","minimum":1,"description":"待办截止时间，须为未来的 UTC Unix 毫秒时间戳，无截止时间时省略"})
                 }
                 "reference" => {
                     json!({"type":"string","pattern":"^utalk:[0-9a-f]{32}:[1-9][0-9]{0,18}$","description":"单聊或群聊原消息返回的完整 reference 字段"})
@@ -279,6 +362,14 @@ impl Definition {
             field if !self.fields.contains(&field) => false,
             "limit" => value.as_u64().is_some_and(|n| (1..=50).contains(&n)),
             "before" => value.as_str().is_some_and(positive_id),
+            "after" if self.name == WAIT => value.as_str().is_some_and(valid_event_cursor),
+            "after" => value
+                .as_str()
+                .is_some_and(|s| matches!(s, "latest" | "0") || positive_id(s)),
+            "timeout_ms" => value
+                .as_u64()
+                .is_some_and(|ms| (MIN_WAIT_MS..=MAX_WAIT_MS).contains(&ms)),
+            "radius" => value.as_u64().is_some_and(|n| (1..=20).contains(&n)),
             "query" => value.as_str().is_some_and(|s| {
                 !s.trim().is_empty() && s.chars().count() <= 256 && !s.contains('\0')
             }),
@@ -297,7 +388,12 @@ impl Definition {
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             }),
             "text" => value.as_str().is_some_and(|s| {
-                !s.trim().is_empty() && s.chars().count() <= 2000 && !s.contains('\0')
+                !s.trim().is_empty() && s.chars().count() <= self.text_limit() && !s.contains('\0')
+            }),
+            "due_at" => value.as_i64().is_some_and(|ms| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .is_ok_and(|now| i128::from(ms) > now.as_millis() as i128)
             }),
             "since" | "until" => value.as_i64().is_some_and(|n| n >= 0),
             "status" => value.as_str().is_some_and(|s| STATUS.contains(&s)),

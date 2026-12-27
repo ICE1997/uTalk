@@ -532,7 +532,7 @@ async fn installed_stdio_pair() {
             .as_array()
             .unwrap()
             .len(),
-        15
+        22
     );
     let contacts = child.tool(3, "list_contacts", json!({}));
     let target = &contacts["structuredContent"]["items"][0];
