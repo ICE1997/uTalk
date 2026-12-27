@@ -46,7 +46,11 @@ pub async fn post_room(
     text: String,
     reply: Option<i64>,
     mentions: Vec<String>,
+    source: Option<crate::chat::ForwardSource>,
 ) -> Result<(), String> {
+    if let Some(source) = source {
+        source.check(&db).await?;
+    }
     let post = compose_post(&db, room, text, reply, mentions).await?;
     node(&state).await?.post(post, None).await.map_err(err)
 }

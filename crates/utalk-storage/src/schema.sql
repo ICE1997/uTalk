@@ -157,3 +157,23 @@ CREATE TABLE IF NOT EXISTS group_jobs (
     UNIQUE(message_id,member)
 );
 CREATE INDEX IF NOT EXISTS group_pending ON group_jobs(state,member);
+
+CREATE TABLE IF NOT EXISTS quick_replies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL, body TEXT NOT NULL
+);
+-- Seed once, including when the user later deletes every phrase.
+INSERT INTO quick_replies(category, body)
+SELECT '日常', value FROM json_each('["收到，谢谢！","我先确认一下，稍后回复。","方便时请发我一份，谢谢。"]')
+WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='quick_replies');
+
+CREATE TABLE IF NOT EXISTS message_marks (
+    id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    pinned INTEGER NOT NULL DEFAULT 0, due INTEGER, notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS pending_reminders ON message_marks(due)
+    WHERE due IS NOT NULL AND notified=0;
+CREATE TRIGGER IF NOT EXISTS unmark_recalled AFTER UPDATE OF recalled ON message_context
+WHEN NEW.recalled=1 BEGIN
+    DELETE FROM message_marks WHERE id=NEW.id;
+END;

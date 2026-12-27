@@ -13,6 +13,7 @@ mod files;
 mod group_jobs;
 mod network;
 mod outbox;
+mod personal;
 #[cfg(windows)]
 mod placement;
 mod selection;
@@ -413,9 +414,14 @@ async fn refresh(app: AppHandle, state: State<'_, Connection>) -> Result<network
 #[tauri::command]
 async fn send_message(
     state: State<'_, Connection>,
+    db: State<'_, History>,
+    source: Option<chat::ForwardSource>,
     peer: utalk_core::Peer,
     text: String,
 ) -> Result<(), String> {
+    if let Some(source) = source {
+        source.check(&db).await?;
+    }
     node(&state)
         .await?
         .text_for(&peer, text, None)
@@ -514,9 +520,15 @@ fn main() {
                 tray::install(app.handle())?;
                 tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
             }
+            tauri::async_runtime::spawn(personal::monitor(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(security::guard(tauri::generate_handler![
+            personal::list_phrases,
+            personal::save_phrase,
+            personal::remove_phrase,
+            personal::message_marks,
+            personal::mark_message,
             security::lock_status,
             security::unlock,
             security::security_info,

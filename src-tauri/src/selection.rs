@@ -417,9 +417,16 @@ pub(crate) async fn verify_batch(
             // outgoing file or a row from another thread must never be sent.
             let received = items.iter().find(|r| !r.item.outgoing).unwrap();
             for (key, id) in [("other", received.id), (original.key.as_str(), original.id)] {
-                if crate::chat::forward_file(app.state(), db.clone(), key.into(), id, peer.clone())
-                    .await
-                    .is_ok()
+                if crate::chat::forward_file(
+                    app.state(),
+                    db.clone(),
+                    key.into(),
+                    id,
+                    peer.clone(),
+                    None,
+                )
+                .await
+                .is_ok()
                 {
                     return Err("invalid forward source accepted".into());
                 }
@@ -430,6 +437,7 @@ pub(crate) async fn verify_batch(
                 received.key.clone(),
                 received.id,
                 peer,
+                None,
             )
             .await?;
             loop {

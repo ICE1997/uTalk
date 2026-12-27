@@ -37,6 +37,7 @@ pub struct Tray {
     unread: AtomicI64,
     refresh_lock: tokio::sync::Mutex<()>,
     notifications: AtomicBool,
+    reminder_alert: AtomicBool,
     last_alert: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
@@ -151,6 +152,27 @@ fn should_alert(
     true
 }
 
+pub fn reminder(app: &AppHandle) {
+    let tray = app.state::<Tray>();
+    if !tray.available() || !tray.notifications.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(raw) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) else {
+        return;
+    };
+    if foreground(raw.0) {
+        return;
+    }
+    let mut data = icon_data(raw.0);
+    data.uFlags = NIF_INFO | NIF_REALTIME;
+    data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    data.szInfoTitle = wide("uTalk · 稍后提醒");
+    data.szInfo = wide("有消息到了提醒时间，请打开 uTalk 查看。");
+    if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
+        tray.reminder_alert.store(true, Ordering::Relaxed);
+    }
+}
+
 fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) -> bool {
     let Some(main) = app.get_webview_window("main") else {
         return false;
@@ -181,6 +203,7 @@ fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) 
         enabled,
         foreground(hwnd),
     ) {
+        tray.reminder_alert.store(false, Ordering::Relaxed);
         data.uFlags |= NIF_INFO | NIF_REALTIME;
         data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
         data.szInfoTitle = wide("uTalk · 新消息");
@@ -188,7 +211,7 @@ fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) 
             .filter(|_| app.state::<crate::security::Vault>().preview())
             .unwrap_or_else(|| format!("你有 {count} 条未读消息，点击查看。"));
         data.szInfo = wide(&body);
-    } else if count == 0 || !enabled {
+    } else if !enabled || (count == 0 && !tray.reminder_alert.load(Ordering::Relaxed)) {
         data.uFlags |= NIF_INFO; // empty text dismisses any outstanding alert
     }
     unsafe {
@@ -299,7 +322,18 @@ unsafe extern "system" fn subclass(
                 match l as u32 & 0xffff {
                     // NIN_KEYSELECT = NIN_SELECT | NINF_KEY.
                     NIN_SELECT | KEY_SELECT | WM_LBUTTONUP => show(&app),
-                    NIN_BALLOONUSERCLICK => open_unread(&app),
+                    NIN_BALLOONUSERCLICK => {
+                        if app
+                            .state::<Tray>()
+                            .reminder_alert
+                            .swap(false, Ordering::Relaxed)
+                        {
+                            show(&app);
+                            let _ = app.emit("utalk-open-reminders", ());
+                        } else {
+                            open_unread(&app);
+                        }
+                    }
                     WM_CONTEXTMENU | WM_RBUTTONUP => menu(hwnd, &app),
                     _ => {}
                 }

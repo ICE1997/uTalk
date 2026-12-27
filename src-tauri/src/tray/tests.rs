@@ -316,6 +316,7 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
         "回声测试".into(),
         None,
         vec![],
+        None,
     )
     .await?;
     loop {

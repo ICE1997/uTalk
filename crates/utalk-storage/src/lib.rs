@@ -23,6 +23,7 @@ pub use chat::{Change, Hit, ReplyRef, Search};
 mod files;
 pub mod group_jobs;
 pub mod outbox;
+pub mod personal;
 mod rooms;
 pub use files::{FileFilter, FileStatus};
 pub mod journal;
@@ -37,6 +38,10 @@ pub const PAGE_SIZE: i64 = 50;
 pub enum Error {
     #[error("传输设置超出范围")]
     InvalidLimits,
+    #[error("分类限 1–24 字，常用语限 1–1000 字，最多保存 200 条")]
+    InvalidPhrase,
+    #[error("请选择未来的提醒时间")]
+    InvalidReminder,
     #[error("备份版本或设备不匹配，请使用本机本次安装生成的备份")]
     Archive,
     #[error("备份数据超过 128 MiB")]

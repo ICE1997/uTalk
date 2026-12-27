@@ -217,6 +217,29 @@ pub(crate) fn document(id: &str, number: u64, part: Value, doc: &str) -> Vec<u8>
 mod tests {
     use super::*;
     #[test]
+    fn forwarded_transcript_uses_ordinary_classic_text_in_direct_and_group() {
+        let uid = "1".repeat(32);
+        let id = format!("nwt:{}", "2".repeat(32));
+        let mut session = Session {
+            sent: true,
+            chat: true,
+            ..Default::default()
+        };
+        session.info.groups = true;
+        let transcript =
+            "【聊天记录 · 1/1】\n林工　2026-12-26 11:03:04\n│ 你好 & <群>\n│ [文件] a.txt";
+        let part = json!({"txt":{"t":"normal","v":transcript}});
+        let expected = [Part::Text(transcript.into())];
+        assert!(
+            matches!(session.receive(&uid,super::super::message(51,part.clone())).unwrap().as_slice(),
+            [Payload::Message{parts,..}] if parts==&expected)
+        );
+        assert!(
+            matches!(session.receive(&uid,message(&id,52,part)).unwrap().as_slice(),
+            [Payload::Group(f)] if f.id==id && matches!(&f.body,Body::Message(52,Some(_),parts) if parts==&expected))
+        );
+    }
+    #[test]
     fn classic_group_wire_is_gated_and_scoped() {
         let uid = "1".repeat(32);
         let id = format!("nwt:{}", "2".repeat(32));

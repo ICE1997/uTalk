@@ -87,6 +87,25 @@ pub(crate) async fn quote_for(db: &History, key: &str, id: i64) -> Result<Quote,
     })
 }
 
+#[derive(Deserialize)]
+pub struct ForwardSource {
+    key: String,
+    ids: Vec<i64>,
+}
+impl ForwardSource {
+    pub async fn check(self, db: &History) -> Result<(), String> {
+        if self.ids.is_empty() || self.ids.len() > 20 {
+            return Err("请选择 1–20 条消息".into());
+        }
+        for id in self.ids {
+            if db.get_message(&self.key, id).await.map_err(err)?.recalled {
+                return Err("原消息已撤回".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub async fn forward_file(
     state: State<'_, Connection>,
@@ -94,14 +113,14 @@ pub async fn forward_file(
     key: String,
     id: i64,
     peer: Peer,
+    room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
-    let item = db
-        .get_message(&key, id)
-        .await
-        .map_err(err)?
-        .transfer
-        .ok_or("没有可转发的文件")?;
+    let message = db.get_message(&key, id).await.map_err(err)?;
+    if message.recalled {
+        return Err("原消息已撤回".into());
+    }
+    let item = message.transfer.ok_or("没有可转发的文件")?;
     let path = crate::files::saved(&db, &item.uid, false).await?;
     if item.outgoing
         && std::fs::metadata(&path)
@@ -113,6 +132,24 @@ pub async fn forward_file(
             != item.file.modified
     {
         return Err("原文件已变化，请重新选择".into());
+    }
+    if let Some(room) = room {
+        if !item.file.image && room.id.starts_with("nwt:") {
+            let checked = utalk_core::CheckedOffer::inspect(&path)
+                .await
+                .map_err(err)?;
+            if checked.folder().is_some() {
+                return Err("原文件已变化，请重新选择".into());
+            }
+            return checked
+                .plan_group(&handle, room.post(), false, false)
+                .await
+                .map_err(err);
+        }
+        return handle
+            .post(room.post(), Some((path, item.file.image)))
+            .await
+            .map_err(err);
     }
     handle
         .offer_for(&peer, path, item.file.image)
