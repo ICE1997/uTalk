@@ -1,6 +1,32 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
+import policy from "../fixtures/mcp-tools.json" with { type: "json" };
+
+test("MCP 授权页工具、默认禁用项与桌面和桥接程序一致", async (t) => {
+  const { page } = await screen(t);
+  const actual = await page.evaluate(async () => {
+    const { toolNames, allowedTools } =
+      await import("/src/features/mcp/McpTools.tsx");
+    return {
+      names: Object.keys(toolNames),
+      defaults: allowedTools(null),
+      empty: allowedTools([]),
+    };
+  });
+  const expected = [
+    ...policy.read,
+    ...policy.sendHistory,
+    ...policy.send,
+    ...policy.localAction,
+  ].sort();
+  assert.deepEqual(actual.names.sort(), expected);
+  assert.deepEqual(
+    actual.defaults.sort(),
+    expected.filter((t) => !policy.disabledByDefault.includes(t)),
+  );
+  assert.deepEqual(actual.empty, []);
+});
 
 test("MCP 关闭或直接发送时无审批入口和浮层，输入中的消息保持焦点", async (t) => {
   const { page, edit, click } = await screen(t);

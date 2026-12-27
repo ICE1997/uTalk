@@ -26,6 +26,66 @@ impl Registry {
     }
 }
 
+#[test]
+fn tool_defaults_and_legacy_grants_match_the_desktop_contract() {
+    use super::{Rights, drafts};
+    use std::collections::BTreeSet;
+    let policy: std::collections::HashMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("../../../tests/fixtures/mcp-tools.json")).unwrap();
+    let names: BTreeSet<_> = ["read", "sendHistory", "send", "localAction"]
+        .into_iter()
+        .flat_map(|kind| policy[kind].iter().map(String::as_str))
+        .collect();
+    let installed = query::TOOLS
+        .into_iter()
+        .chain([query::WAIT])
+        .chain(drafts::TOOLS);
+    assert_eq!(installed.clone().count(), names.len());
+    assert_eq!(installed.collect::<BTreeSet<_>>(), names);
+    let mut grant = Grant {
+        id: "test".into(),
+        name: "test".into(),
+        days: 7,
+        digest: [0; 32],
+        scopes: vec![],
+        scope_generation: 0,
+        can_send_direct: true,
+        rights: Rights {
+            can_group: true,
+            can_attach: true,
+            any_file: true,
+            all_conversations: true,
+            ..Default::default()
+        },
+    };
+    for &name in &names {
+        assert!(query::known(name));
+        assert_eq!(
+            grant.allows(name),
+            !policy["disabledByDefault"].iter().any(|t| t == name),
+            "{name}"
+        );
+    }
+    // Send-history queries are read-only in the bridge, but a migrated
+    // draft-only whitelist cannot carry over access to new send records.
+    grant.rights.tools = Some(names.iter().map(|s| s.to_string()).collect());
+    let mut registry = Registry {
+        grants: vec![grant],
+        ..Default::default()
+    };
+    registry.migrate_draft_grants();
+    let grant = &registry.grants[0];
+    assert!(!grant.can_send_direct && !grant.rights.can_group && !grant.rights.can_attach);
+    assert!(!grant.rights.any_file && !grant.rights.all_conversations);
+    for name in names {
+        assert_eq!(
+            grant.allows(name),
+            policy["read"].iter().any(|t| t == name),
+            "{name}"
+        );
+    }
+}
+
 impl Store {
     fn read_registry(&self) -> std::io::Result<Registry> {
         let sealed = std::fs::read(&self.file)?;

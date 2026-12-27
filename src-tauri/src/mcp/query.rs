@@ -33,7 +33,7 @@ impl Grant {
         )
     }
 }
-const TOOLS: [&str; 11] = [
+pub(super) const TOOLS: [&str; 11] = [
     "get_new_messages",
     "list_mentions",
     "get_conversation_context",

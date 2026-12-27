@@ -225,6 +225,39 @@ pub fn writes(name: &str) -> bool {
     find(name).is_some_and(|d| d.effect != Effect::Read)
 }
 
+#[test]
+fn published_tool_effects_match_the_desktop_contract() {
+    let policy: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/mcp-tools.json")).unwrap();
+    let mut names = std::collections::HashSet::new();
+    for (kind, effect) in [
+        ("read", Effect::Read),
+        ("sendHistory", Effect::Read),
+        ("send", Effect::Send),
+        ("localAction", Effect::LocalAction),
+    ] {
+        for name in policy[kind].as_array().unwrap() {
+            let name = name.as_str().unwrap();
+            assert!(names.insert(name), "duplicate contract entry {name}");
+            let tool = find(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert!(tool.effect == effect, "{name}");
+            assert_eq!(writes(name), effect != Effect::Read, "{name}");
+            let published = serde_json::to_value(tool.describe()).unwrap();
+            assert_eq!(
+                published["annotations"]["readOnlyHint"],
+                effect == Effect::Read,
+                "{name}"
+            );
+            assert_eq!(
+                published["annotations"]["destructiveHint"],
+                effect == Effect::Send,
+                "{name}"
+            );
+        }
+    }
+    assert_eq!(names.len(), ALL.len());
+}
+
 fn positive_id(s: &str) -> bool {
     s.len() <= 19
         && !s.starts_with('0')
