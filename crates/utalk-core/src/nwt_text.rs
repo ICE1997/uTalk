@@ -1,7 +1,9 @@
 //! Native direct text uses ENet reliability and an application-level delivery
 //! receipt. Never resend its frames via the IPMsg socket.
-use super::*;
+use crate::{Addr, Client, Engine, Error, Event, Quote, Result};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{collections::HashMap, time::Duration};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 pub(super) use utalk_protocol::nwt::codec::{MAX_TEXT, valid_text};

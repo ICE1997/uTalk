@@ -1,8 +1,15 @@
-use super::*;
-use crate::journal::{Journal, Notice};
+use crate::{
+    Error, History, Message, Result,
+    journal::{Journal, Notice},
+    new_id,
+};
+use std::collections::HashMap;
 use utalk_domain::{
-    Classic, Event,
-    rooms::{Delivery, Member, Room, TextPlan, Update},
+    Classic, Event, Peer, Seat,
+    rooms::{
+        Delivery, Details, Member, Room, State, TextIdentity, TextPlan, TextResult, TextRetry,
+        Update,
+    },
 };
 
 fn member(name: &str) -> Member {

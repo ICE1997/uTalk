@@ -1,9 +1,10 @@
 //! Persistent dispatch for Classic group attachments. Source paths and the
 //! expected recipient address stay in SQLite, never in retry IPC arguments.
-use super::*;
+use super::{Error, History, Message, Result};
+use sqlx::Row;
 use std::net::SocketAddrV4;
 use utalk_domain::rooms::Details;
-use utalk_domain::{FileSnapshot, GroupTarget};
+use utalk_domain::{FileSnapshot, GroupTarget, Transfer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
@@ -290,9 +291,17 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::journal::{Journal, Notice};
-    use utalk_domain::{Classic, Event, GroupPlan, Seat, Stage, rooms::*};
+    use super::{Job, Trigger};
+    use crate::{
+        Error, FileFilter, FileStatus, History, Result,
+        journal::{Journal, Notice},
+        new_id,
+    };
+    use std::net::SocketAddrV4;
+    use utalk_domain::{
+        Classic, Event, GroupPlan, Seat, Stage, Transfer,
+        rooms::{Delivery, Details, Member, Room, State, Update},
+    };
 
     #[tokio::test]
     async fn durable_group_dispatch_survives_reopen_and_revokes_stale_claims() -> Result<()> {

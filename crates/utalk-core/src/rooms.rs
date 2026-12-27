@@ -2,10 +2,14 @@
 //! Installation IDs distinguish endpoints but are not authenticated identities.
 mod classic;
 mod text;
-use super::*;
 use crate::transfer::{GroupFile, GroupFiles};
+use crate::{
+    Action, Addr, Body, Charset, Config, Engine, Error, Event, Folder, Handle, Peer, Result,
+    Services, Stage, launch,
+};
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::{collections::HashSet, net::Ipv4Addr};
 pub use utalk_domain::rooms::{Book, TextIdentity, TextPlan, TextResult, TextRetry, Update};
 use utalk_protocol::utalk::{Envelope, Wire};
 use utalk_protocol::{FileMeta, valid_id};

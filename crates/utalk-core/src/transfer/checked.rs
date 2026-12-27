@@ -1,8 +1,12 @@
 //! Local commitments for deferred direct transfers. No protocol fields change.
-use super::*;
+use super::{GroupPlan, Source};
+use crate::{Direct, Error, Folder, Handle, Peer, Result};
 use sha2::{Digest, Sha256};
+use std::io;
 use std::{path::Path, time::SystemTime};
+use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use uuid::Uuid;
 
 pub use utalk_domain::FileSnapshot;
 

@@ -1,9 +1,11 @@
 //! Room text is a single historical message. Grants, sequence guards and
 //! identity pins are local only, and never reconstructed from a backup.
-use super::*;
+use super::{Error, History, Message, Result, message, new_id};
+use serde::Serialize;
+use sqlx::Row;
 use std::collections::HashMap;
 use utalk_domain::{
-    Seat,
+    Peer, Seat,
     rooms::{Details, Post, State, TextIdentity, TextResult, TextRetry},
 };
 

@@ -1,6 +1,8 @@
 //! Personal preferences stay on this installation. No wire identifiers or paths.
-use super::*;
-use serde::Deserialize;
+use super::{Error, History, Result};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize)]
 pub struct Phrase {
@@ -209,7 +211,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{History, Marker};
     #[tokio::test]
     async fn phrases_survive_reopen_and_deleting_defaults() {
         let dir = tempfile::tempdir().unwrap();

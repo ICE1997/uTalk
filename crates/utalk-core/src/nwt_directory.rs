@@ -1,9 +1,30 @@
 //! The ENet host lives on one thread. Both queues are bounded, and shutdown
 //! never waits for the engine to drain its event queue.
 use super::nwt_codec::{self as codec, Payload, Session};
-use super::*;
+use crate::{Addr, Error, MAX_PEERS, OwnCard, Result, Signal, diagnostics};
+#[cfg(test)]
+use crate::{
+    Body, Codec, Config, Event, Folder, Handle, IpMsg, NativeStatus, PORT, Peer, Quote, Stage,
+    TcpListener, Transfer, UdpSocket, rooms, secure, start_native_only, start_with_files,
+};
 use rusty_enet::{EventNoRef, Host, HostSettings, Packet as Frame, PeerID};
+#[cfg(test)]
+use std::collections::HashSet;
+use std::{
+    collections::HashMap,
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use std::{net::UdpSocket as Socket, sync::mpsc as pipe, thread};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::Instant,
+};
 use utalk_protocol::nwt::{self as wire, TRANSPORT};
 
 const SLOTS: usize = 64;

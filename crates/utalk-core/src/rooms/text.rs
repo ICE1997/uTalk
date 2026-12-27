@@ -1,6 +1,14 @@
 //! Durable room text keeps its original document ID. A retry never publishes
 //! another local message and never resolves an empty selection to the room.
-use super::*;
+use super::{
+    Command, Delivery, Details, Post, Seat, State, TextIdentity, TextPlan, TextResult, TextRetry,
+    Update, Wire, check, classic, valid_id,
+};
+use crate::{Addr, Engine, Error, Handle, Result};
+use std::{
+    collections::HashMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 impl Handle {
     pub async fn post_room_text(&self, post: Post, automatic: bool) -> Result<()> {

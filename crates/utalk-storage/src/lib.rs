@@ -1,17 +1,15 @@
 //! SQLite history shared by the Tauri event writer and read commands.
 //! IDs on the wire can repeat and need not fit a JS integer. Only local row
 //! IDs are used as pagination cursors, read markers and delivery update keys.
-use serde::Serialize;
 use sqlx::{
-    Row, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow},
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
-use std::{
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+#[cfg(test)]
+use std::time::SystemTime;
+use std::{path::Path, time::Duration};
 use thiserror::Error;
-use utalk_domain::{Peer, Transfer};
+use utalk_domain::Peer;
 
 mod append;
 mod archive;

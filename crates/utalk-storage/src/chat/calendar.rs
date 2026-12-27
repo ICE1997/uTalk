@@ -1,4 +1,4 @@
-use super::*;
+use crate::{Error, History, PAGE_SIZE, Page, Result, message};
 
 impl History {
     /// Local midnight boundaries are computed by the desktop, including DST.
@@ -43,7 +43,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::{History, Result, Search};
     #[tokio::test]
     #[ignore = "writes an isolated 100k-message database"]
     async fn hundred_thousand_messages() -> Result<()> {

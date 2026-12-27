@@ -1,7 +1,9 @@
 //! This transaction only moves local, non-secure Classic history. A destination
 //! address never inherits the old route, file consent or outgoing queue.
-use super::*;
+use super::{Error, History, Profile, Result, directory, journal};
+use serde::Serialize;
 use std::net::SocketAddrV4;
+use utalk_domain::Peer;
 
 #[derive(Debug, Serialize)]
 pub struct Relocated {

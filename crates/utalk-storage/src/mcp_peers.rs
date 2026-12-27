@@ -1,6 +1,7 @@
 //! Resolve the known contacts of a grant without loading message bodies or paths.
-use super::*;
+use super::{History, Result};
 use std::collections::HashMap;
+use utalk_domain::Peer;
 
 fn decode_peers(rows: Vec<(String, String)>) -> Result<HashMap<String, Peer>> {
     rows.into_iter()
@@ -70,8 +71,8 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use journal::peer_key;
+    use crate::{History, Profile, Result, journal::peer_key};
+    use utalk_domain::Peer;
 
     #[tokio::test]
     async fn reference_lookup_returns_only_the_matching_thread() -> Result<()> {

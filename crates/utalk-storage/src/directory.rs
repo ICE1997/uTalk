@@ -1,8 +1,9 @@
 //! The address book is separate from chat history, profiles and trust.
 //! A cached address can supply a display hint, never permission to send.
-use super::*;
-use serde::Deserialize;
-use utalk_domain::Client;
+use super::{Error, History, Result, journal};
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+use utalk_domain::{Client, Peer};
 
 const MAX_DIRECTORY: i64 = 16_384;
 
@@ -243,7 +244,7 @@ pub(super) async fn from_old_chats(db: &mut sqlx::SqliteConnection) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{History, MAX_DIRECTORY, Peer, Result, stored};
 
     #[tokio::test]
     async fn plain_ipmsg_login_cannot_replace_a_displaced_native_card() {

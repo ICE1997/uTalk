@@ -1,7 +1,7 @@
-use super::*;
-use sqlx::Row;
-use utalk_domain::FileSnapshot;
-use utalk_domain::{Client, Stage};
+use super::{Error, History, Result, journal, room_text};
+use serde::Serialize;
+use sqlx::{Row, sqlite::SqliteRow};
+use utalk_domain::{Client, FileSnapshot, Peer, Stage, Transfer};
 
 #[derive(Debug, Serialize)]
 pub struct FileInfo {
@@ -527,7 +527,9 @@ pub(super) async fn complete_attachment(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Schedule;
+    use crate::{History, Result, journal};
+    use utalk_domain::Peer;
 
     #[tokio::test]
     async fn only_the_current_unsubmitted_automatic_attachment_can_be_rearmed() -> Result<()> {

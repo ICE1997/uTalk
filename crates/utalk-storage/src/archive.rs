@@ -1,7 +1,7 @@
 //! Archives contain data only. Names and SQL always come from this build.
 //! Restore uses normal inserts so SQLite maintains the search index and triggers.
-use super::*;
-use serde::Deserialize;
+use super::{Error, History, Result, directory, promotion};
+use serde::{Deserialize, Serialize};
 
 const TABLES: &[(&str, &str)] = &[
     ("conversations", "thread,peer_json,read_through"),
