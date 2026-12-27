@@ -128,7 +128,6 @@ impl PreferencesExt for Preferences {
             local.extend(interfaces.iter().map(|i| (i.id.clone(), i.ip, i.prefix)));
             local.sort_unstable();
             if self.broadcast {
-                targets.push(Addr::new(Ipv4Addr::BROADCAST, PORT));
                 // Windows may route the limited broadcast through only one adapter.
                 // Send one additional directed broadcast per distinct local subnet.
                 for ip in interfaces.iter().filter_map(Interface::broadcast) {
@@ -136,6 +135,12 @@ impl PreferencesExt for Preferences {
                     if !targets.contains(&addr) {
                         targets.push(addr);
                     }
+                }
+                // macOS refuses the limited broadcast from an unbound socket
+                // (EHOSTUNREACH). The directed broadcasts already reach every
+                // local subnet, so keep it only as a fallback there.
+                if !cfg!(target_os = "macos") || targets.is_empty() {
+                    targets.insert(0, Addr::new(Ipv4Addr::BROADCAST, PORT));
                 }
             }
             Ipv4Addr::UNSPECIFIED
@@ -240,16 +245,19 @@ mod tests {
             ])
             .unwrap();
         assert!(plan.nwt);
+        let directed = ["192.168.5.255:2425", "10.0.1.255:2425"];
+        // macOS keeps the limited broadcast only as a fallback.
+        let expected: Vec<_> = if cfg!(target_os = "macos") {
+            directed.to_vec()
+        } else {
+            [&["255.255.255.255:2425"][..], &directed].concat()
+        };
         assert_eq!(
             plan.targets
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),
-            [
-                "255.255.255.255:2425",
-                "192.168.5.255:2425",
-                "10.0.1.255:2425"
-            ]
+            expected
         );
         assert!(
             Preferences {

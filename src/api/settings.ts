@@ -4,7 +4,6 @@ import type { SecurityInfo } from "@/types/security";
 type Setting = "notifications" | "closeToTray" | "autostart";
 export type Settings = Record<Setting, boolean> & {
   trayAvailable: boolean;
-  moved: boolean;
 };
 export const settingsApi = {
   desktop: query<Settings>("desktop_settings"),

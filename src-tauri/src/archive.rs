@@ -128,7 +128,6 @@ pub async fn history_archive(
         })
         .await
         .map_err(with_guard)?;
-    #[cfg(any(windows, target_os = "macos"))]
     crate::tray::refresh(tauri::Manager::app_handle(&window), false).await;
     Ok(Some(guard.to_string_lossy().into_owned()))
 }
@@ -148,7 +147,6 @@ pub async fn expire_history(
         // Cleanup runs disconnected and may span multiple conversations.
         tauri::Manager::state::<crate::mcp::Bridge>(&app).discard_sources(|_, _| true);
     }
-    #[cfg(any(windows, target_os = "macos"))]
     crate::tray::refresh(&app, false).await;
     Ok(n)
 }

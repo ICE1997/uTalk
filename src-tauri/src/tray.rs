@@ -1,47 +1,44 @@
-//! The portable Windows build uses one shell icon for the menu and notifications.
-//! All Shell calls and the window subclass live on the Tauri UI thread.
-use std::{
-    cell::RefCell,
-    ptr::null,
-    sync::{
-        LazyLock,
-        atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering},
-    },
+//! The background icon on Windows (notification area) and macOS (menu bar),
+//! built on Tauri's tray icon. Alerts go through the notification plugin, which
+//! reports a click so it can open the unread conversation or the reminders.
+//! All icon and window calls run on the main thread.
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
+use tauri::{
+    AppHandle, Emitter, Manager, WindowEvent,
+    image::Image,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
-use windows_sys::{
-    Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{Shell::*, WindowsAndMessaging::*},
-    },
-    core::w,
-};
+use tauri_plugin_notification::NotificationExt;
 
 const UNREAD: u8 = 0;
 const REMINDER: u8 = 1;
+const NONE: u8 = u8::MAX;
+const TRAY_ID: &str = "main";
 
-const CALLBACK: u32 = WM_APP + 146;
-const ICON_ID: u32 = 1;
-const KEY_SELECT: u32 = NIN_SELECT | 1;
-static TASKBAR_CREATED: LazyLock<u32> =
-    LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
-
-thread_local! {
-    // The application has a single main HWND. Never keep a borrow across a
-    // Win32 call, which may pump messages and re-enter the subclass.
-    static OWNER: RefCell<Option<AppHandle>> = const { RefCell::new(None) };
-}
-
-#[derive(Default)]
 pub struct Tray {
     available: AtomicBool,
     close_to_tray: AtomicBool,
     unread: AtomicI64,
     refresh_lock: tokio::sync::Mutex<()>,
     notifications: AtomicBool,
+    // The kind of the most recent alert not yet acted on.
     alert: AtomicU8,
     last_alert: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl Default for Tray {
+    fn default() -> Self {
+        Self {
+            available: AtomicBool::new(false),
+            close_to_tray: AtomicBool::new(false),
+            unread: AtomicI64::new(0),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            notifications: AtomicBool::new(false),
+            alert: AtomicU8::new(NONE),
+            last_alert: std::sync::Mutex::new(None),
+        }
+    }
 }
 
 impl Tray {
@@ -55,89 +52,13 @@ impl Tray {
     }
 }
 
-fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
-    NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: ICON_ID,
-        ..Default::default()
-    }
-}
-
-fn wide<const N: usize>(s: &str) -> [u16; N] {
-    let mut data = [0; N];
-    for (out, unit) in data.iter_mut().take(N - 1).zip(s.encode_utf16()) {
-        *out = unit;
-    }
-    data
-}
-
-fn register(hwnd: HWND, tray: &Tray) -> bool {
-    let mut data = icon_data(hwnd);
-    data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-    data.uCallbackMessage = CALLBACK;
-    data.szTip = wide("uTalk");
-    // Tauri embeds the icon as a shared resource in this executable.
-    unsafe {
-        let id = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID;
-        data.hIcon = LoadIconW(GetModuleHandleW(null()), id as usize as _);
-        let ok = !data.hIcon.is_null() && Shell_NotifyIconW(NIM_ADD, &data) != 0;
-        if ok {
-            data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-            Shell_NotifyIconW(NIM_SETVERSION, &data);
-        }
-        tray.available.store(ok, Ordering::Relaxed);
-        ok
-    }
-}
-
-/// Shared with the macOS tray: the user can see new messages arrive.
+/// Visible, not minimized and focused: the user can see new messages arrive.
+/// WebView focus events can lag a native hide or minimize, so ask the window.
 pub fn focused(window: &tauri::WebviewWindow) -> Result<bool, String> {
-    Ok(foreground(window.hwnd().map_err(|e| e.to_string())?.0))
-}
-
-pub fn foreground(hwnd: HWND) -> bool {
-    unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && GetForegroundWindow() == hwnd }
-}
-
-fn open_unread(app: &AppHandle) {
-    let _ = app.emit("utalk-unread", ());
-    show(app);
-}
-
-// Shell copies the HICON. Render the unread dot onto an independent 32-bit
-// BGRA buffer so neither the window nor the shared resource is modified.
-fn badged_icon(icon: &tauri::image::Image<'_>) -> HICON {
-    const SIDE: usize = 32;
-    let mut pixels = [0u8; SIDE * SIDE * 4];
-    let mask = [0u8; SIDE * SIDE / 8];
-    let width = icon.width() as usize;
-    let height = icon.height() as usize;
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let offset = 4 * ((y * height / SIDE) * width + x * width / SIDE);
-            let rgba = &icon.rgba()[offset..offset + 4];
-            let d = x.abs_diff(24).pow(2) + y.abs_diff(7).pow(2);
-            let color = match d {
-                0..=36 => [60, 61, 235, 255],
-                37..=60 => [255; 4],
-                _ => [rgba[2], rgba[1], rgba[0], rgba[3]],
-            };
-            let i = 4 * (y * SIDE + x);
-            pixels[i..i + 4].copy_from_slice(&color);
-        }
-    }
-    unsafe {
-        CreateIcon(
-            GetModuleHandleW(null()),
-            SIDE as i32,
-            SIDE as i32,
-            1,
-            32,
-            mask.as_ptr(),
-            pixels.as_ptr(),
-        )
-    }
+    let visible = window.is_visible().map_err(|e| e.to_string())?;
+    let minimized = window.is_minimized().map_err(|e| e.to_string())?;
+    let focused = window.is_focused().map_err(|e| e.to_string())?;
+    Ok(visible && !minimized && focused)
 }
 
 fn should_alert(
@@ -160,8 +81,79 @@ fn should_alert(
     true
 }
 
+/// The Windows notification area shows the colored application icon, with a
+/// red dot for unread messages. The macOS menu bar expects a monochrome
+/// template image that the system tints for light and dark menu bars.
+fn icon(app: &AppHandle, unread: bool) -> Option<Image<'static>> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        let bytes: &[u8] = if unread {
+            include_bytes!("../icons/tray-unread.png")
+        } else {
+            include_bytes!("../icons/tray.png")
+        };
+        Image::from_bytes(bytes).ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    app.default_window_icon().map(|image| {
+        if unread {
+            badged(image)
+        } else {
+            image.clone().to_owned()
+        }
+    })
+}
+
+/// A 32×32 copy of the application icon with an unread dot. The shared icon
+/// itself is never modified.
+#[cfg(any(not(target_os = "macos"), test))]
+fn badged(icon: &Image<'_>) -> Image<'static> {
+    const SIDE: usize = 32;
+    let mut pixels = vec![0u8; SIDE * SIDE * 4];
+    let width = icon.width() as usize;
+    let height = icon.height() as usize;
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let offset = 4 * ((y * height / SIDE) * width + x * width / SIDE);
+            let rgba = &icon.rgba()[offset..offset + 4];
+            let d = x.abs_diff(24).pow(2) + y.abs_diff(7).pow(2);
+            let color = match d {
+                0..=36 => [235, 61, 60, 255],
+                37..=60 => [255; 4],
+                _ => [rgba[0], rgba[1], rgba[2], rgba[3]],
+            };
+            let i = 4 * (y * SIDE + x);
+            pixels[i..i + 4].copy_from_slice(&color);
+        }
+    }
+    Image::new_owned(pixels, SIDE as u32, SIDE as u32)
+}
+
+fn post(app: &AppHandle, kind: u8, title: &str, body: &str) {
+    if app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .is_ok()
+    {
+        app.state::<Tray>().alert.store(kind, Ordering::Relaxed);
+    }
+}
+
 pub fn reminder(app: &AppHandle) {
-    notify_action(
+    let tray = app.state::<Tray>();
+    if !tray.notifications.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(main) = app.get_webview_window("main")
+        && focused(&main).unwrap_or(false)
+    {
+        return;
+    }
+    post(
         app,
         REMINDER,
         "uTalk · 稍后提醒",
@@ -169,33 +161,40 @@ pub fn reminder(app: &AppHandle) {
     );
 }
 
-fn notify_action(app: &AppHandle, kind: u8, title: &str, body: &str) {
-    let tray = app.state::<Tray>();
-    if !tray.available() || !tray.notifications.load(Ordering::Relaxed) {
-        return;
+fn menu(app: &AppHandle, unread: i64) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::new(app)?;
+    menu.append(&MenuItem::with_id(
+        app,
+        "open",
+        "打开 uTalk",
+        true,
+        None::<&str>,
+    )?)?;
+    if unread > 0 {
+        let label = format!("查看未读消息 ({unread})");
+        menu.append(&MenuItem::with_id(
+            app,
+            "unread",
+            label,
+            true,
+            None::<&str>,
+        )?)?;
     }
-    let Some(raw) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) else {
-        return;
-    };
-    if foreground(raw.0) {
-        return;
-    }
-    let mut data = icon_data(raw.0);
-    data.uFlags = NIF_INFO | NIF_REALTIME;
-    data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
-    data.szInfoTitle = wide(title);
-    data.szInfo = wide(body);
-    if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
-        tray.alert.store(kind, Ordering::Relaxed);
-    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(
+        app,
+        "quit",
+        "退出 uTalk",
+        true,
+        None::<&str>,
+    )?)?;
+    Ok(menu)
 }
 
 fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) -> bool {
     let Some(main) = app.get_webview_window("main") else {
         return false;
     };
-    let Ok(raw) = main.hwnd() else { return false };
-    let hwnd = raw.0;
     let tray = app.state::<Tray>();
     tray.unread.store(count, Ordering::Relaxed);
     let title = format!("uTalk {}", app.package_info().version);
@@ -205,12 +204,25 @@ fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) 
         format!("({count}) {title}")
     };
     let _ = main.set_title(&label);
-    if !tray.available.load(Ordering::Relaxed) {
+    // The Dock badge. Windows has no equivalent and ignores it.
+    #[cfg(target_os = "macos")]
+    let _ = main.set_badge_count((count > 0).then_some(count));
+    if !tray.available() {
         return false;
     }
-    let mut data = icon_data(hwnd);
-    data.uFlags = NIF_TIP | NIF_SHOWTIP;
-    data.szTip = wide(&label);
+    let Some(item) = app.tray_by_id(TRAY_ID) else {
+        return false;
+    };
+    let _ = item.set_tooltip(Some(&label));
+    // Text beside the macOS menu bar icon. Windows ignores it.
+    let _ = item.set_title((count > 0).then(|| count.to_string()));
+    // Drawn as a template on macOS; a plain icon elsewhere.
+    if let Some(image) = icon(app, count > 0) {
+        let _ = item.set_icon_templated(Some(image));
+    }
+    if let Ok(menu) = menu(app, count) {
+        let _ = item.set_menu(Some(menu));
+    }
     let enabled = tray.notifications.load(Ordering::Relaxed);
     if should_alert(
         &mut tray.last_alert.lock().unwrap_or_else(|e| e.into_inner()),
@@ -218,42 +230,22 @@ fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) 
         count,
         incoming,
         enabled,
-        foreground(hwnd),
+        focused(&main).unwrap_or(false),
     ) {
-        tray.alert.store(UNREAD, Ordering::Relaxed);
-        data.uFlags |= NIF_INFO | NIF_REALTIME;
-        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
-        data.szInfoTitle = wide("uTalk · 新消息");
         let body = preview
             .filter(|_| app.state::<crate::security::Vault>().preview())
             .unwrap_or_else(|| format!("你有 {count} 条未读消息，点击查看。"));
-        data.szInfo = wide(&body);
-    } else if !enabled || (count == 0 && tray.alert.load(Ordering::Relaxed) == UNREAD) {
-        data.uFlags |= NIF_INFO; // empty text dismisses any outstanding alert
+        post(app, UNREAD, "uTalk · 新消息", &body);
+    } else if count == 0 && tray.alert.load(Ordering::Relaxed) == UNREAD {
+        tray.alert.store(NONE, Ordering::Relaxed);
     }
-    unsafe {
-        data.hIcon = if count > 0 {
-            app.default_window_icon()
-                .map(badged_icon)
-                .unwrap_or_default()
-        } else {
-            let id = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID;
-            LoadIconW(GetModuleHandleW(null()), id as usize as _)
-        };
-        if !data.hIcon.is_null() {
-            data.uFlags |= NIF_ICON;
-        }
-        let ok = Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
-        if count > 0 && !data.hIcon.is_null() {
-            DestroyIcon(data.hIcon);
-        }
-        ok
-    }
+    true
 }
 
 pub async fn refresh(app: &AppHandle, incoming: bool) {
     notify(app, incoming, None).await;
 }
+
 pub async fn notify(app: &AppHandle, incoming: bool, preview: Option<String>) {
     // Order snapshots even if a read command races the journal writer. Never
     // wait on the UI thread from the writer during shutdown.
@@ -276,104 +268,108 @@ pub fn show(app: &AppHandle) {
     }
 }
 
-fn menu(hwnd: HWND, app: &AppHandle) {
-    // TrackPopupMenu returns a command ID synchronously. The menu and all
-    // string buffers are valid until it returns.
-    let choice = unsafe {
-        let popup = CreatePopupMenu();
-        if popup.is_null() {
-            return;
+fn open_unread(app: &AppHandle) {
+    let _ = app.emit("utalk-unread", ());
+    show(app);
+}
+
+/// Open what the most recent alert pointed at. Returns false when no alert
+/// is outstanding.
+fn act_on_alert(app: &AppHandle) -> bool {
+    match app.state::<Tray>().alert.swap(NONE, Ordering::Relaxed) {
+        REMINDER => {
+            show(app);
+            let _ = app.emit("utalk-open-reminders", ());
+            true
         }
-        AppendMenuW(popup, MF_STRING, 1, w!("打开 uTalk"));
-        let unread = app.state::<Tray>().unread.load(Ordering::Relaxed);
-        if unread > 0 {
-            let label = wide::<64>(&format!("查看未读消息 ({unread})"));
-            AppendMenuW(popup, MF_STRING, 3, label.as_ptr());
+        UNREAD => {
+            open_unread(app);
+            true
         }
-        AppendMenuW(popup, MF_SEPARATOR, 0, null());
-        AppendMenuW(popup, MF_STRING, 2, w!("退出 uTalk"));
-        let mut pos = POINT::default();
-        GetCursorPos(&mut pos);
-        SetForegroundWindow(hwnd);
-        let selected = TrackPopupMenu(
-            popup,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
-            pos.x,
-            pos.y,
-            0,
-            hwnd,
-            null(),
-        );
-        DestroyMenu(popup);
-        PostMessageW(hwnd, WM_NULL, 0, 0);
-        selected
-    };
-    match choice {
-        1 => show(app),
-        2 => app.exit(0),
-        3 => open_unread(app),
-        _ => {}
+        _ => false,
     }
 }
 
-unsafe extern "system" fn subclass(
-    hwnd: HWND,
-    msg: u32,
-    w: WPARAM,
-    l: LPARAM,
-    id: usize,
-    _: usize,
-) -> LRESULT {
-    if msg == WM_POWERBROADCAST && w as u32 == PBT_APMRESUMEAUTOMATIC {
-        crate::network::WAKE.notify_one();
+/// The app became active (macOS) or its Dock icon was clicked: act on an
+/// outstanding alert, and never leave the user facing an app without a window.
+pub fn reopen(app: &AppHandle) {
+    if !act_on_alert(app)
+        && let Some(main) = app.get_webview_window("main")
+        && !main.is_visible().unwrap_or(true)
+    {
+        show(app);
     }
-    if msg == WM_NCDESTROY {
-        OWNER.with(|slot| slot.take());
-        unsafe {
-            RemoveWindowSubclass(hwnd, Some(subclass), id);
-            Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
-        }
-    } else if msg == CALLBACK || (msg != 0 && msg == *TASKBAR_CREATED) {
-        if let Some(app) = OWNER.with(|slot| slot.borrow().clone()) {
-            if msg == CALLBACK {
-                match l as u32 & 0xffff {
-                    // NIN_KEYSELECT = NIN_SELECT | NINF_KEY.
-                    NIN_SELECT | KEY_SELECT | WM_LBUTTONUP => show(&app),
-                    NIN_BALLOONUSERCLICK => {
-                        match app.state::<Tray>().alert.swap(UNREAD, Ordering::Relaxed) {
-                            REMINDER => {
-                                show(&app);
-                                let _ = app.emit("utalk-open-reminders", ());
-                            }
-                            _ => open_unread(&app),
-                        }
-                    }
-                    WM_CONTEXTMENU | WM_RBUTTONUP => menu(hwnd, &app),
-                    _ => {}
-                }
-            } else if !register(hwnd, &app.state::<Tray>()) {
-                show(&app);
-            } else {
-                let count = app.state::<Tray>().unread.load(Ordering::Relaxed);
-                update(&app, count, false, None);
-            }
-        }
-        return 0;
+}
+
+// Notification Center reports a click as app activation, possibly before or
+// instead of the plugin's action callback.
+#[cfg(target_os = "macos")]
+fn observe_activation(app: &AppHandle) {
+    use block2::RcBlock;
+    use objc2_app_kit::NSApplicationDidBecomeActiveNotification;
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+    use std::ptr::NonNull;
+
+    let handle = app.clone();
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| reopen(&handle));
+    // SAFETY: called on the main thread during setup. The observer and its
+    // block intentionally live for the remainder of the process.
+    unsafe {
+        let center = NSNotificationCenter::defaultCenter();
+        let token = center.addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationDidBecomeActiveNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        );
+        std::mem::forget(token);
     }
-    unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
 
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
-    let hwnd = window.hwnd()?.0;
-    let tray = app.state::<Tray>();
-    if unsafe { SetWindowSubclass(hwnd, Some(subclass), ICON_ID as usize, 0) } == 0 {
-        return Ok(());
+    // Windows: left click opens the window, right click the menu.
+    // macOS: any click on a menu bar item opens its menu.
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("uTalk")
+        .menu(&menu(app, 0)?)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show(app),
+            "unread" => open_unread(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|icon, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+                && !cfg!(target_os = "macos")
+            {
+                show(icon.app_handle());
+            }
+        });
+    if let Some(image) = icon(app, false) {
+        // Drawn as a template on macOS; a plain icon elsewhere.
+        builder = builder.icon_templated(image);
     }
-    OWNER.with(|slot| slot.replace(Some(app.clone())));
-    register(hwnd, &tray);
+    let ok = builder.build(app).is_ok();
+    app.state::<Tray>().available.store(ok, Ordering::Relaxed);
+
+    let handle = app.clone();
+    let _ = app.notification().on_action(move |_| {
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            act_on_alert(&app);
+        });
+    });
+    #[cfg(target_os = "macos")]
+    observe_activation(app);
+
     let handle = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
@@ -390,17 +386,65 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-// A menu exit can end the event loop before the main HWND is destroyed.
+// A menu exit can end the event loop before the main window is destroyed.
 pub fn remove(app: &AppHandle) {
-    if let Some(main) = app.get_webview_window("main")
-        && let Ok(hwnd) = main.hwnd()
-        && app.state::<Tray>().available.swap(false, Ordering::Relaxed)
-    {
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd.0));
-        }
+    if app.state::<Tray>().available.swap(false, Ordering::Relaxed) {
+        drop(app.remove_tray_by_id(TRAY_ID));
     }
 }
 
 #[cfg(test)]
+mod alerts {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn alerts_are_rate_limited_and_skipped_when_focused_or_disabled() {
+        let now = Instant::now();
+        let mut last = None;
+        assert!(!should_alert(&mut last, now, 1, true, true, true));
+        assert!(!should_alert(&mut last, now, 1, true, false, false));
+        assert!(!should_alert(&mut last, now, 0, true, true, false));
+        assert!(!should_alert(&mut last, now, 1, false, true, false));
+        assert!(should_alert(&mut last, now, 1, true, true, false));
+        let soon = now + Duration::from_secs(1);
+        assert!(!should_alert(&mut last, soon, 2, true, true, false));
+        let later = now + Duration::from_secs(4);
+        assert!(should_alert(&mut last, later, 2, true, true, false));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_bar_icons_are_monochrome_templates() {
+        for unread in [false, true] {
+            let image = Image::from_bytes(if unread {
+                include_bytes!("../icons/tray-unread.png")
+            } else {
+                include_bytes!("../icons/tray.png")
+            })
+            .unwrap();
+            assert_eq!((image.width(), image.height()), (44, 44));
+            // Only alpha carries the shape; every visible pixel is black.
+            assert!(
+                image
+                    .rgba()
+                    .chunks(4)
+                    .all(|p| p[3] == 0 || p[..3] == [0, 0, 0])
+            );
+        }
+    }
+
+    #[test]
+    fn badge_keeps_the_icon_and_adds_a_red_dot() {
+        let icon = Image::new_owned([10, 20, 30, 255].repeat(64 * 64), 64, 64);
+        let badge = badged(&icon);
+        assert_eq!((badge.width(), badge.height()), (32, 32));
+        let px = |x: usize, y: usize| &badge.rgba()[4 * (y * 32 + x)..4 * (y * 32 + x) + 4];
+        assert_eq!(px(0, 31), [10, 20, 30, 255]);
+        assert_eq!(px(24, 7), [235, 61, 60, 255]);
+    }
+}
+
+// Needs an interactive Windows shell and WebView2.
+#[cfg(all(test, windows))]
 mod tests;

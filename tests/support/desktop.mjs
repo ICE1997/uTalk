@@ -716,7 +716,6 @@ export function desktop() {
             notifications: true,
             closeToTray: true,
             autostart: false,
-            moved: false,
           };
         case "set_privacy":
           security.minutes = args.minutes;

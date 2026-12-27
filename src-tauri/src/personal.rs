@@ -55,7 +55,6 @@ pub async fn monitor(app: AppHandle) {
             .as_millis() as i64;
         if let Ok(true) = app.state::<History>().take_due(now).await {
             let _ = app.emit("utalk-reminder", ());
-            #[cfg(any(windows, target_os = "macos"))]
             {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || crate::tray::reminder(&handle));

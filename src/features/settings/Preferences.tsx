@@ -124,11 +124,7 @@ function DesktopOptions() {
             <Icon aria-hidden />
             <div>
               <label htmlFor={id}>{name}</label>
-              <p id={id + "-hint"}>
-                {id === "autostart" && settings?.moved
-                  ? "启动路径已变，请关闭后重新开启。"
-                  : hint}
-              </p>
+              <p id={id + "-hint"}>{hint}</p>
             </div>
             <Switch.Root
               id={id}

@@ -14,7 +14,6 @@ pub(super) async fn write_events(
     mut rx: mpsc::UnboundedReceiver<Event>,
     delivery: Delivery,
 ) -> Result<(), String> {
-    #[cfg(any(windows, target_os = "macos"))]
     let mut documents = notifications::Documents::default();
     if let Some(bridge) = app.try_state::<mcp::Bridge>() {
         bridge.bind_handle(handle.clone());
@@ -47,7 +46,6 @@ pub(super) async fn write_events(
             }
             continue;
         }
-        #[cfg(any(windows, target_os = "macos"))]
         notifications::incoming(&app, &notice, &mut documents).await;
         let _ = app.emit("utalk-event", &notice);
         delivery.observe_mut(&mut notice);
@@ -76,5 +74,4 @@ pub(super) async fn write_events(
     journal.finish().await.map_err(|e| e.to_string())
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
 mod notifications;

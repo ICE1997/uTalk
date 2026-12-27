@@ -1,7 +1,13 @@
 //! Only fixed, typed preferences cross IPC. Startup never accepts a path or
 //! command-line argument from the WebView.
+//!
+//! Two preferences live in `desktop.json` in the app config directory.
+//! Launch at login goes through the autostart plugin: the current user's Run
+//! key on Windows, a LaunchAgent on macOS.
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use std::{io, path::PathBuf};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_autostart::ManagerExt;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,7 +16,6 @@ pub struct Settings {
     notifications: bool,
     tray_available: bool,
     autostart: bool,
-    moved: bool,
 }
 
 #[derive(Deserialize)]
@@ -21,11 +26,55 @@ pub enum Setting {
     Autostart,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "camelCase", default)]
+struct Prefs {
+    close_to_tray: bool,
+    notifications: bool,
+}
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            close_to_tray: true,
+            notifications: true,
+        }
+    }
+}
+
+fn prefs_path(app: &AppHandle) -> io::Result<PathBuf> {
+    Ok(app
+        .path()
+        .app_config_dir()
+        .map_err(io::Error::other)?
+        .join("desktop.json"))
+}
+
+fn load(app: &AppHandle) -> io::Result<Option<Prefs>> {
+    match std::fs::read(prefs_path(app)?) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).unwrap_or_default())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn store(app: &AppHandle, prefs: Prefs) -> io::Result<()> {
+    let path = prefs_path(app)?;
+    std::fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    crate::protection::save(&path, &serde_json::to_vec_pretty(&prefs)?, true)
+}
+
+pub fn preferences(app: &AppHandle) -> io::Result<(bool, bool)> {
+    let prefs = load(app)?.unwrap_or_default();
+    Ok((prefs.close_to_tray, prefs.notifications))
+}
+
+/// Before 1.8 the Windows build kept both preferences and its own Run entry
+/// in the registry. Carry them over once; the old values stay for a downgrade
+/// except the Run entry, which would otherwise start a second copy.
 #[cfg(windows)]
-mod windows {
-    use super::*;
-    use std::{io, path::Path};
-    use tauri::Manager;
+mod legacy {
+    use super::Prefs;
+    use std::io;
     use winreg::{RegKey, enums::*};
 
     const PREFS: &str = r"Software\local.utalk.desktop";
@@ -40,83 +89,45 @@ mod windows {
         }
     }
 
-    fn read_flag(key: &RegKey, name: &str) -> io::Result<bool> {
+    fn flag(key: &RegKey, name: &str) -> io::Result<bool> {
         Ok(optional(key.get_value::<u32, _>(name))?.unwrap_or(1) != 0)
     }
 
-    pub fn preferences() -> io::Result<(bool, bool)> {
+    pub fn preferences() -> io::Result<Option<Prefs>> {
         let root = RegKey::predef(HKEY_CURRENT_USER);
         let Some(key) = optional(root.open_subkey_with_flags(PREFS, KEY_QUERY_VALUE))? else {
-            return Ok((true, true));
+            return Ok(None);
         };
-        Ok((
-            read_flag(&key, "CloseToTray")?,
-            read_flag(&key, "Notifications")?,
-        ))
+        Ok(Some(Prefs {
+            close_to_tray: flag(&key, "CloseToTray")?,
+            notifications: flag(&key, "Notifications")?,
+        }))
     }
 
-    fn command(path: &Path) -> io::Result<String> {
-        let path = path
-            .to_str()
-            .ok_or_else(|| io::Error::other("启动路径编码无效"))?;
-        let line = format!("\"{path}\"");
-        if line.encode_utf16().count() > 260 {
-            return Err(io::Error::other(
-                "启动路径过长，请将 uTalk 放在较短的路径下",
-            ));
-        }
-        Ok(line)
-    }
-
-    fn update_entry(key: &RegKey, enabled: bool, path: &Path) -> io::Result<()> {
-        if enabled {
-            key.set_value(ENTRY, &command(path)?)
-        } else {
-            optional(key.delete_value(ENTRY))?;
-            Ok(())
-        }
-    }
-
-    pub fn read(app: &AppHandle) -> io::Result<Settings> {
-        let (close_to_tray, notifications) = preferences()?;
+    /// Remove the old Run entry and report whether it existed.
+    pub fn take_run_entry() -> io::Result<bool> {
         let root = RegKey::predef(HKEY_CURRENT_USER);
-        let entry = match optional(root.open_subkey_with_flags(RUN, KEY_QUERY_VALUE))? {
-            Some(key) => optional(key.get_value::<String, _>(ENTRY))?,
-            None => None,
+        let Some(key) =
+            optional(root.open_subkey_with_flags(RUN, KEY_QUERY_VALUE | KEY_SET_VALUE))?
+        else {
+            return Ok(false);
         };
-        let current = std::env::current_exe()?;
-        let moved = entry.as_ref().is_some_and(|value| {
-            !value.eq_ignore_ascii_case(&format!("\"{}\"", current.display()))
-        });
-        Ok(Settings {
-            close_to_tray,
-            notifications,
-            tray_available: app.state::<crate::tray::Tray>().available(),
-            autostart: entry.is_some(),
-            moved,
-        })
+        if optional(key.get_raw_value(ENTRY))?.is_none() {
+            return Ok(false);
+        }
+        key.delete_value(ENTRY)?;
+        Ok(true)
     }
 
-    pub fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> io::Result<Settings> {
+    /// A portable copy has no Start menu shortcut carrying its identity, and
+    /// Windows drops toasts from an unregistered AppUserModelID. Registering
+    /// the ID for the current user is enough; the installer's shortcut uses
+    /// the same ID.
+    pub fn register_toasts(identifier: &str, name: &str) -> io::Result<()> {
         let root = RegKey::predef(HKEY_CURRENT_USER);
-        match setting {
-            Setting::Autostart => {
-                let (key, _) = root.create_subkey_with_flags(RUN, KEY_SET_VALUE)?;
-                update_entry(&key, enabled, &std::env::current_exe()?)?;
-            }
-            Setting::Notifications | Setting::CloseToTray => {
-                let name = if matches!(setting, Setting::Notifications) {
-                    "Notifications"
-                } else {
-                    "CloseToTray"
-                };
-                let (key, _) = root.create_subkey_with_flags(PREFS, KEY_SET_VALUE)?;
-                key.set_value(name, &u32::from(enabled))?;
-                let (close, notify) = preferences()?;
-                app.state::<crate::tray::Tray>().configure(close, notify);
-            }
-        }
-        read(app)
+        let path = format!(r"Software\Classes\AppUserModelId\{identifier}");
+        let (key, _) = root.create_subkey_with_flags(path, KEY_SET_VALUE)?;
+        key.set_value("DisplayName", &name)
     }
 
     #[cfg(test)]
@@ -124,46 +135,21 @@ mod windows {
         use super::*;
 
         #[test]
-        fn login_path_is_quoted_and_limited_in_utf16_units() {
-            assert_eq!(
-                command(Path::new(r"C:\办公 软件\uTalk.exe")).unwrap(),
-                r#""C:\办公 软件\uTalk.exe""#
-            );
-            assert!(command(Path::new(&"😀".repeat(130))).is_err());
-        }
-
-        #[test]
         #[ignore = "uses a disposable, non-startup HKCU key on Windows"]
-        fn temporary_settings_key_round_trip() {
+        fn missing_flags_default_to_enabled() {
             let root = RegKey::predef(HKEY_CURRENT_USER);
             let test_path = format!(r"Software\utalk-test-{}", uuid::Uuid::new_v4());
-            let (key, disposition) = root
+            let (key, _) = root
                 .create_subkey_with_options_flags(
                     &test_path,
                     REG_OPTION_VOLATILE,
                     KEY_QUERY_VALUE | KEY_SET_VALUE,
                 )
                 .unwrap();
-            assert_eq!(disposition, REG_CREATED_NEW_KEY);
-            let path = Path::new(r"C:\测试 目录\uTalk.exe");
             let result = std::panic::catch_unwind(|| {
-                assert!(read_flag(&key, "Notifications").unwrap());
+                assert!(flag(&key, "Notifications").unwrap());
                 key.set_value("Notifications", &0u32).unwrap();
-                assert!(!read_flag(&key, "Notifications").unwrap());
-                assert!(read_flag(&key, "CloseToTray").unwrap());
-                update_entry(&key, true, path).unwrap();
-                assert_eq!(
-                    key.get_value::<String, _>(ENTRY).unwrap(),
-                    command(path).unwrap()
-                );
-                update_entry(&key, false, path).unwrap();
-                update_entry(&key, false, path).unwrap();
-                assert!(
-                    optional(key.get_value::<String, _>(ENTRY))
-                        .unwrap()
-                        .is_none()
-                );
-                assert!(!read_flag(&key, "Notifications").unwrap());
+                assert!(!flag(&key, "Notifications").unwrap());
             });
             drop(key);
             root.delete_subkey(&test_path).unwrap();
@@ -172,194 +158,67 @@ mod windows {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
-    //! Preferences live next to the history. Launch at login uses a per-user
-    //! LaunchAgent that names the current executable, like the Windows Run key.
-    use super::*;
-    use std::{
-        io,
-        path::{Path, PathBuf},
-    };
-    use tauri::Manager;
-
-    const ENTRY: &str = "local.utalk.desktop";
-
-    #[derive(Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Prefs {
-        close_to_tray: bool,
-        notifications: bool,
-    }
-    impl Default for Prefs {
-        fn default() -> Self {
-            Self {
-                close_to_tray: true,
-                notifications: true,
-            }
+/// Called once during setup, before the tray reads the preferences.
+pub fn startup(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        if matches!(load(app), Ok(None))
+            && let Ok(Some(old)) = legacy::preferences()
+        {
+            let _ = store(app, old);
         }
-    }
-
-    fn home() -> io::Result<PathBuf> {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("无法确定用户目录"))
-    }
-    fn prefs_path() -> io::Result<PathBuf> {
-        Ok(home()?
-            .join("Library/Application Support")
-            .join(ENTRY)
-            .join("desktop.json"))
-    }
-    fn agent_path() -> io::Result<PathBuf> {
-        Ok(home()?
-            .join("Library/LaunchAgents")
-            .join(format!("{ENTRY}.plist")))
-    }
-
-    fn load() -> io::Result<Prefs> {
-        match std::fs::read(prefs_path()?) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Prefs::default()),
-            Err(e) => Err(e),
+        if matches!(legacy::take_run_entry(), Ok(true)) {
+            let _ = app.autolaunch().enable();
         }
+        let _ = legacy::register_toasts(&app.config().identifier, &app.package_info().name);
     }
-
-    pub fn preferences() -> io::Result<(bool, bool)> {
-        let p = load()?;
-        Ok((p.close_to_tray, p.notifications))
-    }
-
-    fn escape(s: &str) -> String {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    }
-
-    pub(super) fn agent(path: &Path) -> io::Result<String> {
-        let path = path
-            .to_str()
-            .ok_or_else(|| io::Error::other("启动路径编码无效"))?;
-        Ok(format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>{ENTRY}</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>{}</string>
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>ProcessType</key>
-	<string>Interactive</string>
-</dict>
-</plist>
-"#,
-            escape(path)
-        ))
-    }
-
-    // Read back only the program this agent launches.
-    pub(super) fn program(plist: &str) -> Option<String> {
-        let args = plist.split("<key>ProgramArguments</key>").nth(1)?;
-        let value = args.split("<string>").nth(1)?.split("</string>").next()?;
-        Some(
-            value
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&amp;", "&"),
-        )
-    }
-
-    pub fn read(app: &AppHandle) -> io::Result<Settings> {
-        let (close_to_tray, notifications) = preferences()?;
-        let entry = match std::fs::read_to_string(agent_path()?) {
-            Ok(text) => Some(program(&text).unwrap_or_default()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let current = std::env::current_exe()?;
-        let moved = entry
-            .as_ref()
-            .is_some_and(|value| Path::new(value) != current);
-        Ok(Settings {
-            close_to_tray,
-            notifications,
-            tray_available: app.state::<crate::tray::Tray>().available(),
-            autostart: entry.is_some(),
-            moved,
-        })
-    }
-
-    pub fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> io::Result<Settings> {
-        match setting {
-            Setting::Autostart => {
-                let path = agent_path()?;
-                if enabled {
-                    std::fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-                    crate::protection::save(
-                        &path,
-                        agent(&std::env::current_exe()?)?.as_bytes(),
-                        true,
-                    )?;
-                } else {
-                    match std::fs::remove_file(&path) {
-                        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                        _ => {}
-                    }
-                }
-            }
-            Setting::Notifications | Setting::CloseToTray => {
-                let mut prefs = load()?;
-                if matches!(setting, Setting::Notifications) {
-                    prefs.notifications = enabled;
-                } else {
-                    prefs.close_to_tray = enabled;
-                }
-                let path = prefs_path()?;
-                std::fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-                crate::protection::save(&path, &serde_json::to_vec_pretty(&prefs)?, true)?;
-                app.state::<crate::tray::Tray>()
-                    .configure(prefs.close_to_tray, prefs.notifications);
-            }
-        }
-        read(app)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn launch_agent_round_trips_paths_with_markup_and_spaces() {
-            let path = Path::new("/Applications/办公 & <测试>/uTalk.app/Contents/MacOS/uTalk");
-            let plist = agent(path).unwrap();
-            assert!(plist.contains("&amp; &lt;测试&gt;"));
-            assert_eq!(program(&plist).as_deref(), path.to_str());
-        }
+    // Re-register at the current location, so moving the program keeps
+    // launch at login working instead of pointing at the old path.
+    let launcher = app.autolaunch();
+    if launcher.is_enabled().unwrap_or(false) {
+        let _ = launcher.enable();
     }
 }
 
-#[cfg(target_os = "macos")]
-use macos as platform;
-#[cfg(windows)]
-use windows as platform;
+fn read(app: &AppHandle) -> Result<Settings, String> {
+    let (close_to_tray, notifications) = preferences(app).map_err(|e| e.to_string())?;
+    Ok(Settings {
+        close_to_tray,
+        notifications,
+        tray_available: app.state::<crate::tray::Tray>().available(),
+        autostart: app.autolaunch().is_enabled().map_err(|e| e.to_string())?,
+    })
+}
 
-#[cfg(any(windows, target_os = "macos"))]
-pub use platform::preferences;
+fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> Result<Settings, String> {
+    match setting {
+        Setting::Autostart => {
+            let launcher = app.autolaunch();
+            if enabled {
+                launcher.enable()
+            } else {
+                launcher.disable()
+            }
+            .map_err(|e| e.to_string())?;
+        }
+        Setting::Notifications | Setting::CloseToTray => {
+            let mut prefs = load(app).map_err(|e| e.to_string())?.unwrap_or_default();
+            if matches!(setting, Setting::Notifications) {
+                prefs.notifications = enabled;
+            } else {
+                prefs.close_to_tray = enabled;
+            }
+            store(app, prefs).map_err(|e| e.to_string())?;
+            app.state::<crate::tray::Tray>()
+                .configure(prefs.close_to_tray, prefs.notifications);
+        }
+    }
+    read(app)
+}
 
 #[tauri::command]
 pub fn desktop_settings(app: AppHandle) -> Result<Settings, String> {
-    #[cfg(any(windows, target_os = "macos"))]
-    return platform::read(&app).map_err(|e| format!("读取桌面设置失败。{e}"));
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = app;
-        Err("桌面设置目前仅支持 Windows".into())
-    }
+    read(&app).map_err(|e| format!("读取桌面设置失败。{e}"))
 }
 
 #[tauri::command]
@@ -368,16 +227,28 @@ pub async fn set_desktop_setting(
     setting: Setting,
     enabled: bool,
 ) -> Result<Settings, String> {
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        let result = platform::apply(&app, setting, enabled)
-            .map_err(|e| format!("保存桌面设置失败。{e}"))?;
-        crate::tray::refresh(&app, false).await;
-        Ok(result)
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = (app, setting, enabled);
-        Err("桌面设置目前仅支持 Windows".into())
+    let result = apply(&app, setting, enabled).map_err(|e| format!("保存桌面设置失败。{e}"))?;
+    crate::tray::refresh(&app, false).await;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_partial_preferences_default_to_enabled() {
+        let partial: Prefs = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
+        assert_eq!(
+            partial,
+            Prefs {
+                close_to_tray: true,
+                notifications: false
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Prefs>("{}").unwrap(),
+            Prefs::default()
+        );
     }
 }

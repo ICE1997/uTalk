@@ -385,7 +385,6 @@ pub async fn merge_native(
         )
         .await?;
     drop(slot);
-    #[cfg(any(windows, target_os = "macos"))]
     crate::tray::refresh(&app, false).await;
     Ok(merged)
 }

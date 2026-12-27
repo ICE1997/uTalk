@@ -218,36 +218,26 @@ pub(crate) async fn stage_png(app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, 
     attachments::stage_png(&dir, bytes).await.map_err(error)
 }
 
+// Start the system's interactive snip, which copies to the clipboard. Only a
+// fixed system tool is launched; reading the image still needs a user paste.
 #[tauri::command]
-pub(crate) async fn screen_clip() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        let uri: Vec<_> = "ms-screenclip:\0".encode_utf16().collect();
-        // Only launch the fixed system URI. Reading the clipboard requires a user paste.
-        let null = std::ptr::null();
-        let result =
-            unsafe { ShellExecuteW(std::ptr::null_mut(), null, uri.as_ptr(), null, null, 1) }
-                as isize;
-        if result > 32 {
-            return Ok(());
-        }
-    }
-    // Interactive selection straight to the clipboard, like the Windows snip.
-    // Only this fixed system tool is launched; reading still needs a user paste.
+pub(crate) async fn screen_clip(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        if std::process::Command::new("/usr/sbin/screencapture")
+        let _ = app;
+        std::process::Command::new("/usr/sbin/screencapture")
             .args(["-i", "-c"])
             .spawn()
-            .is_ok()
-        {
-            return Ok(());
-        }
-        return Err("无法启动截图工具，请按 ⌘ + Ctrl + Shift + 4 截图后粘贴".into());
+            .map(drop)
+            .map_err(|_| "无法启动截图工具，请按 ⌘ + Ctrl + Shift + 4 截图后粘贴".into())
     }
-    #[allow(unreachable_code)]
-    Err("无法启动截图工具，请按 Win + Shift + S 截图后粘贴".into())
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url("ms-screenclip:", None::<&str>)
+            .map_err(|_| "无法启动截图工具，请按 Win + Shift + S 截图后粘贴".into())
+    }
 }
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -491,7 +481,11 @@ pub(crate) async fn adjacent_images(
     db.adjacent_images(&uid).await.map_err(error)
 }
 #[tauri::command]
-pub(crate) async fn reveal(db: State<'_, History>, uid: String) -> Result<(), String> {
+pub(crate) async fn reveal(
+    app: tauri::AppHandle,
+    db: State<'_, History>,
+    uid: String,
+) -> Result<(), String> {
     let item = db.transfer(&uid).await.map_err(error)?;
     let path = if item.folder {
         let path = item
@@ -509,31 +503,8 @@ pub(crate) async fn reveal(db: State<'_, History>, uid: String) -> Result<(), St
     } else {
         attachments::saved(&db, &uid, false).await.map_err(error)?
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("explorer.exe")
-            .arg("/select,")
-            .arg(path)
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(error)?;
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("/usr/bin/open")
-            .arg("-R")
-            .arg(path)
-            .spawn()
-            .map_err(error)?;
-        Ok(())
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = path;
-        Err("显示位置目前仅支持 Windows 和 macOS".into())
-    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener().reveal_item_in_dir(path).map_err(error)
 }
 #[cfg(test)]
 mod tests {

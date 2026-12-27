@@ -12,8 +12,6 @@ mod mcp;
 mod network;
 mod outbox;
 mod personal;
-#[cfg(windows)]
-mod placement;
 mod protection;
 mod room_text;
 mod rooms;
@@ -22,10 +20,6 @@ mod selection;
 mod session;
 mod settings;
 mod timeline;
-#[cfg(windows)]
-mod tray;
-#[cfg(target_os = "macos")]
-#[path = "tray_mac.rs"]
 mod tray;
 
 use session::{Connection, Session, SessionMode, node, shutdown, start_session};
@@ -34,30 +28,24 @@ use utalk_storage::History;
 
 fn main() {
     let builder = tauri::Builder::default();
-    #[cfg(any(windows, target_os = "macos"))]
-    let builder = builder
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             tray::show(app)
         }))
-        .manage(tray::Tray::default());
-    // Windows keeps its own placement and shell notifications.
-    #[cfg(target_os = "macos")]
-    let builder = builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build());
-    builder
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .manage(tray::Tray::default())
         .manage(Connection::default())
         .manage(selection::DropSlot::default())
         .manage(outbox::Choices::default())
         .on_window_event(|window, event| {
             selection::drag(window, event);
-            #[cfg(windows)]
-            if window.label() == "main"
-                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
-            {
-                placement::save(window.app_handle());
-            }
         })
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
@@ -71,15 +59,11 @@ fn main() {
             app.manage(vault);
             app.manage(db);
             tauri::async_runtime::spawn(network::monitor(app.handle().clone()));
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                let (close, notify) = settings::preferences().unwrap_or((true, false));
-                app.state::<tray::Tray>().configure(close, notify);
-                #[cfg(windows)]
-                placement::restore(app.handle());
-                tray::install(app.handle())?;
-                tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
-            }
+            settings::startup(app.handle());
+            let (close, notify) = settings::preferences(app.handle()).unwrap_or((true, false));
+            app.state::<tray::Tray>().configure(close, notify);
+            tray::install(app.handle())?;
+            tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
             tauri::async_runtime::spawn(mcp::drafts::monitor(app.handle().clone()));
             tauri::async_runtime::spawn(personal::monitor(app.handle().clone()));
             tauri::async_runtime::spawn(outbox::monitor(app.handle().clone()));
@@ -184,16 +168,16 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("uTalk 启动失败")
         .run(|app, event| {
-            #[cfg(windows)]
+            // A menu exit never closes the window; keep its last placement.
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
-                placement::save(app);
+                use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+                let _ = app.save_window_state(StateFlags::all());
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 tray::reopen(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
-                #[cfg(any(windows, target_os = "macos"))]
                 tray::remove(app);
                 app.state::<mcp::Bridge>().shutdown();
                 tauri::async_runtime::block_on(async {
