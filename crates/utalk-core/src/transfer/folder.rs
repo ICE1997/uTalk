@@ -51,7 +51,7 @@ impl Engine {
         port: u16,
         task: String,
         folder: Option<Folder>,
-    ) {
+    ) -> Transfer {
         let item = self.mark_folder(item, folder);
         if let Some(w) = self
             .native
@@ -68,7 +68,7 @@ impl Engine {
             digest: None,
             folder: Some(task),
         });
-        (self.emit)(Event::Transfer { item });
+        item
     }
 
     pub(crate) async fn offer_folder(
@@ -81,32 +81,12 @@ impl Engine {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
         }
-        let mut meta = folder.meta.clone();
-        meta.id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
         if let Some(device) = device {
-            let (service, port) = self.native_endpoint(addr, &device, true)?;
-            let packet = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
-            let offer = codec::FolderOffer {
-                task: Uuid::new_v4().simple().to_string(),
-                name: meta.name.clone(),
-                size: meta.size,
-                max_path: folder
-                    .entries
-                    .iter()
-                    .map(|e| e.path.encode_utf16().count() as u64)
-                    .max()
-                    .unwrap(),
-                max_file: folder.entries.iter().map(|e| e.size).max().unwrap(),
-            };
-            service.file(
-                *addr.ip(),
-                &device,
-                Some(packet),
-                codec::folder_offer(&offer),
-            )?;
-            let item = self.invite_with_id(uid, addr, packet, meta, None, None);
-            self.track_folder(item, device, port, offer.task, Some(folder));
+            let item = self.queue_native_folder(addr, device, folder, uid)?;
+            (self.emit)(Event::Transfer { item });
         } else {
+            let mut meta = folder.meta.clone();
+            meta.id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
             if self.route(addr)?.is_none() || !self.peers[&addr].0.folders || !self.pool.can_add(1)
             {
                 return Err(Error::Folder(
@@ -124,6 +104,39 @@ impl Engine {
             (self.emit)(Event::Transfer { item });
         }
         Ok(())
+    }
+
+    pub(super) fn queue_native_folder(
+        &mut self,
+        addr: Addr,
+        device: String,
+        folder: Folder,
+        uid: Uuid,
+    ) -> Result<Transfer> {
+        let mut meta = folder.meta.clone();
+        meta.id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
+        let (service, port) = self.native_endpoint(addr, &device, true)?;
+        let packet = super::share::ticket();
+        let offer = codec::FolderOffer {
+            task: Uuid::new_v4().simple().to_string(),
+            name: meta.name.clone(),
+            size: meta.size,
+            max_path: folder
+                .entries
+                .iter()
+                .map(|e| e.path.encode_utf16().count() as u64)
+                .max()
+                .unwrap(),
+            max_file: folder.entries.iter().map(|e| e.size).max().unwrap(),
+        };
+        service.file(
+            *addr.ip(),
+            &device,
+            Some(packet),
+            codec::folder_offer(&offer),
+        )?;
+        let item = self.invite_with_id(uid, addr, packet, meta, None, None);
+        Ok(self.track_folder(item, device, port, offer.task, Some(folder)))
     }
 
     pub(crate) fn receive_folder(&mut self, addr: Addr, device: String, offer: codec::FolderOffer) {
@@ -161,7 +174,8 @@ impl Engine {
             None,
             None,
         );
-        self.track_folder(item, device, port, offer.task, None)
+        let item = self.track_folder(item, device, port, offer.task, None);
+        (self.emit)(Event::Transfer { item })
     }
 
     pub(crate) fn folder_op(
@@ -204,12 +218,21 @@ impl Engine {
         let addr = a.item.addr;
         let port = a.native.as_ref().unwrap().port;
         let Some(folder) = a.tree.clone() else { return };
+        let expected = a.snapshot.clone();
         let count = a.count.clone();
         let bind = *self.cfg.bind.ip();
         let target = Addr::new(*addr.ip(), port);
 
         self.enqueue(uid.clone(), async move {
             let sent = async {
+                if let Some(snapshot) = expected {
+                    let offer = CheckedOffer::inspect(&snapshot.path)
+                        .await
+                        .map_err(|_| io::Error::other("发送文件夹已变化"))?;
+                    if offer.snapshot() != &snapshot || offer.folder() != Some(&folder) {
+                        return Err(io::Error::other("发送文件夹已变化"));
+                    }
+                }
                 let stream = secure::connect(bind, target).await?;
                 wire::upload(Link::Legacy(stream), task, folder, count).await
             }

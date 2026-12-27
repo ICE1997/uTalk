@@ -41,7 +41,9 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, interval},
 };
-pub use transfer::{CheckedOffer, FileSnapshot, GroupShare, Stage, Transfer};
+pub use transfer::{
+    CheckedOffer, FileSnapshot, GroupPlan, GroupShare, GroupTarget, Stage, Transfer,
+};
 use utalk_protocol::{Body, Codec, IpMsg, MAX_PACKET, Packet, Presence};
 pub use utalk_protocol::{Charset, Client, Quote, encodable};
 
@@ -234,6 +236,9 @@ enum Action {
         transfer::Conflict,
     ),
     Cancel(String),
+    PlanGroup(Box<(rooms::Post, CheckedOffer)>, bool, bool),
+    SendGroup(Box<(GroupTarget, CheckedOffer)>),
+    GroupEndpoint(String, String, bool, oneshot::Sender<Addr>),
     RetryGroup(Box<Transfer>, bool),
     Stop,
 }
@@ -1290,6 +1295,12 @@ impl Engine {
                         Action::Limits(limits)=>self.configure_transfers(limits),
                         Action::Pause(uid,paused)=>self.pause_file(&uid,paused),
                         Action::Accept(uid,dir,name,policy)=>self.accept_file(uid,dir,name,policy).await,
+                        Action::GroupEndpoint(room,member,folder,tx)=>self.share_peer(&room,&member).and_then(|addr| {
+                            self.native_endpoint(addr,&member,folder)?;
+                            tx.send(addr).map_err(|_|Error::Closed)
+                        }),
+                        Action::PlanGroup(data,member,auto)=>self.plan_group(data.0,data.1,member,auto),
+                        Action::SendGroup(data)=>self.send_group(data.0,data.1),
                         Action::RetryGroup(item, to_direct)=>self.retry_group(*item, to_direct),
                         Action::Cancel(uid)=>self.cancel_file(&uid).await,
                         Action::Stop=>break Some(reply)

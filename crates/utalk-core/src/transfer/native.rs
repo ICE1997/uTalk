@@ -234,7 +234,7 @@ impl Engine {
     ) -> Result<(&nwt_directory::Worker, u16)> {
         self.native_endpoint(addr, uid, false)
     }
-    pub(super) fn native_endpoint(
+    pub(crate) fn native_endpoint(
         &self,
         addr: Addr,
         uid: &str,
@@ -687,7 +687,14 @@ impl Engine {
         let size = a.item.file.size;
         let modified = a.item.file.modified;
         let count = a.count.clone();
+        let expected = a.snapshot.clone();
         self.enqueue(uid.clone(), async move {
+            let mut source = source;
+            if let Some(snapshot) = expected
+                && let Err(e) = snapshot.validate_file(&mut source).await
+            {
+                return Job::Done(uid, Err(e));
+            }
             Job::Done(
                 uid,
                 tcp::upload(stream, source, fid, size, modified, count)
@@ -770,6 +777,12 @@ impl Engine {
             .map(|a| a.item.uid.clone())
             .collect();
         for id in keys {
+            if let Some(a) = self.pool.active.get_mut(&id)
+                && a.item.outgoing
+                && a.item.group_share.as_ref().is_some_and(|s| s.durable)
+            {
+                a.item.interrupted = true;
+            }
             self.end(&id, Stage::Cancelled, None)
         }
     }

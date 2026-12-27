@@ -13,16 +13,16 @@ pub struct FileSnapshot {
     pub digest: [u8; 32],
 }
 
-enum Content {
+pub(super) enum Content {
     File(Source),
     Folder(Folder),
 }
 /// Keep the checked file descriptor or the exact verified directory manifest
 /// through submission. The local UID links a terminal event to one attempt.
 pub struct CheckedOffer {
-    content: Content,
+    pub(super) content: Content,
     uid: Uuid,
-    snapshot: FileSnapshot,
+    pub(super) snapshot: FileSnapshot,
 }
 
 async fn hash_file(
@@ -45,6 +45,28 @@ async fn hash_file(
     }
     file.rewind().await?;
     Ok(())
+}
+
+impl FileSnapshot {
+    // Classic may wait minutes before accepting an offer, or request another
+    // download on the same ticket. Verify the handle we are going to send.
+    pub(super) async fn validate_file(&self, file: &mut File) -> io::Result<()> {
+        file.rewind().await?;
+        let mut h = Sha256::new();
+        hash_file(
+            file,
+            self.size,
+            self.modified,
+            &mut h,
+            &mut vec![0; 256 * 1024],
+        )
+        .await
+        .map_err(|_| io::Error::other("发送文件已变化"))?;
+        if <[u8; 32]>::from(h.finalize()) != self.digest {
+            return Err(io::Error::other("发送文件已变化"));
+        }
+        Ok(())
+    }
 }
 
 impl CheckedOffer {
@@ -159,6 +181,9 @@ mod tests {
             &folder,
             CheckedOffer::inspect(&root).await.unwrap().snapshot()
         );
+        let mut handle = File::open(&p).await.unwrap();
+        file.validate_file(&mut handle).await.unwrap();
+        assert_eq!(handle.stream_position().await.unwrap(), 0);
         std::fs::write(&p, b"xyz").unwrap();
         std::fs::File::options()
             .write(true)
@@ -166,6 +191,7 @@ mod tests {
             .unwrap()
             .set_modified(file.modified)
             .unwrap();
+        assert!(file.validate_file(&mut handle).await.is_err());
         assert_ne!(
             file.digest,
             CheckedOffer::inspect(&p).await.unwrap().snapshot().digest

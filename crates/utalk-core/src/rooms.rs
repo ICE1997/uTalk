@@ -129,7 +129,7 @@ pub struct Post {
     pub mentions: Vec<String>,
 }
 impl Post {
-    fn valid(&self, room: &Room) -> bool {
+    pub(crate) fn valid(&self, room: &Room) -> bool {
         valid_id(&self.id)
             && self.version == room.version
             && self.room == room.id
@@ -364,6 +364,9 @@ impl Engine {
             .filter(|(_, scope)| revoked(scope))
             .map(|(id, _)| id.clone())
             .collect();
+        if seat.state == State::Active && seat.native.as_ref().is_some_and(|n| !n.synced) {
+            self.mark_group_interrupted(&cancel);
+        }
         self.terminate(|t| cancel.contains(&t.uid), Stage::Cancelled);
         self.pending.retain(|&(addr, id), p| {
             if p.room.as_ref().is_some_and(revoked) {

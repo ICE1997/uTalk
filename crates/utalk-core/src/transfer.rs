@@ -1,4 +1,6 @@
 mod checked;
+mod durable;
+pub use durable::{GroupPlan, GroupTarget};
 mod folder;
 pub use checked::{CheckedOffer, FileSnapshot};
 pub(super) mod native;
@@ -34,6 +36,12 @@ pub enum Stage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupShare {
+    #[serde(default)]
+    pub durable: bool,
+    #[serde(default)]
+    pub auto_until: i64,
+    #[serde(skip)]
+    pub plan: Option<Box<GroupPlan>>,
     #[serde(default)]
     pub repeated: bool,
     pub room: String,
@@ -220,6 +228,7 @@ struct Active {
     sample: u64,
     save_as: Option<String>,
     source: Option<File>,
+    snapshot: Option<FileSnapshot>,
     count: streams::Counter,
     task: Option<AbortHandle>,
 }
@@ -406,6 +415,7 @@ impl Engine {
                 waiting_share: None,
                 item: item.clone(),
                 detached: false,
+                snapshot: None,
                 source,
                 since: Instant::now(),
                 sample: 0,
@@ -758,6 +768,20 @@ impl Engine {
         match result {
             Ok(()) => self.end(&uid, Stage::Completed, None),
             Err(e) => {
+                if a.item.outgoing
+                    && a.item.group_share.as_ref().is_some_and(|s| s.durable)
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::NotConnected
+                    )
+                {
+                    a.item.interrupted = true;
+                }
                 if a.native.is_some() {
                     self.diagnostics.file_error(e.kind());
                 }
@@ -778,6 +802,9 @@ impl Engine {
         }
         a.update_duration();
         let mut item = a.item.clone();
+        // A failed stream can still be pulled from the original Classic card.
+        // Explicit cancellation and roster invalidation must retire the ticket.
+        let replay_stage = stage;
         let (stage, detail) = if stage == Stage::Completed {
             item.interrupted = false;
             (stage, detail)
@@ -823,14 +850,18 @@ impl Engine {
             self.pending.remove(&(item.addr, item.packet));
         }
         if item.outgoing
-            && item.group_share.is_some()
+            && item
+                .group_share
+                .as_ref()
+                .is_some_and(|s| !s.durable || s.ticket.is_some())
             && !a.detached
-            && matches!(stage, Stage::Completed | Stage::Failed)
+            && matches!(replay_stage, Stage::Completed | Stage::Failed)
             && a.item.stage == Stage::Transferring
         {
             // Retain the outcome so a completed or rejected offer cannot be
             // converted to a direct invitation by a stale receipt.
-            a.item.stage = stage;
+            a.item.stage = replay_stage;
+            a.item.interrupted = false;
             self.pool.remember_share(a);
         }
         (self.emit)(Event::Transfer { item });
@@ -841,6 +872,9 @@ impl Engine {
     // user cancellation still goes straight to end() and discards new data.
     pub(super) async fn interrupt_transfers(&mut self) {
         for a in self.pool.active.values_mut() {
+            if a.item.outgoing && a.item.group_share.as_ref().is_some_and(|s| s.durable) {
+                a.item.interrupted = true;
+            }
             if a.item.stage != Stage::Transferring {
                 continue;
             }
@@ -961,6 +995,12 @@ impl Engine {
         }
     }
     pub(super) async fn cancel_file(&mut self, uid: &str) -> Result<()> {
+        if let Some(index) = self.pool.replay.iter().position(|a| {
+            a.item.uid == uid && a.item.group_share.as_ref().is_some_and(|s| s.durable)
+        }) {
+            self.pool.replay.remove(index);
+            return Ok(());
+        }
         self.cancel_with_detail(uid, None).await
     }
     async fn cancel_with_detail(&mut self, uid: &str, detail: Option<String>) -> Result<()> {

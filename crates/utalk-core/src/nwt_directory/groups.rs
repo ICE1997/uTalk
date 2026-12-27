@@ -446,6 +446,173 @@ async fn directory_loopback_independent_group_recipients() {
                 }
             }
         }
+        // Stage both recipients before dispatch, then send just one native
+        // folder invitation. Stale endpoints must not receive any attachment.
+        let root = dir.path().join("目录24");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/测试.bin"), &data).unwrap();
+        let checked = crate::CheckedOffer::inspect(&root).await.unwrap();
+        let snap = checked.snapshot().clone();
+        checked
+            .plan_group(&owner, post(&seat, ""), true, true)
+            .await
+            .unwrap();
+        let Update::Message {
+            details,
+            file: Some(staged),
+            ..
+        } = next_room(&mut tx).await
+        else {
+            panic!()
+        };
+        assert_eq!(details.deliveries.len(), 2);
+        assert!(
+            details
+                .deliveries
+                .iter()
+                .all(|d| d.individual && d.status == "queued")
+        );
+        let group = staged.group_share.unwrap();
+        let plan = group.plan.unwrap();
+        assert_eq!(plan.snapshot, snap);
+        assert_eq!(plan.addresses[&z], c);
+        let uid = details
+            .deliveries
+            .iter()
+            .find(|d| d.member.id == z)
+            .unwrap()
+            .uid
+            .clone()
+            .unwrap();
+        let target = |addr| crate::GroupTarget {
+            uid: uid.clone(),
+            room: seat.room.id.clone(),
+            author: seat.me.clone(),
+            post: group.post.clone(),
+            member: z.clone(),
+            addr: Some(addr),
+            individual: true,
+            repeated: false,
+            document: None,
+            auto_until: group.auto_until,
+        };
+        assert!(
+            crate::CheckedOffer::inspect(&root)
+                .await
+                .unwrap()
+                .send_group(&owner, target(b))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            owner.group_endpoint(&seat.room.id, &z, true).await.unwrap(),
+            c
+        );
+        crate::CheckedOffer::inspect(&root)
+            .await
+            .unwrap()
+            .send_group(&owner, target(c))
+            .await
+            .unwrap();
+        let invitation = direct(&mut second).await;
+        assert!(invitation.folder);
+        two.accept(invitation.uid, out.path().into()).await.unwrap();
+        for rx in [&mut tx, &mut second] {
+            loop {
+                if let Event::Transfer { item } = rx.recv().await.unwrap()
+                    && item.file.name == "目录24"
+                    && !matches!(
+                        item.stage,
+                        Stage::Waiting | Stage::Queued | Stage::Transferring
+                    )
+                {
+                    assert_eq!(item.stage, Stage::Completed, "{:?}", item.detail);
+                    if item.outgoing {
+                        assert_eq!(item.uid, uid);
+                        assert_eq!(item.group_share.unwrap().member, z);
+                    } else {
+                        assert_eq!(
+                            std::fs::read(item.path.unwrap().join("sub/测试.bin")).unwrap(),
+                            data
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), direct(&mut first))
+                .await
+                .is_err()
+        );
+        // Explicit retries must reach the receiver even if the first
+        // document is still in its deduplication window.
+        let src = root.join("sub/测试.bin");
+        crate::CheckedOffer::inspect(&src)
+            .await
+            .unwrap()
+            .plan_group(&owner, post(&seat, ""), false, false)
+            .await
+            .unwrap();
+        let Update::Message {
+            details,
+            file: Some(staged),
+            ..
+        } = next_room(&mut tx).await
+        else {
+            panic!()
+        };
+        let uid = details
+            .deliveries
+            .iter()
+            .find(|d| d.member.id == z)
+            .unwrap()
+            .uid
+            .clone()
+            .unwrap();
+        let mut previous = None;
+        for repeated in [false, true] {
+            let job = crate::GroupTarget {
+                uid: uid.clone(),
+                room: seat.room.id.clone(),
+                author: seat.me.clone(),
+                post: details.id.clone(),
+                member: z.clone(),
+                addr: Some(c),
+                individual: false,
+                repeated,
+                document: staged.classic_document.clone(),
+                auto_until: 0,
+            };
+            crate::CheckedOffer::inspect(&src)
+                .await
+                .unwrap()
+                .send_group(&owner, job)
+                .await
+                .unwrap();
+            let t = room_file(&mut second, false, false).await;
+            let share = t.group_share.unwrap();
+            assert_ne!(previous, share.ticket);
+            previous = share.ticket;
+            two.accept(t.uid, out.path().into()).await.unwrap();
+            for rx in [&mut tx, &mut second] {
+                loop {
+                    if let Event::Transfer { item } = rx.recv().await.unwrap()
+                        && item.file.name == "测试.bin"
+                        && item.stage == Stage::Completed
+                    {
+                        if item.outgoing {
+                            assert_eq!(item.uid, uid);
+                            assert_eq!(item.group_share.unwrap().repeated, repeated);
+                        } else {
+                            assert_eq!(std::fs::read(item.path.unwrap()).unwrap(), data);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        owner.cancel(uid).await.unwrap();
         for h in [&one, &two, &owner] {
             h.stop().await.unwrap();
         }

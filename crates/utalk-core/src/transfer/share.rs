@@ -6,7 +6,7 @@ use crate::nwt_codec::{
     share::{self, Attachment, Control},
 };
 
-fn ticket() -> u64 {
+pub(super) fn ticket() -> u64 {
     (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61)
 }
 
@@ -116,7 +116,10 @@ impl Engine {
 
     pub(crate) fn retry_group(&mut self, old: Transfer, to_direct: bool) -> Result<()> {
         let link = old.group_share.as_ref().ok_or(Error::Inactive)?;
-        if (to_direct && !old.outgoing) || self.pool.active.contains_key(&old.uid) {
+        if (to_direct && !old.outgoing)
+            || (old.outgoing && link.durable)
+            || self.pool.active.contains_key(&old.uid)
+        {
             return Err(Error::Inactive);
         }
         if old.outgoing {
@@ -192,7 +195,7 @@ impl Engine {
         Ok(())
     }
 
-    fn attach_share(
+    pub(super) fn attach_share(
         &mut self,
         item: &mut Transfer,
         device: String,
@@ -209,6 +212,9 @@ impl Engine {
             service.hold(*item.addr.ip(), true);
         }
         item.group_share = Some(Box::new(GroupShare {
+            durable: false,
+            auto_until: 0,
+            plan: None,
             repeated: false,
             ticket: Some(id.clone()),
             room: room.into(),
@@ -236,6 +242,9 @@ impl Engine {
         let source = Source::open(path, false).await?;
         let mut item = self.queue_native(addr, device.clone(), source, None, None, None)?;
         item.group_share = Some(Box::new(GroupShare {
+            durable: false,
+            auto_until: 0,
+            plan: None,
             repeated: false,
             ticket: None,
             room: post.room.clone(),
