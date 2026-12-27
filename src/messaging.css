@@ -114,6 +114,9 @@
 .due-toast button {
   padding: 0.25rem;
 }
+.draft-toast {
+  bottom: 8.5rem;
+}
 .forward-dialog {
   gap: 0.65rem;
 }
@@ -236,5 +239,8 @@
     bottom: auto;
     left: auto;
     right: 0.65rem;
+  }
+  .draft-toast {
+    top: 9rem;
   }
 }

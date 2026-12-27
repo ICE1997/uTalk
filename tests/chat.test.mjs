@@ -402,6 +402,30 @@ function desktop() {
     clients: [],
     logs: [],
   });
+  const drafts = (window.mcpDrafts = []);
+  window.addDraft = (overrides = {}) => {
+    drafts.unshift({
+      id: "draft-" + (drafts.length + 1),
+      client: "本机助理",
+      key: "a",
+      name: "林清",
+      address: "192.0.2.11:2425",
+      protocol: "uTalk 安全连接",
+      text: "已经确认，周五交付。",
+      source: 4,
+      quote: "周五可以发第一版吗？",
+      created_at: Date.now(),
+      expires_at: Date.now() + 900000,
+      status: "pending",
+      ...overrides,
+    });
+    handlers["mcp-drafts"]?.();
+  };
+  window.updateDraft = (id, status) => {
+    drafts.find((d) => d.id === id).status = status;
+    handlers["mcp-drafts"]?.();
+  };
+  window.openDrafts = () => handlers["mcp-open-drafts"]?.();
   let serial = 0;
   function mcpConfig() {
     return JSON.stringify({
@@ -439,21 +463,41 @@ function desktop() {
       calls.push({ cmd, args });
       const { key, change, id, text, filter } = args;
       switch (cmd) {
+        case "mcp_drafts":
+          return structuredClone(drafts);
+        case "mcp_approve": {
+          const draft = drafts.find((d) => d.id === id);
+          if (
+            locked ||
+            draft.status !== "pending" ||
+            Date.now() >= draft.expires_at
+          )
+            throw Error("草稿不可用");
+          if (window.failDraft) throw Error("接收方已离线");
+          draft.text = text;
+          window.updateDraft(id, "sending");
+          return;
+        }
+        case "mcp_reject":
+          window.updateDraft(id, "rejected");
+          return;
         case "mcp_status":
           return structuredClone(mcp);
         case "mcp_toggle":
           mcp.enabled = args.enabled;
           return;
         case "mcp_grant": {
+          const { canDraft, ...grant } = args;
+          grant.can_draft = canDraft;
           if (id) {
             Object.assign(
               mcp.clients.find((c) => c.id === id),
-              args,
+              grant,
             );
             return { config: null };
           }
           mcp.clients.push({
-            ...args,
+            ...grant,
             id: "client-1",
             connected: false,
             last_used: null,
@@ -3890,9 +3934,7 @@ test("MCP 管理按需加载、单独授权会话、配置只可复制一次、�
   const add = modal.getByRole("button", { name: "新增客户端" });
   await click("设置");
   assert.equal(
-    await page.evaluate(() =>
-      window.calls.some((c) => c.cmd.startsWith("mcp_")),
-    ),
+    await page.evaluate(() => window.calls.some((c) => c.cmd === "mcp_status")),
     false,
   );
   await click("AI 与 MCP");
@@ -3933,6 +3975,7 @@ test("MCP 管理按需加载、单独授权会话、配置只可复制一次、�
     "1".padStart(64, "0"),
   );
   const client = await page.evaluate(() => window.mcp.clients[0]);
+  assert.equal(client.can_draft, false);
   assert.deepEqual(client.keys, [
     "room:nwt:" + "f".repeat(32),
     "192.0.2.13:2425",
@@ -4124,4 +4167,203 @@ test("MCP 一键复制 Codex TOML 保留中文路径、空格和反斜线，重�
   await modal.getByText(/无法生成 Codex 配置/).waitFor();
   assert.equal(await page.evaluate(() => window.copied), expected(2));
   assert.ok(!(await modal.innerText()).includes("0".repeat(63)));
+});
+
+test("MCP 配置检查不显示凭证，草稿权限默认关闭且不能仅授予群聊", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const modal = page.getByRole("dialog");
+  await page.evaluate(() => {
+    window.mcp.enabled = true;
+    window.groupTransfer();
+  });
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("配置检查");
+  await modal.getByText("D:/uTalk/utalk-mcp.exe").waitFor();
+  await modal.getByText("0 / 0 已连接").waitFor();
+  assert.ok(!(await modal.innerText()).includes("UTALK_MCP_TOKEN"));
+  await shot("mcp-diagnostic");
+  await click("授权客户端");
+  await click("新增客户端");
+  await modal.getByLabel("客户端名称").fill("草稿助理");
+  const toggle = modal.getByRole("switch", { name: "允许提交单聊草稿" });
+  const submit = modal.getByRole("button", { name: "授权并生成配置" });
+  await modal.getByRole("checkbox", { name: /绘图小组/ }).check();
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  await toggle.click();
+  await modal.getByText(/至少选择一个单聊联系人/).waitFor();
+  assert.ok(await submit.isDisabled());
+  await modal.getByRole("checkbox", { name: /林清/ }).check();
+  await submit.click();
+  await click("暂不复制");
+  assert.equal(
+    await page.evaluate(() => window.mcp.clients[0].can_draft),
+    true,
+  );
+  await click("编辑授权");
+  assert.equal(await toggle.getAttribute("aria-checked"), "true");
+  await toggle.click();
+  await click("保存授权");
+  await modal.getByText("授权已更新").waitFor();
+  assert.equal(
+    await page.evaluate(() => window.mcp.clients[0].can_draft),
+    false,
+  );
+  await modal.getByRole("button", { name: /AI 草稿审批/ }).click();
+  await modal.getByText("暂无 AI 草稿").waitFor();
+  await click("返回 MCP 设置");
+  await modal.getByRole("button", { name: "配置检查" }).waitFor();
+});
+
+test("MCP 草稿保留引用和编辑正文，新增请求不抢占审批，确认后只发送一次", async (t) => {
+  const { page, click, shot } = await screen(t);
+  const quote = "段落 <原文>\n下一行  ";
+  const text = "周五交付初稿。\n保留 <正文> 🙂";
+  const review = page.locator(".approval-review");
+  const badge = page.locator('[aria-label="AI 草稿审批"] .nav-count');
+  const calls = () =>
+    page.evaluate(() =>
+      window.calls.filter((c) => c.cmd === "mcp_approve").map((c) => c.args),
+    );
+  await page.evaluate((quote) => window.addDraft({ quote }), quote);
+  await badge.waitFor();
+  assert.equal(await badge.textContent(), "1");
+  await page
+    .locator(".draft-toast")
+    .getByText(/AI 草稿待审批/)
+    .click();
+  const editor = page.getByLabel("草稿正文");
+  await editor.waitFor();
+  assert.equal(await review.locator("blockquote").textContent(), quote);
+  await review.getByText("192.0.2.11:2425").waitFor();
+  await review.getByText("uTalk 安全连接").waitFor();
+  await review.getByText("本机助理").waitFor();
+  await review.getByText("林清").waitFor();
+  await editor.fill("🙂".repeat(2001));
+  const start = page.getByRole("button", { name: "核对发送" });
+  assert.ok(await start.isDisabled());
+  await editor.fill("🙂".repeat(2000));
+  assert.ok(await start.isEnabled());
+  await editor.fill("hello\u202e123");
+  await review.getByText(/无效控制字符/).waitFor();
+  assert.ok(await start.isDisabled());
+  await editor.fill(text);
+  await shot("mcp-approvals");
+  await start.click();
+  assert.deepEqual(await calls(), []);
+  assert.equal(await review.locator(".approval-body").textContent(), text);
+  await click("继续编辑");
+  assert.equal(await editor.inputValue(), text);
+  await click("核对发送");
+  await page.evaluate(() =>
+    window.addDraft({
+      name: "陈松",
+      key: "b",
+      address: "192.0.2.12:2425",
+      quote: null,
+      source: null,
+      protocol: "内网通原生",
+      client: "本机助手B",
+      text: "第二条",
+    }),
+  );
+  const list = page.locator(".approval-list");
+  await list.getByText("陈松").waitFor();
+  await review.locator(".approval-recipient").getByText("林清").waitFor();
+  assert.equal(await review.locator("blockquote").textContent(), quote);
+  assert.equal(await review.locator(".approval-body").textContent(), text);
+  await shot("mcp-review");
+  await list.getByText("陈松").click();
+  assert.equal(await editor.inputValue(), "第二条");
+  await list.getByText("林清").click();
+  assert.equal(await editor.inputValue(), text);
+  await click("核对发送");
+  await click("确认发送");
+  await review.getByText("正在发送").waitFor();
+  assert.deepEqual(await calls(), [{ id: "draft-1", text }]);
+  await page.evaluate(() => window.updateDraft("draft-1", "delivered"));
+  await review.getByText("已送达").waitFor();
+  await list.getByText("陈松").click();
+  assert.equal(await review.locator("blockquote").count(), 0);
+  await click("拒绝草稿");
+  await review.getByText("已拒绝").waitFor();
+  await badge.waitFor({ state: "detached" });
+  assert.deepEqual(await calls(), [{ id: "draft-1", text }]);
+  await list.getByText("林清").click();
+  await click("定位原消息");
+  await page.locator('.located[data-id="4"]').waitFor();
+});
+
+test("MCP 托盘打开暗色窄窗审批，客户端取消及过期立即阻止发送", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => window.addDraft());
+  await page.locator(".draft-toast").waitFor();
+  await page.evaluate(() => window.openDrafts());
+  const modal = page.getByRole("dialog");
+  const first = modal.locator(".approval-list button").first();
+  const review = modal.locator(".approval-review");
+  await first.click();
+  await review.locator(".approval-clock").waitFor();
+  await shot("mcp-narrow");
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await click("核对发送");
+  await page.evaluate(() => window.updateDraft("draft-1", "cancelled"));
+  await review.getByText("已取消").waitFor();
+  assert.equal(await review.getByText("确认发送").count(), 0);
+  await click("草稿列表");
+  await page.evaluate(() =>
+    window.addDraft({ text: "即将过期", expires_at: Date.now() + 2000 }),
+  );
+  await first.getByText("即将过期").click();
+  await review.getByText("已过期").waitFor();
+  assert.equal(await review.getByText("核对发送").count(), 0);
+  assert.ok(
+    !(await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "mcp_approve"),
+    )),
+  );
+});
+
+test("MCP 锁定期间忽略草稿更新，解锁后恢复待审，失败后仍需重新确认", async (t) => {
+  const { page, click } = await screen(t);
+  await click("设置");
+  await click("安全与隐私");
+  await click("隐私");
+  await page.getByLabel("自动锁定").selectOption("1");
+  await page.getByLabel("新 PIN").fill("123456");
+  await page.getByLabel("重复 PIN").fill("123456");
+  await click("保存隐私设置");
+  await page.getByText("隐私设置已保存").waitFor();
+  await click("立即锁定");
+  await page.getByText("uTalk 已锁定").waitFor();
+  const count = () =>
+    page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "mcp_drafts").length,
+    );
+  const before = await count();
+  await page.evaluate(() => {
+    window.addDraft();
+    window.openDrafts();
+    window.dispatchEvent(new Event("focus"));
+  });
+  assert.equal(await count(), before);
+  assert.equal(await page.locator(".draft-toast").count(), 0);
+  await page.getByLabel("应用 PIN").fill("123456");
+  await click("解锁");
+  await page.locator(".draft-toast").waitFor();
+  assert.ok((await count()) > before);
+  await click("AI 草稿审批");
+  await page.evaluate(() => {
+    window.failDraft = true;
+  });
+  await click("核对发送");
+  await click("确认发送");
+  await page.getByText(/接收方已离线/).waitFor();
+  await page.getByLabel("草稿正文").waitFor();
+  assert.equal(await page.getByRole("button", { name: "确认发送" }).count(), 0);
+  await page.evaluate(() => window.updateDraft("draft-1", "failed"));
+  await page.locator(".approval-review").getByText("发送失败").waitFor();
+  assert.equal(await page.getByLabel("草稿正文").count(), 0);
 });

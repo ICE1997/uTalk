@@ -1,4 +1,5 @@
 import { Reminders } from "./Reminders";
+import { useMcpDrafts } from "./mcpDrafts";
 import { Portrait, loadPortrait } from "./OwnCard";
 import { Security } from "./Security";
 import { Library } from "./Library";
@@ -8,6 +9,7 @@ import {
   Search,
   ArrowDownUp,
   ChartNoAxesColumnIncreasing,
+  ClipboardCheck,
   MessagesSquare,
   Radio,
   Settings,
@@ -40,6 +42,7 @@ const NetworkPanel = lazy(async () => ({
 }));
 const Transfers = lazy(() => import("./TransferCenter"));
 const McpPanel = lazy(() => import("./McpPanel"));
+const McpApprovals = lazy(() => import("./McpApprovals"));
 
 function SelfButton({ open }: { open: () => void }) {
   useEffect(loadPortrait, []);
@@ -120,6 +123,7 @@ export function App() {
     | "settings"
     | "security"
     | "mcp"
+    | "approvals"
     | NetworkTab
     | "transfers"
     | "search"
@@ -141,6 +145,21 @@ export function App() {
   }
   const [fileKey, setFileKey] = useState("");
   const [drawer, setDrawer] = useState(false);
+  const [returnToMcp, setReturnToMcp] = useState(false);
+  function review(fromMcp = false) {
+    setReturnToMcp(fromMcp);
+    setDrawer(false);
+    setModal("approvals");
+  }
+  const inbox = useMcpDrafts(modal === "approvals", () => {
+    // A tray click must not discard an open credential, file or editor dialog.
+    if (!document.querySelector('[role="dialog"]:not([data-closed])')) review();
+  });
+  function locate(key: string, id: number) {
+    setModal(null);
+    setDrawer(false);
+    void useSession.getState().locate(key, id);
+  }
   const { peers, selected, select, error, tab, unreadJump } = useSession();
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
@@ -238,6 +257,21 @@ export function App() {
         <Button
           size="icon"
           variant="ghost"
+          aria-label="AI 草稿审批"
+          title="AI 草稿审批"
+          aria-pressed={modal === "approvals"}
+          onClick={() => review()}
+        >
+          <ClipboardCheck />
+          {inbox.count > 0 && (
+            <span className="nav-count">
+              {inbox.count > 99 ? "99+" : inbox.count}
+            </span>
+          )}
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
           aria-label="文件传输"
           title="文件传输"
           aria-pressed={modal === "transfers"}
@@ -267,6 +301,17 @@ export function App() {
           <Settings />
         </Button>
       </nav>
+      {!modal && inbox.toast && (
+        <div className="due-toast draft-toast" role="status">
+          <button onClick={() => review()}>
+            <ClipboardCheck size={16} />
+            {inbox.count} 条 AI 草稿待审批 · 查看
+          </button>
+          <button aria-label="收起审批提示" onClick={inbox.dismiss}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
       {drawer && (
         <button
           className="backdrop"
@@ -330,11 +375,13 @@ export function App() {
                   ? "settings-dialog security-dialog"
                   : modal === "mcp"
                     ? "settings-dialog mcp-dialog"
-                    : modal === "settings"
-                      ? "settings-dialog preferences-dialog"
-                      : networkOpen
-                        ? "network-dialog"
-                        : ""
+                    : modal === "approvals"
+                      ? "approvals-dialog"
+                      : modal === "settings"
+                        ? "settings-dialog preferences-dialog"
+                        : networkOpen
+                          ? "network-dialog"
+                          : ""
           }
         >
           {library ? (
@@ -357,11 +404,17 @@ export function App() {
             <Suspense fallback={<span role="status">正在加载 MCP 设置…</span>}>
               <McpPanel
                 back={() => setModal("settings")}
-                locate={(key, id) => {
-                  setModal(null);
-                  setDrawer(false);
-                  void useSession.getState().locate(key, id);
-                }}
+                locate={locate}
+                review={() => review(true)}
+                pending={inbox.count}
+              />
+            </Suspense>
+          ) : modal === "approvals" ? (
+            <Suspense fallback={<span role="status">正在加载 AI 草稿…</span>}>
+              <McpApprovals
+                back={returnToMcp ? () => setModal("mcp") : undefined}
+                locate={locate}
+                inbox={inbox}
               />
             </Suspense>
           ) : modal === "settings" ? (

@@ -4,6 +4,7 @@ import { Switch } from "@base-ui/react/switch";
 import {
   ArrowLeft,
   Check,
+  ClipboardCheck,
   Copy,
   KeyRound,
   MessageSquareText,
@@ -31,6 +32,7 @@ type Client = {
   keys: string[];
   days: number;
   connected: boolean;
+  can_draft: boolean;
   last_used: number | null;
 };
 type Status = {
@@ -52,7 +54,13 @@ type View =
   | { page: "edit"; client?: Client }
   | { page: "reset" | "revoke"; client: Client }
   | { page: "copy"; config: string; name: string };
-type Grant = { id: string | null; name: string; days: number; keys: string[] };
+type Grant = {
+  id: string | null;
+  name: string;
+  days: number;
+  keys: string[];
+  canDraft: boolean;
+};
 
 // Format only on demand. Never surface JSON parse errors containing the token.
 function codexToml(config: string) {
@@ -114,6 +122,7 @@ function GrantEditor({
   const peers = useSession((s) => s.peers);
   const [name, rename] = useState(client?.name ?? "");
   const [days, setDays] = useState(String(client?.days ?? 7));
+  const [canDraft, allowDraft] = useState(client?.can_draft ?? false);
   const [query, search] = useState("");
   const [pickedOnly, filter] = useState(false);
   const [shown, expand] = useState(60);
@@ -141,7 +150,11 @@ function GrantEditor({
     (c) =>
       c.id !== client?.id && c.name.toLowerCase() === name.trim().toLowerCase(),
   );
+  const needsDirect =
+    canDraft &&
+    ![...keys].some((k) => peers[k] && !peers[k].seat && eligible(peers[k]));
   const valid =
+    !needsDirect &&
     !!name.trim() &&
     !duplicate &&
     Number.isInteger(Number(days)) &&
@@ -169,6 +182,7 @@ function GrantEditor({
             name: name.trim(),
             days: Number(days),
             keys: [...keys],
+            canDraft,
           });
       }}
     >
@@ -205,6 +219,31 @@ function GrantEditor({
         每次查询可读取最近 1–90 天内的记录，包含授权后收到的新消息。AI
         客户端可能会将查询结果发送给云端模型。
       </p>
+      <div className="mcp-policy">
+        <div>
+          <label htmlFor="mcp-draft">允许提交单聊草稿</label>
+          <p id="mcp-draft-help" className="mcp-caption">
+            仅限在线的 uTalk
+            加密单聊和内网通原生单聊。每条草稿都要由你审批发送，群聊始终只读。
+          </p>
+        </div>
+        <Switch.Root
+          id="mcp-draft"
+          className="setting-switch"
+          aria-label="允许提交单聊草稿"
+          aria-describedby="mcp-draft-help"
+          checked={canDraft}
+          disabled={busy}
+          onCheckedChange={allowDraft}
+        >
+          <Switch.Thumb />
+        </Switch.Root>
+      </div>
+      {needsDirect && (
+        <p className="mcp-warning" role="alert">
+          允许提交草稿时，请至少选择一个单聊联系人。
+        </p>
+      )}
       <div className="mcp-row">
         <strong>允许读取的会话</strong>
         <button
@@ -341,7 +380,7 @@ function Confirmation({
   );
 }
 
-const tabs = ["授权客户端", "调用记录", "消息定位"];
+const tabs = ["授权客户端", "调用记录", "消息定位", "配置检查"];
 const tools: Record<string, string> = {
   list_contacts: "联系人",
   list_conversations: "会话列表",
@@ -349,6 +388,11 @@ const tools: Record<string, string> = {
   get_messages: "读取消息",
   list_transfers: "传输状态",
   list_unread: "未读消息",
+  draft_message: "创建草稿",
+  draft_reply: "创建回复草稿",
+  get_draft_status: "草稿状态",
+  list_drafts: "草稿列表",
+  cancel_draft: "取消草稿",
 };
 function stamp(ms: number) {
   return new Date(ms).toLocaleString("zh-CN", { hour12: false });
@@ -379,12 +423,65 @@ function Audit({ logs }: { logs: Status["logs"] }) {
   );
 }
 
+function ConfigurationCheck({ status }: { status: Status }) {
+  const active = status.clients.filter((c) => status.enabled && c.connected);
+  return (
+    <>
+      <dl className="mcp-checks">
+        <div>
+          <dt>本机桥接程序</dt>
+          <dd>{status.available ? "可用" : "不可用"}</dd>
+        </div>
+        <div>
+          <dt>服务状态</dt>
+          <dd>
+            {status.warning
+              ? "请检查启动提示"
+              : status.enabled
+                ? "已开启"
+                : "已关闭"}
+          </dd>
+        </div>
+        <div>
+          <dt>客户端连接</dt>
+          <dd>
+            {active.length} / {status.clients.length} 已连接
+          </dd>
+        </div>
+        <div>
+          <dt>程序路径</dt>
+          <dd>
+            <code>{status.path || "无法获取"}</code>
+          </dd>
+        </div>
+      </dl>
+      <p className="mcp-caption">
+        {!status.available
+          ? "请将 utalk-mcp.exe 与桌面程序放在同一目录。"
+          : !status.enabled
+            ? "启用本机 MCP 服务后再尝试连接。"
+            : !status.clients.length
+              ? "请添加受信任的客户端并复制配置。"
+              : !active.length
+                ? "请核对客户端的启动路径，发起一次工具调用后刷新。"
+                : "当前已验证的连接来自 " +
+                  active.map((c) => c.name).join("、") +
+                  "。"}
+      </p>
+    </>
+  );
+}
+
 export default function McpPanel({
   back,
   locate,
+  review,
+  pending,
 }: {
   back: () => void;
   locate: (key: string, id: number) => void;
+  review: () => void;
+  pending: number;
 }) {
   const [status, setStatus] = useState<Status>();
   const [view, navigate] = useState<View>({ page: "main" });
@@ -499,7 +596,7 @@ export default function McpPanel({
           )}
         </DialogTitle>
         <DialogDescription className="sr-only">
-          管理本机 AI 客户端的只读访问、调用记录和消息引用。
+          管理本机 AI 客户端的会话访问、草稿审批、调用记录和消息引用。
         </DialogDescription>
       </DialogHeader>
       {!isTauri() ? (
@@ -621,10 +718,19 @@ export default function McpPanel({
           <div className="mcp-privacy">
             <ShieldCheck size={17} />
             <p>
-              仅允许读取已授权的联系人、消息和传输状态。AI
+              默认仅允许读取已授权的联系人、消息和传输状态。AI
               客户端可能会将查询结果发送给云端模型。
             </p>
           </div>
+          <Button
+            variant="outline"
+            className="mcp-review"
+            disabled={busy}
+            onClick={review}
+          >
+            <ClipboardCheck />
+            AI 草稿审批<span className="ml-auto">{pending} 条待审</span>
+          </Button>
           <div className="security-tabs" role="group" aria-label="MCP 管理">
             {tabs.map((label, i) => (
               <button
@@ -673,7 +779,8 @@ export default function McpPanel({
                       )}
                     </div>
                     <p>
-                      {c.keys.length} 个会话 · 最近 {c.days} 天
+                      {c.keys.length} 个会话 · 最近 {c.days} 天 ·{" "}
+                      {c.can_draft ? "允许提交单聊草稿" : "只读"}
                     </p>
                     <small>
                       {c.last_used
@@ -717,6 +824,8 @@ export default function McpPanel({
             </>
           ) : tab === 1 ? (
             <Audit logs={status.logs} />
+          ) : tab === 3 ? (
+            <ConfigurationCheck status={status} />
           ) : (
             <form
               className="mcp-lookup"
