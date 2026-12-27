@@ -3,6 +3,7 @@ use utalk_domain::{Charset, Classic, Client, Event, FileSnapshot, Peer, Seat};
 use utalk_storage::{
     History, PAGE_SIZE,
     journal::{ECHO_KEY, Journal, Notice},
+    outbox::{SubmissionMode, TextSubmission},
 };
 
 fn new_id() -> String {
@@ -1680,7 +1681,9 @@ async fn deferred_send_is_bound_to_identity_and_never_replays_uncertain_claims()
     assert_eq!(db.queued_texts(&key).await.unwrap()[0].state, "unknown");
     let (id, text) = db.claim_text(&key, &p).await.unwrap().unwrap();
     assert_eq!(text, "已提交");
-    db.finish_queued(id, true).await.unwrap();
+    db.finish_queued(id, TextSubmission::Accepted)
+        .await
+        .unwrap();
     assert!(db.claim_text(&key, &p).await.unwrap().is_none());
     db.cancel_text(&key, claimed.0).await.unwrap();
     assert!(db.queued_texts(&key).await.unwrap().is_empty());
@@ -1714,7 +1717,9 @@ async fn queued_text_stays_visible_and_is_never_imported_from_backup() {
     other = device.clone();
     other.addr.set_port(2426);
     let (id, _) = db.claim_text(&key, &other).await.unwrap().unwrap();
-    db.finish_queued(id, true).await.unwrap();
+    db.finish_queued(id, TextSubmission::Accepted)
+        .await
+        .unwrap();
     db.restore(&data).await.unwrap();
     assert!(db.queued_texts(&key).await.unwrap().is_empty());
 }
@@ -1770,7 +1775,9 @@ async fn outbox_deadline_manual_claim_and_cancel_selection_are_atomic() {
         db.cancel_pending_texts(&key, &[first.id, 3]).await.unwrap(),
         1
     );
-    db.finish_queued(first.id, true).await.unwrap();
+    db.finish_queued(first.id, TextSubmission::Accepted)
+        .await
+        .unwrap();
     db.close().await;
     let pool =
         sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path))
@@ -2197,8 +2204,8 @@ async fn queued_files_are_private_atomic_bound_and_survive_a_restart() {
         vec![(id, snapshot)]
     );
     let (a, b) = tokio::join!(
-        db.claim_attachment(&key, &p, id, "a", false),
-        db.claim_attachment(&key, &p, id, "b", true)
+        db.claim_attachment(&key, &p, id, "a", SubmissionMode::Automatic),
+        db.claim_attachment(&key, &p, id, "b", SubmissionMode::Manual)
     );
     assert_ne!(a.unwrap(), b.unwrap());
     assert!(db.cancel_text(&key, id).await.is_err());
@@ -2244,9 +2251,19 @@ async fn only_confirmed_interruptions_rearm_automatic_attachments() {
         for n in 1..=3 {
             let uid = format!("task-{id}-{n}");
             assert!(
-                db.claim_attachment(&key, &p, id, &uid, manual)
-                    .await
-                    .unwrap()
+                db.claim_attachment(
+                    &key,
+                    &p,
+                    id,
+                    &uid,
+                    if manual {
+                        SubmissionMode::Manual
+                    } else {
+                        SubmissionMode::Automatic
+                    }
+                )
+                .await
+                .unwrap()
             );
             let mut item:Transfer=serde_json::from_value(serde_json::json!({
              "uid":uid,"addr":p.addr,"packet":id*10+n,"file":{"id":1,"name":"f","size":3,"modified":0,"image":false},

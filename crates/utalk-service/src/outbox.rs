@@ -6,7 +6,10 @@ use std::{
 };
 use tokio::sync::oneshot;
 use utalk_core::{CheckedOffer, FileSnapshot, Peer, secure::Policy};
-use utalk_storage::journal::{ECHO_KEY, peer_key};
+use utalk_storage::{
+    journal::{ECHO_KEY, peer_key},
+    outbox::{AttachmentFailure, SubmissionMode, TextSubmission},
+};
 
 pub async fn prepare_choices(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileSnapshot>> {
     if paths.len() > 32 {
@@ -235,7 +238,7 @@ pub(crate) async fn run(ctx: Arc<Context>, key: String, batch: Batch) {
         if !available(&live, folder) {
             continue;
         }
-        let _ = dispatch(&ctx, &key, route, id, &snapshot, false).await;
+        let _ = dispatch(&ctx, &key, route, id, &snapshot, SubmissionMode::Automatic).await;
         ctx.events.changed(&key);
     }
 }
@@ -263,7 +266,8 @@ async fn drain_text(ctx: &Context, key: &str, route: &Route) {
             Err(utalk_core::Error::Offline | utalk_core::Error::Identity) => {
                 ctx.db.release_unsubmitted_text(id).await
             }
-            _ => ctx.db.finish_queued(id, result.is_ok()).await,
+            Ok(_) => ctx.db.finish_queued(id, TextSubmission::Accepted).await,
+            Err(_) => ctx.db.finish_queued(id, TextSubmission::Failed).await,
         };
         ctx.events.changed(key);
         if let Err(e) = recorded {
@@ -281,7 +285,7 @@ async fn submit(ctx: &Context, route: &Route, key: &str, id: i64) -> Result<()> 
     if key != ECHO_KEY
         && let Some((_, snapshot)) = ctx.db.pending_files(key, &peer, Some(id)).await?.pop()
     {
-        return dispatch(ctx, key, route, id, &snapshot, true).await;
+        return dispatch(ctx, key, route, id, &snapshot, SubmissionMode::Manual).await;
     }
     let (_, body) = ctx
         .db
@@ -296,7 +300,11 @@ async fn submit(ctx: &Context, route: &Route, key: &str, id: i64) -> Result<()> 
             .await
             .map_err(Error::from)
     };
-    ctx.db.finish_queued(id, result.is_ok()).await?;
+    let status = match result {
+        Ok(_) => TextSubmission::Accepted,
+        Err(_) => TextSubmission::Failed,
+    };
+    ctx.db.finish_queued(id, status).await?;
     result
 }
 
@@ -306,13 +314,13 @@ async fn dispatch(
     route: &Route,
     id: i64,
     snapshot: &FileSnapshot,
-    manual: bool,
+    mode: SubmissionMode,
 ) -> Result<()> {
     let peer = route.peer()?;
     ctx.authorize(key, &peer)?;
     let inspected = tokio::select! {
-        _=ctx.cancelled()=>return Err(Error::Reconnecting),
-        result=CheckedOffer::inspect(&snapshot.path)=>result,
+        _ = ctx.cancelled() => return Err(Error::Reconnecting),
+        result = CheckedOffer::inspect(&snapshot.path) => result,
     };
     let checked = match inspected {
         Ok(file) if file.snapshot() == snapshot => file,
@@ -325,25 +333,26 @@ async fn dispatch(
     let peer = route.peer()?;
     ctx.authorize(key, &peer)?;
     if !available(&peer, snapshot.items.is_some())
-        || !ctx
-            .db
-            .claim_attachment(key, &peer, id, &uid, manual)
-            .await?
+        || !ctx.db.claim_attachment(key, &peer, id, &uid, mode).await?
     {
         return Err(Error::Invalid("连接已变化、任务已过期或已被处理"));
     }
     if route.peer().is_err() || ctx.authorize(key, &peer).is_err() {
-        if manual {
-            ctx.db.attachment_rejected(&uid, false).await?;
+        if mode == SubmissionMode::Manual {
+            ctx.db
+                .attachment_rejected(&uid, AttachmentFailure::Rejected)
+                .await?;
         } else {
             ctx.db.release_unsubmitted_attachment(&uid).await?;
         }
         return Err(Error::Reconnecting);
     }
     if let Err(e) = checked.submit(&ctx.handle, &peer).await {
-        ctx.db
-            .attachment_rejected(&uid, matches!(e, utalk_core::Error::Closed))
-            .await?;
+        let failure = match e {
+            utalk_core::Error::Closed => AttachmentFailure::Unknown,
+            _ => AttachmentFailure::Rejected,
+        };
+        ctx.db.attachment_rejected(&uid, failure).await?;
         return Err(e.into());
     }
     Ok(())

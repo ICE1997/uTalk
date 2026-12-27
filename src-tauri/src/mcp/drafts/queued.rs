@@ -175,7 +175,10 @@ impl Store {
             }
             // A submitted message must never be re-armed merely because no
             // receipt arrived. The send record tracks its eventual receipt.
-            let _ = self.db.finish_queued(row, true).await;
+            let _ = self
+                .db
+                .finish_queued(row, utalk_storage::outbox::TextSubmission::Accepted)
+                .await;
             self.notify_outbox(&key);
         }
         let mut l = self.live.lock().unwrap();
