@@ -2,21 +2,21 @@
 
 按使用场景查能力和限制，按编号去 [ROADMAP.md](ROADMAP.md) 查缺口、复现步骤和验收标准。日常操作见 [README](README.md)，协议实测见 [互通记录](docs/compatibility.md)，代码分层见 [维护指南](docs/architecture.md)。
 
-**审计基线**　2026-12-27，Windows 桌面源码 `dadb7ca`。版本号仍为 1.6.0。本表包含 `3408b50` 打包后合入的文件传输精简（`4505ae4`、`dadb7ca`）。同名旧便携包可能仍有九个筛选项，核对时请看提交和实际界面。
+**当前版本**　Windows 桌面版 1.7.0。2026-12-27 的首次审计基线为 `dadb7ca`。本版包括文件传输精简（`4505ae4`、`dadb7ca`）和 A01–A08 的修复，分阶段提交与验证见[路线图](ROADMAP.md)。
 
 ## 规划前先看这里
 
-| 经常被重复提出的需求 | 已交付的部分 | 真正剩下的工作 |
+| 经常被重复提出的需求 | 已交付的部分 | 本版变化或现有限制 |
 | --- | --- | --- |
-| 全局搜索、定位、会话草稿、多选转发 | `ab97b83` 已引入，侧栏放大镜或 Ctrl + K 可用 | 统一不同入口的联系人匹配，见 A08 |
-| 群发、建群、多人选择 | `14134ec` 已有群发与群聊入口。现有两种表单共用成员选择逻辑 | 转发另有选择器。保留各协议的收件资格，见 A08 |
-| 多目标、合并转发、仅重试失败项 | `2693ec4` 和 v0.26.0 已有。首次全部提交成功会自动关窗 | 转发与群发只支持在线目标。群发结果归属另有问题，见 A03、E01 |
-| 离线发送 | v0.15.0 待发文字、v0.22.0 待发附件、v1.6.0 统一编辑器与顺序恢复 | 修正离线回复上限和过期占位，见 A04、A05 |
-| 附件中断恢复 | 单聊续传、原生群重试、逐人可靠传输均已存在 | 区分原群卡片和单聊重邀。优先处理完成状态写入，见 A01、V02 |
-| 文件传输精简 | 当前源码的全局和会话文件页都使用四个筛选 | 侧栏、会话待处理仍有旧判断，见 A06、A07 |
+| 全局搜索、定位、会话草稿、多选转发 | `ab97b83` 已引入，侧栏放大镜或 Ctrl + K 可用 | 已统一联系人匹配，见 A08 |
+| 群发、建群、多人选择 | `14134ec` 已有群发与群聊入口。现有两种表单共用成员选择逻辑 | 共用搜索规则，保留各入口收件资格，见 A08 |
+| 多目标、合并转发、仅重试失败项 | `2693ec4` 和 v0.26.0 已有。首次全部提交成功会自动关窗 | 已修复群发回执归属。转发与群发仍仅支持在线目标，见 A03、E01 |
+| 离线发送 | v0.15.0 待发文字、v0.22.0 待发附件、v1.6.0 统一编辑器与顺序恢复 | 已修正离线回复上限和过期占位，见 A04、A05 |
+| 附件中断恢复 | 单聊续传、原生群重试、逐人可靠传输均已存在 | 已修复完成状态并发写入。经典版群卡与单聊重邀的差异仍需实机核对，见 A01、V02 |
+| 文件传输精简 | 当前源码的全局和会话文件页都使用四个筛选 | 侧栏和会话待处理已共用文件分类，见 A06、A07 |
 | AI 直发 | v1.1.0 已取消草稿审批，v1.2.0 已有快捷授权 | 维护工具和授权的一致性，见 T03 |
 
-**本次盘点共 42 项**，其中 27 项已实现，13 项部分实现，1 项待实测，1 项暂缓。
+**本次盘点共 42 项**，其中 34 项已实现，6 项部分实现，1 项待实测，1 项暂缓。
 
 **状态读法**　“已实现”表示可以从列出的入口使用。“部分”表示同一场景有明确缺口或受渠道限制。“待实测”表示尚缺指定环境的验收。“暂缓”表示已决定延后。功能可用与所有客户端均已实测是两个独立判断。行尾证据指向实现或可复核的用例，历史版本的实测范围单列在文末。
 
@@ -51,9 +51,9 @@
 | 编号 | 状态 | 入口、能力与边界 | 证据 |
 | --- | --- | --- | --- |
 | C01 | 已实现 | 会话置顶、拖动排序、隐藏、免打扰、未读标记、全部已读、只看未读、@我、跳转首条未读。本机已读状态不等于远端已读回执 | [会话](tests/ui/conversations.cases.mjs) · [阅读位置](src/features/chat/useConversationHistory.ts) |
-| C02 | 部分 | 会话 → 待处理汇总待发、提醒、待办、群邀请、未确认及文件异常。文件异常与传输页归类存在偏差，见 A07 | [汇总](src/features/chat/pendingThreads.ts) |
+| C02 | 已实现 | 会话 → 待处理汇总待发、提醒、待办、群邀请、未确认及文件异常。文件与传输页共用分类，待发接管的中断由原任务提示，见 A07 | [汇总](src/features/chat/pendingThreads.ts) |
 | C03 | 已实现 | 同一输入框编辑图文，支持粘贴、截图、自定义表情、拖入、重排、撤销、输入法和发送快捷键。重连保留本次选择。重启只恢复未发草稿的文字、引用和待补附件数 | [编辑器](tests/ui/composer.cases.mjs) · [草稿](src/stores/drafts.ts) |
-| C04 | 部分 | 已确认的桌面待发在 SQLite 中按会话排队。每会话上限 32 项，保留的过期记录也占位。复查设备、引用及文件快照，内网通和 uTalk 的引用限额在界面上尚未完全区分 | [调度](crates/utalk-service/src/outbox.rs) · [入队](crates/utalk-storage/src/outbox/composition.rs) |
+| C04 | 已实现 | 已确认的桌面待发在 SQLite 中按会话排队。每个单聊与 MCP 共用 32 项，过期记录另留最近 32 项。复查设备、引用及文件快照。uTalk 的 4096 字正文限额独立于引用，内网通把引用前缀计入限额，见 A04、A05 | [调度](crates/utalk-service/src/outbox.rs) · [入队](crates/utalk-storage/src/outbox/composition.rs) |
 | C05 | 已实现 | 原气泡可取消、编辑待发文字、重试明确失败项。会话设置可批量取消。原文删除或撤回会使未提交的引用失效。结果未知不自动补发，旧手动任务仍需确认 | [气泡操作](tests/ui/queued-actions.cases.mjs) · [存储](crates/utalk-storage/src/outbox/) |
 | C06 | 已实现 | 消息菜单支持复制、引用、收藏、提醒、置顶、多选、删除。撤回受两分钟窗口、协议和原生文档标识限制。取消文件邀请无法删除对方已保存的文件 | [菜单](src/features/chat/ChatActions.tsx) · [撤回](crates/utalk-service/src/recall.rs) |
 | C07 | 已实现 | 自动折叠可识别的内网通推广后缀，可查看原文。旧协议编码不兼容时提示修改 | [后缀处理](crates/utalk-storage/src/promotion.rs) · [原生单聊](tests/ui/native-chat.cases.mjs) |
@@ -62,7 +62,7 @@
 
 | 编号 | 状态 | 入口、能力与边界 | 证据 |
 | --- | --- | --- | --- |
-| H01 | 部分 | Ctrl + K 全局搜索，按类别找人、消息和文件，支持收藏和定位原文。主通讯录的拼音匹配尚未覆盖其余找人入口，见 A08 | [全局检索](src/features/history/Library.tsx) · [联系人匹配](src/features/contacts/contactSearch.ts) |
+| H01 | 已实现 | Ctrl + K 全局搜索，按类别找人、消息和文件，支持收藏和定位原文。与联系人、建群、群发、转发、MCP 自定义选人共用拼音和多词匹配，见 A08 | [全局检索](src/features/history/Library.tsx) · [联系人匹配](src/features/contacts/contactSearch.ts) |
 | H02 | 已实现 | 会话内搜索、按日期跳转、分页回看、选取日期范围导出 TXT 或 HTML。导出为明文，包含附件名称，不复制附件内容 | [历史用例](tests/ui/history.cases.mjs) · [时间线](crates/utalk-storage/src/timeline.rs) |
 | H03 | 已实现 | 输入 `/` 或 Ctrl + / 选择常用语。铃铛查看提醒与待办，可完成或定位原文。消息置顶、收藏和会话置顶有各自作用范围 | [个人工具](src-tauri/src/personal.rs) · [提醒](src/features/history/Reminders.tsx) |
 | H04 | 已实现 | 多选最多 20 条，Shift 连选，Ctrl + Shift + F 转发。逐条或合并，预览后可发给多人。仅支持已完成的单文件、图片，文件夹需重新选择。合并记录在兼容端展示方式不同 | [计划与资格](src/lib/forwarding.ts) · [失败重试](src/features/chat/ForwardDialog.tsx) · [用例](tests/ui/forwarding.cases.mjs) |
@@ -75,7 +75,7 @@
 | G02 | 待实测 | 互通群走内网通原生协议，需要匹配的设备标识、兼容模式和可用的群通道。已验证模拟经典版端点，真实三方组合见 V02 | [选人规则](src/features/groups/roomContacts.ts) · [混合群回环](crates/utalk-core/src/nwt_directory/groups/mixed.rs) |
 | G03 | 已实现 | 群消息支持引用、@、图片、文件、成员详情和逐人状态。原生群 @ 依赖文本匹配，原生群文字没有送达回执。两个群协议均不提供群组端到端加密 | [原生群](tests/ui/native-groups.cases.mjs) · [成员状态](src/features/groups/DeliveryInfo.tsx) |
 | G04 | 已实现 | 两类群可为单条文字选择补发。支持引用、提及、按成员停止或补发。混合图文、转发和 MCP 不使用这个开关。撤回、删除、离群会影响任务 | [群文字](crates/utalk-service/src/room_text.rs) · [成员任务](src/features/groups/RoomTextTasks.tsx) |
-| G05 | 部分 | 群聊 → 群发消息。按组筛选、跨组勾选、全选、去重、预览、逐人提交和跟踪结果。每人收到单聊，互相看不到名单。同文案并发时可能误计回执，见 A03 | [选择器](src/features/groups/RoomRecipients.tsx) · [结果](src/features/groups/BatchDelivery.tsx) |
+| G05 | 已实现 | 群聊 → 群发消息。按组筛选、跨组勾选、全选、去重、预览、逐人提交和跟踪结果。每人收到单聊，互相看不到名单。文字按本地项目编号、文件按传输 UID 跟踪，重复回执仅统计一次，见 A03 | [选择器](src/features/groups/RoomRecipients.tsx) · [结果](src/features/groups/BatchDelivery.tsx) |
 | G06 | 已实现 | 已有原生群须接受邀请并等群主同步名单。提供同步重试、成员侧栏、个人免打扰和向选中成员分别发送文件的入口 | [群管理](src/features/groups/RoomPanel.tsx) · [群服务](crates/utalk-service/src/roster.rs) |
 
 ### 图片、文件与文件夹
@@ -88,7 +88,7 @@
 | F04 | 部分 | 单聊中断后保留部分内容，重新邀请时选择原目录并校验。待发附件失联后可在有效期内再邀请两次。主动取消、强退、断电不保证保存断点。普通 IPMsg、内嵌图片无此自动续传 | [续传](crates/utalk-core/src/resume.rs) · [待发附件](crates/utalk-storage/src/outbox/attachments.rs) |
 | F05 | 部分 | 原生群卡可按成员重试。兼容的经典版群可选「可靠传输」逐人发送单聊邀请，按需自动补发。含 uTalk 成员的互通群走群卡片。两条路径的续传能力见下表 | [群附件](crates/utalk-core/src/transfer/durable.rs) · [持久任务](crates/utalk-storage/src/group_jobs.rs) |
 | F06 | 已实现 | 文件传输、聊天文件共用「全部、进行中、待处理、已完成」。来件等我接收归待处理，等对方或自动续传归进行中。取消、拒绝、过期保留在全部。混合结果的群卡优先待处理 | [界面分类](src/features/transfers/transferStatus.ts) · [分页前分类](crates/utalk-storage/src/files/scope.rs) |
-| F07 | 部分 | 方向、名称、图片筛选，勾选后批量接收、拒绝、暂停、恢复、重试或取消。可调并发、全局与单项限速、优先级。仅传输时显示实时速度。完成状态写入有并发风险，见 A01 | [批量目标](src/features/transfers/batchTargets.ts) · [传输回归](tests/ui/transfers.cases.mjs) |
+| F07 | 已实现 | 方向、名称、图片筛选，勾选后批量接收、拒绝、暂停、恢复、重试或取消。可调并发、全局与单项限速、优先级。仅传输时显示实时速度。完成结果和待发认领在同一事务中更新。写入失败时有限重试，见 A01 | [批量目标](src/features/transfers/batchTargets.ts) · [传输回归](tests/ui/transfers.cases.mjs) |
 
 ### 桌面、隐私与本地数据
 
@@ -97,8 +97,8 @@
 | D01 | 已实现 | 六类设置共用固定面板。个人资料含原生名片，网络设置内含地址和诊断。支持浅色、深色、跟随系统、字号、密度、分栏和窗口位置 | [设置](src/features/settings/Preferences.tsx) · [外观用例](tests/ui/appearance.cases.mjs) |
 | D02 | 已实现 | Windows 单实例、关闭到托盘、红点和未读总数、通知节流、唤回未读会话。登录启动与自动上线分别设置 | [托盘](src-tauri/src/tray.rs) · [启动选项](src-tauri/src/settings.rs) |
 | D03 | 已实现 | 支持 uTalk 设备间的安全单聊与指纹核对、应用锁、闲置锁定和通知隐私。锁定期间仍可收消息。应用锁不等于本地数据库加密，明文兼容协议另有边界 | [安全连接](crates/utalk-core/src/secure.rs) · [应用锁](src-tauri/src/security.rs) |
-| D04 | 部分 | 设置 → 安全与隐私 → 备份。受保护的 `.utbackup` 限本机当前 Windows 账户和安装，归档上限 128 MiB。聊天、收藏、联系人、群及附件元数据可恢复，附件实体、草稿、待发、私钥和偏好不随备份恢复 | [桌面备份](src-tauri/src/archive.rs) · [归档清单](crates/utalk-storage/src/archive.rs) |
-| D05 | 部分 | 成功还原会清空 MCP 客户端授权。原消息的置顶、提醒和待办也会消失，常用语独立保留。还原前自动生成的同格式备份同样不含这些标记，见 A02 | [还原与授权](src-tauri/src/mcp/history.rs) · [级联规则](crates/utalk-storage/src/schema.sql) |
+| D04 | 已实现 | 设置 → 安全与隐私 → 备份。受保护的 `.utbackup` 限本机当前 Windows 账户和安装，归档上限 128 MiB。聊天、收藏、联系人、群、附件元数据、消息置顶、提醒和待办可恢复，附件实体、草稿、待发、私钥和偏好不随备份恢复 | [桌面备份](src-tauri/src/archive.rs) · [归档清单](crates/utalk-storage/src/archive.rs) |
+| D05 | 已实现 | 成功还原会清空 MCP 客户端授权。常用语独立保留。新版自动备份含个人标记，已到期的提醒仅在列表显示。还原旧格式会清空置顶、提醒和待办，见 A02 | [还原与授权](src-tauri/src/mcp/history.rs) · [新旧格式回归](crates/utalk-storage/src/archive/tests.rs) |
 | D06 | 已实现 | 支持保留期限、启动清理与断开后手动清理。活跃任务有保护条件。删除聊天记录不会删除磁盘上的文件 | [清理逻辑](crates/utalk-storage/src/archive.rs) · [设置](src/features/settings/Security.tsx) |
 
 ### MCP、命令行与交付
