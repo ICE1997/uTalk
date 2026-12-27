@@ -43,7 +43,7 @@ impl Command {
     pub(super) fn classic(&self) -> bool {
         let id = match self {
             Self::Edit(Edit::Save { id, .. } | Edit::Join { id } | Edit::Leave { id }) => id,
-            Self::Rich(post, _) | Self::Send(post, _) | Self::Bundle(post, _) => &post.room,
+            Self::Rich(post, ..) | Self::Send(post, ..) | Self::Bundle(post, _) => &post.room,
             Self::ClassicDirect { .. } => return true,
             Self::Recall { room, .. } => {
                 return room.as_ref().is_some_and(|id| id.starts_with("nwt:"));
@@ -471,7 +471,7 @@ impl Engine {
                 revise(&mut s);
                 self.remember(s);
             }
-            Command::Send(post, file) => {
+            Command::Send(post, file, recipients) => {
                 let files = file
                     .into_iter()
                     .map(|(p, image)| {
@@ -482,10 +482,14 @@ impl Engine {
                         }
                     })
                     .collect();
-                return self.publish_classic(post, files).await;
+                return self
+                    .publish_classic(post, files, recipients.as_deref())
+                    .await;
             }
-            Command::Rich(post, parts) => return self.publish_rich(post, parts).await,
-            Command::Bundle(post, files) => return self.publish_classic(post, files).await,
+            Command::Rich(post, parts, recipients) => {
+                return self.publish_rich(post, parts, recipients.as_deref()).await;
+            }
+            Command::Bundle(post, files) => return self.publish_classic(post, files, None).await,
             Command::ClassicDirect { addr, uid, target } => {
                 check(valid_id(&target) && valid_id(&uid))?;
                 let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
@@ -815,7 +819,12 @@ impl Engine {
             });
         }
     }
-    async fn publish_classic(&mut self, post: Post, files: Vec<Attachment>) -> Result<()> {
+    async fn publish_classic(
+        &mut self,
+        post: Post,
+        files: Vec<Attachment>,
+        recipients: Option<&[String]>,
+    ) -> Result<()> {
         let seat = self.classic_seat(&post.room)?;
         check(current(&seat))?;
         let mut author = seat.room.member(&seat.me).unwrap().clone();
@@ -860,12 +869,7 @@ impl Engine {
         }
         let packet = classic_packet();
         let mut sent = false;
-        for m in seat
-            .room
-            .members
-            .iter()
-            .filter(|m| m.id != seat.me && m.joined)
-        {
+        for m in seat.recipients(recipients)? {
             let mut d = Delivery {
                 individual: matches!(files.as_slice(), [Attachment::MemberFile(_)]),
                 summary: None,
@@ -897,8 +901,14 @@ impl Engine {
                         let p = &rows[offset + i].0;
                         let mut t = match f {
                             Attachment::Image(path) => {
-                                self.group_image(addr, m.id.clone(), path.clone(), &mut parts)
-                                    .await?
+                                self.group_image(
+                                    addr,
+                                    m.id.clone(),
+                                    path.clone(),
+                                    &mut parts,
+                                    recipients.is_some(),
+                                )
+                                .await?
                             }
                             Attachment::MemberFile(_) => return Err(Error::File),
                             Attachment::File(path) => {

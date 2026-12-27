@@ -77,6 +77,24 @@ pub struct Seat {
     pub state: State,
 }
 impl Seat {
+    // Resolve the entire selection against the actor's current roster before
+    // sending anything. An invalid or empty selection never means "everyone".
+    fn recipients(&self, selected: Option<&[String]>) -> Result<Vec<&Member>> {
+        let mut members: Vec<_> = self
+            .room
+            .members
+            .iter()
+            .filter(|m| m.joined && m.id != self.me)
+            .collect();
+        if let Some(ids) = selected {
+            check(!ids.is_empty() && ids.len() <= members.len())?;
+            let mut pending: HashSet<_> = ids.iter().collect();
+            check(pending.len() == ids.len())?;
+            members.retain(|m| pending.remove(&m.id));
+            check(pending.is_empty())?;
+        }
+        Ok(members)
+    }
     pub fn key(&self) -> String {
         format!("room:{}", self.room.id)
     }
@@ -228,9 +246,9 @@ pub enum Inline {
     Image(PathBuf),
 }
 pub(super) enum Command {
-    Rich(Post, Vec<Inline>),
+    Rich(Post, Vec<Inline>, Option<Vec<String>>),
     Edit(Edit),
-    Send(Post, Option<(PathBuf, bool)>),
+    Send(Post, Option<(PathBuf, bool)>, Option<Vec<String>>),
     Bundle(Post, Vec<Attachment>),
     ClassicDirect {
         addr: Addr,
@@ -286,6 +304,23 @@ impl Handle {
         self.post_bundle(post, vec![Attachment::Folder(tree)]).await
     }
     pub async fn post_rich(&self, post: Post, parts: Vec<Inline>) -> Result<()> {
+        self.send_rich(post, parts, None).await
+    }
+    /// Post one Classic document only to the approved members at post.version.
+    pub async fn post_rich_selected(
+        &self,
+        post: Post,
+        parts: Vec<Inline>,
+        recipients: Vec<String>,
+    ) -> Result<()> {
+        self.send_rich(post, parts, Some(recipients)).await
+    }
+    async fn send_rich(
+        &self,
+        post: Post,
+        parts: Vec<Inline>,
+        recipients: Option<Vec<String>>,
+    ) -> Result<()> {
         let images = parts
             .iter()
             .filter(|p| matches!(p, Inline::Image(_)))
@@ -296,7 +331,7 @@ impl Handle {
                 && (2..=33).contains(&parts.len())
                 && (1..=16).contains(&images),
         )?;
-        self.space(Command::Rich(post, parts)).await
+        self.space(Command::Rich(post, parts, recipients)).await
     }
     pub async fn post_bundle(&self, post: Post, files: Vec<Attachment>) -> Result<()> {
         check(
@@ -324,7 +359,19 @@ impl Handle {
         self.space(Command::Bundle(post, files)).await
     }
     pub async fn post(&self, post: Post, file: Option<(PathBuf, bool)>) -> Result<()> {
-        self.space(Command::Send(post, file)).await
+        self.space(Command::Send(post, file, None)).await
+    }
+    /// Post only to the approved members at post.version. Supply a fresh post.id
+    /// on each retry. Classic non-image files use the persistent group job API.
+    pub async fn post_selected(
+        &self,
+        post: Post,
+        file: Option<(PathBuf, bool)>,
+        recipients: Vec<String>,
+    ) -> Result<()> {
+        check(!post.room.starts_with("nwt:") || !matches!(file, Some((_, false))))?;
+        self.space(Command::Send(post, file, Some(recipients)))
+            .await
     }
     pub async fn recall_native(&self, addr: Addr, uid: String, target: String) -> Result<()> {
         self.space(Command::ClassicDirect { addr, uid, target })
@@ -557,7 +604,9 @@ impl Engine {
             Command::ClassicDirect { .. } => Err(Error::Inactive),
             Command::Rich(..) => Err(Error::Room("图文消息仅支持内网通原生群")),
             Command::Bundle(..) => Err(Error::Folder("群文件夹仅支持内网通原生群")),
-            Command::Send(post, file) => self.publish(post, file).await,
+            Command::Send(post, file, recipients) => {
+                self.publish(post, file, recipients.as_deref()).await
+            }
             Command::Recall {
                 room,
                 target,
@@ -599,7 +648,12 @@ impl Engine {
         }
     }
 
-    async fn publish(&mut self, mut post: Post, file: Option<(PathBuf, bool)>) -> Result<()> {
+    async fn publish(
+        &mut self,
+        mut post: Post,
+        file: Option<(PathBuf, bool)>,
+        recipients: Option<&[String]>,
+    ) -> Result<()> {
         let seat = self.seat(&post.room)?;
         let author = seat.room.member(&seat.me).cloned().ok_or(Error::Offline)?;
         check(seat.state == State::Active && author.joined)?;
@@ -614,10 +668,7 @@ impl Engine {
         let mut deliveries = vec![];
         let mut first = None;
         let mut packet = None;
-        for m in &seat.room.members {
-            if m.id == seat.me || !m.joined {
-                continue;
-            }
+        for m in seat.recipients(recipients)? {
             let data = self.payload(&m.id, Wire::Post(post.clone()))?;
             let mut d = Delivery {
                 individual: false,
@@ -630,7 +681,12 @@ impl Engine {
             if let Ok(peer) = self.endpoint(&m.id) {
                 let addr = peer.addr;
                 let result = if let Some((path, image)) = &file {
-                    let Ok(source) = transfer::Source::open(path.clone(), *image).await else {
+                    let source = if recipients.is_some() {
+                        transfer::Source::open_reviewed(path.clone(), *image).await
+                    } else {
+                        transfer::Source::open(path.clone(), *image).await
+                    };
+                    let Ok(source) = source else {
                         d.status = "failed".into();
                         deliveries.push(d);
                         continue;

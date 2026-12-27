@@ -115,6 +115,16 @@ impl Handle {
 }
 impl Source {
     pub(super) async fn open(path: PathBuf, image: bool) -> Result<Self> {
+        Self::open_file(path, image, false).await
+    }
+
+    /// The desktop has already checked the entire path and holds it against
+    /// replacement. Keep the contents immutable until this transfer completes.
+    pub(crate) async fn open_reviewed(path: PathBuf, image: bool) -> Result<Self> {
+        Self::open_file(path, image, true).await
+    }
+
+    async fn open_file(path: PathBuf, image: bool, _reviewed: bool) -> Result<Self> {
         let name = path
             .file_name()
             .and_then(|v| v.to_str())
@@ -123,7 +133,13 @@ impl Source {
         if !tokio::fs::symlink_metadata(&path).await?.is_file() {
             return Err(Error::File);
         }
-        let file = File::open(&path).await?;
+        let mut options = tokio::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        if _reviewed {
+            options.share_mode(1); // FILE_SHARE_READ
+        }
+        let file = options.open(&path).await?;
         let stat = file.metadata().await?;
         if !stat.is_file() || stat.len() == 0 {
             return Err(Error::File);

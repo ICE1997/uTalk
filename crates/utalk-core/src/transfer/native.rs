@@ -186,6 +186,59 @@ impl Handle {
         self.request(Action::ReceiveImage(uid, scope, dir, limit))
             .await
     }
+    /// One approved attachment, with an optional native inline image caption.
+    /// A chosen classic route must never downgrade to a plain IPMsg invitation.
+    pub async fn offer_reviewed(
+        &self,
+        peer: &Peer,
+        path: PathBuf,
+        image: bool,
+        uid: Uuid,
+        caption: Option<String>,
+    ) -> Result<()> {
+        if peer.changed {
+            return Err(Error::Identity);
+        }
+        let mut source = Source::open_reviewed(path, image).await?;
+        source.uid = uid;
+        let action =
+            if peer.native_chat && peer.fingerprint.is_none() && peer.native_file_port.is_some() {
+                let device = peer.nwt_uid.clone().ok_or(Error::Offline)?;
+                let digest = if image {
+                    Some(tcp::image_digest(&mut source.file, source.meta.size).await?)
+                } else {
+                    None
+                };
+                if let Some(text) = caption {
+                    if !nwt_text::valid_text(&text) {
+                        return Err(Error::File);
+                    }
+                    Action::NativeRich(
+                        peer.addr,
+                        device,
+                        vec![
+                            Prepared::Text(text, None),
+                            Prepared::Image(Box::new(source), digest.ok_or(Error::File)?),
+                        ],
+                    )
+                } else {
+                    Action::NativeOffer(peer.addr, device, Box::new(source), digest)
+                }
+            } else if peer.fingerprint.is_some() && caption.is_none() && self.files_enabled() {
+                Action::Offer(
+                    peer.addr,
+                    peer.user.clone(),
+                    peer.host.clone(),
+                    Box::new(source),
+                )
+            } else {
+                return Err(Error::Offline);
+            };
+        self.expecting(peer.fingerprint.clone())
+            .request(action)
+            .await
+    }
+
     pub async fn offer_for(&self, peer: &Peer, path: PathBuf, image: bool) -> Result<()> {
         let handle = self.expecting(peer.fingerprint.clone());
         if peer.native_file_port.is_some() {
@@ -290,8 +343,13 @@ impl Engine {
         device: String,
         path: PathBuf,
         parts: &mut Vec<serde_json::Value>,
+        reviewed: bool,
     ) -> Result<Transfer> {
-        let mut source = Source::open(path, true).await?;
+        let mut source = if reviewed {
+            Source::open_reviewed(path, true).await?
+        } else {
+            Source::open(path, true).await?
+        };
         let digest = tcp::image_digest(&mut source.file, source.meta.size).await?;
         self.queue_native(addr, device, source, Some(digest), Some(parts), None)
     }

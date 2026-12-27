@@ -10,7 +10,12 @@ struct Row {
     deliveries: Vec<Delivery>,
 }
 impl Engine {
-    pub(super) async fn publish_rich(&mut self, mut post: Post, parts: Vec<Inline>) -> Result<()> {
+    pub(super) async fn publish_rich(
+        &mut self,
+        mut post: Post,
+        parts: Vec<Inline>,
+        recipients: Option<&[String]>,
+    ) -> Result<()> {
         let seat = self.classic_seat(&post.room)?;
         check(current(&seat) && valid_id(&post.id))?;
         let mut author = seat.room.member(&seat.me).ok_or(Error::Inactive)?.clone();
@@ -59,12 +64,7 @@ impl Engine {
         check(total <= 4096 && reply.is_none())?;
         let packet = classic_packet();
         let mut sent = false;
-        for member in seat
-            .room
-            .members
-            .iter()
-            .filter(|m| m.joined && m.id != seat.me)
-        {
+        for member in seat.recipients(recipients)? {
             let addr = self.group_peer(&member.id).map(|p| p.addr);
             let mut items = Vec::with_capacity(images);
             let attempt = async {
@@ -76,7 +76,13 @@ impl Engine {
                 for r in &rows {
                     if let Some(path) = &r.path {
                         let mut item = self
-                            .group_image(addr, member.id.clone(), path.clone(), &mut dt)
+                            .group_image(
+                                addr,
+                                member.id.clone(),
+                                path.clone(),
+                                &mut dt,
+                                recipients.is_some(),
+                            )
                             .await?;
                         self.bind_classic_document(&mut item, &post.id);
                         items.push(item);

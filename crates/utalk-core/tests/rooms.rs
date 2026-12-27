@@ -71,8 +71,7 @@ fn post(room: &str, version: u32) -> Post {
     }
 }
 
-#[tokio::test]
-async fn three_nodes_membership_receipts_files_and_stale_rosters() {
+async fn invited_nodes() -> (ClientNode, ClientNode, ClientNode, String) {
     let (mut a, mut b, mut c) = (
         ClientNode::new("甲").await,
         ClientNode::new("乙").await,
@@ -97,6 +96,100 @@ async fn three_nodes_membership_receipts_files_and_stale_rosters() {
         .unwrap();
     b.version(1, State::Invited).await;
     c.version(1, State::Invited).await;
+    (a, b, c, id)
+}
+
+#[tokio::test]
+async fn selected_posts_validate_the_entire_roster_before_sending_and_keep_delivery_routes() {
+    let (mut a, mut b, mut c, id) = invited_nodes().await;
+    b.h.edit_room(Edit::Join { id: id.clone() }).await.unwrap();
+    b.version(2, State::Active).await;
+    // Only B has joined. A mixed list cannot partially dispatch to B.
+    assert!(
+        a.h.post_selected(post(&id, 2), None, vec![b.id.clone(), c.id.clone()])
+            .await
+            .is_err()
+    );
+    c.h.edit_room(Edit::Join { id: id.clone() }).await.unwrap();
+    for node in [&mut a, &mut b, &mut c] {
+        node.version(3, State::Active).await;
+    }
+    for (version, recipients) in [
+        (2, vec![b.id.clone()]),
+        (4, vec![b.id.clone()]),
+        (3, vec![]),
+        (3, vec![b.id.clone(), b.id.clone()]),
+        (3, vec![b.id.clone(), a.id.clone()]),
+        (3, vec![b.id.clone(), new_id()]),
+    ] {
+        assert!(
+            a.h.post_selected(post(&id, version), None, recipients)
+                .await
+                .is_err()
+        );
+    }
+    let mut retry = post(&id, 3);
+    retry.mentions.push(b.id.clone());
+    a.h.post_selected(retry.clone(), None, vec![b.id.clone()])
+        .await
+        .unwrap();
+    let Update::Message {
+        details,
+        packet,
+        seat,
+        ..
+    } = a.message().await
+    else {
+        panic!()
+    };
+    assert_eq!(seat.room.members.len(), 3);
+    assert_eq!(details.id, retry.id);
+    assert_eq!(details.deliveries.len(), 1);
+    assert_eq!(details.deliveries[0].member.id, b.id);
+    assert_eq!(details.deliveries[0].route, Some((b.h.addr(), packet)));
+    assert!(
+        matches!(b.message().await, Update::Message {details,..} if details.id == retry.id && details.mentions == retry.mentions)
+    );
+    a.wait(|e| matches!(e, Event::Delivered {addr,id} if *addr == b.h.addr() && *id == packet))
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("附件.txt");
+    std::fs::write(&path, "重试").unwrap();
+    let attachment = post(&id, 3);
+    a.h.post_selected(attachment.clone(), Some((path, false)), vec![c.id.clone()])
+        .await
+        .unwrap();
+    let Update::Message {
+        details,
+        file: Some(file),
+        ..
+    } = a.message().await
+    else {
+        panic!()
+    };
+    assert_eq!(details.id, attachment.id);
+    assert_eq!(details.deliveries.len(), 1);
+    assert_eq!(details.deliveries[0].member.id, c.id);
+    assert_eq!(details.deliveries[0].uid.as_ref(), Some(&file.uid));
+    assert!(
+        matches!(c.message().await, Update::Message {details, file: Some(_), ..} if details.id == attachment.id)
+    );
+    // The next ordinary post reaches both members and neither has an extra message.
+    let full = post(&id, 3);
+    a.h.post(full.clone(), None).await.unwrap();
+    for node in [&mut b, &mut c] {
+        assert!(
+            matches!(node.message().await, Update::Message {details,..} if details.id == full.id)
+        );
+    }
+    for h in [a.h, b.h, c.h] {
+        h.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn three_nodes_membership_receipts_files_and_stale_rosters() {
+    let (mut a, mut b, mut c, id) = invited_nodes().await;
     assert!(b.h.post(post(&id, 1), None).await.is_err());
     b.h.edit_room(Edit::Join { id: id.clone() }).await.unwrap();
     b.version(2, State::Active).await;

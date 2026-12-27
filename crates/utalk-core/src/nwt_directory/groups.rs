@@ -122,6 +122,93 @@ async fn checkpoint(
     assert!(cache.finish::<()>(Err(loss.into())).await.is_err());
 }
 
+async fn selected_documents(
+    owner: &Handle,
+    seat: &Seat,
+    tx: &mut Rx<Event>,
+    first: &mut Rx<Event>,
+    member: &str,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("示例.png");
+    std::fs::write(
+        &path,
+        include_bytes!("../../../../src-tauri/icons/icon.png"),
+    )
+    .unwrap();
+    let parts = || {
+        vec![
+            rooms::Inline::Text {
+                text: "说明".into(),
+                mentions: vec![],
+            },
+            rooms::Inline::Image(path.clone()),
+        ]
+    };
+    let target = || vec![member.to_owned()];
+    let mut stale = post(seat, "");
+    stale.version -= 1;
+    assert!(
+        owner
+            .post_rich_selected(stale, parts(), target())
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .post_rich_selected(post(seat, ""), parts(), vec![member.to_owned(); 2])
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .post_selected(post(seat, "不可发送"), None, vec![])
+            .await
+            .is_err()
+    );
+    let plain = post(seat, "仅补发给第一位成员");
+    let rich = post(seat, "");
+    owner
+        .post_selected(plain.clone(), None, target())
+        .await
+        .unwrap();
+    owner
+        .post_rich_selected(rich.clone(), parts(), target())
+        .await
+        .unwrap();
+    for (rx, outgoing) in [(tx, true), (first, false)] {
+        for index in 0..3 {
+            let Update::Message {
+                details,
+                text,
+                file,
+                ..
+            } = next_room(rx).await
+            else {
+                panic!()
+            };
+            if outgoing {
+                assert_eq!(details.deliveries.len(), 1);
+                let delivery = &details.deliveries[0];
+                assert_eq!(delivery.member.id, member);
+                assert_eq!(delivery.uid.as_ref(), file.as_ref().map(|f| &f.uid));
+                assert_eq!(delivery.status, if index == 2 { "pending" } else { "sent" });
+            }
+            if index == 0 {
+                assert_eq!(details.id, plain.id);
+                assert_eq!(text, plain.text);
+            } else {
+                assert_eq!(details.document.as_ref(), Some(&rich.id));
+                if index == 1 {
+                    assert_eq!(text, "说明");
+                } else {
+                    assert_eq!(file.unwrap().classic_document.as_ref(), Some(&rich.id));
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires three loopback addresses with UDP 9011/9012"]
 async fn directory_loopback_independent_group_recipients() {
@@ -176,6 +263,7 @@ async fn directory_loopback_independent_group_recipients() {
             }
         }
         while !roster(&mut first).await.room.joined(&z) {}
+        selected_documents(&owner, &seat, &mut tx, &mut first, &y).await;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("同一附件.bin");
         std::fs::write(&file, b"test").unwrap();
@@ -196,10 +284,11 @@ async fn directory_loopback_independent_group_recipients() {
         let mut cards = Vec::new();
         for rx in [&mut first, &mut second] {
             loop {
-                if let Update::Message {
-                    file: Some(card), ..
-                } = next_room(rx).await
-                {
+                if let Update::Message { file, .. } = next_room(rx).await {
+                    // Only the first member received the preceding text and rich
+                    // document. This ordinary file must be next for both peers.
+                    let card = file.expect("unexpected group text");
+                    assert_eq!(card.file.name, "同一附件.bin");
                     cards.push(card);
                     break;
                 }
