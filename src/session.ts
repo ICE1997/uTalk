@@ -1038,7 +1038,6 @@ function preferredTab(peers: Record<string, Contact>) {
     : ("contacts" as const);
 }
 type DirectoryEntry = { key: string; peer: Peer; last_seen?: number | null };
-const readDirectory = () => invoke<DirectoryEntry[]>("nwt_contacts");
 function mergeDirectory(
   peers: Record<string, Contact>,
   entries: DirectoryEntry[],
@@ -1071,19 +1070,11 @@ function mergeDirectory(
     }
   }
 }
-export async function refreshDirectory() {
-  const entries = await readDirectory();
-  useSession.setState((s) => {
-    const peers = { ...s.peers };
-    mergeDirectory(peers, entries);
-    return { peers };
-  });
-}
 async function loadPeers() {
   const [threads, profiles, directory, rooms] = await Promise.all([
     invoke<Thread[]>("threads"),
     invoke<Profile[]>("contact_profiles"),
-    readDirectory(),
+    invoke<DirectoryEntry[]>("nwt_contacts"),
     invoke<Seat[]>("room_list").catch(() => [] as Seat[]),
   ]);
   const peers: Record<string, Contact> = {};

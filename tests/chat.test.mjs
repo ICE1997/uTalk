@@ -1051,24 +1051,6 @@ function desktop() {
           });
         case "nwt_contacts":
           return structuredClone(directory);
-        case "import_nwt":
-          for (const card of args.cards) {
-            const addr = card.ip + ":2425";
-            directory.push({
-              key: addr,
-              peer: {
-                ...peers.b,
-                addr,
-                user: "",
-                host: "",
-                nick: card.name,
-                group: card.department,
-                discovery_only: true,
-              },
-            });
-          }
-          localStorage.setItem("test-roster", JSON.stringify(directory));
-          return args.cards.length;
         case "clear_nwt":
           localStorage.removeItem("test-roster");
           return directory.splice(0).length;
@@ -3307,70 +3289,89 @@ test("大部门按需展开，搜索仍可直接定位第 2048 人", async (t) =
   assert.equal(await page.getByLabel("输入消息").count(), 0);
 });
 
-test("本机通讯录拒绝重复项、预览表格、导入后重新加载并确认清除", async (t) => {
-  const { page, click, shot } = await screen(t);
-  const list = page.getByLabel("联系人列表");
+test("添加联系人只需 IP，网络设置不再提供导入入口", async (t) => {
+  const { page, click } = await screen(t);
   const modal = page.getByRole("dialog");
   await click("添加联系人");
-  await click("通讯录");
-  const paste = page.getByLabel("导入内网通联系人");
-  await paste.fill("192.0.2.21,方倩,总部/财务\n192.0.2.21,潘琪");
-  await modal.getByText(/IP 重复/).waitFor();
-  assert(await modal.getByRole("button", { name: "确认导入" }).isDisabled());
-  await paste.fill("192.0.2.21,方倩,总部//财务");
-  await modal.getByText(/部门最多三级/).waitFor();
-  await paste.fill("姓名\tIP地址\t部门\n方倩\t192.0.2.21\t总部/财务");
-  await modal.getByText("方倩", { exact: true }).waitFor();
-  await page.getByLabel("选择通讯录文件").setInputFiles({
-    name: "示例.csv",
-    mimeType: "text/csv",
-    buffer: Buffer.from(
-      'IP,姓名,部门\r\n192.0.2.21,"方倩",总部/财务\r\n192.0.2.22,唐宁,总部/研发/平台',
-    ),
-  });
-  await modal.getByText("唐宁", { exact: true }).waitFor();
-  assert.equal(
-    await page.evaluate(() => window.calls.some((c) => c.cmd === "import_nwt")),
-    false,
-  );
-  const confirmButton = modal.getByRole("button", { name: "确认导入 2 人" });
-  assert(
-    await confirmButton.evaluate(
-      (e) => getComputedStyle(e).color !== getComputedStyle(e).backgroundColor,
-    ),
-  );
-  await shot("import");
-  await page.setViewportSize({ width: 390, height: 680 });
-  assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
-  await shot("import-small");
-  await click("确认导入 2 人");
-  await modal.getByText(/已更新 2 人/).waitFor();
-  assert.equal(
-    await page.evaluate(() =>
-      window.calls.some((c) =>
-        ["refresh", "send", "configure_network"].includes(c.cmd),
-      ),
-    ),
-    false,
-  );
+  await modal.getByLabel("通过 IP 添加联系人").waitFor();
+  const tabs = modal.getByRole("group", { name: "网络选项" });
+  assert.deepEqual(await tabs.getByRole("button").allTextContents(), [
+    "连接方式",
+    "定向地址",
+    "网络诊断",
+  ]);
+  for (const name of ["定向地址", "连接方式"]) {
+    await click(name);
+    assert.equal(
+      await modal.locator('input[type="file"], textarea').count(),
+      0,
+    );
+    assert.doesNotMatch(await modal.innerText(), /导入|选择文件/);
+  }
+  await modal.getByText("本机内网通通讯录 · 1 人").waitFor();
+  assert.ok(await modal.getByLabel("清除本机内网通通讯录").isDisabled());
   await page.keyboard.press("Escape");
-  await page.setViewportSize({ width: 1080, height: 720 });
-  await list.getByText("唐宁").waitFor();
   await page.evaluate(() => window.presence("device"));
-  await list.getByText("192.0.2.13", { exact: true }).click();
+  await page
+    .getByLabel("联系人列表")
+    .getByText("192.0.2.13", { exact: true })
+    .click();
   await page.getByText(/已发现内网通设备/).waitFor();
-  await page.setViewportSize({ width: 1080, height: 850 });
-  await list.getByText("192.0.2.13", { exact: true }).scrollIntoViewIfNeeded();
-  await shot("directory");
+});
+
+test("旧版离线名片和部门仍可查看，仅断开后可确认清除", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "test-roster",
+      JSON.stringify([
+        {
+          key: "192.0.2.22:2425",
+          peer: {
+            addr: "192.0.2.22:2425",
+            client: "内网通",
+            user: "",
+            host: "",
+            nick: "唐宁",
+            group: "总部/研发/平台",
+            charset: "Gbk",
+            discovery_only: true,
+          },
+        },
+      ]),
+    );
+  });
   await page.reload({ waitUntil: "networkidle" });
   await click("联系人");
+  const list = page.getByLabel("联系人列表");
   await list.getByText("唐宁").waitFor();
   await list.getByText(/离线 · 192.0.2.22/).waitFor();
-  await click("添加联系人");
-  await click("通讯录");
-  await click("清除本机内网通通讯录");
+  await list.getByTitle("总部 · 在线 0 人，共 1 人").waitFor();
+  await click("设置");
+  await click("网络与连接");
+  const modal = page.getByRole("dialog");
+  await page.setViewportSize({ width: 390, height: 680 });
+  const clear = modal.getByRole("button", { name: "清除本机内网通通讯录" });
+  await modal.getByText("本机内网通通讯录 · 1 人").waitFor();
+  await modal.getByRole("button", { name: "开始发现" }).click();
+  await modal.getByText("断开连接后可清除。").waitFor();
+  assert.ok(await clear.isDisabled());
+  await click("断开连接");
+  await clear.click();
+  await modal.getByText(/聊天记录、备注和手动分组会保留/).waitFor();
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await click("取消");
+  const clears = () =>
+    page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "clear_nwt").length,
+    );
+  assert.equal(await clears(), 0);
+  await clear.click();
   await click("确认清除");
-  await modal.getByText(/已清除 2 条/).waitFor();
+  await modal.getByText(/已清除 1 条/).waitFor();
+  assert.equal(await clears(), 1);
+  assert.equal(await clear.count(), 0);
+  await page.setViewportSize({ width: 1080, height: 720 });
   await page.keyboard.press("Escape");
   await click("联系人");
   assert.equal(await list.getByText("唐宁").count(), 0);

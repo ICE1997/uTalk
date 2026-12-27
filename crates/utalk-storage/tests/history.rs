@@ -62,6 +62,7 @@ async fn profiles_and_network_survive_without_messages_and_respect_peer_identity
     let db = History::open(&path).await.unwrap();
     assert_eq!(db.network().await.unwrap(), prefs);
     assert!(db.threads().await.unwrap().is_empty());
+    assert_eq!(db.clear_nwt().await.unwrap(), 1);
     profile.alias = "小吴".into();
     assert_eq!(db.profiles().await.unwrap(), [profile.clone()]);
     let mut wrong = profile.clone();
@@ -1149,27 +1150,40 @@ async fn device_history_moves_and_restore_rolls_back_on_partial_failure() {
 }
 
 #[tokio::test]
-async fn nwt_directory_survives_without_chat_and_never_grants_online_status() {
-    use utalk_storage::AddressCard;
+async fn legacy_nwt_directory_survives_without_chat_and_never_grants_online_status() {
+    use sqlx::Connection;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("directory.sqlite");
-    let db = History::open(&path).await.unwrap();
-    let card = |ip: &str| AddressCard {
-        ip: ip.parse().unwrap(),
-        name: "小王".into(),
-        department: "总部 / 财务".into(),
-    };
-    assert!(
-        db.import_nwt(vec![card("192.0.2.5"), card("127.0.0.1")])
-            .await
-            .is_err()
-    );
-    assert!(db.nwt_contacts().await.unwrap().is_empty());
-    db.import_nwt(vec![card("192.0.2.5")]).await.unwrap();
-    assert_eq!(db.nwt_contacts().await.unwrap()[0].last_seen, None);
+    History::open(&path).await.unwrap().close().await;
+    // Older versions stored offline cards as a flat Peer without last_seen.
     let addr = "192.0.2.5:2425".parse().unwrap();
+    let mut legacy = Peer::nwt_device(addr);
+    legacy.nick = "小王".into();
+    legacy.group = "总部/财务".into();
+    let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+    let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
+    sqlx::query("INSERT INTO nwt_contacts(addr,peer_json) VALUES(?,?)")
+        .bind(addr.to_string())
+        .bind(serde_json::to_string(&legacy).unwrap())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let db = History::open(&path).await.unwrap();
+    let cached = db.nwt_contacts().await.unwrap().pop().unwrap();
+    assert_eq!(cached.peer, legacy);
+    assert_eq!(cached.last_seen, None);
+    let backup = db.backup().await.unwrap();
+    assert_eq!(db.clear_nwt().await.unwrap(), 1);
+    assert!(db.nwt_contacts().await.unwrap().is_empty());
+    db.restore(&backup).await.unwrap();
+    let restored = db.nwt_contacts().await.unwrap().pop().unwrap();
+    assert_eq!(restored.peer, legacy);
+    assert_eq!(restored.last_seen, None);
+
     let mut j = Journal::new(db.clone(), None);
     let hint = online(&mut j, Peer::nwt_device(addr)).await;
+    assert_eq!(hint, cached.key);
     let pending = db.nwt_contacts().await.unwrap().pop().unwrap();
     assert!(pending.peer.discovery_only);
     assert_eq!(pending.peer.nick, "小王");

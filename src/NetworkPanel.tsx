@@ -32,16 +32,24 @@ import {
 
 import { NativeDiagnostics } from "./NativeDiagnostics";
 import { Directory } from "./Directory";
-import { validIp } from "./contactList";
 
 const tabs = {
   network: "连接方式",
   addresses: "定向地址",
-  directory: "通讯录",
   logs: "网络诊断",
 };
 type NetworkTab = keyof typeof tabs;
 export type NetworkEntry = "network" | "addresses";
+
+function validIp(ip: string) {
+  const parts = ip.split(".");
+  return (
+    parts.length === 4 &&
+    parts.every((s) => /^(0|[1-9]\d{0,2})$/.test(s) && Number(s) <= 255) &&
+    ![0, 127].includes(Number(parts[0])) &&
+    Number(parts[0]) < 224
+  );
+}
 
 function addressError(
   values: string[],
@@ -261,16 +269,6 @@ export function NetworkPanel({
         ))}
       </div>
       <div className="network-body">
-        {tab === "directory" && (
-          <Directory
-            disabled={disabled}
-            pending={setPending}
-            finish={(message, failed) => {
-              setError(failed ? message : "");
-              setNotice(failed ? "" : message);
-            }}
-          />
-        )}
         {tab === "network" && (
           <>
             <div className="network-heading">
@@ -421,6 +419,14 @@ export function NetworkPanel({
                 最多三级，用 / 分隔。
               </p>
             </form>
+            <Directory
+              disabled={disabled}
+              pending={setPending}
+              finish={(message, failed) => {
+                setError(failed ? message : "");
+                setNotice(failed ? "" : message);
+              }}
+            />
           </>
         )}
         {tab === "addresses" && (

@@ -17,7 +17,7 @@ mod archive;
 mod directory;
 mod mcp_peers;
 pub use archive::MAX_ARCHIVE;
-pub use directory::{AddressCard, DirectoryEntry};
+pub use directory::DirectoryEntry;
 mod chat;
 use chat::Extra;
 pub use chat::{Change, Hit, ReplyRef, Search};
@@ -59,10 +59,8 @@ pub enum Error {
     InvalidProfile,
     #[error("地址、设备标识或原会话已变化，请重新核对两端名片")]
     Relocation,
-    #[error(
-        "名单须含有效且不重复的 IPv4、姓名和可选的三级部门。单次限 2048 人，通讯录限 16384 人。"
-    )]
-    InvalidCard,
+    #[error("内网通通讯录中的设备信息无效")]
+    InvalidDirectoryEntry,
     #[error("待发送消息过长、队列已满或设备标识无效")]
     InvalidPending,
     #[error("还有待发送消息或附件，请在待发送中心处理或等待传输完成")]

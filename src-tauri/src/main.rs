@@ -573,7 +573,6 @@ fn main() {
             network::configure_network,
             network::contact_profiles,
             network::nwt_contacts,
-            network::import_nwt,
             network::clear_nwt,
             network::save_profile,
             network::merge_native,

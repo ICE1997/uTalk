@@ -2,8 +2,7 @@
 //! A cached address can supply a display hint, never permission to send.
 use super::*;
 use serde::Deserialize;
-use std::net::{Ipv4Addr, SocketAddrV4};
-use utalk_core::{Client, PORT};
+use utalk_core::Client;
 
 const MAX_DIRECTORY: i64 = 16_384;
 
@@ -27,12 +26,7 @@ struct Card {
 pub(crate) fn trackable(p: &Peer) -> bool {
     p.client == Client::Nwt && !p.changed && p.node.is_none() && p.fingerprint.is_none()
 }
-#[derive(Deserialize)]
-pub struct AddressCard {
-    pub ip: Ipv4Addr,
-    pub name: String,
-    pub department: String,
-}
+
 fn known_group(group: &str) -> bool {
     !matches!(group.trim(), "" | "内网通联系人" | "内网通" | "未分组")
 }
@@ -41,7 +35,7 @@ fn stored(raw: &str) -> Result<Card> {
     let card: Card = serde_json::from_str(raw)?;
     let p = &card.peer;
     if p.client != Client::Nwt || p.fingerprint.is_some() || p.node.is_some() {
-        return Err(Error::InvalidCard);
+        return Err(Error::InvalidDirectoryEntry);
     }
     Ok(card)
 }
@@ -211,80 +205,6 @@ impl History {
         Ok(saved)
     }
 
-    pub async fn import_nwt(&self, cards: Vec<AddressCard>) -> Result<usize> {
-        if cards.is_empty() || cards.len() > 2048 {
-            return Err(Error::InvalidCard);
-        }
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let mut addresses = std::collections::HashSet::new();
-        let mut count = 0;
-        for card in cards {
-            let ip = card.ip;
-            let name = card.name.trim();
-            let department = card.department.trim();
-            if !addresses.insert(ip)
-                || ip.is_loopback()
-                || ip.octets()[0] == 0
-                || ip.octets()[0] >= 224
-                || name.is_empty()
-                || name.chars().count() > 64
-                || name.chars().any(char::is_control)
-                || (!department.is_empty()
-                    && (department.split('/').count() > 3
-                        || department.chars().any(char::is_control)
-                        || department
-                            .split('/')
-                            .any(|s| s.trim().is_empty() || s.chars().count() > 32)))
-            {
-                return Err(Error::InvalidCard);
-            }
-            let addr = SocketAddrV4::new(ip, PORT);
-            let raw: Option<String> =
-                sqlx::query_scalar("SELECT peer_json FROM nwt_contacts WHERE addr=?")
-                    .bind(addr.to_string())
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            let Card {
-                mut peer,
-                last_seen,
-            } = if let Some(raw) = raw.as_deref() {
-                stored(raw)?
-            } else {
-                Card {
-                    peer: Peer::nwt_device(addr),
-                    last_seen: None,
-                }
-            };
-            if peer.discovery_only && !peer.native_profile {
-                peer.nick = name.into()
-            }
-            if !department.is_empty()
-                && !peer.native_profile
-                && (peer.discovery_only || !known_group(&peer.group))
-            {
-                peer.group = department
-                    .split('/')
-                    .map(str::trim)
-                    .collect::<Vec<_>>()
-                    .join("/");
-            }
-            let json = serde_json::to_string(&Card { peer, last_seen })?;
-            if raw.as_ref() != Some(&json) {
-                sqlx::query("INSERT INTO nwt_contacts VALUES(?,?) ON CONFLICT(addr) DO UPDATE SET peer_json=excluded.peer_json")
-                    .bind(addr.to_string()).bind(json).execute(&mut *tx).await?;
-                count += 1;
-            }
-        }
-        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM nwt_contacts")
-            .fetch_one(&mut *tx)
-            .await?;
-        if total > MAX_DIRECTORY {
-            return Err(Error::InvalidCard);
-        }
-        tx.commit().await?;
-        Ok(count)
-    }
-
     pub async fn clear_nwt(&self) -> Result<u64> {
         Ok(sqlx::query("DELETE FROM nwt_contacts")
             .execute(&self.0)
@@ -374,34 +294,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn directory_limit_allows_updates_but_rolls_back_an_oversized_import() {
+    async fn full_directory_updates_existing_devices_without_caching_new_addresses() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
-        let db = History::open(&dir.path().join("large.db")).await.unwrap();
-        let peer = Peer::nwt_device("192.0.2.8:2425".parse().unwrap());
+        let db = History::open(&dir.path().join("large.db")).await?;
+        let mut peer = Peer::nwt_device("192.0.2.8:2425".parse().unwrap());
         sqlx::query(
-            "WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<16382),
+            "WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<?),
             peers(addr) AS (SELECT printf('10.0.%d.%d:2425',i/250,i%250+1) FROM slots)
             INSERT INTO nwt_contacts SELECT addr,json_set(?,'$.addr',addr) FROM peers",
         )
-        .bind(serde_json::to_string(&peer).unwrap())
+        .bind(MAX_DIRECTORY - 1)
+        .bind(serde_json::to_string(&peer)?)
         .execute(&db.0)
-        .await
-        .unwrap();
-        let card = |name: &str, ip| AddressCard {
-            name: name.into(),
-            ip: Ipv4Addr::new(192, 0, 2, ip),
-            department: String::new(),
-        };
-        db.remember_nwt(&peer).await.unwrap();
-        assert_eq!(db.import_nwt(vec![card("甲", 9)]).await.unwrap(), 1);
-        assert!(
-            db.import_nwt(vec![card("乙", 9), card("丙", 10)])
-                .await
-                .is_err()
-        );
-        assert_eq!(db.import_nwt(vec![card("甲", 9)]).await.unwrap(), 0);
-        assert_eq!(db.import_nwt(vec![card("乙", 9)]).await.unwrap(), 1);
-        assert_eq!(db.clear_nwt().await.unwrap(), 16_384);
+        .await?;
+        db.remember_nwt(&peer).await?;
+        let extra = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
+        assert_eq!(db.remember_nwt(&extra).await?, extra);
+        peer.native_profile = true;
+        peer.group = "研发".into();
+        db.remember_nwt(&peer).await?;
+        let cached: Vec<String> =
+            sqlx::query_scalar("SELECT peer_json FROM nwt_contacts WHERE addr IN (?,?)")
+                .bind(peer.addr.to_string())
+                .bind(extra.addr.to_string())
+                .fetch_all(&db.0)
+                .await?;
+        assert_eq!(cached.len(), 1);
+        assert_eq!(stored(&cached[0])?.peer, peer);
+        assert_eq!(db.clear_nwt().await?, MAX_DIRECTORY as u64);
         db.close().await;
+        Ok(())
     }
 }

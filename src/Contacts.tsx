@@ -352,7 +352,7 @@ export function Contacts({
               variant="outline"
               size="icon"
               aria-label="添加联系人"
-              title="添加 IP 或导入内网通通讯录"
+              title="通过 IP 添加联系人"
               onClick={onAdd}
             >
               <UserRoundPlus />

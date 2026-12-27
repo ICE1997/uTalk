@@ -122,16 +122,11 @@ mod tests {
         db.append(&key, &p, 1, "text".into(), false, None).await?;
         db.append("room:test", &p, 2, "room".into(), false, None)
             .await?;
-        db.import_nwt(
-            (2..=150)
-                .map(|i| AddressCard {
-                    ip: [192, 0, 2, i].into(),
-                    name: format!("contact {i}"),
-                    department: String::new(),
-                })
-                .collect(),
-        )
-        .await?;
+        for i in 2..=150 {
+            let mut device = Peer::nwt_device(format!("192.0.2.{i}:2425").parse().unwrap());
+            device.nick = format!("contact {i}");
+            db.remember_nwt(&device).await?;
+        }
         let all = db.mcp_all_peers().await?;
         assert_eq!(all.len(), 150);
         assert!(!all.contains_key("room:test"));
