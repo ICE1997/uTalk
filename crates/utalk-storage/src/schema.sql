@@ -135,6 +135,12 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS queued_for ON outbox(thread,identity,state,id);
 
+-- The MCP client and its live send authorization never enter a backup.
+CREATE TABLE IF NOT EXISTS outbox_mcp (
+    id INTEGER PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,
+    send_id TEXT UNIQUE NOT NULL
+);
+
 -- Local-only capabilities. Neither snapshots nor queued text belong in archives.
 CREATE TABLE IF NOT EXISTS outbox_files (
     id INTEGER PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,

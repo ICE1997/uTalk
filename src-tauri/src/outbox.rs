@@ -1,7 +1,11 @@
 use super::*;
 use crate::dialogs::{Picker, pick};
+use crate::security::Vault;
 use utalk_core::{CheckedOffer, FileSnapshot, Peer};
-use utalk_storage::outbox::{Queued, Schedule};
+use utalk_storage::{
+    journal::ECHO_KEY,
+    outbox::{Queued, Schedule},
+};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -122,36 +126,56 @@ pub(crate) async fn queued_texts(
 }
 #[tauri::command]
 pub(crate) async fn enqueue_text(
+    app: AppHandle,
     db: State<'_, History>,
     key: String,
     peer: Peer,
     text: String,
-    schedule: Option<utalk_storage::outbox::Schedule>,
+    schedule: Option<Schedule>,
 ) -> Result<(), String> {
-    db.schedule_text(&key, &peer, &text, schedule.unwrap_or_default())
+    check_recipient(&app.state::<Vault>(), &key, &peer)?;
+    let schedule = schedule.unwrap_or_default();
+    db.schedule_text(&key, &peer, &text, schedule)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("utalk-outbox", &key);
+    // A presence event can win the race with SQLite. Read the live route
+    // *after* the insert, never send to the stale address from the editor.
+    if !schedule.manual
+        && let Some(live) = app.state::<mcp::Bridge>().online_peer(&key)
+        && let Ok(handle) = node(&app.state::<Connection>()).await
+    {
+        flush(&app, &handle, &key, &live).await;
+    }
+    Ok(())
 }
 #[tauri::command]
 pub(crate) async fn cancel_queued(
+    app: AppHandle,
     db: State<'_, History>,
     key: String,
     id: i64,
 ) -> Result<(), String> {
     db.cancel_text(&key, id)
         .await
-        .map_err(|_| "这条消息已开始发送或已被移除".to_string())
+        .map_err(|_| "这条消息已开始发送或已被移除".to_string())?;
+    let _ = app.emit("utalk-outbox", key);
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) async fn cancel_pending_texts(
+    app: AppHandle,
     db: State<'_, History>,
     key: String,
     ids: Vec<i64>,
 ) -> Result<u64, String> {
-    db.cancel_pending_texts(&key, &ids)
+    let count = db
+        .cancel_pending_texts(&key, &ids)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("utalk-outbox", key);
+    Ok(count)
 }
 
 #[tauri::command]
@@ -164,16 +188,18 @@ pub(crate) async fn submit_queued(
     id: i64,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
-    if let Some((_, snapshot)) = db
-        .pending_files(&key, &peer, Some(id))
-        .await
-        .map_err(|e| e.to_string())?
-        .pop()
+    if key != ECHO_KEY
+        && let Some((_, snapshot)) = db
+            .pending_files(&key, &peer, Some(id))
+            .await
+            .map_err(|e| e.to_string())?
+            .pop()
     {
         let result = dispatch(&db, &handle, &key, &peer, id, &snapshot, true).await;
         let _ = app.emit("utalk-outbox", &key);
         return result;
     }
+    check_recipient(&app.state::<Vault>(), &key, &peer)?;
     let (_, body) = db
         .claim_scheduled(&key, &peer, Some(id))
         .await
@@ -187,23 +213,66 @@ pub(crate) async fn submit_queued(
     result.map_err(|e| e.to_string())
 }
 
-// Called by the ordered journal writer only, once the peer's live capabilities
-// have been resolved. A lost receipt never re-enqueues a sent message.
+fn check_recipient(vault: &Vault, key: &str, peer: &Peer) -> Result<(), String> {
+    let policy = vault.policy();
+    if peer.changed || policy.blocked(peer) || policy.changed(peer) {
+        return Err("对方已被屏蔽或设备身份已变化，请重新核对".into());
+    }
+    if key == ECHO_KEY
+        && (!peer.addr.ip().is_loopback()
+            || peer.fingerprint.as_ref() != Some(&vault.bot.fingerprint()))
+    {
+        return Err("回声助手身份不匹配，请重新开启本机测试".into());
+    }
+    Ok(())
+}
+
 pub(super) async fn flush(app: &AppHandle, handle: &Handle, key: &str, peer: &Peer) {
-    if peer.changed || key == "local:echo" || (!peer.native_chat && peer.fingerprint.is_none()) {
+    drain_text(
+        &app.state::<History>(),
+        &app.state::<Vault>(),
+        handle,
+        key,
+        peer,
+        || {
+            let _ = app.emit("utalk-outbox", key);
+        },
+    )
+    .await;
+}
+
+// Serialize the post-commit check with the journal's presence event. Independent
+// SQLite claims already prevent duplicates; serialization preserves send order.
+async fn drain_text(
+    db: &History,
+    vault: &Vault,
+    handle: &Handle,
+    key: &str,
+    peer: &Peer,
+    notify: impl Fn(),
+) {
+    static DRAIN: Mutex<()> = Mutex::const_new(());
+    if !peer.native_chat && peer.fingerprint.is_none() {
         return;
     }
-    let db = app.state::<History>();
+    let _guard = DRAIN.lock().await;
     for _ in 0..32 {
+        if handle.needs_rebind() || check_recipient(vault, key, peer).is_err() {
+            break;
+        }
         let Ok(Some((id, body))) = db.claim_text(key, peer).await else {
             break;
         };
-        let ok = handle.text_for(peer, body, None).await.is_ok();
-        if db.finish_queued(id, ok).await.is_err() {
-            break;
-        }
-        let _ = app.emit("utalk-outbox", key);
-        if !ok {
+        let result = handle.text_for(peer, body, None).await;
+        let recorded = match result {
+            // The engine rejected this stale route before sending a packet.
+            Err(utalk_core::Error::Offline | utalk_core::Error::Identity) => {
+                db.release_unsubmitted_text(id).await
+            }
+            _ => db.finish_queued(id, result.is_ok()).await,
+        };
+        notify();
+        if recorded.is_err() || result.is_err() {
             break;
         }
     }
@@ -363,6 +432,70 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn presence_and_post_commit_flush_send_once_to_the_original_echo_identity() {
+        tokio::time::timeout(Duration::from_secs(12), async {
+            let tmp = tempfile::tempdir().unwrap();
+            let db = History::open(&tmp.path().join("text.db")).await.unwrap();
+            let vault = Vault::open(tmp.path()).unwrap();
+            let (receiver, mut incoming) =
+                launch(Config::local("回声助手".into()), vault.bot.clone()).await;
+            let (handle, mut outgoing, peer) = connect(&receiver).await;
+            let mut wrong = peer.clone();
+            wrong.fingerprint = Some("0".repeat(64));
+            assert!(check_recipient(&vault, ECHO_KEY, &wrong).is_err());
+            wrong = peer.clone();
+            wrong.addr = "192.0.2.5:2425".parse().unwrap();
+            assert!(check_recipient(&vault, ECHO_KEY, &wrong).is_err());
+            let mut stale = peer.clone();
+            stale
+                .addr
+                .set_port(if peer.addr.port() == 1 { 2 } else { 1 });
+            for body in ["first", "second"] {
+                db.enqueue_text(ECHO_KEY, &stale, body).await.unwrap();
+            }
+            let manual = Schedule {
+                manual: true,
+                ..Default::default()
+            };
+            db.schedule_text(ECHO_KEY, &stale, "manual", manual)
+                .await
+                .unwrap();
+            db.queue_mcp_text(ECHO_KEY, &stale, "MCP", &"e".repeat(32), 300)
+                .await
+                .unwrap();
+            drain_text(&db, &vault, &handle, ECHO_KEY, &stale, || {}).await;
+            assert_eq!(db.queued_texts(ECHO_KEY).await.unwrap()[0].state, "waiting");
+            tokio::join!(
+                drain_text(&db, &vault, &handle, ECHO_KEY, &peer, || {}),
+                drain_text(&db, &vault, &handle, ECHO_KEY, &peer, || {})
+            );
+            let rows = db.queued_texts(ECHO_KEY).await.unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].state, "manual");
+            assert!(rows[1].mcp);
+            let mut sent = vec![];
+            while let Ok(e) = outgoing.try_recv() {
+                if let Event::Outgoing { text, .. } = e {
+                    sent.push(text);
+                }
+            }
+            assert_eq!(sent, ["first", "second"]);
+            let mut received = vec![];
+            while received.len() < 2 {
+                if let Event::Incoming { text, .. } = incoming.recv().await.unwrap() {
+                    received.push(text);
+                }
+            }
+            received.sort();
+            assert_eq!(received, ["first", "second"]);
+            handle.stop().await.unwrap();
+            receiver.stop().await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn deferred_attachments_resume_after_rebind_without_replaying_a_manual_or_changed_source()
     {

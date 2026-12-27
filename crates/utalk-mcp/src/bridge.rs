@@ -291,6 +291,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_text_is_returned_as_pending_without_a_second_send() {
+        let send_id = "1".repeat(32);
+        let conversation_id = "2".repeat(32);
+        let args = JsonObject::from_iter([
+            ("conversation_id".into(), json!(conversation_id)),
+            ("text".into(), json!("离线测试")),
+            ("request_id".into(), json!("once")),
+        ]);
+        let queued = json!({"send_id":send_id,"conversation_id":conversation_id,"status":"queued",
+            "created_at":1_800_000_000_000_i64,"expires_at":1_800_086_400_000_i64});
+        let reply = |data: &Value| format!("{}\n", json!({"ok":true,"data":data}));
+        assert_eq!(
+            answer_for("send_message", args, reply(&queued).as_bytes())
+                .await
+                .unwrap(),
+            queued
+        );
+        for state in [
+            "queued",
+            "cancelled",
+            "expired",
+            "sending",
+            "sent",
+            "delivered",
+        ] {
+            let status = json!({"send_id":send_id,"status":state});
+            let lookup = JsonObject::from_iter([("send_id".into(), json!(send_id))]);
+            assert_eq!(
+                answer_for("get_send_status", lookup, reply(&status).as_bytes())
+                    .await
+                    .unwrap(),
+                status
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn lost_write_replies_are_ambiguous_and_explicit_errors_are_preserved() {
         for name in [
             "send_message",

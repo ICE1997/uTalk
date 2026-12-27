@@ -49,18 +49,18 @@ async fn path_syntax_devices_and_file_bounds_are_checked_on_the_desktop() {
         real.to_str().unwrap(),
         "missing.txt",
     ] {
-        let err = Attachment::inspect(&root, path, "file").await.err();
+        let err = Attachment::inspect(Some(&root), path, "file").await.err();
         assert_eq!(err.as_deref(), Some(INVALID));
     }
     assert!(
-        Attachment::inspect(&root, "private.txt", "folder")
+        Attachment::inspect(Some(&root), "private.txt", "folder")
             .await
             .is_err()
     );
     let long = File::create(root.path.join("size.bin")).unwrap();
     drop(long);
     assert!(
-        Attachment::inspect(&root, "size.bin", "file")
+        Attachment::inspect(Some(&root), "size.bin", "file")
             .await
             .is_err()
     );
@@ -71,10 +71,78 @@ async fn path_syntax_devices_and_file_bounds_are_checked_on_the_desktop() {
     long.set_len(FILE_LIMIT + 1).unwrap();
     drop(long);
     assert!(
-        Attachment::inspect(&root, "size.bin", "file")
+        Attachment::inspect(Some(&root), "size.bin", "file")
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn local_file_mode_checks_the_full_path_and_revalidates_before_use() {
+    let (_dir, root) = fixture();
+    let source = root.path.join("单个文件 1.txt");
+    fs::write(&source, b"sample").unwrap();
+    let path = source.to_str().unwrap();
+    for invalid in [
+        "",
+        "single.txt",
+        r"\single.txt",
+        r"C:single.txt",
+        r"\\remote\share\single.txt",
+        &format!(r"\\?\{path}"),
+        &format!(r"\\.\{path}"),
+        &format!("{path}:$DATA"),
+        &format!(r"{}\.\单个文件 1.txt", root.path.display()),
+        &format!(r"{}\..\已授权\单个文件 1.txt", root.path.display()),
+        &format!(r"{}\\单个文件 1.txt", root.path.display()),
+        root.path.to_str().unwrap(),
+    ] {
+        assert!(Attachment::inspect(None, invalid, "file").await.is_err());
+    }
+    let f = Attachment::inspect(None, &path.replace('\\', "/"), "file")
+        .await
+        .unwrap();
+    assert_eq!(f.verified().await.unwrap().path(), source);
+    let link = root.path.join("alias");
+    fs::hard_link(&source, &link).unwrap();
+    assert!(f.verified().await.is_err());
+    assert!(Attachment::inspect(None, path, "file").await.is_err());
+    fs::remove_file(link).unwrap();
+    fs::write(&source, b"edited").unwrap();
+    assert!(f.verified().await.is_err());
+}
+
+#[tokio::test]
+async fn local_data_and_known_credentials_are_never_sent() {
+    let (_dir, root) = fixture();
+    for relative in [
+        ".ssh/id_ed25519",
+        ".aws/credentials",
+        ".CoDeX/CONFIG.toml",
+        ".codex/auth.json",
+        "local.utalk.desktop/images/photo.png",
+        "privacy.dat",
+        ".env.development",
+        "backup/history.sqlite3-wal",
+        "mcp.dat",
+        "device.key",
+        "doc/client.pem",
+        "shared/passwords.kdbx",
+    ] {
+        let path = root.path.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"mock credential").unwrap();
+        assert!(
+            Attachment::inspect(None, path.to_str().unwrap(), "file")
+                .await
+                .is_err()
+        );
+        assert!(
+            Attachment::inspect(Some(&root), relative, "file")
+                .await
+                .is_err()
+        );
+    }
 }
 
 #[tokio::test]
@@ -84,7 +152,7 @@ async fn hashed_content_guard_and_modified_time_are_independently_checked() {
     fs::create_dir(&folder).unwrap();
     let path = folder.join("测试.txt");
     fs::write(&path, b"before").unwrap();
-    let file = Attachment::inspect(&root, "资料/测试.txt", "file")
+    let file = Attachment::inspect(Some(&root), "资料/测试.txt", "file")
         .await
         .unwrap();
     assert_eq!(file.path(), path);
@@ -125,7 +193,7 @@ async fn parent_replacements_and_hard_links_do_not_inherit_authorization() {
     fs::create_dir(&nested).unwrap();
     let path = nested.join("data");
     fs::write(&path, b"one").unwrap();
-    let draft = Attachment::inspect(&root, r"nested\data", "file")
+    let draft = Attachment::inspect(Some(&root), r"nested\data", "file")
         .await
         .unwrap();
     let moved = dir.path().join("moved");
@@ -134,21 +202,25 @@ async fn parent_replacements_and_hard_links_do_not_inherit_authorization() {
     // Same file ID and bytes, but an ancestor has been substituted.
     fs::rename(moved.join("data"), &path).unwrap();
     assert!(draft.verified().await.is_err());
-    let next = Attachment::inspect(&root, r"nested\data", "file")
+    let next = Attachment::inspect(Some(&root), r"nested\data", "file")
         .await
         .unwrap();
     let external = dir.path().join("outside");
     fs::hard_link(&path, &external).unwrap();
     assert!(next.verified().await.is_err());
     assert!(
-        Attachment::inspect(&root, r"nested\data", "file")
+        Attachment::inspect(Some(&root), r"nested\data", "file")
             .await
             .is_err()
     );
     fs::rename(&root.path, dir.path().join("old")).unwrap();
     fs::create_dir(&root.path).unwrap();
     fs::write(root.path.join("data"), b"new").unwrap();
-    assert!(Attachment::inspect(&root, "data", "file").await.is_err());
+    assert!(
+        Attachment::inspect(Some(&root), "data", "file")
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -161,7 +233,7 @@ async fn junctions_cannot_authorize_or_redirect_an_attachment() {
     let linked = root.path.join("link");
     fs::create_dir(&linked).unwrap();
     fs::write(linked.join("data"), b"inside").unwrap();
-    let draft = Attachment::inspect(&root, "link/data", "file")
+    let draft = Attachment::inspect(Some(&root), "link/data", "file")
         .await
         .unwrap();
     fs::rename(&linked, root.path.join("original")).unwrap();
@@ -175,10 +247,15 @@ async fn junctions_cannot_authorize_or_redirect_an_attachment() {
         .unwrap();
     assert!(created.status.success());
     assert_eq!(fs::read(linked.join("data")).unwrap(), b"only outside");
+    assert!(
+        Attachment::inspect(None, linked.join("data").to_str().unwrap(), "file")
+            .await
+            .is_err()
+    );
     assert!(Root::new(linked).is_err());
     assert!(draft.verified().await.is_err());
     assert!(
-        Attachment::inspect(&root, "link/data", "file")
+        Attachment::inspect(Some(&root), "link/data", "file")
             .await
             .is_err()
     );
@@ -190,13 +267,13 @@ async fn only_bounded_verified_raster_images_can_be_sent() {
     let mut png = include_bytes!("../../../icons/icon.png").to_vec();
     let path = root.path.join("real.PNG");
     fs::write(&path, &png).unwrap();
-    let a = Attachment::inspect(&root, "real.PNG", "image")
+    let a = Attachment::inspect(Some(&root), "real.PNG", "image")
         .await
         .unwrap();
     assert!(a.verified().await.is_ok());
     fs::write(root.path.join("mislabelled.jpg"), &png).unwrap();
     assert!(
-        Attachment::inspect(&root, "mislabelled.jpg", "image")
+        Attachment::inspect(Some(&root), "mislabelled.jpg", "image")
             .await
             .is_err()
     );
@@ -204,13 +281,13 @@ async fn only_bounded_verified_raster_images_can_be_sent() {
     fs::write(&path, png).unwrap();
     assert!(a.verified().await.is_err());
     assert!(
-        Attachment::inspect(&root, "real.PNG", "image")
+        Attachment::inspect(Some(&root), "real.PNG", "image")
             .await
             .is_err()
     );
     fs::write(&path, b"<svg></svg>").unwrap();
     assert!(
-        Attachment::inspect(&root, "real.PNG", "image")
+        Attachment::inspect(Some(&root), "real.PNG", "image")
             .await
             .is_err()
     );

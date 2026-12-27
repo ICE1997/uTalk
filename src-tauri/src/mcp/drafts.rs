@@ -7,6 +7,7 @@ use utalk_core::{Handle, Quote};
 mod action;
 mod group;
 mod progress;
+mod queued;
 mod send;
 use attachments::Attachment;
 use group::{Group, PERMISSION, ROOM_CHANGED};
@@ -16,6 +17,8 @@ use progress::Progress;
 mod attachment_tests;
 #[cfg(all(test, windows))]
 mod group_tests;
+#[cfg(all(test, windows))]
+mod queued_tests;
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -41,6 +44,7 @@ pub(super) const TOOLS: [&str; 10] = [
 enum Status {
     #[serde(rename = "sending")]
     Preparing,
+    Queued,
     Sending,
     Sent,
     Delivered,
@@ -71,6 +75,7 @@ pub(super) struct Draft {
     digest: [u8; 32],
     created_at: i64,
     created: Instant,
+    deferred: bool,
     status: Status,
     attempt: u64,
     tool: String,
@@ -78,10 +83,13 @@ pub(super) struct Draft {
 
 impl Draft {
     fn expires(&self) -> i64 {
-        self.created_at + TTL.as_millis() as i64
+        self.created_at + self.lifetime().as_millis() as i64
+    }
+    fn lifetime(&self) -> Duration {
+        if self.deferred { queued::TTL } else { TTL }
     }
     fn timed_out(&self) -> bool {
-        self.created.elapsed() >= TTL || now() >= self.expires()
+        self.created.elapsed() >= self.lifetime() || now() >= self.expires()
     }
     fn source(&self) -> Option<i64> {
         self.quote.as_ref().and_then(|q| q.local)
@@ -153,7 +161,7 @@ impl Draft {
         data
     }
     fn active(&self) -> bool {
-        self.status == Status::Preparing || self.progress.active()
+        matches!(self.status, Status::Preparing | Status::Queued) || self.progress.active()
     }
     fn cancel(&mut self, reason: &str) {
         self.status = Status::Cancelled;
@@ -243,7 +251,7 @@ impl Proposal {
         }
         if attachment {
             if !client.rights.can_attach
-                || p.root_id.is_none()
+                || req.args.get("root_id").is_some_and(Value::is_null)
                 || p.path.is_none()
                 || !matches!(p.kind.as_deref(), Some("file" | "image"))
                 || req.args.get("mentions").is_some()
@@ -293,22 +301,24 @@ impl Proposal {
         Ok((p, scope, source))
     }
     async fn attachment(&self, client: &Grant) -> Result<Option<Attachment>, String> {
-        let Some(id) = &self.root_id else {
+        let Some(path) = &self.path else {
             return Ok(None);
         };
-        let root = client
-            .rights
-            .roots
-            .iter()
-            .find(|r| r.id == *id)
-            .ok_or(PERMISSION)?;
-        Attachment::inspect(
-            root,
-            self.path.as_deref().ok_or(BAD_QUERY)?,
-            self.kind.as_deref().ok_or(BAD_QUERY)?,
-        )
-        .await
-        .map(Some)
+        let root = match (&self.root_id, client.rights.any_file) {
+            (None, true) => None,
+            (Some(id), false) => Some(
+                client
+                    .rights
+                    .roots
+                    .iter()
+                    .find(|r| r.id == *id)
+                    .ok_or(PERMISSION)?,
+            ),
+            _ => return Err(PERMISSION.into()),
+        };
+        Attachment::inspect(root, path, self.kind.as_deref().ok_or(BAD_QUERY)?)
+            .await
+            .map(Some)
     }
     fn digest(&self, file: &Option<Attachment>, action: bool) -> [u8; 32] {
         let mut h = Sha256::new();
@@ -376,8 +386,15 @@ impl Live {
             }
         }
         let n = self.drafts.len();
-        self.drafts
-            .retain(|d| d.active() || d.created.elapsed() < Duration::from_secs(3600));
+        self.drafts.retain(|d| {
+            let grace = Duration::from_secs(3600);
+            let retention = if d.deferred {
+                queued::TTL + grace
+            } else {
+                grace
+            };
+            d.active() || d.created.elapsed() < retention
+        });
         changed || n != self.drafts.len()
     }
     // Invalidate incomplete submissions even if the same address comes online again.
@@ -547,7 +564,10 @@ impl Store {
             id: &id,
             armed: selection.is_none(),
         };
-        let result = if req.tool == "create_action" {
+        let deferred = selection.is_none() && self.live.lock().unwrap().find_draft(&id)?.deferred;
+        let result = if deferred {
+            self.enqueue_offline(&id, epoch, version).await
+        } else if req.tool == "create_action" {
             self.accept_action(&id, epoch, version).await
         } else {
             self.submit(&id, selection, epoch, version).await
@@ -623,12 +643,14 @@ impl Store {
                 | "create_action"
         ) {
             let (proposal, scope, source) = Proposal::parse(client, req)?;
-            let local = if action {
+            let deferred = req.tool == "send_message"
+                && !self.live.lock().unwrap().online.contains_key(&scope.key);
+            let local = if action || deferred {
                 Some(self.action_peer(&scope.key).await?)
             } else {
                 None
             };
-            let group = if action {
+            let group = if action || deferred {
                 None
             } else if scope.key.starts_with("room:") {
                 Some(self.group(client, &scope, &proposal.mentions).await?)
@@ -639,14 +661,14 @@ impl Store {
                     return Err(DENIED.into());
                 }
                 let p = recipient(&l, &policy, &scope)?;
-                if proposal.root_id.is_some() && p.native_chat && p.native_file_port.is_none() {
+                if proposal.path.is_some() && p.native_chat && p.native_file_port.is_none() {
                     return Err("原生文件通道不可用".into());
                 }
                 None
             };
             let quote = self.draft_quote(&scope.key, source, client.days).await?;
             let file = proposal.attachment(client).await?;
-            Some((proposal, scope, quote, group, file, local))
+            Some((proposal, scope, quote, group, file, local, deferred))
         } else {
             None
         };
@@ -662,7 +684,7 @@ impl Store {
         if !client.active() {
             return Err(DENIED.into());
         }
-        if let Some((p, scope, quote, group, file, local)) = creation {
+        if let Some((p, scope, quote, group, file, local, deferred)) = creation {
             let peer = if let Some(peer) = local {
                 if policy.changed(&peer) || policy.blocked(&peer) {
                     return Err(DENIED.into());
@@ -730,6 +752,7 @@ impl Store {
                 request: p.request_id,
                 digest,
                 created: Instant::now(),
+                deferred,
                 created_at: now(),
                 status: Status::Preparing,
             };
@@ -890,7 +913,7 @@ impl Store {
                 .registry
                 .grants
                 .iter()
-                .find(|g| g.id == d.owner && g.scopes.contains(&d.scope))
+                .find(|g| g.id == d.owner && g.accepts(&d.scope))
                 .ok_or(DENIED)?;
             (d, grant.days, l.handle.clone().ok_or(RECIPIENT)?)
         };
@@ -1090,6 +1113,7 @@ pub(crate) async fn monitor(app: tauri::AppHandle) {
         .await
         .is_ok();
         bridge.store.run_rules().await;
+        bridge.store.flush_offline().await;
         let (changed, actions) = {
             let mut l = bridge.store.live.lock().unwrap();
             (l.prune(), std::mem::take(&mut l.actions_changed))

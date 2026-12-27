@@ -1,6 +1,6 @@
 //! Offline, opt-in integration test. Only the real Codex MCP client runs, never a model turn.
 //! Build utalk-mcp, then run cargo test -p utalk real_codex -- --ignored --nocapture.
-use super::{Bridge, History, Rights, Root, Vault, tests};
+use super::{Bridge, History, Rights, Vault, tests};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -488,6 +488,30 @@ async fn next_message(events: &mut tests::Events) -> Update {
 }
 
 async fn group_sends(bridge: &Bridge, db: &History, codex: &mut Codex, client: &str, dir: &Path) {
+    // Grant once, before the group or the file exists. No scope or directory
+    // needs to be picked again when either appears.
+    bridge
+        .authorize(
+            Some(client.to_owned()),
+            "Codex 测试".into(),
+            vec![],
+            7,
+            true,
+            Rights {
+                all_conversations: true,
+                any_file: true,
+                can_group: true,
+                can_members: true,
+                can_attach: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        codex.tool("list_group_members", json!({}))["items"],
+        json!([])
+    );
     let seat = tests::room(bridge).await;
     let (host, mut outgoing) = group_member(&seat, 0).await;
     let (first, mut early) = group_member(&seat, 1).await;
@@ -505,24 +529,6 @@ async fn group_sends(bridge: &Bridge, db: &History, codex: &mut Codex, client: &
     let files = dir.join("samples");
     fs::create_dir(&files).unwrap();
     fs::write(files.join("合成文件.txt"), "测试附件").unwrap();
-    let rights = Rights {
-        can_group: true,
-        can_attach: true,
-        can_members: true,
-        roots: vec![Root::new(files).unwrap()],
-        ..Default::default()
-    };
-    bridge
-        .authorize(
-            Some(client.to_owned()),
-            "Codex 测试".into(),
-            vec![seat.key()],
-            7,
-            false,
-            rights,
-        )
-        .await
-        .unwrap();
     let room = codex.tool("list_group_members", json!({}))["items"][0]["conversation_id"].clone();
     let members = codex.tool("list_group_members", json!({"conversation_id":room}));
     assert_eq!(members["items"].as_array().unwrap().len(), 2);
@@ -578,12 +584,12 @@ async fn group_sends(bridge: &Bridge, db: &History, codex: &mut Codex, client: &
         "delivered"
     );
     let roots = codex.tool("list_attachment_roots", json!({}));
-    assert!(!roots.to_string().contains("Temp"));
+    assert_eq!(roots["any_file"], true);
+    assert_eq!(roots["items"], json!([]));
     let file = codex.tool(
         "send_attachment",
         json!({
-            "conversation_id":room, "root_id":roots["items"][0]["root_id"],
-            "path":"合成文件.txt", "kind":"file"
+            "conversation_id":room, "path":files.join("合成文件.txt"), "kind":"file"
         }),
     );
     assert!(file["send_id"].is_string());

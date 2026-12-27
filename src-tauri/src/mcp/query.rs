@@ -141,17 +141,32 @@ impl Store {
         keys: &[String],
     ) -> Result<HashMap<String, Target>, String> {
         let peers = self.db.mcp_peers(keys).await.map_err(|_| STORAGE)?;
+        self.visible_targets_with_book(keys.iter().cloned().collect(), peers, false)
+            .await
+    }
+    pub(super) async fn all_directory(&self) -> Result<HashMap<String, Target>, String> {
+        let peers = self.db.mcp_all_peers().await.map_err(|_| STORAGE)?;
+        let mut keys: HashSet<_> = peers.keys().cloned().collect();
+        keys.extend(self.live.lock().unwrap().online.keys().cloned());
+        self.visible_targets_with_book(keys, peers, true).await
+    }
+    async fn visible_targets_with_book(
+        &self,
+        keys: HashSet<String>,
+        peers: HashMap<String, Peer>,
+        all: bool,
+    ) -> Result<HashMap<String, Target>, String> {
         let mut result = HashMap::new();
-        if keys.iter().any(|k| k.starts_with("room:")) {
+        if all || keys.iter().any(|k| k.starts_with("room:")) {
             let book = self.db.book().await.map_err(|_| STORAGE)?;
-            for key in keys {
-                if let Some(id) = key.strip_prefix("room:")
-                    && let Some(seat) = book.seats.get(id)
+            for seat in book.seats.values() {
+                let key = seat.key();
+                if (all || keys.contains(&key))
                     && seat.state == utalk_core::rooms::State::Active
                     && seat.room.joined(&seat.me)
                 {
                     result.insert(
-                        key.clone(),
+                        key,
                         Target {
                             name: label(&seat.room.name),
                             online: false,
@@ -162,15 +177,15 @@ impl Store {
         }
         let (_, policy) = (self.access)().ok_or(DENIED)?;
         let live = self.live.lock().unwrap();
-        for key in keys.iter().filter(|key| !key.starts_with("room:")) {
-            let online = live.online.get(key);
-            if let Some(p) = online.or_else(|| peers.get(key))
+        for key in keys.into_iter().filter(|key| !key.starts_with("room:")) {
+            let online = live.online.get(&key);
+            if let Some(p) = online.or_else(|| peers.get(&key))
                 && !p.changed
                 && !policy.changed(p)
                 && !policy.blocked(p)
             {
                 result.insert(
-                    key.clone(),
+                    key,
                     Target {
                         name: label(&p.nick),
                         online: online.is_some(),
@@ -197,9 +212,15 @@ impl Store {
             .ok_or(DENIED)?;
         Ok((client.clone(), l.version))
     }
-    async fn query(&self, grant: &Grant, req: &Request) -> Result<Value, String> {
-        let keys: Vec<_> = grant.scopes.iter().map(|s| s.key.clone()).collect();
-        let directory = self.directory(&keys).await?;
+    async fn query(&self, grant: &mut Grant, req: &Request) -> Result<Value, String> {
+        let directory = if grant.rights.all_conversations {
+            let all = self.all_directory().await?;
+            grant.resolve(all.keys().cloned());
+            all
+        } else {
+            let keys: Vec<_> = grant.scopes.iter().map(|s| s.key.clone()).collect();
+            self.directory(&keys).await?
+        };
         if req.tool == "list_contacts" {
             return contacts(grant, &directory, &req.args);
         }
@@ -270,7 +291,7 @@ impl Store {
     }
 
     pub(super) async fn dispatch(self: &Arc<Self>, request: Request) -> Result<Value, String> {
-        let (client, version) = self.authenticate(&request.token)?;
+        let (mut client, version) = self.authenticate(&request.token)?;
         let epoch = (self.access)().map(|(epoch, _)| epoch);
         let draft = drafts::TOOLS.contains(&request.tool.as_str());
         let valid = known(&request.tool);
@@ -287,10 +308,11 @@ impl Store {
                     self.wait_for_events(&client, &request.args, epoch.ok_or(DENIED)?, version)
                         .await
                 } else if draft {
+                    self.write_scopes(&mut client, &request).await?;
                     self.send_command(&client, &request, epoch.ok_or(DENIED)?, version)
                         .await
                 } else {
-                    self.query(&client, &request).await
+                    self.query(&mut client, &request).await
                 }
             })
             .await
@@ -364,7 +386,13 @@ impl Store {
             .ok()
             .filter(|id| *id > 0)
             .ok_or(BAD_QUERY)?;
-        let (key, days, version) = {
+        let key = self
+            .db
+            .mcp_message_thread(id)
+            .await
+            .map_err(|_| STORAGE)?
+            .ok_or(MISSING)?;
+        let (days, version) = {
             let l = self.live.lock().unwrap();
             if !l.registry.enabled {
                 return Err(DENIED.into());
@@ -373,12 +401,8 @@ impl Store {
                 .grants
                 .iter()
                 .filter(|g| g.active())
-                .find_map(|g| {
-                    g.scopes
-                        .iter()
-                        .find(|s| s.id == scope)
-                        .map(|s| (s.key.clone(), g.days, l.version))
-                })
+                .find(|g| g.scope_for(&key).is_some_and(|s| s.id == scope))
+                .map(|g| (g.days, l.version))
                 .ok_or(MISSING)?
         };
         let msg = self

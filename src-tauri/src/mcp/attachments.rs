@@ -49,7 +49,7 @@ impl Root {
     }
 
     pub(super) fn new(path: PathBuf) -> Result<Self, String> {
-        let dir = local::open(&path, None).ok_or(DIRECTORY)?;
+        let dir = local::open(&path, Target::Directory).ok_or(DIRECTORY)?;
         Ok(Self {
             id: identifier(),
             path: dir.path,
@@ -79,7 +79,7 @@ pub(crate) async fn mcp_pick_root(window: tauri::Window) -> Result<Option<String
 }
 
 // Reject Win32 device names (including names with extensions), NTFS streams,
-// absolute paths, traversal, shell aliases and misleading display characters.
+// traversal, shell aliases and misleading display characters.
 fn component(s: &str) -> bool {
     let stem = s
         .split('.')
@@ -101,6 +101,76 @@ fn component(s: &str) -> bool {
             stem.strip_prefix(p)
                 .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
         })
+}
+
+// Never offer application data or common credential stores. Check the canonical
+// path from the open handle too, before reading any bytes. Users remain
+// responsible for limiting which clients may send arbitrary local files.
+fn protected(path: &Path) -> bool {
+    let Some(path) = path.to_str() else {
+        return true;
+    };
+    let path = path.replace('/', "\\").to_lowercase();
+    let mut parts = path.rsplit('\\');
+    let name = parts.next().unwrap_or_default();
+    if path.contains(r"\microsoft\credentials\")
+        || parts.any(|part| {
+            matches!(
+                part,
+                "local.utalk.desktop"
+                    | ".ssh"
+                    | ".gnupg"
+                    | ".aws"
+                    | ".azure"
+                    | ".kube"
+                    | ".docker"
+                    | ".password-store"
+            )
+        })
+    {
+        return true;
+    }
+    if matches!(
+        name,
+        "mcp.dat"
+            | "privacy.dat"
+            | "history.sqlite3"
+            | ".env"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | "_netrc"
+            | ".git-credentials"
+            | "id_rsa"
+            | "id_ecdsa"
+            | "id_ed25519"
+            | "id_dsa"
+            | "auth.json"
+    ) || name.starts_with("history.sqlite3-")
+        || name.starts_with(".env.")
+        || name.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(ext, "key" | "pem" | "ppk" | "p12" | "pfx" | "kdbx" | "jks")
+        })
+    {
+        return true;
+    }
+    // Codex configuration can contain a live uTalk access key.
+    if name == "config.toml" || name.starts_with("config.toml.") {
+        let parent = path.rsplit_once('\\').map_or("", |(p, _)| p);
+        return parent.ends_with(r"\.codex")
+            || std::env::var("CODEX_HOME").is_ok_and(|home| {
+                home.replace('/', "\\")
+                    .trim_end_matches('\\')
+                    .to_lowercase()
+                    == parent
+            });
+    }
+    false
+}
+
+enum Target<'a> {
+    Directory,
+    File(Option<(&'a Path, [u8; 32])>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -182,10 +252,13 @@ mod local {
 
     // Resolve one component at a time. Keeping all prior handles open prevents
     // renames, junction swaps and writes across validation, hashing and handoff.
-    // None is a directory selected locally. For a file, validate the registered
-    // ancestor before opening anything under it, including the leaf itself.
-    pub(super) fn open(path: &Path, mut ancestor: Option<(&Path, [u8; 32])>) -> Option<Verified> {
-        let directory = ancestor.is_none();
+    // For scoped files and rechecks, validate the pinned ancestor before
+    // opening anything under it, including the leaf itself.
+    pub(super) fn open(path: &Path, target: Target<'_>) -> Option<Verified> {
+        let (directory, mut ancestor) = match target {
+            Target::Directory => (true, None),
+            Target::File(base) => (false, base),
+        };
         let mut chain = Sha256::new();
         let path = path.to_str()?.replace('/', "\\");
         let drive = path.get(..3)?;
@@ -213,6 +286,15 @@ mod local {
             if !component(part) {
                 return None;
             }
+            // Checking before descending also covers a file at a drive root.
+            if let Some((base, id)) = ancestor
+                && base == p
+            {
+                if <[u8; 32]>::from(chain.clone().finalize()) != id {
+                    return None;
+                }
+                ancestor = None;
+            }
             p.push(part);
             let dir = directory || parts.peek().is_some();
             if let Some((base, _)) = ancestor
@@ -238,20 +320,13 @@ mod local {
             }
             if dir {
                 record(&mut chain, &stat);
-                if let Some((base, id)) = ancestor
-                    && base == p
-                {
-                    if <[u8; 32]>::from(chain.clone().finalize()) != id {
-                        return None;
-                    }
-                    ancestor = None;
-                }
             }
             handles.push(f);
         }
         let file = handles.pop()?;
         let actual = canonical(&file)?;
-        if !actual.to_str()?.eq_ignore_ascii_case(p.to_str()?) {
+        if !actual.to_str()?.eq_ignore_ascii_case(p.to_str()?) || (!directory && protected(&actual))
+        {
             return None;
         }
         Some(Verified {
@@ -270,7 +345,7 @@ mod local {
     pub(super) fn stamp(_: &File) -> Option<Stamp> {
         None
     }
-    pub(super) fn open(_: &Path, _: Option<(&Path, [u8; 32])>) -> Option<Verified> {
+    pub(super) fn open(_: &Path, _: Target<'_>) -> Option<Verified> {
         None
     }
 }
@@ -343,18 +418,27 @@ impl Attachment {
         &self.path
     }
 
-    pub(super) async fn inspect(root: &Root, path: &str, kind: &str) -> Result<Self, String> {
-        if !matches!(kind, "image" | "file")
-            || path.chars().count() > 512
-            || !path.split(['/', '\\']).all(component)
-        {
+    pub(super) async fn inspect(
+        root: Option<&Root>,
+        path: &str,
+        kind: &str,
+    ) -> Result<Self, String> {
+        if !matches!(kind, "image" | "file") || path.chars().count() > 512 {
             return Err(INVALID.into());
         }
-        let path = root.path.join(path);
-        let root = root.clone();
+        let path = match root {
+            Some(r) if path.split(['/', '\\']).all(component) => r.path.join(path),
+            None if Path::new(path).is_absolute() => PathBuf::from(path),
+            _ => return Err(INVALID.into()),
+        };
+        if protected(&path) {
+            return Err(INVALID.into());
+        }
+        let root = root.cloned();
         let kind = kind.to_owned();
         worker(&REQUESTS, INVALID, move || {
-            let mut file = local::open(&path, Some((&root.path, root.identity)))?;
+            let base = root.as_ref().map(|r| (r.path.as_path(), r.identity));
+            let mut file = local::open(&path, Target::File(base))?;
             let name = file.path.file_name()?.to_str()?.to_owned();
             if name.encode_utf16().count() > 240 {
                 return None;
@@ -374,7 +458,10 @@ impl Attachment {
     }
 
     fn check(&self) -> Option<Verified> {
-        let mut file = local::open(&self.path, Some((self.path.parent()?, self.parents)))?;
+        let mut file = local::open(
+            &self.path,
+            Target::File(Some((self.path.parent()?, self.parents))),
+        )?;
         if file.path != self.path {
             return None;
         }

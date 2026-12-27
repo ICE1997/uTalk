@@ -26,6 +26,7 @@ mod events;
 #[cfg(windows)]
 mod pipe;
 mod query;
+mod scopes;
 #[cfg(all(test, windows))]
 mod tests;
 mod transfers;
@@ -69,6 +70,8 @@ struct Rights {
     can_group: bool,
     can_members: bool,
     can_attach: bool,
+    all_conversations: bool,
+    any_file: bool,
     roots: Vec<Root>,
 }
 
@@ -80,6 +83,8 @@ struct Grant {
     name: String,
     days: u32,
     scopes: Vec<Scope>,
+    #[serde(default)]
+    scope_generation: u64,
     #[serde(default)]
     can_draft: bool,
     digest: [u8; 32],
@@ -121,6 +126,7 @@ struct Live {
     drafts: VecDeque<drafts::Draft>,
     handle: Option<utalk_core::Handle>,
     actions_changed: bool,
+    has_queued_texts: bool,
     desktop: std::sync::Weak<tauri::AppHandle>,
     registry: Registry,
     version: u64,
@@ -187,12 +193,7 @@ impl Store {
         match notice {
             Notice::Room { seat } => {
                 let key = seat.key();
-                if live
-                    .registry
-                    .grants
-                    .iter()
-                    .any(|g| g.scopes.iter().any(|s| s.key == key))
-                {
+                if live.registry.grants.iter().any(|g| g.includes(&key)) {
                     live.version = live.version.wrapping_add(1);
                 }
             }
@@ -208,6 +209,9 @@ impl Store {
                 }
                 l.online.retain(|_, p| p.addr != peer.addr);
                 l.online.insert(key.clone(), peer.clone());
+                if l.has_queued_texts {
+                    self.draft_signal.notify_one();
+                }
             }
             Notice::Offline { key, .. } => {
                 live.online.remove(key);
@@ -301,6 +305,8 @@ impl Bridge {
                             let r = &mut client.rights;
                             r.can_group = false;
                             r.can_attach = false;
+                            r.any_file = false;
+                            r.all_conversations = false;
                             r.roots.clear();
                             r.action_keyword = None;
                             if let Some(tools) = &mut r.tools {
@@ -415,6 +421,9 @@ impl Bridge {
     pub fn observe(&self, notice: &Notice) {
         self.store.observe(notice);
     }
+    pub(crate) fn online_peer(&self, key: &str) -> Option<Peer> {
+        self.store.live.lock().unwrap().online.get(key).cloned()
+    }
     pub fn bind_handle(&self, handle: utalk_core::Handle) {
         let mut live = self.store.live.lock().unwrap();
         live.handle = Some(handle);
@@ -442,6 +451,7 @@ impl Bridge {
                     "id":client.id, "name":client.name, "days":client.days, "keys":keys,
                     "can_draft":client.can_draft, "tools":client.rights.tools, "expires_at":client.rights.expires_at,"action_keyword":client.rights.action_keyword,
                     "can_group":client.rights.can_group, "can_members":client.rights.can_members,
+                    "all_conversations":client.rights.all_conversations, "any_file":client.rights.any_file,
                     "can_attach":client.rights.can_attach, "roots":client.rights.roots.iter().map(|r|json!({"id":r.id,"path":r.path})).collect::<Vec<_>>(),
                     "last_used":l.recent.get(&client.id), "connected":client.active() && l.connected(&client.id)
                 })
@@ -479,12 +489,14 @@ impl Bridge {
             || name.chars().count() > 32
             || name.chars().any(char::is_control)
             || !(1..=90).contains(&days)
-            || keys.is_empty()
+            || keys.is_empty() != rights.all_conversations
             || keys.len() > 128
             || keys.iter().collect::<HashSet<_>>().len() != keys.len()
             || keys.iter().any(|k| k.is_empty() || k.len() > 2048)
         {
-            return Err("请设置 1–32 字的名称、1–90 天时间范围，并选择 1–128 个不同的会话".into());
+            return Err(
+                "请设置 1–32 字的名称、1–90 天时间范围，并选择全部会话或 1–128 个不同的会话".into(),
+            );
         }
         if rights
             .expires_at
@@ -502,24 +514,33 @@ impl Bridge {
             }
         }
         workflow::validate(&mut rights)?;
-        if can_draft && keys.iter().all(|k| k.starts_with("room:")) {
+        if !rights.all_conversations && can_draft && keys.iter().all(|k| k.starts_with("room:")) {
             return Err("单聊发送权限需要至少选择一个单聊会话".into());
         }
-        if (rights.can_group || rights.can_members) && !keys.iter().any(|k| k.starts_with("room:"))
+        if !rights.all_conversations
+            && (rights.can_group || rights.can_members)
+            && !keys.iter().any(|k| k.starts_with("room:"))
         {
             return Err("请至少选择一个群聊".into());
         }
-        if rights.can_attach
-            && (!(can_draft || rights.can_group) || !(1..=8).contains(&rights.roots.len()))
-        {
-            return Err("请先允许单聊或群聊发送，并选择 1–8 个目录".into());
-        }
-        if !rights.can_attach {
+        if rights.can_attach {
+            if !(can_draft || rights.can_group) {
+                return Err("请先开启单聊或群聊发送权限".into());
+            }
+            if rights.any_file {
+                rights.roots.clear();
+            } else if !(1..=8).contains(&rights.roots.len()) {
+                return Err("请选择 1–8 个目录或允许直接指定本机文件".into());
+            }
+        } else {
+            rights.any_file = false;
             rights.roots.clear();
         }
-        let known = self.store.directory(&keys).await?;
-        if keys.iter().any(|k| !known.contains_key(k)) {
-            return Err("授权对象不可用、未加入群聊或身份有变，请刷新后选择".into());
+        if !rights.all_conversations {
+            let known = self.store.directory(&keys).await?;
+            if keys.iter().any(|k| !known.contains_key(k)) {
+                return Err("授权对象不可用、未加入群聊或身份有变，请刷新后选择".into());
+            }
         }
         let mut l = self.store.live.lock().unwrap();
         if !l.registry.enabled || (self.store.access)().is_none() {
@@ -549,6 +570,7 @@ impl Bridge {
                 name: String::new(),
                 days,
                 scopes: vec![],
+                scope_generation: 0,
                 can_draft,
                 rights: Rights::default(),
                 digest: [0; 32],
@@ -566,6 +588,9 @@ impl Bridge {
             {
                 root.id.clone_from(&old.id);
             }
+        }
+        if client.rights.all_conversations != rights.all_conversations {
+            client.scope_generation = client.scope_generation.wrapping_add(1);
         }
         client.rights = rights;
         client.scopes = keys
@@ -619,16 +644,23 @@ impl Bridge {
             let mut l = self.store.live.lock().unwrap();
             let old = l.registry.clone();
             let mut data = old.clone();
-            let mut changed = false;
-            for grant in &mut data.grants {
-                let initial = grant.scopes.len();
-                grant
-                    .scopes
-                    .retain(|s| !keys.is_empty() && !keys.contains(&s.key));
-                changed |= initial != grant.scopes.len();
+            if keys.is_empty() {
+                // Restoring a backup must revoke even an empty dynamic grant.
+                data.grants.clear();
+            } else {
+                data.grants.retain_mut(|grant| {
+                    if grant.rights.all_conversations {
+                        // Merging two endpoints changes the identity of historical
+                        // references. Resolve all aliases again after the merge.
+                        grant.scope_generation = grant.scope_generation.wrapping_add(1);
+                        true
+                    } else {
+                        grant.scopes.retain(|s| !keys.contains(&s.key));
+                        !grant.scopes.is_empty()
+                    }
+                });
             }
-            if changed {
-                data.grants.retain(|g| !g.scopes.is_empty());
+            if data.grants != old.grants {
                 self.store.persist(&mut l, data)?;
                 Some((old, l.version))
             } else {
@@ -679,6 +711,8 @@ pub async fn mcp_grant(
     can_group: Option<bool>,
     can_members: Option<bool>,
     can_attach: Option<bool>,
+    all_conversations: Option<bool>,
+    any_file: Option<bool>,
     roots: Option<Vec<PathBuf>>,
     tools: Option<Vec<String>>,
     expires_at: Option<i64>,
@@ -691,9 +725,11 @@ pub async fn mcp_grant(
         can_group: can_group.unwrap_or(false),
         can_members: can_members.unwrap_or(false),
         can_attach: can_attach.unwrap_or(false),
+        all_conversations: all_conversations.unwrap_or(false),
+        any_file: any_file.unwrap_or(false),
         roots: vec![],
     };
-    if rights.can_attach {
+    if rights.can_attach && !rights.any_file {
         let paths = roots.unwrap_or_default();
         if paths.len() > 8 {
             return Err("最多允许 8 个目录".into());

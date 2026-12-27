@@ -13,6 +13,7 @@ pub struct FileInfo {
 pub struct Queued {
     pub id: i64,
     pub key: String,
+    pub mcp: bool,
     pub file: Option<FileInfo>,
     pub body: String,
     pub state: String,
@@ -35,6 +36,32 @@ fn identity(p: &Peer) -> Option<String> {
     }
     Some(format!("classic:{}:{uid}", p.addr))
 }
+
+fn text_identity(key: &str, p: &Peer) -> Result<Option<String>> {
+    if key == journal::ECHO_KEY {
+        // The local echo service gets a new port on each connection.
+        // The desktop additionally checks the installation's own bot key.
+        if !p.addr.ip().is_loopback() || p.fingerprint.is_none() || p.native_chat {
+            return Ok(None);
+        }
+    } else if key.starts_with("room:") || key.len() > 512 || journal::peer_key(p)? != key {
+        return Ok(None);
+    }
+    Ok(identity(p))
+}
+
+fn text_target(key: &str, p: &Peer, text: &str) -> Result<String> {
+    if text.trim().is_empty()
+        || text.chars().count() > 4096
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+    {
+        return Err(Error::InvalidPending);
+    }
+    text_identity(key, p)?.ok_or(Error::InvalidPending)
+}
+
 #[derive(Default, Clone, Copy, serde::Deserialize)]
 #[serde(default)]
 pub struct Schedule {
@@ -53,22 +80,10 @@ impl History {
         text: &str,
         opts: Schedule,
     ) -> Result<()> {
-        if !matches!(opts.ttl, None | Some(0 | 3600 | 86400 | 604800))
-            || key.starts_with("room:")
-            || key == "local:echo"
-            || key.len() > 512
-            || text.trim().is_empty()
-            || text.chars().count() > 4096
-            || text
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
-        {
+        if !matches!(opts.ttl, None | Some(0 | 3600 | 86400 | 604800)) {
             return Err(Error::InvalidPending);
         }
-        let target = identity(p).ok_or(Error::InvalidPending)?;
-        if journal::peer_key(p)? != key {
-            return Err(Error::InvalidPending);
-        }
+        let target = text_target(key, p, text)?;
         let state = if opts.manual { "manual" } else { "waiting" };
         let result = if let Some(id) = opts.id {
             // Missing TTL keeps the existing deadline, including when editing near expiry.
@@ -105,6 +120,90 @@ impl History {
         }
         Ok(())
     }
+    /// Keep the MCP namespace distinct even for older desktop versions, which
+    /// cannot validate the client's send permission. Only the broker may claim it.
+    pub async fn queue_mcp_text(
+        &self,
+        key: &str,
+        p: &Peer,
+        text: &str,
+        send_id: &str,
+        ttl: i64,
+    ) -> Result<i64> {
+        if send_id.len() != 32
+            || !send_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || !(1..=i64::from(i32::MAX)).contains(&ttl)
+        {
+            return Err(Error::InvalidPending);
+        }
+        let target = format!("mcp:{}", text_target(key, p, text)?);
+        let mut tx = self.0.begin().await?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO outbox(thread,identity,body,state,expires)
+             SELECT ?1,?2,?3,'waiting',unixepoch()+?4
+             WHERE (SELECT count(*) FROM outbox WHERE thread=?1)<32
+               AND NOT EXISTS(SELECT 1 FROM outbox_mcp WHERE send_id=?5)
+             RETURNING id",
+        )
+        .bind(key)
+        .bind(target)
+        .bind(text)
+        .bind(ttl)
+        .bind(send_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::InvalidPending)?;
+        sqlx::query("INSERT INTO outbox_mcp(id,send_id) VALUES (?,?)")
+            .bind(id)
+            .bind(send_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+    pub async fn mcp_waiting(&self) -> Result<Vec<(String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT send_id,thread FROM outbox_mcp JOIN outbox USING(id)
+             WHERE state='waiting' AND expires>unixepoch() ORDER BY id",
+        )
+        .fetch_all(&self.0)
+        .await?)
+    }
+    pub async fn cancel_mcp_text(&self, send_id: &str) -> Result<bool> {
+        Ok(sqlx::query(
+            "DELETE FROM outbox WHERE state='waiting' AND id=(SELECT id FROM outbox_mcp WHERE send_id=?)",
+        )
+        .bind(send_id)
+        .execute(&self.0)
+        .await?
+        .rows_affected() == 1)
+    }
+    pub async fn claim_mcp_text(
+        &self,
+        key: &str,
+        p: &Peer,
+        send_id: &str,
+    ) -> Result<Option<(i64, String)>> {
+        let Some(target) = text_identity(key, p)? else {
+            return Ok(None);
+        };
+        if p.fingerprint.is_none() != p.native_chat {
+            return Ok(None);
+        }
+        Ok(sqlx::query_as(
+            "UPDATE outbox SET state='sending'
+             WHERE id=(SELECT id FROM outbox_mcp WHERE send_id=?)
+               AND identity=? AND thread=? AND state='waiting' AND expires>unixepoch()
+             RETURNING id,body",
+        )
+        .bind(send_id)
+        .bind(format!("mcp:{target}"))
+        .bind(key)
+        .fetch_optional(&self.0)
+        .await?)
+    }
     pub async fn queued_texts(&self, key: &str) -> Result<Vec<Queued>> {
         self.outbox_rows(Some(key)).await
     }
@@ -112,7 +211,7 @@ impl History {
     pub async fn outbox_rows(&self, key: Option<&str>) -> Result<Vec<Queued>> {
         sqlx::query("UPDATE outbox SET state='expired' WHERE (?1 IS NULL OR thread=?1) AND state IN ('waiting','manual','failed') AND expires<=unixepoch()").bind(key).execute(&self.0).await?;
         let rows = sqlx::query(
-            "SELECT o.id,thread,body,state,expires,attempts,
+            "SELECT o.id,thread,body,state,expires,attempts,identity GLOB 'mcp:*' AS mcp,
             json_extract(snapshot,'$.size') AS bytes,json_extract(snapshot,'$.items') AS items
             FROM outbox o LEFT JOIN outbox_files f ON o.id=f.id
             WHERE (?1 IS NULL OR thread=?1) ORDER BY o.id",
@@ -134,6 +233,7 @@ impl History {
                 Ok(Queued {
                     id: r.try_get("id")?,
                     key: r.try_get("thread")?,
+                    mcp: r.try_get("mcp")?,
                     file,
                     body: r.try_get("body")?,
                     state: r.try_get("state")?,
@@ -171,10 +271,10 @@ impl History {
         p: &Peer,
         selected: Option<i64>,
     ) -> Result<Option<(i64, String)>> {
-        let Some(target) = identity(p) else {
+        let Some(target) = text_identity(key, p)? else {
             return Ok(None);
         };
-        if p.fingerprint.is_none() != p.native_chat || journal::peer_key(p)? != key {
+        if p.fingerprint.is_none() != p.native_chat {
             return Ok(None);
         }
         Ok(sqlx::query_as("UPDATE outbox SET state='sending' WHERE id=(
@@ -182,6 +282,18 @@ impl History {
             AND ((?3 IS NULL AND state='waiting') OR (id=?3 AND state IN ('waiting','manual','failed')))
             ORDER BY id LIMIT 1) RETURNING id,body")
             .bind(key).bind(target).bind(selected).fetch_optional(&self.0).await?)
+    }
+    /// Only for a proven pre-dispatch refusal. A lost receipt or a closed
+    /// request channel may follow a successful send and must never be retried.
+    pub async fn release_unsubmitted_text(&self, id: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE outbox SET state=CASE WHEN expires<=unixepoch() THEN 'expired' ELSE 'waiting' END
+             WHERE id=? AND state='sending' AND NOT EXISTS (SELECT 1 FROM outbox_files WHERE id=outbox.id)",
+        )
+        .bind(id)
+        .execute(&self.0)
+        .await?;
+        Ok(())
     }
     pub async fn finish_queued(&self, id: i64, accepted: bool) -> Result<()> {
         sqlx::query(if accepted {
@@ -348,4 +460,111 @@ pub(super) async fn complete_attachment(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mcp_text_requires_its_own_claim_and_cannot_be_edited_into_a_desktop_send() -> Result<()>
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = History::open(&tmp.path().join("queue.db")).await?;
+        let mut p = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
+        p.nwt_uid = Some("a".repeat(32));
+        let key = journal::peer_key(&p)?;
+        let send_id = "b".repeat(32);
+        let id = db.queue_mcp_text(&key, &p, "MCP", &send_id, 900).await?;
+        assert!(
+            db.queue_mcp_text(&key, &p, "again", &send_id, 900)
+                .await
+                .is_err()
+        );
+        assert_eq!(db.mcp_waiting().await?, [(send_id.clone(), key.clone())]);
+        assert!(db.claim_mcp_text(&key, &p, &send_id).await?.is_none());
+        p.native_chat = true;
+        let mut moved = p.clone();
+        moved.addr.set_port(2426);
+        assert!(db.claim_mcp_text(&key, &moved, &send_id).await?.is_none());
+        assert!(
+            db.claim_mcp_text(&key, &p, &"c".repeat(32))
+                .await?
+                .is_none()
+        );
+        assert!(db.claim_scheduled(&key, &p, Some(id)).await?.is_none());
+        let edit = Schedule {
+            id: Some(id),
+            ..Default::default()
+        };
+        assert!(db.schedule_text(&key, &p, "desktop", edit).await.is_err());
+
+        db.enqueue_text(&key, &p, "desktop").await?;
+        let rows = db.queued_texts(&key).await?;
+        assert!(rows[0].mcp && !rows[1].mcp);
+        let (desktop, body) = db.claim_text(&key, &p).await?.unwrap();
+        assert_eq!(body, "desktop");
+        db.finish_queued(desktop, true).await?;
+        assert!(db.claim_text(&key, &p).await?.is_none());
+        let (a, b) = tokio::join!(
+            db.claim_mcp_text(&key, &p, &send_id),
+            db.claim_mcp_text(&key, &p, &send_id)
+        );
+        let claims: Vec<_> = [a?, b?].into_iter().flatten().collect();
+        assert_eq!(claims, [(id, "MCP".to_string())]);
+        assert!(!db.cancel_mcp_text(&send_id).await?);
+        assert!(db.mcp_waiting().await?.is_empty());
+        db.release_unsubmitted_text(id).await?;
+        assert!(db.cancel_mcp_text(&send_id).await?);
+        assert!(!db.cancel_mcp_text(&send_id).await?);
+        assert!(db.queued_texts(&key).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_desktop_intent_survives_a_restart_and_expired_mcp_rows_never_dispatch()
+    -> Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("restart.db");
+        let db = History::open(&path).await?;
+        let mut p = Peer::nwt_device("127.0.0.1:65123".parse().unwrap());
+        let key = journal::ECHO_KEY;
+        assert!(db.enqueue_text(key, &p, "unverified").await.is_err());
+        p.fingerprint = Some("e".repeat(64));
+        let mut external = p.clone();
+        external.addr = "192.0.2.2:2450".parse().unwrap();
+        assert!(db.enqueue_text(key, &external, "wrong").await.is_err());
+        let first = "1".repeat(32);
+        let second = "2".repeat(32);
+        let third = "3".repeat(32);
+        assert!(
+            db.queue_mcp_text(key, &p, "no ttl", &first, 0)
+                .await
+                .is_err()
+        );
+        db.enqueue_text(key, &p, "desktop").await?;
+        let id = db.queue_mcp_text(key, &p, "cancelled", &first, 60).await?;
+        db.cancel_text(key, id).await?;
+        assert!(db.mcp_waiting().await?.is_empty());
+        db.queue_mcp_text(key, &p, "expired", &first, 60).await?;
+        sqlx::query("UPDATE outbox SET expires=unixepoch()-1 WHERE expires IS NOT NULL")
+            .execute(&db.0)
+            .await?;
+        assert!(db.mcp_waiting().await?.is_empty());
+        assert!(db.claim_mcp_text(key, &p, &first).await?.is_none());
+        db.queue_mcp_text(key, &p, "ambiguous", &second, 60).await?;
+        assert!(db.claim_mcp_text(key, &p, &second).await?.is_some());
+        db.queue_mcp_text(key, &p, "waiting", &third, 60).await?;
+        db.close().await;
+
+        let db = History::open(&path).await?;
+        let rows = db.queued_texts(key).await?;
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].mcp);
+        assert_eq!(rows[1].state, "unknown");
+        assert!(db.mcp_waiting().await?.is_empty());
+        p.addr.set_port(65124);
+        assert_eq!(db.claim_text(key, &p).await?.unwrap().1, "desktop");
+        Ok(())
+    }
 }

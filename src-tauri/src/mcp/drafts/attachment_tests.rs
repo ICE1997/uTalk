@@ -107,12 +107,21 @@ async fn run() {
         .unwrap();
     assert_eq!(
         roots,
-        json!({"items":[{"root_id":root.id,"name":"已授权"}]})
+        json!({"any_file":false,"items":[{"root_id":root.id,"name":"已授权"}]})
     );
     let args = |path: &str, kind: &str| json!({"conversation_id":scope,"root_id":root.id,"path":path,"kind":kind});
     let original = src.join("private-change.bin");
     fs::write(&original, b"first").unwrap();
     let mut denied = args("private-change.bin", "file");
+    denied["conversation_id"] = json!(restricted);
+    assert!(call(&b, &read, "send_attachment", denied).await.is_err());
+    let absolute = json!({"conversation_id":scope,"path":original,"kind":"file"});
+    assert!(
+        call(&b, &token, "send_attachment", absolute.clone())
+            .await
+            .is_err()
+    );
+    let mut denied = absolute.clone();
     denied["conversation_id"] = json!(restricted);
     assert!(call(&b, &read, "send_attachment", denied).await.is_err());
     let mut wrong = args("private-change.bin", "file");
@@ -161,17 +170,71 @@ async fn run() {
         );
     }
 
-    for (name, kind, bytes) in [
-        ("private-sample.bin", "file", vec![0x6d; 300_123]),
+    let direct = b
+        .authorize(
+            None,
+            "本机文件".into(),
+            vec![key.clone()],
+            7,
+            true,
+            Rights {
+                can_attach: true,
+                any_file: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let direct_token = secret(&config(&direct));
+    let direct_grant = b.store.authenticate(&direct_token).unwrap().0;
+    let direct_id = &direct_grant.scopes[0].id;
+    let mode = call(&b, &direct_token, "list_attachment_roots", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(mode, json!({"any_file":true,"items":[]}));
+    for request in [
+        absolute,
+        json!({"conversation_id":direct_id,"path":"private-change.bin","kind":"file"}),
+        json!({"conversation_id":direct_id,"path":original,"root_id":root.id,"kind":"file"}),
+        json!({"conversation_id":direct_id,"path":original,"root_id":null,"kind":"file"}),
+    ] {
+        assert!(
+            call(&b, &direct_token, "send_attachment", request)
+                .await
+                .is_err()
+        );
+    }
+    for (name, kind, bytes, any) in [
+        ("private-sample.bin", "file", vec![0x6d; 300_123], false),
         (
             "private-image.png",
             "image",
             include_bytes!("../../../icons/icon.png").to_vec(),
+            false,
+        ),
+        ("private-direct.bin", "file", vec![0x23; 4137], true),
+        (
+            "private-direct.png",
+            "image",
+            include_bytes!("../../../icons/icon.png").to_vec(),
+            true,
         ),
     ] {
-        let source = src.join(name);
+        let source = if any {
+            temp.path().join(name)
+        } else {
+            src.join(name)
+        };
         fs::write(&source, &bytes).unwrap();
-        let draft = call(&b, &token, "send_attachment", args(name, kind))
+        let (token, request_args) = if any {
+            (
+                &direct_token,
+                json!({"conversation_id":direct_id,"path":source,"kind":kind}),
+            )
+        } else {
+            (&token, args(name, kind))
+        };
+        let draft = call(&b, token, "send_attachment", request_args.clone())
             .await
             .unwrap();
         assert_eq!(draft["status"], "sent");
@@ -187,10 +250,10 @@ async fn run() {
         assert_eq!(pending["attachment"]["size"], bytes.len());
         let request = json!({"send_id":id});
         for tool in ["mcp_approve", "mcp_preview", "send_file"] {
-            assert!(call(&b, &token, tool, request.clone()).await.is_err());
+            assert!(call(&b, token, tool, request.clone()).await.is_err());
         }
 
-        assert_eq!(status(&b, &token, id).await, "sent");
+        assert_eq!(status(&b, token, id).await, "sent");
         let item = incoming(&mut receiver, Stage::Waiting).await;
         assert_eq!(item.file.name, name);
         assert_eq!(item.file.image, kind == "image");
@@ -210,16 +273,54 @@ async fn run() {
                 break;
             }
         }
-        assert_eq!(status(&b, &token, id).await, "delivered");
+        assert_eq!(status(&b, token, id).await, "delivered");
         assert_eq!(
-            call(&b, &token, "send_attachment", args(name, kind))
+            call(&b, token, "send_attachment", request_args)
                 .await
                 .unwrap()["send_id"],
             id
         );
     }
-    let list = call(&b, &token, "list_sends", json!({})).await.unwrap();
-    assert!(!list.to_string().contains("private-"));
+    for token in [&token, &direct_token] {
+        let list = call(&b, token, "list_sends", json!({})).await.unwrap();
+        assert!(!list.to_string().contains("private-"));
+    }
+    // A downgrade must invalidate pending absolute sends, even with the same token.
+    let staged = stage(
+        &b,
+        &direct_token,
+        "send_attachment",
+        json!({"conversation_id":direct_id,"path":original,"kind":"file"}),
+    )
+    .await
+    .unwrap();
+    b.authorize(
+        Some(direct_grant.id),
+        "本机文件".into(),
+        vec![key],
+        7,
+        true,
+        Rights {
+            can_attach: true,
+            roots: vec![root.clone()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let id = staged["send_id"].as_str().unwrap();
+    let (_, version) = b.store.authenticate(&direct_token).unwrap();
+    assert!(b.store.submit(id, None, 0, version).await.is_err());
+    assert!(
+        call(
+            &b,
+            &direct_token,
+            "send_attachment",
+            json!({"conversation_id":direct_id,"path":original,"kind":"file"})
+        )
+        .await
+        .is_err()
+    );
     host.stop().await.unwrap();
     peer.stop().await.unwrap();
     b.shutdown();

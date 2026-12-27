@@ -62,7 +62,7 @@ impl Live {
             let Some(feed) = self.feeds.get_mut(&grant.id) else {
                 continue;
             };
-            if !grant.active() || !grant.scopes.iter().any(|s| s.key == key) {
+            if !grant.active() || !grant.includes(key) {
                 continue;
             }
             if kind == 3 && !grant.allows("list_pending_actions") {

@@ -54,14 +54,14 @@ impl Live {
             if let Some(pattern) = &g.rights.action_keyword
                 && g.active()
                 && message.text.contains(pattern)
-                && let Some(s) = g.scopes.iter().find(|s| s.key == key)
+                && let Some(s) = g.scope_for(key)
                 && REQUIRES.iter().all(|tool| g.allows(tool))
             {
                 self.rules.push_back(Candidate {
                     epoch,
                     version: self.version,
                     owner: g.id.clone(),
-                    scope: s.clone(),
+                    scope: s,
                     id: message.id,
                 });
                 queued = true;
@@ -80,7 +80,7 @@ impl Store {
     }
 
     async fn propose(self: &Arc<Self>, job: Candidate) -> Result<(), String> {
-        let client = {
+        let mut client = {
             let l = self.live.lock().unwrap();
             if l.version != job.version
                 || !l.registry.enabled
@@ -95,6 +95,17 @@ impl Store {
                 .cloned()
                 .ok_or(DENIED)?
         };
+        if client.rights.all_conversations {
+            if !client.accepts(&job.scope)
+                || !self
+                    .directory(std::slice::from_ref(&job.scope.key))
+                    .await?
+                    .contains_key(&job.scope.key)
+            {
+                return Err(DENIED.into());
+            }
+            client.scopes = vec![job.scope.clone()];
+        }
         let m = self
             .db
             .get_message(&job.scope.key, job.id)

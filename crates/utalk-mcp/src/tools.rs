@@ -147,14 +147,14 @@ pub const ALL: &[Definition] = &[
     },
     Definition {
         name: "list_attachment_roots",
-        description: "列出允许发送附件的目录，仅返回 root_id 和名称，不提供本机路径或文件列表。",
+        description: "查询附件路径模式。any_file 为 true 时可指定本机文件绝对路径。限定目录时 items 只返回 root_id 和目录名，不提供本机路径或文件列表。",
         fields: &[],
         required: &[],
         effect: Effect::Read,
     },
     Definition {
         name: "send_message",
-        description: "立即向授权单聊发送文字。仅在用户明确要求时使用，核对 conversation_id 与正文后调用。",
+        description: "向授权单聊发送文字。仅在用户明确要求时使用，核对接收者和正文。已知可靠身份的离线联系人可排队，queued 表示等待上线，尚未发出。请保留 send_id 查询状态，不要重复提交。对方上线且身份匹配时自动提交一次。本次 uTalk 运行期间最多等待 24 小时，退出、撤销或变更授权会取消等待。",
         fields: &["conversation_id", "text", "request_id"],
         required: &["conversation_id", "text"],
         effect: Effect::Send,
@@ -168,14 +168,14 @@ pub const ALL: &[Definition] = &[
     },
     Definition {
         name: "send_reply",
-        description: "使用原消息的完整 reference 立即发送引用回复。仅在用户明确要求时使用。单聊和群聊均可回复，仅群聊可提及成员。",
+        description: "使用原消息的完整 reference 立即发送引用回复。仅在用户明确要求时使用。单聊需对方在线，群聊可提及成员。",
         fields: &["reference", "text", "mentions", "request_id"],
         required: &["reference", "text"],
         effect: Effect::Send,
     },
     Definition {
         name: "send_attachment",
-        description: "立即向授权单聊或群聊发送一张图片或一个文件，可附说明。只发送用户明确指定的附件，调用前核对接收者与相对路径。",
+        description: "立即向授权单聊或群聊发送一张图片或一个文件，可附说明。单聊需对方在线。只发送用户明确指定的附件，调用前核对接收者与完整路径。any_file 模式省略 root_id，限定目录时必须提供 root_id。",
         fields: &[
             "conversation_id",
             "root_id",
@@ -184,7 +184,7 @@ pub const ALL: &[Definition] = &[
             "text",
             "request_id",
         ],
-        required: &["conversation_id", "root_id", "path", "kind"],
+        required: &["conversation_id", "path", "kind"],
         effect: Effect::Send,
     },
     Definition {
@@ -196,14 +196,14 @@ pub const ALL: &[Definition] = &[
     },
     Definition {
         name: "get_send_status",
-        description: "根据 send_id 查询本客户端的操作状态。accepted 表示已创建本地待办。消息的 sent 表示已发出，delivered 表示已送达。群聊可查看 deliveries 中各成员的投递状态。",
+        description: "根据 send_id 查询本客户端的操作状态。queued 表示等待上线，尚未发出，请勿重复发送。sending 表示发送中，sent 表示已发出，只有 delivered 表示已送达。cancelled 和 expired 表示取消和过期。accepted 表示已创建本地待办。群聊可查看 deliveries 中各成员的投递状态。",
         fields: &["send_id"],
         required: &["send_id"],
         effect: Effect::Read,
     },
     Definition {
         name: "list_sends",
-        description: "列出本客户端最近 50 条发送及创建待办记录的标识和状态信息，不返回正文。",
+        description: "列出本客户端最近 50 条发送及创建待办记录的标识和状态信息，不返回正文。queued 表示等待上线，可用 send_id 查询后续状态。",
         fields: &[],
         required: &[],
         effect: Effect::Read,
@@ -249,15 +249,25 @@ fn valid_members(members: &[Value], limit: usize) -> bool {
         })
 }
 
-// Check syntax here. Only the desktop can resolve a path under an approved root.
-fn valid_path(path: &str) -> bool {
-    path.chars().count() <= MAX_PATH_CHARS
-        && path.split(['/', '\\']).all(|part| {
-            !part.is_empty()
-                && !part.ends_with(['.', ' '])
-                && !part.contains([':', '*', '?', '"', '<', '>', '|'])
-                && !part.chars().any(char::is_control)
-        })
+// Check syntax here. The desktop enforces the client's actual grant and validates handles.
+fn valid_path(path: &str, scoped: bool) -> bool {
+    if path.chars().count() > MAX_PATH_CHARS {
+        return false;
+    }
+    let relative = if scoped {
+        path
+    } else if matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+    {
+        &path[3..]
+    } else {
+        return false;
+    };
+    relative.split(['/', '\\']).all(|part| {
+        !part.is_empty()
+            && !part.ends_with(['.', ' '])
+            && !part.contains([':', '*', '?', '"', '<', '>', '|'])
+            && !part.chars().any(char::is_control)
+    })
 }
 
 impl Definition {
@@ -291,7 +301,7 @@ impl Definition {
                     json!({"type":"string","minLength":1,"maxLength":256,"description":"字面关键词，最多 256 字"})
                 }
                 "conversation_id" => {
-                    json!({"type":"string","pattern":ID_PATTERN,"description":"list_conversations 或 list_group_members 返回的授权会话标识"})
+                    json!({"type":"string","pattern":ID_PATTERN,"description":"list_contacts、list_conversations 或 list_group_members 返回的授权会话标识"})
                 }
                 "since" => {
                     json!({"type":"integer","minimum":0,"description":"起始时间，含此时刻，UTC Unix 毫秒"})
@@ -323,10 +333,10 @@ impl Definition {
                     json!({"type":"array","items":{"type":"string","pattern":ID_PATTERN},"minItems":1,"maxItems":MAX_RETRY,"uniqueItems":true,"description":"get_send_status 返回的 deliveries 中要补发的原 member_id，限失败、离线或中断的成员，不能重复。"})
                 }
                 "root_id" => {
-                    json!({"type":"string","pattern":ID_PATTERN,"description":"list_attachment_roots 返回的授权目录标识"})
+                    json!({"type":"string","pattern":ID_PATTERN,"description":"限定目录时必填，使用 list_attachment_roots 返回的目录标识。any_file 模式省略此字段。"})
                 }
                 "path" => {
-                    json!({"type":"string","minLength":1,"maxLength":MAX_PATH_CHARS,"description":"授权目录内的文件相对路径，可用正斜杠或反斜杠分隔。不可含盘符、冒号、空路径段、. 或 .. 路径段，段末不可有点或空格。"})
+                    json!({"type":"string","minLength":1,"maxLength":MAX_PATH_CHARS,"description":"any_file 模式传本机绝对路径，如 D:/资料/样例.pdf。指定 root_id 时只能传该目录内的相对路径。不可使用网络路径、链接、凭据文件或 . 和 .. 路径段。"})
                 }
                 "kind" => {
                     json!({"type":"string","enum":ATTACHMENT_KINDS,"description":"image 表示图片，file 表示文件"})
@@ -393,7 +403,9 @@ impl Definition {
             "members" => value
                 .as_array()
                 .is_some_and(|a| !a.is_empty() && valid_members(a, MAX_RETRY)),
-            "path" => value.as_str().is_some_and(valid_path),
+            "path" => value
+                .as_str()
+                .is_some_and(|p| valid_path(p, args.contains_key("root_id"))),
             "kind" => value
                 .as_str()
                 .is_some_and(|s| ATTACHMENT_KINDS.contains(&s)),

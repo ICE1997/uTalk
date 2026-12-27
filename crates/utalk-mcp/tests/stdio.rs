@@ -101,6 +101,16 @@ fn check_tools(reply: Value) {
         assert_eq!(tool["annotations"]["openWorldHint"], sends);
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        let description = tool["description"].as_str().unwrap();
+        match name {
+            "send_message" | "get_send_status" | "list_sends" => {
+                assert!(description.contains("queued") && description.contains("等待上线"));
+            }
+            "send_reply" | "send_attachment" => {
+                assert!(description.contains("单聊需对方在线"));
+            }
+            _ => {}
+        }
     }
     for name in [
         "list_contacts",
@@ -175,7 +185,7 @@ fn check_tools(reply: Value) {
         ("create_action", json!(["reference", "text"])),
         (
             "send_attachment",
-            json!(["conversation_id", "root_id", "path", "kind"]),
+            json!(["conversation_id", "path", "kind"]),
         ),
         ("get_send_status", json!(["send_id"])),
         ("list_sends", json!([])),
@@ -213,9 +223,10 @@ fn check_tools(reply: Value) {
                 }
                 "send_attachment" => {
                     assert_eq!(declared["path"]["maxLength"], 512);
+                    assert_eq!(declared["root_id"]["type"], "string");
                     assert_eq!(declared["root_id"]["pattern"], "^[0-9a-f]{32}$");
                     assert_eq!(declared["kind"]["enum"], json!(["image", "file"]));
-                    2
+                    3
                 }
                 _ => 1,
             };
@@ -256,7 +267,11 @@ async fn initialized() -> Client {
     );
     let instructions = start["result"]["instructions"].as_str().unwrap();
     for phrase in [
-        "立即执行",
+        "仅在用户明确要求时调用",
+        "queued 表示等待上线，尚未发出",
+        "24 小时",
+        "撤销或变更授权",
+        "只有 delivered 表示已送达",
         "send_message",
         "send_attachment",
         "send_group_message",
@@ -598,7 +613,7 @@ async fn group_mentions_must_be_unique_and_bounded_for_messages_and_replies() {
 }
 
 #[tokio::test]
-async fn attachments_require_a_single_relative_file_and_optional_nonblank_caption() {
+async fn attachments_require_one_unambiguous_file_and_optional_nonblank_caption() {
     let mut c = initialized().await;
     let id = "1234567890abcdef1234567890abcdef";
     let args =
@@ -655,6 +670,30 @@ async fn attachments_require_a_single_relative_file_and_optional_nonblank_captio
         invalid["path"] = json!(path);
         c.reject("send_attachment", invalid).await;
     }
+    for path in [
+        "",
+        "foo.txt",
+        "/foo",
+        r"\foo",
+        r"\\host\share\foo",
+        r"\\?\C:\foo",
+        r"\\.\C:\foo",
+        r"C:",
+        r"C:foo",
+        r"C:\",
+        r"5:\foo",
+        r"中:\foo",
+        "D://foo",
+        r"D:\..\foo",
+        "D:/file.txt:stream",
+        "d:/a/./b",
+        "C:/foo.",
+        "C:/foo ",
+        "C:/foo\n.txt",
+    ] {
+        let invalid = json!({"conversation_id":id,"path":path,"kind":"file"});
+        c.reject("send_attachment", invalid).await;
+    }
     c.close().await;
 }
 
@@ -700,6 +739,14 @@ async fn valid_sends_reach_the_offline_desktop_without_echoing_content() {
         (
             "send_attachment",
             json!({"conversation_id":id,"root_id":id,"path":"😀".repeat(512),"kind":"file"}),
+        ),
+        (
+            "send_attachment",
+            json!({"conversation_id":id,"path":r"D:\文档\私密发送样本 1.txt","kind":"file"}),
+        ),
+        (
+            "send_attachment",
+            json!({"conversation_id":id,"path":"c:/图集/私密发送样本.png","kind":"image","text":text}),
         ),
         ("get_send_status", json!({"send_id":id})),
         ("list_sends", json!({})),

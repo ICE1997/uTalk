@@ -174,7 +174,11 @@ async fn expired_locked_disconnected_and_removed_sources_are_never_sent() {
         last_seen: None,
     });
     assert_eq!(b.desktop_drafts().unwrap()[0]["status"], "cancelled");
-    assert!(call(b, &token, "send_message", propose).await.is_err());
+    // The interrupted request remains cancelled; only a fresh operation queues.
+    assert_eq!(
+        call(b, &token, "send_message", propose).await.unwrap()["status"],
+        "cancelled"
+    );
     b.toggle(false).await.unwrap();
     assert!(b.desktop_drafts().unwrap().is_empty());
     f.close().await;

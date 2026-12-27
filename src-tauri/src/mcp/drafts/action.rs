@@ -69,7 +69,7 @@ impl Store {
                     g.id == d.owner
                         && g.active()
                         && g.allows("create_action")
-                        && g.scopes.contains(&d.scope)
+                        && g.accepts(&d.scope)
                 })
                 .ok_or(DENIED)?;
             (d, grant.days)

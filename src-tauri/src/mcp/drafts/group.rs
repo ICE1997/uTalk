@@ -156,7 +156,7 @@ impl Store {
                 .iter()
                 .map(|r| json!({"root_id":r.id,"name":r.name()}))
                 .collect::<Vec<_>>();
-            return Ok(json!({"items":items}));
+            return Ok(json!({"any_file":rights.any_file,"items":items}));
         }
         if !rights.can_members && !rights.can_group {
             return Err(PERMISSION.into());
