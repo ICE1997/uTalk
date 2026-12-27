@@ -4,7 +4,6 @@ import { Switch } from "@base-ui/react/switch";
 import {
   ArrowLeft,
   Check,
-  ClipboardCheck,
   Copy,
   FolderOpen,
   KeyRound,
@@ -37,6 +36,7 @@ import {
   type Expiry,
 } from "./McpTools";
 import { future, useExpiryClock } from "./mcpDates";
+import McpSends from "./McpSends";
 import "./mcp.css";
 
 type Client = {
@@ -162,28 +162,41 @@ function Permission({
   );
 }
 
-function permissions(client: Client) {
+function access(
+  client: Pick<
+    Client,
+    | "can_draft"
+    | "can_group"
+    | "can_attach"
+    | "can_members"
+    | "tools"
+    | "action_keyword"
+  >,
+) {
   const tools = allowedTools(client.tools);
   const has = (tool: string) => tools.includes(tool);
-  const attachment = client.can_attach && has("draft_attachment");
-  return (
+  const attachment = client.can_attach && has("send_attachment");
+  const direct =
+    client.can_draft &&
+    (has("send_message") || has("send_reply") || attachment);
+  const group =
+    client.can_group &&
+    (has("send_group_message") || has("send_reply") || attachment);
+  const action = has("create_action");
+  const summary =
     [
-      client.can_draft &&
-        (has("draft_message") || has("draft_reply")) &&
-        "单聊草稿",
-      client.can_group &&
-        (has("draft_group_message") || has("draft_reply")) &&
-        "群聊草稿",
+      direct && "单聊直发",
+      group && "群聊直发",
+      attachment && (direct || group) && "附件直发",
       client.can_members && has("list_group_members") && "群成员读取",
-      attachment && "附件草稿",
       has("list_pending_actions") && "读取待办",
-      has("draft_action") && "待办草稿",
+      action && "创建待办",
       has("wait_for_events") && "事件订阅",
       client.action_keyword && "关键词规则",
     ]
       .filter(Boolean)
-      .join("、") || "只读"
-  );
+      .join("、") || (tools.length ? "只读" : "暂无可用工具，请编辑授权");
+  return { direct, group, attachment, action, summary };
 }
 
 function GrantEditor({
@@ -213,10 +226,18 @@ function GrantEditor({
     custom: client?.expires_at ?? null,
   }));
   const now = useExpiryClock([expiry.custom]);
-  const [canDraft, allowDraft] = useState(client?.can_draft ?? false);
+  const [canSend, allowSend] = useState(client?.can_draft ?? false);
   const [canGroup, allowGroup] = useState(client?.can_group ?? false);
   const [canMembers, allowMembers] = useState(client?.can_members ?? false);
   const [canAttach, allowAttach] = useState(client?.can_attach ?? false);
+  const granted = access({
+    can_draft: canSend,
+    can_group: canGroup,
+    can_members: canMembers,
+    can_attach: canAttach,
+    tools,
+    action_keyword: actionKeyword,
+  });
   const [roots, setRoots] = useState(
     () => client?.roots?.map((r) => r.path) ?? [],
   );
@@ -269,7 +290,7 @@ function GrantEditor({
       c.id !== client?.id && c.name.toLowerCase() === name.trim().toLowerCase(),
   );
   const needsDirect =
-    canDraft &&
+    canSend &&
     ![...keys].some((k) => peers[k] && !peers[k].seat && eligible(peers[k]));
   const needsGroup =
     (canGroup || canMembers) &&
@@ -281,7 +302,7 @@ function GrantEditor({
     !needsDirect &&
     !needsGroup &&
     (!canAttach ||
-      ((canDraft || canGroup) && roots.length > 0 && roots.length <= 8)) &&
+      ((canSend || canGroup) && roots.length > 0 && roots.length <= 8)) &&
     !!name.trim() &&
     !duplicate &&
     Number.isInteger(Number(days)) &&
@@ -314,7 +335,7 @@ function GrantEditor({
             name: name.trim(),
             days: Number(days),
             keys: [...keys],
-            canDraft,
+            canDraft: canSend,
             canGroup,
             canMembers,
             canAttach,
@@ -366,21 +387,21 @@ function GrantEditor({
       />
       <div className="mcp-policy" role="group" aria-label="额外权限">
         <Permission
-          label="允许提交单聊草稿"
-          enabled={canDraft}
+          label="允许直接发送单聊消息"
+          enabled={canSend}
           disabled={editingDisabled}
           change={(value) => {
-            allowDraft(value);
+            allowSend(value);
             if (!value && !canGroup) allowAttach(false);
           }}
         />
         <Permission
-          label="允许提交群聊草稿"
+          label="允许直接发送群聊消息"
           enabled={canGroup}
           disabled={editingDisabled}
           change={(value) => {
             allowGroup(value);
-            if (!value && !canDraft) allowAttach(false);
+            if (!value && !canSend) allowAttach(false);
           }}
         />
         <Permission
@@ -390,14 +411,14 @@ function GrantEditor({
           change={allowMembers}
         />
         <Permission
-          label="允许提交附件草稿"
+          label="允许直接发送附件"
           enabled={canAttach}
-          disabled={editingDisabled || (!canDraft && !canGroup)}
+          disabled={editingDisabled || (!canSend && !canGroup)}
           change={allowAttach}
         />
         <p className="mcp-caption">
-          单聊限在线的 uTalk 安全连接和内网通原生会话。群聊中 @
-          成员需要读取群成员。先允许提交单聊或群聊草稿，才能开启附件。每条草稿都需你确认发送。
+          单聊限在线的 uTalk 安全连接和内网通原生会话。群内 @
+          成员需允许读取群成员。发送附件还需开启单聊或群聊发送权限。
         </p>
       </div>
       {canAttach && (
@@ -416,7 +437,7 @@ function GrantEditor({
             </Button>
           </div>
           <p className="mcp-caption">
-            请选择本地磁盘或移动盘上的共享子目录。客户端可查看目录名并提交其中的图片和文件。请避开含敏感资料的目录。
+            客户端可查看目录名并直接发送其中的图片和文件。请选择本地磁盘或移动盘上的子目录，避开含敏感资料的目录。
           </p>
           {roots.map((path) => (
             <div className="mcp-root" key={path}>
@@ -442,6 +463,18 @@ function GrantEditor({
             </p>
           )}
         </div>
+      )}
+      {client?.tools?.length === 0 && tools?.length === 0 && (
+        <p className="mcp-caption">
+          旧授权中的工具已移除，请重新选择工具。开启直发还需勾选对应的发送权限。
+        </p>
+      )}
+      {((canSend && !granted.direct) ||
+        (canGroup && !granted.group) ||
+        (canAttach && !granted.attachment)) && (
+        <p className="mcp-caption" role="status">
+          部分发送权限缺少对应工具，请检查下方的工具权限。
+        </p>
       )}
       <ToolPicker
         tools={tools}
@@ -469,13 +502,13 @@ function GrantEditor({
           )}
           <p className="mcp-caption">
             授权会话新收到的纯文字包含该词时，本机会用前 200
-            字生成待办草稿，等你审批。锁定期间、离线历史和附件不会触发此规则。
+            字直接创建待办。锁定期间、离线历史和附件不会触发此规则。
           </p>
         </div>
       )}
       {needsDirect && (
         <p className="mcp-warning" role="alert">
-          允许提交草稿时，请至少选择一个单聊联系人。
+          允许直接发送单聊消息时，请至少选择一个单聊联系人。
         </p>
       )}
       {needsGroup && (
@@ -484,7 +517,7 @@ function GrantEditor({
         </p>
       )}
       <div className="mcp-row">
-        <strong>允许读取的会话</strong>
+        <strong>授权会话</strong>
         <button
           type="button"
           className="mcp-picked"
@@ -574,6 +607,20 @@ function GrantEditor({
           </Button>
         )}
       </div>
+      {(granted.direct || granted.group || granted.action) && (
+        <div className="mcp-warning mcp-grant-summary" role="status">
+          <strong>{granted.summary}</strong>
+          {(granted.direct || granted.group) && (
+            <p>
+              保存后，客户端可以在授权范围内直接发送
+              {granted.attachment ? "消息和附件" : "消息"}，无需逐条确认。
+            </p>
+          )}
+          {granted.action && (
+            <p>客户端可直接创建本机待办，不会因此向会话发送消息。</p>
+          )}
+        </div>
+      )}
       <div className="mcp-actions">
         <Button
           type="button"
@@ -620,6 +667,14 @@ function Confirmation({
 }
 
 const tabs = ["授权客户端", "调用记录", "消息定位", "配置检查"];
+const writes = new Set([
+  "send_message",
+  "send_group_message",
+  "send_reply",
+  "send_attachment",
+  "retry_send",
+  "create_action",
+]);
 function stamp(ms: number) {
   return new Date(ms).toLocaleString("zh-CN", { hour12: false });
 }
@@ -653,7 +708,7 @@ function Audit({ status }: { status: Status }) {
     <>
       <p className="mcp-caption">
         按客户端名称统计本次启动后最近 100
-        次调用，不记录消息正文。平均耗时不计入事件长轮询。
+        次调用，不记录消息正文。平均耗时不计入事件长轮询。调用成功后，请查看发送记录核对送达状态。
       </p>
       <div className="mcp-audit-filter">
         <select
@@ -725,7 +780,11 @@ function Audit({ status }: { status: Status }) {
               )}
             </div>
             <span className={item.ok ? "text-primary" : "text-destructive"}>
-              {item.ok ? "返回 " + item.count + " 条" : "未通过"}
+              {!item.ok
+                ? "未通过"
+                : writes.has(item.tool)
+                  ? "调用成功"
+                  : "返回 " + item.count + " 条"}
             </span>
           </div>
         ))}
@@ -797,13 +856,9 @@ function ConfigurationCheck({ status, now }: { status: Status; now: number }) {
 export default function McpPanel({
   back,
   locate,
-  review,
-  pending,
 }: {
   back: () => void;
   locate: (key: string, id: number) => void;
-  review: () => void;
-  pending: number;
 }) {
   const [status, setStatus] = useState<Status>();
   const now = useExpiryClock(status?.clients.map((c) => c.expires_at) ?? []);
@@ -919,7 +974,7 @@ export default function McpPanel({
           )}
         </DialogTitle>
         <DialogDescription className="sr-only">
-          管理本机 AI 客户端的会话访问、草稿审批、调用记录和消息引用。
+          管理本机 AI 客户端的会话访问、发送权限、调用记录和消息引用。
         </DialogDescription>
       </DialogHeader>
       {!isTauri() ? (
@@ -1041,19 +1096,10 @@ export default function McpPanel({
           <div className="mcp-privacy">
             <ShieldCheck size={17} />
             <p>
-              默认仅允许读取已授权的联系人、消息和传输状态。AI
+              新客户端默认只读。开启发送权限后，客户端可在授权范围内直接发送，无需逐条确认。AI
               客户端可能会将查询结果发送给云端模型。
             </p>
           </div>
-          <Button
-            variant="outline"
-            className="mcp-review"
-            disabled={busy}
-            onClick={review}
-          >
-            <ClipboardCheck />
-            AI 草稿审批<span className="ml-auto">{pending} 条待审</span>
-          </Button>
           <div className="security-tabs" role="group" aria-label="MCP 管理">
             {tabs.map((label, i) => (
               <button
@@ -1108,7 +1154,7 @@ export default function McpPanel({
                     </div>
                     <p>
                       {c.keys.length} 个会话 · 最近 {c.days} 天 ·{" "}
-                      {permissions(c)}
+                      {access(c).summary}
                     </p>
                     <small className="block">
                       {c.tools ? "自定义工具" : "默认工具"}{" "}
@@ -1158,7 +1204,10 @@ export default function McpPanel({
               )}
             </>
           ) : tab === 1 ? (
-            <Audit status={status} />
+            <>
+              <McpSends />
+              <Audit status={status} />
+            </>
           ) : tab === 3 ? (
             <ConfigurationCheck status={status} now={now} />
           ) : (

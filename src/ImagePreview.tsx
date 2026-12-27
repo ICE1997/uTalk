@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ImageIcon,
@@ -7,6 +13,7 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCw,
+  RotateCcw,
   Copy,
   Save,
   Scan,
@@ -64,23 +71,84 @@ function Picture({
   const fit =
     w && h && box[0] && box[1] ? Math.min(1, box[0] / w, box[1] / h) : 1;
   const scale = zoom ?? fit;
+  const viewport = useRef<HTMLDivElement>(null);
+  const anchor = useRef<{
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+  } | null>(null);
+  // Preserve the point under the cursor while zooming and the center of the
+  // visible crop when rotating. CSS centers axes smaller than the viewport.
+  const capture = useCallback(
+    (pointer?: { clientX: number; clientY: number }, direction = 0) => {
+      const view = viewport.current;
+      const canvas = view?.querySelector(".picture-canvas");
+      if (!view || !canvas) return;
+      const box = view.getBoundingClientRect();
+      const bounds = canvas.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return;
+      const left = pointer ? pointer.clientX - box.left : view.clientWidth / 2;
+      const top = pointer ? pointer.clientY - box.top : view.clientHeight / 2;
+      let x = Math.max(
+        0,
+        Math.min(1, (box.left + left - bounds.left) / bounds.width),
+      );
+      let y = Math.max(
+        0,
+        Math.min(1, (box.top + top - bounds.top) / bounds.height),
+      );
+      if (direction > 0) [x, y] = [1 - y, x];
+      if (direction < 0) [x, y] = [y, 1 - x];
+      anchor.current = { x, y, left, top };
+    },
+    [],
+  );
+  useLayoutEffect(() => {
+    const point = anchor.current;
+    anchor.current = null;
+    if (point)
+      viewport.current?.scrollTo(
+        w * scale * point.x - point.left,
+        h * scale * point.y - point.top,
+      );
+  }, [scale, w, h, turn]);
+  function rotate(direction: number) {
+    capture(undefined, direction);
+    setTurn((v) => (v + direction + 4) % 4);
+  }
+  function reset(value: number | null) {
+    capture();
+    setZoom(value);
+  }
   const adjust = useCallback(
-    (factor: number) => {
+    (factor: number, pointer?: { clientX: number; clientY: number }) => {
+      capture(pointer);
       setZoom((value) =>
         Math.max(fit / 4, Math.min(12, (value ?? fit) * factor)),
       );
     },
-    [fit],
+    [fit, capture],
   );
-  const viewport = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const drag = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    // Each slide mounts a new viewer. Move focus with it so consecutive arrow
+    // keys work without having to click the new image first.
+    viewport.current?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     const el = viewport.current;
     if (!el) return;
     const wheel = (e: WheelEvent) => {
       if (!e.deltaY) return;
       e.preventDefault();
-      adjust(e.deltaY < 0 ? 1.25 : 0.8);
+      adjust(e.deltaY < 0 ? 1.25 : 0.8, e);
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
@@ -135,21 +203,30 @@ function Picture({
       className="picture-body"
       onKeyDown={(e) => {
         if (e.ctrlKey || e.altKey || e.metaKey) return;
-        if (e.key === "1") setZoom(1);
-        if (e.key === "0") setZoom(null);
-        if (e.key === "+" || e.key === "=") adjust(1.25);
-        if (e.key === "-") adjust(0.8);
         if (e.key === "ArrowLeft" && previous) navigate(previous);
-        if (e.key === "ArrowRight" && next) navigate(next);
+        else if (e.key === "ArrowRight" && next) navigate(next);
+        else if (!w || error) return;
+        else if (e.key === "1") reset(1);
+        else if (e.key === "0") reset(null);
+        else if (e.key === "+" || e.key === "=") adjust(1.25);
+        else if (e.key === "-") adjust(0.8);
+        else if (e.key.toLowerCase() === "r") rotate(e.shiftKey ? -1 : 1);
+        else return;
+        e.preventDefault();
       }}
     >
       <DialogHeader className="pr-8 min-w-0">
         <DialogTitle className="sr-only">图片预览</DialogTitle>
-        <DialogDescription
-          title={item.file.name}
-          className="truncate font-medium text-foreground"
-        >
-          {item.file.name}
+        <DialogDescription title={item.file.name} className="picture-heading">
+          <span className="truncate font-medium text-foreground">
+            {item.file.name}
+          </span>
+          {!!w && !error && (
+            <small>
+              {size[0]} × {size[1]}
+              {turn ? " · " + turn * 90 + "°" : ""}
+            </small>
+          )}
         </DialogDescription>
       </DialogHeader>
       <div className="picture-frame">
@@ -163,13 +240,33 @@ function Picture({
             touchAction: "none",
           }}
           onPointerDown={(e) => {
-            if (e.button !== 0) return;
+            if (e.button !== 0 || !e.isPrimary) return;
             e.currentTarget.setPointerCapture(e.pointerId);
             drag.current = {
               id: e.pointerId,
               x: e.clientX + e.currentTarget.scrollLeft,
               y: e.clientY + e.currentTarget.scrollTop,
+              left: e.clientX,
+              top: e.clientY,
             };
+          }}
+          onPointerUp={(e) => {
+            const start = drag.current;
+            if (
+              !start ||
+              start.id !== e.pointerId ||
+              e.pointerType !== "touch" ||
+              scale > fit
+            )
+              return;
+            const dx = e.clientX - start.left;
+            if (
+              Math.abs(dx) < 52 ||
+              Math.abs(dx) < Math.abs(e.clientY - start.top) * 1.5
+            )
+              return;
+            const target = dx < 0 ? next : previous;
+            if (target) navigate(target);
           }}
           onPointerMove={(e) => {
             if (drag.current?.id === e.pointerId)
@@ -181,7 +278,10 @@ function Picture({
           onLostPointerCapture={() => {
             drag.current = null;
           }}
-          onDoubleClick={() => setZoom((v) => (v === null ? fit * 2 : null))}
+          onDoubleClick={(e) => {
+            capture(e);
+            setZoom((v) => (v === null ? fit * 2 : null));
+          }}
         >
           {error ? (
             <p className="file-error m-auto">{error}</p>
@@ -218,7 +318,7 @@ function Picture({
           variant="outline"
           size="icon"
           aria-label="上一张"
-          title="上一张"
+          title={previous ? "上一张 (←) · " + previous.file.name : "没有上一张"}
           disabled={!previous}
           onClick={() => previous && navigate(previous)}
         >
@@ -228,7 +328,7 @@ function Picture({
           variant="outline"
           size="icon"
           aria-label="下一张"
-          title="下一张"
+          title={next ? "下一张 (→) · " + next.file.name : "没有下一张"}
           disabled={!next}
           onClick={() => next && navigate(next)}
         >
@@ -260,7 +360,7 @@ function Picture({
           size="icon-sm"
           aria-label="适应窗口"
           title="适应窗口 (0)"
-          onClick={() => setZoom(null)}
+          onClick={() => reset(null)}
         >
           <Scan />
         </Button>
@@ -270,16 +370,27 @@ function Picture({
           aria-label="原始大小"
           title="原始大小 (1)"
           disabled={!w || !!error}
-          onClick={() => setZoom(1)}
+          onClick={() => reset(1)}
         >
           1:1
         </Button>
         <Button
           variant="ghost"
           size="icon-sm"
+          aria-label="逆时针旋转"
+          title="逆时针旋转 (Shift + R)"
+          disabled={!w || !!error}
+          onClick={() => rotate(-1)}
+        >
+          <RotateCcw />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
           aria-label="旋转"
-          title="顺时针旋转"
-          onClick={() => setTurn((v) => (v + 1) % 4)}
+          title="顺时针旋转 (R)"
+          disabled={!w || !!error}
+          onClick={() => rotate(1)}
         >
           <RotateCw />
         </Button>

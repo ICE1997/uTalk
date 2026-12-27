@@ -1450,6 +1450,17 @@ mark {
   gap: 0.8rem;
   min-height: 0;
 }
+.picture-body .picture-heading {
+  display: flex;
+  gap: 0.8rem;
+  align-items: center;
+  min-width: 0;
+}
+.picture-heading small {
+  flex: none;
+  color: var(--shade);
+  font-size: 0.8rem;
+}
 .picture-frame {
   position: relative;
   flex: 1;
@@ -1463,6 +1474,9 @@ mark {
   background: var(--color-muted);
   border-radius: 0.55rem;
   overscroll-behavior: contain;
+}
+.picture-view:focus-visible {
+  outline: 1px solid var(--color-primary);
 }
 .picture-canvas {
   flex: none;
@@ -1493,6 +1507,7 @@ mark {
 }
 .picture-tools {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.6rem;
   align-items: center;
   justify-content: center;

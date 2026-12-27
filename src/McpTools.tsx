@@ -26,22 +26,22 @@ const sections = [
     },
   ],
   [
-    "消息草稿与审批",
+    "消息发送与记录 · 需开启对应权限",
     {
-      draft_message: "创建单聊草稿",
-      draft_group_message: "创建群聊草稿",
-      draft_reply: "创建回复草稿",
-      draft_attachment: "创建附件草稿",
-      get_draft_status: "草稿状态",
-      list_drafts: "草稿列表",
-      cancel_draft: "取消草稿",
+      send_message: "发送单聊消息",
+      send_group_message: "发送群聊消息",
+      send_reply: "引用回复",
+      send_attachment: "发送图片或文件",
+      get_send_status: "查询发送状态",
+      list_sends: "查看发送记录",
+      retry_send: "重试群聊发送",
     },
   ],
   [
     "待办与事件 · 默认关闭",
     {
       list_pending_actions: "读取待办",
-      draft_action: "创建待办草稿",
+      create_action: "创建本机待办",
       wait_for_events: "订阅事件",
     },
   ],
@@ -54,12 +54,14 @@ export const toolNames: Record<string, string> = Object.assign(
 export const totalTools = Object.keys(toolNames).length;
 const defaults = Object.keys(toolNames).filter(
   (name) =>
-    !["list_pending_actions", "draft_action", "wait_for_events"].includes(name),
+    !["list_pending_actions", "create_action", "wait_for_events"].includes(
+      name,
+    ),
 );
 export const allowedTools = (tools?: string[] | null) => tools ?? defaults;
 export function supportsRule(tools: string[] | null) {
-  return ["wait_for_events", "get_new_messages", "draft_action"].every((tool) =>
-    allowedTools(tools).includes(tool),
+  return ["wait_for_events", "get_new_messages", "create_action"].every(
+    (tool) => allowedTools(tools).includes(tool),
   );
 }
 
@@ -81,10 +83,10 @@ export function ToolPicker({
         </summary>
         <div className="mcp-tool-content">
           <p className="mcp-caption">
-            工具权限与会话权限同时生效。消息草稿、附件和群成员仍需上方授权。待办草稿只加入本机待办，需你确认。事件订阅通过长轮询接收更新，不含消息正文。
+            发送消息、发送附件和读取群成员还需开启上方对应权限。重试群聊发送需要群聊发送、群成员读取及原发送工具权限。
           </p>
           <p className="mcp-caption">
-            同时允许「读取新增消息」「创建待办草稿」「订阅事件」后，可在下方设置自动生成待办草稿的关键词。关闭任一项会清除关键词。
+            订阅事件通过长轮询接收更新，不含消息正文。同时允许「读取新增消息」「创建本机待办」「订阅事件」后，可设置自动创建待办的关键词。关闭任一项会清除关键词。
           </p>
           <div className="mcp-actions">
             <Button

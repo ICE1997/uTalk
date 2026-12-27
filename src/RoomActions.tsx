@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
+import { MessageRetries } from "./RoomTextTasks";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Megaphone,
@@ -841,8 +842,10 @@ const labels: Record<string, string> = {
 };
 export function DeliveryInfo({
   m,
+  thread,
 }: {
-  m: Pick<Message, "transfer" | "details">;
+  m: Pick<Message, "transfer" | "details"> & { id?: number };
+  thread?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
@@ -901,7 +904,8 @@ export function DeliveryInfo({
   const sent = list.filter(
     (d) => d.status === "delivered" || d.status === "sent",
   ).length;
-  const native = list.some((d) => d.status === "sent");
+  const native =
+    thread?.startsWith("room:nwt:") || list.some((d) => d.status === "sent");
   const action = m.transfer || native ? "已发送" : "已送达";
   return (
     <>
@@ -931,13 +935,15 @@ export function DeliveryInfo({
             <DialogDescription>
               {action} {sent} / {list.length} ·{" "}
               {native ? "原生群文字无送达回执，" : ""}
-              {until * 1000 > Date.now()
-                ? "离线或断线成员上线时自动补发，有效至 " +
-                  new Date(until * 1000).toLocaleString() +
-                  "。"
-                : until
-                  ? "自动补发已过期。"
-                  : "离线成员不会自动补发。"}
+              {!m.transfer
+                ? "只可向原消息中离线或未确认的成员补发。"
+                : until * 1000 > Date.now()
+                  ? "离线或断线成员上线时自动补发，有效至 " +
+                    new Date(until * 1000).toLocaleString() +
+                    "。"
+                  : until
+                    ? "自动补发已过期。"
+                    : "离线成员不会自动补发。"}
               {list.some((d) => d.individual) &&
                 " 单聊接收的文件中断后，可重试对应成员，请对方选择「续传」。"}
               {m.transfer?.group_share &&
@@ -946,6 +952,13 @@ export function DeliveryInfo({
                 " 经典版点群卡片「接收」可能从头下载。"}
             </DialogDescription>
           </DialogHeader>
+          {open &&
+            !m.transfer &&
+            thread &&
+            m.id != null &&
+            list.some(
+              (d) => d.status === "offline" || d.status === "failed",
+            ) && <MessageRetries thread={thread} id={m.id} />}
           {!retry && share?.durable && count > 0 && (
             <Button variant="outline" disabled={switching} onClick={batch}>
               批量重试未完成成员（{count}）

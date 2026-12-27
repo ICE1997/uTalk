@@ -367,11 +367,17 @@ type Session = {
   save: (nick: string | null) => void;
   select: (key: string) => void;
   load: (query: string, older?: boolean) => Promise<void>;
+  later: () => Promise<void>;
   read: (key: string, through: number) => Promise<void>;
   connect: (mode: Mode) => Promise<void>;
   disconnect: () => Promise<void>;
   refresh: () => Promise<void>;
-  send: (key: string, text: string, reply?: number) => Promise<boolean>;
+  send: (
+    key: string,
+    text: string,
+    reply?: number,
+    automatic?: boolean,
+  ) => Promise<boolean>;
   accept: (event: Notice) => void;
 };
 
@@ -639,6 +645,23 @@ export const useSession = create<Session>((set, get) => ({
       if (request === token) set({ loading: false, error: String(e) });
     }
   },
+  async later() {
+    const { selected: key, page, loading, anchor } = get();
+    const after = page.messages.at(-1)?.id;
+    if (!key || !anchor || loading || !after) return;
+    const token = ++request;
+    set({ loading: true });
+    try {
+      const data = await invoke<Page>("history_after", { key, after });
+      if (request !== token || get().selected !== key) return;
+      set((s) => ({
+        loading: false,
+        page: { ...s.page, messages: merge(s.page.messages, data.messages) },
+      }));
+    } catch (e) {
+      if (token === request) set({ loading: false, error: String(e) });
+    }
+  },
   async read(key, through) {
     try {
       const changed = await invoke<number>("mark_read", { key, through });
@@ -731,7 +754,7 @@ export const useSession = create<Session>((set, get) => ({
       set({ busy: false });
     }
   },
-  async send(key, text, reply) {
+  async send(key, text, reply, automatic = false) {
     const p = get().peers[key];
     if (!p?.online || !canText(p) || p.changed || !get().mode) return false;
     set({ error: "" });
@@ -744,6 +767,7 @@ export const useSession = create<Session>((set, get) => ({
           text,
           reply,
           mentions,
+          ...(automatic ? { automatic: true } : {}),
         });
       } else if (reply)
         await invoke("reply_message", {

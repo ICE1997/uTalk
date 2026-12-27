@@ -176,8 +176,10 @@
 .mcp-audit-rows p {
   font-size: 0.8rem;
 }
-.mcp-review span {
-  color: var(--accent-ink);
+.mcp-grant-summary {
+  display: grid;
+  gap: 0.25rem;
+  border-inline-start: 3px solid var(--warn-fg);
 }
 .mcp-checks > div {
   padding: 0.6rem 0.25rem;

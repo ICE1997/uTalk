@@ -34,6 +34,7 @@ import {
   canFolders,
 } from "./session";
 import "./outbox.css";
+import { groupTasks, RoomTextControls, type RoomTask } from "./RoomTextTasks";
 const statuses = {
   waiting: "等待上线",
   changed: "源文件已变更或不可用，请重新选择",
@@ -98,6 +99,7 @@ export default function Outbox({
   const [picking, setPicking] = useState(false);
   const adding = chosen.length > 0;
   const [items, setItems] = useState<Item[]>([]);
+  const [tasks, setTasks] = useState<RoomTask[]>([]);
   const [body, setBody] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -110,6 +112,7 @@ export default function Outbox({
   );
   const serial = useRef(0);
   const needle = query.trim().toLowerCase();
+  const groups = groupTasks(tasks, needle);
   const shown = needle
     ? items.filter(
         (i) =>
@@ -142,10 +145,16 @@ export default function Outbox({
   const load = useCallback(async () => {
     const request = ++serial.current;
     try {
-      const rows = key
-        ? await invoke<Item[]>("queued_texts", { key })
-        : await invoke<Item[]>("all_queued");
-      if (request === serial.current) setItems(rows);
+      const [rows, rooms] = await Promise.all([
+        key
+          ? invoke<Item[]>("queued_texts", { key })
+          : invoke<Item[]>("all_queued"),
+        key ? [] : invoke<RoomTask[]>("room_text_tasks"),
+      ]);
+      if (request === serial.current) {
+        setItems(rows);
+        setTasks(rooms ?? []);
+      }
     } catch (e) {
       if (request === serial.current) setError(String(e));
     }
@@ -211,7 +220,7 @@ export default function Outbox({
             <Clock3 className="text-primary size-5" />
             {person ? "待发送消息" : "待发送中心"}
             <span className="queue-count">
-              {items.length}
+              {items.length + tasks.length}
               {person ? " / 32" : ""}
             </span>
           </DialogTitle>
@@ -224,7 +233,7 @@ export default function Outbox({
                   : ""}
               </>
             ) : (
-              "管理各会话的文字、文件和文件夹。可在单聊的「待发送消息」中添加任务。"
+              "管理单聊待发和群文字补发。群文字按待处理人数计数，群附件请在文件传输中心查看。"
             )}
           </DialogDescription>
         </DialogHeader>
@@ -235,18 +244,23 @@ export default function Outbox({
               className="pl-9"
               type="search"
               aria-label="搜索待发送"
-              placeholder="搜索联系人、文字或文件名"
+              placeholder="搜索群名、联系人、文字或文件名"
               value={query}
               onChange={(e) => search(e.target.value)}
             />
           </label>
         )}
-        {shown.length === 0 ? (
+        {shown.length === 0 && !groups.length ? (
           <p className="queue-empty">
             {needle ? "没有匹配的待发项目" : "暂无待发送消息"}
           </p>
         ) : (
           <ul className="queue-list" aria-label="待发送列表">
+            {groups.map((rows) => (
+              <li key={"group-" + rows[0].id} className="queue-row">
+                <RoomTextControls rows={rows} refresh={load} full />
+              </li>
+            ))}
             {shown.map((item) => {
               const target = person ?? peers[item.key];
               const Icon = item.file

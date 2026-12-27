@@ -3,11 +3,15 @@ import { avatarTone, useAppearance } from "./appearance";
 import { GroupButtons } from "./RoomActions";
 import { groupStatus, joined } from "./rooms";
 import { Monitor, UsersRound, CheckCheck } from "lucide-react";
-import { useDrafts } from "./drafts";
-import { useMemo, useState } from "react";
+import { useDrafts, type Draft } from "./drafts";
+import { useDeferredValue, useLayoutEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useContactSearch } from "./contactSearch";
+import { usePendingThreads, pendingReason } from "./pendingThreads";
+import { WindowedRows } from "./WindowedRows";
 import { DepartmentTree } from "./DepartmentTree";
+import "./contactList.css";
 import {
-  ListFilter,
   BellOff,
   RefreshCw,
   Search,
@@ -31,15 +35,31 @@ import {
   useSession,
 } from "./session";
 
+const collate = new Intl.Collator("zh-CN", { numeric: true });
+const formatTime = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+const formatDate = new Intl.DateTimeFormat("zh-CN", {
+  month: "numeric",
+  day: "numeric",
+});
+const filters = [
+  ["全部", "全部会话"],
+  ["未读", "只看未读"],
+  ["@ 我", "只看 @ 我"],
+  ["待处理", "只看待处理"],
+] as const;
+type Filter = (typeof filters)[number][0];
+const contactKey = (p: Contact) => p.key;
+const rowSize = () => 74;
+const noDrafts: Record<string, Draft> = {};
 function stamp(at: number) {
   const d = new Date(at);
   return d.toDateString() === new Date().toDateString()
-    ? d.toLocaleTimeString("zh-CN", {
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      })
-    : d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+    ? formatTime.format(d)
+    : formatDate.format(d);
 }
 
 export function Contacts({
@@ -54,7 +74,7 @@ export function Contacts({
   onAdd: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [filter, setFilter] = useState<Filter>("全部");
   const [favorite, setFavorite] = useState(false);
   const [presence, setPresence] = useState<"全部" | "在线" | "离线">("全部");
   const [category, setCategory] = useState("");
@@ -68,55 +88,80 @@ export function Contacts({
     selected,
     refresh,
     waiting,
-  } = useSession();
-  const drafts = useDrafts((s) => s.entries);
-  const muted = useSession((s) => s.muted);
+  } = useSession(
+    useShallow((s) => ({
+      customNick: s.customNick,
+      deviceNick: s.deviceNick,
+      mode: s.mode,
+      busy: s.busy,
+      peers: s.peers,
+      tab: s.tab,
+      selected: s.selected,
+      refresh: s.refresh,
+      waiting: s.waiting,
+    })),
+  );
   const rooms = tab === "rooms";
   const recent = tab === "recent";
+  const drafts = useDrafts((s) => (recent ? s.entries : noDrafts));
+  const mutedKeys = useSession((s) => s.muted);
+  const muted = useMemo(() => new Set(mutedKeys), [mutedKeys]);
   const grouped = !recent && !rooms;
+  // A virtual list can mount with its parent on a cold start. Pass the
+  // attached scroll element as state so the first measurement always runs.
+  const [viewport, setViewport] = useState<HTMLElement | null>(null);
+  const pending = recent && filter === "待处理";
+  const { reasons, warning } = usePendingThreads(pending);
   const groups = useMemo(
     () => (grouped ? categories(peers) : []),
     [grouped, peers],
   );
   const selectedGroup = groups.includes(category) ? category : "";
   const hint = rooms ? "搜索群聊" : recent ? "搜索会话" : "搜索联系人或 IP";
-  const term = query.trim().toLowerCase();
+  const term = useDeferredValue(query.trim());
+  const matches = useContactSearch(term, recent);
+  useLayoutEffect(() => {
+    if (viewport) viewport.scrollTop = 0;
+  }, [viewport, term, filter, presence, favorite, selectedGroup]);
+  const entries = useMemo(
+    () => (grouped ? directoryContacts(peers) : Object.values(peers)),
+    [peers, grouped],
+  );
   const candidates = useMemo(
     () =>
-      (grouped ? directoryContacts(peers) : Object.values(peers)).filter(
+      entries.filter(
         (p) =>
           (rooms
             ? !!p.seat
             : recent
-              ? !p.hidden && (p.last || drafts[p.key])
+              ? !p.hidden &&
+                (pending
+                  ? drafts[p.key] || pendingReason(p, reasons)
+                  : p.last || drafts[p.key])
               : true) &&
           (!favorite || p.details?.favorite) &&
           (!selectedGroup || belongsToGroup(p, selectedGroup)) &&
-          (!unreadOnly || p.unread > 0) &&
-          (!term ||
-            [
-              p.nick,
-              p.addr,
-              p.host,
-              p.group,
-              p.details?.alias,
-              p.details?.category,
-              recent ? p.last?.text : "",
-            ].some((v) => v?.toLowerCase().includes(term))),
+          (filter !== "未读" || p.unread > 0) &&
+          (filter !== "@ 我" || (p.unread > 0 && p.mentioned)) &&
+          matches(p),
       ),
     [
-      grouped,
-      peers,
+      entries,
       rooms,
       recent,
       drafts,
       favorite,
       selectedGroup,
-      unreadOnly,
-      term,
+      filter,
+      pending,
+      reasons,
+      matches,
     ],
   );
-  const active = candidates.reduce((n, p) => n + Number(p.online), 0);
+  const active = useMemo(
+    () => (grouped ? candidates.reduce((n, p) => n + Number(p.online), 0) : 0),
+    [candidates, grouped],
+  );
   const pins = useAppearance((s) => s.pins);
   const ranks = useMemo(() => new Map(pins.map((key, i) => [key, i])), [pins]);
   const found = useMemo(
@@ -137,15 +182,18 @@ export function Contacts({
             : Number(!!b.details?.favorite) - Number(!!a.details?.favorite) ||
               Number(b.online) - Number(a.online) ||
               b.unread - a.unread ||
-              displayName(a).localeCompare(displayName(b), "zh"),
+              collate.compare(displayName(a), displayName(b)),
         ),
     [candidates, presence, recent, drafts, ranks],
   );
-  const pinProps = usePinnedRows(
-    recent && !term && !unreadOnly
-      ? found.filter((p) => p.details?.pinned).map((p) => p.key)
-      : [],
+  const pinsInView = useMemo(
+    () =>
+      recent && !term && filter === "全部"
+        ? found.filter((p) => p.details?.pinned).map((p) => p.key)
+        : [],
+    [recent, term, filter, found],
   );
+  const pinProps = usePinnedRows(pinsInView);
   function row(p: Contact) {
     return (
       <button
@@ -194,7 +242,7 @@ export function Contacts({
                   {nativeStatus(p)}
                 </span>
               )}
-            {muted.includes(p.key) && (
+            {muted.has(p.key) && (
               <BellOff
                 className="size-3.5 shrink-0 text-muted-foreground"
                 aria-label="消息免打扰"
@@ -216,13 +264,19 @@ export function Contacts({
                 {stamp(p.lastSeen)}
               </time>
             )}
-            {recent && (
+            {recent && (p.last || drafts[p.key]) && (
               <time>
                 {stamp(Math.max(drafts[p.key]?.at ?? 0, p.last?.at ?? 0))}
               </time>
             )}
           </span>
           <small className="truncate">
+            {pending && reasons.has(p.key) && (
+              <b className="text-primary">[{reasons.get(p.key)}] </b>
+            )}
+            {pending && p.seat?.state === "invited" && (
+              <b className="text-primary">[群邀请] </b>
+            )}
             {!!p.unread && p.mentioned && (
               <b className="text-primary">[有人 @ 我] </b>
             )}
@@ -268,15 +322,7 @@ export function Contacts({
   return (
     <aside data-open={open} data-list={tab}>
       <header>
-        <h2>
-          {rooms
-            ? "群聊"
-            : recent
-              ? unreadOnly
-                ? "未读会话"
-                : "会话"
-              : "联系人"}
-        </h2>
+        <h2>{rooms ? "群聊" : recent ? "会话" : "联系人"}</h2>
         {rooms ? (
           <GroupButtons open={onSelect} />
         ) : recent ? (
@@ -286,7 +332,7 @@ export function Contacts({
               variant="outline"
               title="全部标为已读"
               aria-label="全部标为已读"
-              disabled={!Object.values(peers).some((t) => t.last && t.unread)}
+              disabled={!entries.some((t) => t.last && t.unread)}
               onClick={async () => {
                 const snapshot = Object.values(peers).filter(
                   (t) => t.unread && t.last,
@@ -296,16 +342,6 @@ export function Contacts({
               }}
             >
               <CheckCheck />
-            </Button>
-            <Button
-              variant={unreadOnly ? "default" : "outline"}
-              size="icon"
-              aria-label="只看未读"
-              title={unreadOnly ? "显示全部会话" : "只看未读"}
-              aria-pressed={unreadOnly}
-              onClick={() => setUnreadOnly((v) => !v)}
-            >
-              <ListFilter />
             </Button>
           </div>
         ) : (
@@ -338,10 +374,41 @@ export function Contacts({
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={hint}
+          placeholder={
+            rooms ? "搜索群聊、拼音或首字母" : "姓名、拼音、设备或部门"
+          }
+          title="支持拼音、首字母、设备名、部门、IP，空格组合多个条件"
           aria-label={hint}
         />
       </label>
+      {recent && (
+        <div
+          role="group"
+          className="presence-filter conversation-filter"
+          aria-label="筛选会话"
+        >
+          {filters.map(([label, aria]) => (
+            <button
+              key={label}
+              aria-label={aria}
+              aria-pressed={filter === label}
+              title={
+                label === "待处理"
+                  ? "草稿、待办、提醒、待发送消息、群邀请和待处理传输"
+                  : aria
+              }
+              onClick={() => setFilter(label === filter ? "全部" : label)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {warning && (
+        <p className="pending-warning" role="alert">
+          部分待发送记录暂时不可用
+        </p>
+      )}
       {!recent &&
         !rooms &&
         (groups.length > 0 ||
@@ -393,6 +460,7 @@ export function Contacts({
         </div>
       )}
       <section
+        ref={setViewport}
         aria-label={rooms ? "群聊列表" : recent ? "最近会话" : "联系人列表"}
       >
         {!found.length ? (
@@ -406,18 +474,29 @@ export function Contacts({
                   ? "未找到会话"
                   : "未找到联系人"
                 : recent
-                  ? unreadOnly
+                  ? filter === "未读"
                     ? "没有未读消息"
-                    : "暂无会话"
+                    : filter === "@ 我"
+                      ? "暂无未读的提及"
+                      : filter === "待处理"
+                        ? "暂无待处理会话"
+                        : "暂无会话"
                   : favorite || selectedGroup || presence !== "全部"
                     ? "没有符合条件的联系人"
                     : "暂无联系人，可刷新发现或点 + 导入通讯录"}
           </Empty>
         ) : !grouped ? (
-          found.map(row)
+          <WindowedRows
+            rows={found}
+            render={row}
+            getKey={contactKey}
+            estimate={rowSize}
+            viewport={viewport}
+          />
         ) : null}
         {grouped && (
           <DepartmentTree
+            viewport={viewport}
             people={found}
             searching={!!term || !!selectedGroup}
             row={row}

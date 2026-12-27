@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from "react";
+import { useMemo, useRef, useState, type PointerEvent } from "react";
 import { defaults, useAppearance } from "./appearance";
 
 export function ListDivider() {
@@ -67,6 +67,10 @@ export function ListDivider() {
 // Native file drops are handled by Tauri. Pointer capture keeps reordering
 // independent from the platform's HTML drag-and-drop support.
 export function usePinnedRows(keys: string[]) {
+  const positions = useMemo(
+    () => new Map(keys.map((key, i) => [key, i])),
+    [keys],
+  );
   const reorder = useAppearance((s) => s.reorder);
   const [target, setTarget] = useState("");
   const start = useRef<number | null>(null);
@@ -79,8 +83,8 @@ export function usePinnedRows(keys: string[]) {
     reorder(result);
   }
   return (key: string) => {
-    const index = keys.indexOf(key);
-    if (index === -1 || keys.length < 2) return {};
+    const index = positions.get(key);
+    if (index === undefined || keys.length < 2) return {};
     return {
       "data-pin-index": index,
       "data-drop": target === key,

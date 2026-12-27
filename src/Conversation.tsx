@@ -1,4 +1,5 @@
 import { TranscriptCard } from "./TranscriptCard";
+import { HistoryDate } from "./HistoryDate";
 import { parseTranscript } from "./transcript";
 import { Pinned, Schedule } from "./Reminders";
 import { usePersonal, mark } from "./personal";
@@ -384,7 +385,9 @@ const MessageRow = memo(function MessageRow({
             </button>
           </span>
         )}
-        {!m.recalled && m.status && m.details && <DeliveryInfo m={m} />}
+        {!m.recalled && m.status && m.details && (
+          <DeliveryInfo m={m} thread={thread} />
+        )}
         {!m.recalled && !m.details && m.status && !m.transfer && (
           <>
             <Status />
@@ -496,6 +499,11 @@ export function Conversation({
       4096;
   const incompatible = !!checkText && unsupported === checkText;
   const [sending, setSending] = useState(false);
+  const [automatic, setAutomatic] = useState(false);
+  useEffect(() => {
+    if (!text.trim() || draft?.parts || !p.online) setAutomatic(false);
+  }, [text, draft?.parts, p.online]);
+  useEffect(() => setAutomatic(false), [p.key, p.seat?.room.version]);
   const [retry, setRetry] = useState<Message | null>(null);
   const [searching, setSearching] = useState(false);
   const [hit, setHit] = useState<number | null>(null);
@@ -825,7 +833,8 @@ export function Conversation({
   async function submit() {
     if (!canSend || draft?.parts) return;
     setSending(true);
-    if (await send(p.key, text, reply?.id)) {
+    if (await send(p.key, text, reply?.id, !!p.seat && automatic)) {
+      setAutomatic(false);
       if (useDrafts.getState().entries[p.key] === draft) update(p, "");
       jump();
     }
@@ -869,7 +878,9 @@ export function Conversation({
     return () => clearTimeout(timer);
   }, [filter, load, query, searching]);
   useLayoutEffect(() => {
-    if (!anchor || loading || oldHeight.current !== null) return;
+    // locate publishes the anchor and its page together. Paging forward
+    // must not scroll the user back to the original entry.
+    if (!anchor) return;
     const el = viewport.current?.querySelector<HTMLElement>(
       '[data-id="' + anchor + '"]',
     );
@@ -881,7 +892,7 @@ export function Conversation({
       clearTimeout(timer);
       el.classList.remove("located");
     };
-  }, [anchor, loading]);
+  }, [anchor]);
   useLayoutEffect(() => {
     if (loading || (anchor && !oldHeight.current)) return;
     const el = viewport.current;
@@ -1135,6 +1146,7 @@ export function Conversation({
         )}
         {searching && (
           <div className="history-search">
+            <HistoryDate thread={p.key} at={p.last?.at} />
             <Input
               autoFocus
               type="search"
@@ -1279,6 +1291,17 @@ export function Conversation({
             </Empty>
           )}
           {timeline}
+          {!!anchor && last != null && last < (p.last?.id ?? 0) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="self-center"
+              disabled={loading}
+              onClick={() => void useSession.getState().later()}
+            >
+              加载后续消息
+            </Button>
+          )}
         </div>
         <Dialog
           open={!!retry}
@@ -1352,6 +1375,17 @@ export function Conversation({
                 sending={sending}
                 canSend={canSend}
               >
+                {p.seat && !draft?.parts && !!text.trim() && (
+                  <label className="flex items-center gap-2 px-1 pb-1 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={automatic}
+                      disabled={sending}
+                      onChange={(e) => setAutomatic(e.target.checked)}
+                    />
+                    仅本条群文字，24 小时内自动补发给离线成员
+                  </label>
+                )}
                 {reply && (
                   <section className="reply-draft">
                     {reply.image && <ReplyImage uid={reply.image} />}

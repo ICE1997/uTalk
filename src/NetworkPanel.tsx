@@ -394,20 +394,19 @@ export function NetworkPanel({ initial }: { initial: NetworkTab }) {
                   id="my-department"
                   value={department ?? prefs?.department ?? ""}
                   maxLength={98}
-                  disabled={disabled || mode === "lan"}
+                  disabled={disabled}
                   placeholder="选填，如 总部/研发/平台"
                   onChange={(e) => setDepartment(e.target.value)}
                 />
-                <Button
-                  type="submit"
-                  disabled={disabled || mode === "lan" || department == null}
-                >
+                <Button type="submit" disabled={disabled || department == null}>
                   保存
                 </Button>
               </div>
               <p className="hint">
-                {mode === "lan" ? "断开连接后可更改设备发现和部门。" : ""}
-                上线时会向对端公开部门，最多三级。
+                {mode === "lan"
+                  ? "保存后会立即向对端公开部门。更改设备发现方式请先断开连接。"
+                  : "上线时会向对端公开部门。"}
+                支持最多三级部门。
               </p>
             </form>
             <button

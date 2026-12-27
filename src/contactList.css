@@ -1,0 +1,26 @@
+.conversation-filter button {
+  white-space: nowrap;
+  font-size: 0.8rem;
+}
+.conversation-filter button:last-child {
+  flex: 1.25;
+}
+.pending-warning {
+  color: var(--warn-fg);
+  font-size: 0.8rem;
+  margin: 0.5rem 0.9rem 0;
+}
+.contact-window {
+  position: relative;
+  min-width: 0;
+  flex: none;
+}
+.contact-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+.contact-slot > button {
+  width: 100%;
+}
