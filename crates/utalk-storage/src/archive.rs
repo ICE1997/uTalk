@@ -2,6 +2,8 @@
 //! Restore uses normal inserts so SQLite maintains the search index and triggers.
 use super::{Error, History, Result, directory, promotion};
 use serde::{Deserialize, Serialize};
+mod blocks;
+pub use blocks::{ArchiveBlock, ArchiveManifest, MAX_BLOCK};
 
 #[cfg(test)]
 mod tests;
@@ -34,32 +36,39 @@ struct Archive {
 
 pub const MAX_ARCHIVE: usize = 128 * 1024 * 1024;
 impl History {
+    /// In-memory compatibility for callers using the legacy JSON envelope.
+    /// Desktop backups use backup_blocks directly and have no 128 MiB total cap.
     pub async fn backup(&self) -> Result<Vec<u8>> {
-        let mut tx = self.0.begin().await?;
-        let device = sqlx::query_scalar("SELECT device FROM installation")
-            .fetch_one(&mut *tx)
-            .await?;
-        let sequence = sqlx::query_scalar("SELECT value FROM message_sequence")
-            .fetch_one(&mut *tx)
-            .await?;
-        let mut rows = vec![];
-        let mut size = 0;
-        for (table, cols) in TABLES {
-            let sql = format!("SELECT json_group_array(json_array({cols})) FROM {table}");
-            let row: String = sqlx::query_scalar(&sql).fetch_one(&mut *tx).await?;
-            size += row.len();
-            if size > MAX_ARCHIVE {
-                return Err(Error::ArchiveSize);
-            }
-            rows.push(row);
-        }
-        tx.commit().await?;
-        let data = serde_json::to_vec(&Archive {
+        let mut archive = Archive {
             version: VERSION,
-            device,
-            sequence,
-            rows,
-        })?;
+            device: String::new(),
+            sequence: 0,
+            rows: vec![String::from("["); TABLES.len()],
+        };
+        self.backup_blocks(|block| {
+            match block {
+                ArchiveBlock::Manifest(header) => {
+                    if header.bytes() > MAX_ARCHIVE as u64 {
+                        return Err(Error::ArchiveSize);
+                    }
+                    archive.device.clone_from(&header.device);
+                    archive.sequence = header.sequence;
+                }
+                ArchiveBlock::Rows { table, json } => {
+                    let rows = &mut archive.rows[table];
+                    if rows.len() > 1 {
+                        rows.push(',');
+                    }
+                    rows.push_str(&json[1..json.len() - 1]);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        for rows in &mut archive.rows {
+            rows.push(']');
+        }
+        let data = serde_json::to_vec(&archive)?;
         if data.len() > MAX_ARCHIVE {
             return Err(Error::ArchiveSize);
         }
@@ -71,17 +80,49 @@ impl History {
             return Err(Error::ArchiveSize);
         }
         let archive: Archive = serde_json::from_slice(data).map_err(|_| Error::Archive)?;
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let me: String = sqlx::query_scalar("SELECT device FROM installation")
-            .fetch_one(&mut *tx)
-            .await?;
         let supported = match archive.version {
             1 => archive.rows.len() == 10, // before the address book
             2 => archive.rows.len() == 11, // before personal marks and tasks
             VERSION => archive.rows.len() == TABLES.len(),
             _ => false,
         };
-        if archive.device != me || !supported {
+        if !supported {
+            return Err(Error::Archive);
+        }
+        let mut index = ArchiveManifest {
+            version: archive.version,
+            device: archive.device,
+            sequence: archive.sequence,
+            blocks: [0; TABLES.len()],
+            bytes: archive.rows.iter().map(|s| s.len() as u64).sum(),
+        };
+        index.blocks[..archive.rows.len()].fill(1);
+        let mut tables = archive.rows.into_iter();
+        self.import(&index, || tables.next().ok_or(Error::Archive))
+            .await
+    }
+
+    /// Read exactly the declared batches in table order. Source failure or
+    /// malformed data rolls back every change, including triggered deletes.
+    pub async fn restore_blocks<B: AsRef<[u8]>>(
+        &self,
+        header: &ArchiveManifest,
+        read: impl FnMut() -> Result<B>,
+    ) -> Result<()> {
+        header.validate()?;
+        self.import(header, read).await
+    }
+
+    async fn import<B: AsRef<[u8]>>(
+        &self,
+        archive: &ArchiveManifest,
+        mut read: impl FnMut() -> Result<B>,
+    ) -> Result<()> {
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let me: String = sqlx::query_scalar("SELECT device FROM installation")
+            .fetch_one(&mut *tx)
+            .await?;
+        if archive.device != me {
             return Err(Error::Archive);
         }
         // A pending send must stay visible and cancellable after a restore.
@@ -111,23 +152,35 @@ impl History {
                 .execute(&mut *tx)
                 .await?;
         }
-        for ((name, cols), rows) in TABLES.iter().zip(archive.rows) {
+        let mut remaining = archive.bytes();
+        for ((name, cols), batches) in TABLES.iter().zip(archive.blocks) {
             let count = cols.split(',').count();
-            let ok:bool=sqlx::query_scalar("SELECT json_type(?1)='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE type!='array' OR json_array_length(value)!=?2)")
-                .bind(&rows).bind(count as i64).fetch_one(&mut *tx).await?;
-            if !ok {
-                return Err(Error::Archive);
-            }
             let values = (0..count)
                 .map(|i| format!("json_extract(value,'$[{i}]')"))
                 .collect::<Vec<_>>()
                 .join(",");
-            sqlx::query(&format!(
-                "INSERT INTO {name}({cols}) SELECT {values} FROM json_each(?)"
-            ))
-            .bind(rows)
-            .execute(&mut *tx)
-            .await?;
+            let insert = format!("INSERT INTO {name}({cols}) SELECT {values} FROM json_each(?)");
+            for _ in 0..batches {
+                let bytes = read()?;
+                let rows = std::str::from_utf8(bytes.as_ref()).map_err(|_| Error::Archive)?;
+                remaining = remaining
+                    .checked_sub(rows.len() as u64)
+                    .ok_or(Error::Archive)?;
+                if archive.version == blocks::STREAM_VERSION && rows.len() > MAX_BLOCK {
+                    return Err(Error::ArchiveRow);
+                }
+                let ok: bool = sqlx::query_scalar(
+                    "SELECT json_type(?1)='array' AND NOT EXISTS(
+                      SELECT 1 FROM json_each(?1) WHERE type!='array' OR json_array_length(value)!=?2)"
+                ).bind(rows).bind(count as i64).fetch_one(&mut *tx).await?;
+                if !ok {
+                    return Err(Error::Archive);
+                }
+                sqlx::query(&insert).bind(rows).execute(&mut *tx).await?;
+            }
+        }
+        if remaining != 0 {
+            return Err(Error::Archive);
         }
         // Keep overdue reminders visible, but never dispatch a historical
         // notification a second time. Future reminders keep their saved state.

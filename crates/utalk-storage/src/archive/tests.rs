@@ -88,3 +88,123 @@ async fn invalid_last_table_rolls_back_the_whole_restore() -> Result<()> {
     assert_eq!(before, db.backup().await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn batched_restore_is_atomic_across_sparse_tables_and_read_faults() -> Result<()> {
+    let (_tmp, db) = sample().await?;
+    sqlx::query(
+        "WITH RECURSIVE series(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM series WHERE n<4097)
+         INSERT INTO contact_profiles(thread,data)
+         SELECT printf('%d',n*2),json_object('alias',printf('%0500d',n)) FROM series",
+    )
+    .execute(&db.0)
+    .await?;
+    sqlx::query("DELETE FROM contact_profiles WHERE rowid=12")
+        .execute(&db.0)
+        .await?;
+    let mut header = None;
+    let mut batches = Vec::new();
+    db.backup_blocks(|block| {
+        match block {
+            ArchiveBlock::Manifest(h) => header = Some(h.clone()),
+            ArchiveBlock::Rows { json, .. } => batches.push(json.to_owned()),
+        }
+        Ok(())
+    })
+    .await?;
+    let header = header.unwrap();
+    assert_eq!(header.blocks[3], 4);
+    assert_eq!(header.block_count(), batches.len() as u64);
+    let old = db.backup().await?;
+    db.restore(&old).await?;
+    sqlx::query("DELETE FROM contact_profiles")
+        .execute(&db.0)
+        .await?;
+    let before = db.backup().await?;
+    let mut iter = batches[..batches.len() - 1].iter();
+    assert!(
+        db.restore_blocks(&header, || iter.next().ok_or(Error::Archive))
+            .await
+            .is_err()
+    );
+    assert_eq!(before, db.backup().await?);
+    let mut iter = batches.iter();
+    db.restore_blocks(&header, || iter.next().ok_or(Error::Archive))
+        .await?;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM contact_profiles")
+        .fetch_one(&db.0)
+        .await?;
+    assert_eq!(rows, 4096);
+    assert_eq!(db.marks().await?.len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_single_row_is_rejected_before_output() -> Result<()> {
+    let (_tmp, db) = sample().await?;
+    sqlx::query("INSERT INTO contact_profiles(thread,data) VALUES('a',printf('%0*d',?,0))")
+        .bind(MAX_BLOCK as i64)
+        .execute(&db.0)
+        .await?;
+    assert!(matches!(
+        db.backup_blocks(|_| panic!("oversized snapshot")).await,
+        Err(Error::ArchiveRow)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "large archive round trip uses over 500 MiB of temporary disk space"]
+async fn stream_roundtrip_exceeds_the_legacy_archive_limit() -> Result<()> {
+    use std::io::{Read, Seek, Write};
+    let (_tmp, db) = sample().await?;
+    sqlx::query(
+        "WITH RECURSIVE series(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM series WHERE n<33000)
+         INSERT INTO contact_profiles(thread,data)
+         SELECT printf('%d',n),json_object('alias',printf('%04096d',n)) FROM series",
+    )
+    .execute(&db.0)
+    .await?;
+    assert!(matches!(db.backup().await, Err(Error::ArchiveSize)));
+    let mut stream = tempfile::tempfile().unwrap();
+    let mut header = None;
+    let mut peak = 0;
+    let start = std::time::Instant::now();
+    db.backup_blocks(|block| {
+        match block {
+            ArchiveBlock::Manifest(h) => header = Some(h.clone()),
+            ArchiveBlock::Rows { json, .. } => {
+                peak = peak.max(json.len());
+                stream
+                    .write_all(&(json.len() as u32).to_le_bytes())
+                    .unwrap();
+                stream.write_all(json.as_bytes()).unwrap();
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    let header = header.unwrap();
+    assert!(header.bytes() > MAX_ARCHIVE as u64);
+    assert!(peak <= 1024 * 1024);
+    let export = start.elapsed();
+    stream.rewind().unwrap();
+    let start = std::time::Instant::now();
+    db.restore_blocks(&header, || {
+        let mut size = [0; 4];
+        stream.read_exact(&mut size).unwrap();
+        let mut payload = vec![0; u32::from_le_bytes(size) as usize];
+        stream.read_exact(&mut payload).unwrap();
+        Ok(payload)
+    })
+    .await?;
+    let restore = start.elapsed();
+    eprintln!(
+        "streamed {} bytes, {} blocks, largest {peak} bytes, export {export:?}, restore {restore:?}",
+        header.bytes(),
+        header.block_count()
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM contact_profiles WHERE cast(json_extract(data,'$.alias') AS INTEGER)=cast(thread AS INTEGER)").fetch_one(&db.0).await?;
+    assert_eq!(rows, 33000);
+    Ok(())
+}

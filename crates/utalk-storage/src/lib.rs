@@ -31,7 +31,7 @@ mod rooms;
 mod timeline;
 
 use append::Extra;
-pub use archive::MAX_ARCHIVE;
+pub use archive::{ArchiveBlock, ArchiveManifest, MAX_ARCHIVE, MAX_BLOCK};
 pub use chat::{Change, Hit, ReplyRef, Search};
 pub use directory::DirectoryEntry;
 pub use files::{FileFilter, FileStatus};
@@ -70,8 +70,12 @@ pub enum Error {
     InvalidReminder,
     #[error("备份版本或设备不匹配，请使用本机本次安装生成的备份")]
     Archive,
-    #[error("备份数据超过 128 MiB")]
+    #[error("旧格式备份数据超过 128 MiB")]
     ArchiveSize,
+    #[error("单条备份记录超过 8 MiB")]
+    ArchiveRow,
+    #[error("读写备份失败，{0}")]
+    ArchiveIo(std::io::Error),
     #[error("历史数据库错误：{0}")]
     Database(#[from] sqlx::Error),
     #[error("无法读写联系人信息：{0}")]
