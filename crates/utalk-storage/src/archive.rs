@@ -79,7 +79,9 @@ impl History {
         }
         // A pending send must stay visible and cancellable after a restore.
         if sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state='sending' OR (state IN ('waiting','manual') AND (expires IS NULL OR expires>unixepoch())))",
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state='sending' OR (state IN ('waiting','manual') AND (expires IS NULL OR expires>unixepoch())))
+                OR EXISTS(SELECT 1 FROM room_text_jobs j JOIN messages m ON j.message_id=m.id
+                    WHERE j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000 OR m.status='pending')",
         )
         .fetch_one(&mut *tx)
         .await?
@@ -155,6 +157,8 @@ impl History {
         let result=sqlx::query("DELETE FROM messages WHERE id IN (
             SELECT id FROM message_details WHERE sent_at<? AND status IS NOT 'pending'
             AND (data IS NULL OR json_extract(data,'$.stage') NOT IN ('waiting','transferring','queued'))
+            AND NOT EXISTS(SELECT 1 FROM room_text_jobs j WHERE j.message_id=message_details.id
+                AND (j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000))
             AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
                 WHERE j.message_id=message_details.id AND (j.state IN ('queued','claimed','pending')
                 OR (j.state IN ('offline','interrupted') AND s.auto_until>unixepoch())))

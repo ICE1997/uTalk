@@ -24,7 +24,7 @@ pub(super) struct NativeEvent {
     pub payload: Payload,
 }
 enum Command {
-    Profile(OwnCard),
+    Profile(OwnCard, String),
     Group(Ipv4Addr, String, Vec<(Option<u64>, Vec<u8>)>),
     Observe(Ipv4Addr, String, Ipv4Addr),
     Send {
@@ -34,8 +34,9 @@ enum Command {
         file: bool,
         bytes: Vec<u8>,
     },
-    Forget(Ipv4Addr),
+    Forget(Vec<Ipv4Addr>),
     Hold(Ipv4Addr, bool),
+    Refresh,
     Reset,
 }
 
@@ -119,11 +120,14 @@ impl Worker {
         }
         Ok(())
     }
-    pub fn profile(&self, card: OwnCard) -> Result<()> {
-        self.queue(Command::Profile(card))
+    pub fn profile(&self, card: OwnCard, department: String) -> Result<()> {
+        self.queue(Command::Profile(card, department))
     }
-    pub fn forget(&self, ip: Ipv4Addr) {
-        let _ = self.queue(Command::Forget(ip));
+    pub fn refresh(&self) {
+        let _ = self.queue(Command::Refresh);
+    }
+    pub fn forget(&self, ips: Vec<Ipv4Addr>) -> Result<()> {
+        self.queue(Command::Forget(ips))
     }
     pub fn hold(&self, ip: Ipv4Addr, active: bool) {
         let _ = self.queue(Command::Hold(ip, active));
@@ -246,7 +250,8 @@ impl Directory {
     }
     fn process(&mut self, command: Command) {
         match command {
-            Command::Profile(card) => {
+            Command::Profile(card, department) => {
+                self.settings.department = department;
                 let cfg = &self.settings;
                 self.hello =
                     codec::hello_card(&self.uid, &cfg.name, &cfg.department, cfg.port, &card);
@@ -262,9 +267,11 @@ impl Directory {
                     }
                 }
             }
-            Command::Forget(ip) => {
-                self.close(ip, false);
-                self.contacts.remove(&ip);
+            Command::Forget(ips) => {
+                for ip in ips {
+                    self.close(ip, false);
+                    self.contacts.remove(&ip);
+                }
             }
             Command::Group(ip, uid, frames) => {
                 for (id, bytes) in frames {
@@ -281,6 +288,17 @@ impl Directory {
                 if let Some(c) = self.contacts.get_mut(&ip) {
                     c.held = held;
                 }
+            }
+            Command::Refresh => {
+                // Wake only outstanding connection attempts. Do not rotate
+                // live sessions, reactivate idle slots or extend any lease.
+                let now = Instant::now();
+                for contact in self.contacts.values_mut() {
+                    if contact.dial_at.is_some() && now.duration_since(contact.seen) < TTL {
+                        contact.dial_at = Some(now);
+                    }
+                }
+                self.next_sweep = now;
             }
             Command::Reset => {
                 for conn in self.sessions.drain().map(|(_, v)| v) {

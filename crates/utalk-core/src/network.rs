@@ -82,25 +82,35 @@ pub struct Plan {
     pub local: Vec<(String, Ipv4Addr, u8)>,
 }
 
+pub(super) fn department(value: &str) -> Result<String, &'static str> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    if value.len() > 255
+        || value.chars().any(char::is_control)
+        || value.split('/').count() > 3
+        || value
+            .split('/')
+            .any(|s| s.trim().is_empty() || s.chars().count() > 32)
+    {
+        return Err("部门最多三级，每级 1 至 32 个字符，用 / 分隔");
+    }
+    if !utalk_protocol::encodable(value, utalk_protocol::Charset::Gbk) {
+        return Err("部门包含内网通无法显示的字符，请使用 GBK 可表示的文字");
+    }
+    Ok(value
+        .split('/')
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
 impl Preferences {
     pub fn validate(&self, interfaces: &[Interface]) -> Result<(), String> {
         if self.native_only && !self.nwt {
             return Err("仅内网通原生模式需要启用内网通设备发现".into());
         }
-        if !utalk_protocol::encodable(&self.department, utalk_protocol::Charset::Gbk) {
-            return Err("部门包含内网通无法显示的字符，请使用 GBK 可表示的文字".into());
-        }
-        if !self.department.is_empty()
-            && (self.department.chars().any(char::is_control)
-                || self.department.len() > 255
-                || self.department.split('/').count() > 3
-                || self
-                    .department
-                    .split('/')
-                    .any(|s| s.trim().is_empty() || s.chars().count() > 32))
-        {
-            return Err("部门最多三级，每级 1 至 32 个字符，用 / 分隔".into());
-        }
+        department(&self.department)?;
         if self.adapter.len() > 512 || self.manual.len() > 32 {
             return Err("最多保存 32 个定向地址".into());
         }
@@ -166,7 +176,7 @@ impl Preferences {
         targets.extend(self.manual.iter().map(|ip| Addr::new(*ip, PORT)));
         Ok(Plan {
             nwt: self.nwt,
-            department: self.department.trim().to_owned(),
+            department: department(&self.department)?,
             bind: Addr::new(bind, PORT),
             targets,
             local,

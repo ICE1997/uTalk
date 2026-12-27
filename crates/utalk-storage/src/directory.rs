@@ -5,6 +5,8 @@ use serde::Deserialize;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use utalk_core::{Client, PORT};
 
+const MAX_DIRECTORY: i64 = 16_384;
+
 #[derive(Serialize)]
 pub struct DirectoryEntry {
     pub key: String,
@@ -100,19 +102,24 @@ impl History {
                 .fetch_optional(&mut *tx)
                 .await?;
         let mut previous = raw.as_deref().map(stored).transpose()?.map(|c| c.peer);
-        if let Some(uid) = &peer.nwt_uid {
-            // The address column is a cache slot, never an authenticated identity.
-            // Move a displaced device aside so it remains visible while offline.
-            if let Some(old_uid) = previous.as_ref().and_then(|p| p.nwt_uid.as_ref())
-                && old_uid != uid
-            {
-                sqlx::query("UPDATE nwt_contacts SET addr=? WHERE addr=?")
-                    .bind(format!("offline:{old_uid}"))
-                    .bind(&addr)
-                    .execute(&mut *tx)
-                    .await?;
-                previous = None;
+        // A different IPMsg login may occupy this slot before any Classic
+        // announcement arrives. Preserve the known UID's offline card in
+        // that case too. It can be recovered at either address on return.
+        if let Some(old) = &previous
+            && let Some(old_uid) = &old.nwt_uid
+            && match &peer.nwt_uid {
+                Some(uid) => uid != old_uid,
+                None => old.user != peer.user || old.host != peer.host,
             }
+        {
+            sqlx::query("UPDATE nwt_contacts SET addr=? WHERE addr=?")
+                .bind(format!("offline:{old_uid}"))
+                .bind(&addr)
+                .execute(&mut *tx)
+                .await?;
+            previous = None;
+        }
+        if let Some(uid) = &peer.nwt_uid {
             let moved: Option<String> = sqlx::query_scalar(
                 "DELETE FROM nwt_contacts WHERE addr<>? AND json_extract(peer_json,'$.nwt_uid')=? RETURNING peer_json",
             ).bind(&addr).bind(uid).fetch_optional(&mut *tx).await?;
@@ -124,7 +131,12 @@ impl History {
         let mut has_cached_card = false;
         let mut legacy_thread = false;
         if let Some(old) = previous {
-            let same_device = peer.nwt_uid.is_some() && peer.nwt_uid == old.nwt_uid;
+            let same_login =
+                old.addr == peer.addr && old.user == peer.user && old.host == peer.host;
+            if saved.nwt_uid.is_none() && same_login {
+                saved.nwt_uid.clone_from(&old.nwt_uid);
+            }
+            let same_device = saved.nwt_uid.is_some() && saved.nwt_uid == old.nwt_uid;
             has_cached_card = same_device && old.native_profile && !peer.native_profile;
             if has_cached_card {
                 saved.native_info = old.native_info;
@@ -132,8 +144,6 @@ impl History {
                 // An explicit empty department also wins over older IPMsg data.
                 saved.group.clone_from(&old.group);
             }
-            let same_login =
-                old.addr == peer.addr && old.user == peer.user && old.host == peer.host;
             legacy_thread = old.addr == peer.addr
                 && !old.nwt_thread
                 && (same_device || old.nwt_uid.is_none() || peer.nwt_uid.is_none())
@@ -159,9 +169,6 @@ impl History {
                 || same_login
                 || (peer.discovery_only && peer.nwt_uid.is_none())
             {
-                if saved.nwt_uid.is_none() && same_login {
-                    saved.nwt_uid.clone_from(&old.nwt_uid);
-                }
                 if !peer.native_profile
                     && (peer.discovery_only || (same_device && old.native_profile))
                 {
@@ -198,8 +205,8 @@ impl History {
             peer: cached,
             last_seen: Some(at),
         })?;
-        sqlx::query("INSERT INTO nwt_contacts(addr,peer_json) SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM nwt_contacts WHERE addr=?1) OR (SELECT count(*) FROM nwt_contacts)<4096 ON CONFLICT(addr) DO UPDATE SET peer_json=excluded.peer_json")
-                .bind(addr).bind(json).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO nwt_contacts(addr,peer_json) SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM nwt_contacts WHERE addr=?1) OR (SELECT count(*) FROM nwt_contacts)<?3 ON CONFLICT(addr) DO UPDATE SET peer_json=excluded.peer_json")
+                .bind(addr).bind(json).bind(MAX_DIRECTORY).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(saved)
     }
@@ -271,7 +278,7 @@ impl History {
         let total: i64 = sqlx::query_scalar("SELECT count(*) FROM nwt_contacts")
             .fetch_one(&mut *tx)
             .await?;
-        if total > 4096 {
+        if total > MAX_DIRECTORY {
             return Err(Error::InvalidCard);
         }
         tx.commit().await?;
@@ -293,8 +300,9 @@ pub(super) async fn from_old_chats(db: &mut sqlx::SqliteConnection) -> Result<()
         "SELECT c.peer_json FROM conversations c
          JOIN messages m ON m.thread=c.thread
          WHERE json_extract(c.peer_json,'$.client')='内网通'
-         GROUP BY c.thread ORDER BY MAX(m.id) DESC LIMIT 4096",
+         GROUP BY c.thread ORDER BY MAX(m.id) DESC LIMIT ?",
     )
+    .bind(MAX_DIRECTORY)
     .fetch_all(&mut *db)
     .await?;
     for raw in peers {
@@ -311,4 +319,89 @@ pub(super) async fn from_old_chats(db: &mut sqlx::SqliteConnection) -> Result<()
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn plain_ipmsg_login_cannot_replace_a_displaced_native_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = History::open(&dir.path().join("cards.db")).await.unwrap();
+        let mut old = Peer::nwt_device("192.0.2.8:2425".parse().unwrap());
+        old.nwt_uid = Some("b".repeat(32));
+        old.user = "desk".into();
+        old.host = "one".into();
+        old.discovery_only = false;
+        old.native_chat = true;
+        old.native_profile = true;
+        old.nick = "甲".into();
+        old.group = "总部/研发/一组".into();
+        old.native_info.signature = "测试".into();
+        db.remember_nwt(&old).await.unwrap();
+
+        let mut legacy = Peer::nwt_device(old.addr);
+        legacy.user.clone_from(&old.user);
+        legacy.host.clone_from(&old.host);
+        legacy.discovery_only = false;
+        legacy.group = "未分组".into();
+        let partial = db.remember_nwt(&legacy).await.unwrap();
+        assert_eq!(partial.group, old.group);
+        assert!(!partial.native_chat && !partial.native_profile);
+        legacy.host = "two".into();
+        legacy.nick = "乙".into();
+        let replacement = db.remember_nwt(&legacy).await.unwrap();
+        assert_eq!(replacement, legacy);
+        assert_eq!(db.nwt_contacts().await.unwrap().len(), 2);
+
+        let mut moved = Peer::nwt_device("198.51.100.4:2425".parse().unwrap());
+        moved.nwt_uid = old.nwt_uid;
+        let seen = db.remember_nwt(&moved).await.unwrap();
+        assert_eq!(seen.group, old.group);
+        assert_eq!(seen.nick, old.nick);
+        assert_eq!(seen.native_info.signature, "测试");
+        assert!(!seen.native_profile && !seen.native_chat);
+        let directory = db.nwt_contacts().await.unwrap();
+        assert_eq!(directory.len(), 2);
+        assert!(directory.iter().any(|c| c.peer == legacy));
+        assert!(
+            directory
+                .iter()
+                .any(|c| c.peer.addr == moved.addr && c.peer.native_profile)
+        );
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn directory_limit_allows_updates_but_rolls_back_an_oversized_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = History::open(&dir.path().join("large.db")).await.unwrap();
+        let peer = Peer::nwt_device("192.0.2.8:2425".parse().unwrap());
+        sqlx::query(
+            "WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<16382),
+            peers(addr) AS (SELECT printf('10.0.%d.%d:2425',i/250,i%250+1) FROM slots)
+            INSERT INTO nwt_contacts SELECT addr,json_set(?,'$.addr',addr) FROM peers",
+        )
+        .bind(serde_json::to_string(&peer).unwrap())
+        .execute(&db.0)
+        .await
+        .unwrap();
+        let card = |name: &str, ip| AddressCard {
+            name: name.into(),
+            ip: Ipv4Addr::new(192, 0, 2, ip),
+            department: String::new(),
+        };
+        db.remember_nwt(&peer).await.unwrap();
+        assert_eq!(db.import_nwt(vec![card("甲", 9)]).await.unwrap(), 1);
+        assert!(
+            db.import_nwt(vec![card("乙", 9), card("丙", 10)])
+                .await
+                .is_err()
+        );
+        assert_eq!(db.import_nwt(vec![card("甲", 9)]).await.unwrap(), 0);
+        assert_eq!(db.import_nwt(vec![card("乙", 9)]).await.unwrap(), 1);
+        assert_eq!(db.clear_nwt().await.unwrap(), 16_384);
+        db.close().await;
+    }
 }

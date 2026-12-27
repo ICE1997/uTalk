@@ -49,6 +49,8 @@ pub(super) struct Discovery {
     networks: Vec<(Ipv4Addr, u8, Ipv4Addr)>,
     // Throttle replies and IPMsg introductions separately from online expiry.
     seen: HashMap<Ipv4Addr, Observation>,
+    // Only explicit addresses that have yet to answer this discovery cycle.
+    directed: HashMap<Ipv4Addr, (Instant, u8)>,
     pub recent: RecentMessages,
     pub offers: RecentMessages,
 }
@@ -84,6 +86,7 @@ impl Discovery {
 
             networks,
             seen: HashMap::new(),
+            directed: HashMap::new(),
             recent: RecentMessages::default(),
             offers: RecentMessages::default(),
         })
@@ -126,7 +129,9 @@ impl Discovery {
             port,
         })
         .await?;
-        worker.profile(card.clone()).map_err(io::Error::other)?;
+        worker
+            .profile(card.clone(), cfg.department.clone())
+            .map_err(io::Error::other)?;
         self.listener = listener;
         worker.active = active.clone();
         for (&ip, seen) in &self.seen {
@@ -170,6 +175,48 @@ impl Discovery {
             .iter()
             .any(|t| *t.ip() == ip || (!subnet.is_broadcast() && *t.ip() == subnet))
     }
+    // The interface can be up before its route (especially after VPN resume).
+    // Retry at 3, 9 and 21 seconds. Never derive new targets from a beacon,
+    // repeat subnet broadcasts or extend presence on a successful send.
+    fn schedule_directed(&mut self, targets: &[Addr], now: Instant) {
+        self.directed.clear();
+        for ip in targets.iter().map(|a| *a.ip()) {
+            if ip.is_broadcast()
+                || self
+                    .networks
+                    .iter()
+                    .any(|(local, _, broadcast)| ip == *local || ip == *broadcast)
+                || self
+                    .seen
+                    .get(&ip)
+                    .is_some_and(|s| now.duration_since(s.when) < TTL)
+            {
+                continue;
+            }
+            self.directed.insert(ip, (now + Duration::from_secs(3), 0));
+            if self.directed.len() == 32 {
+                break;
+            }
+        }
+    }
+    fn retry_directed(&mut self, now: Instant, targets: &[Addr], limit: usize) -> Vec<Ipv4Addr> {
+        let mut due = Vec::new();
+        self.directed.retain(|&ip, (at, attempt)| {
+            if self.seen.contains_key(&ip) || !targets.iter().any(|t| t.ip() == &ip) {
+                return false;
+            }
+            if *at <= now && due.len() < limit {
+                due.push(ip);
+                if *attempt == 2 {
+                    return false;
+                }
+                *at = now + Duration::from_secs(6 << *attempt);
+                *attempt += 1;
+            }
+            true
+        });
+        due
+    }
     fn network(&self, ip: Ipv4Addr) -> Ipv4Addr {
         self.networks
             .iter()
@@ -190,7 +237,8 @@ impl Discovery {
             .await?;
         Ok(())
     }
-    pub async fn announce(&self, targets: &[Addr]) -> io::Result<()> {
+    pub async fn announce(&mut self, targets: &[Addr]) -> io::Result<()> {
+        self.schedule_directed(targets, Instant::now());
         let mut first = None;
         for target in targets {
             if let Err(e) = self.send(*target.ip(), Beacon::Entry).await {
@@ -288,10 +336,25 @@ impl Handle {
 impl Engine {
     pub(super) fn set_card(&mut self, card: OwnCard) -> Result<()> {
         if let Some(worker) = self.native.as_ref().and_then(|n| n.worker.as_ref()) {
-            worker.profile(card.clone())?;
+            worker.profile(card.clone(), self.cfg.department.clone())?;
         }
         self.card = card;
         Ok(())
+    }
+    pub(super) fn change_department(&mut self, department: Option<String>) -> Result<()> {
+        if let Some(value) = department.filter(|s| *s != self.cfg.department) {
+            if let Some(worker) = self.native.as_ref().and_then(|n| n.worker.as_ref()) {
+                worker.profile(self.card.clone(), value.clone())?;
+            }
+            self.cfg.department = value;
+        }
+        Ok(())
+    }
+    pub(super) fn refresh_directory(&mut self) {
+        if let Some(worker) = self.native.as_ref().and_then(|n| n.worker.as_ref()) {
+            worker.refresh();
+            self.refresh_rosters();
+        }
     }
     pub(super) fn avatar_source(&self, addr: Addr, device: &str) -> Result<AvatarSource> {
         let (_, port) = self.native_route(addr, device)?;
@@ -381,7 +444,7 @@ impl Engine {
 
     pub(super) async fn announce_native(&mut self) {
         if !self.policy.require_secure
-            && let Some(n) = &self.native
+            && let Some(n) = &mut self.native
             && n.announce(&self.cfg.targets).await.is_err()
         {
             self.diagnostics.record(Signal::AnnouncementFailed)
@@ -392,14 +455,25 @@ impl Engine {
             return;
         }
         let Some(n) = &mut self.native else { return };
-        for ip in n.due(now, &self.cfg.targets) {
-            let Some((p, _)) = self.peers.get(&Addr::new(ip, self.port)) else {
-                continue;
+        let mut probes = n.due(now, &self.cfg.targets);
+        probes.extend(n.retry_directed(now, &self.cfg.targets, 32 - probes.len()));
+        for ip in probes {
+            let addr = Addr::new(ip, self.port);
+            let candidate;
+            let peer = match self.peers.get(&addr) {
+                Some((p, _)) => p,
+                None if !n.seen.contains_key(&ip) => {
+                    candidate = Peer::nwt_device(addr);
+                    &candidate
+                }
+                None => continue,
             };
-            if p.changed
-                || self.policy.blocked(p)
-                || self.policy.changed(p)
-                || p.nwt_uid.as_ref() != n.seen.get(&ip).map(|s| &s.uid)
+            if peer.changed
+                || self.policy.blocked(peer)
+                || self.policy.changed(peer)
+                || n.seen
+                    .get(&ip)
+                    .is_some_and(|s| peer.nwt_uid.as_ref() != Some(&s.uid))
             {
                 continue;
             }
@@ -426,11 +500,22 @@ impl Engine {
             .copied()
             .filter(|ip| !n.targeted(*ip, &self.cfg.targets))
             .collect();
+        if removed.is_empty() {
+            return;
+        }
         for ip in &removed {
             n.seen.remove(ip);
-            if let Some(w) = &n.worker {
-                w.forget(*ip)
-            }
+        }
+        // A subnet can contain more contacts than the worker's queue slots.
+        // Revoke them as one command before publishing any new department.
+        if let Some(w) = &n.worker
+            && w.forget(removed.clone()).is_err()
+        {
+            n.worker = None;
+            n.listener = None;
+            self.disable_native_chat(None);
+            self.recovery.failed();
+            self.diagnostics.record(Signal::SessionUnavailable);
         }
         for ip in removed {
             let addr = Addr::new(ip, self.port);
@@ -787,7 +872,7 @@ impl Engine {
         {
             n.seen.remove(known.addr.ip());
             if let Some(w) = &n.worker {
-                w.forget(*known.addr.ip())
+                let _ = w.forget(vec![*known.addr.ip()]);
             }
         }
         if n.seen.len() >= MAX_PEERS && !n.seen.contains_key(&ip) {
@@ -805,6 +890,7 @@ impl Engine {
                 probed: None,
             },
         );
+        n.directed.remove(&ip);
         if beacon.presence == Beacon::Entry {
             let _ = n.send(ip, Beacon::Answer).await;
         }
@@ -812,7 +898,7 @@ impl Engine {
             if beacon.transport == wire::TRANSPORT {
                 worker.observe(ip, &beacon.uid, n.network(ip));
             } else {
-                worker.forget(ip);
+                let _ = worker.forget(vec![ip]);
                 self.disable_native_chat(Some(addr));
             }
         }
@@ -877,6 +963,43 @@ mod tests {
         assert_eq!(d.due(at(105), &targets).len(), 32);
         assert!(d.due(at(110), &targets).is_empty());
         assert!(d.seen.is_empty());
+    }
+
+    #[tokio::test]
+    async fn directed_retry_is_bounded_and_drops_removed_or_answered_addresses() {
+        let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, true)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let local = Ipv4Addr::new(10, 1, 2, 1);
+        let broadcast = Ipv4Addr::new(10, 1, 2, 255);
+        d.networks = vec![(local, 24, broadcast)];
+        let remote = Ipv4Addr::new(192, 0, 2, 1);
+        let answered = Ipv4Addr::new(192, 0, 2, 2);
+        let removed = Ipv4Addr::new(192, 0, 2, 3);
+        let targets = [Ipv4Addr::BROADCAST, broadcast, remote, answered, removed]
+            .map(|ip| Addr::new(ip, PORT));
+        d.schedule_directed(&targets, start);
+        assert_eq!(d.directed.len(), 3);
+        assert!(d.retry_directed(at(2), &targets, 32).is_empty());
+        d.seen.insert(
+            answered,
+            Observation {
+                uid: "a".repeat(32),
+                transport: true,
+                when: at(2),
+                probed: None,
+            },
+        );
+        assert!(d.retry_directed(at(3), &targets[..4], 0).is_empty());
+        assert_eq!(d.retry_directed(at(3), &targets[..4], 32), vec![remote]);
+        for t in [9, 21] {
+            assert!(d.retry_directed(at(t - 1), &targets, 32).is_empty());
+            assert_eq!(d.retry_directed(at(t), &targets, 32), vec![remote]);
+        }
+        assert!(d.directed.is_empty());
+        assert!(!d.seen.contains_key(&remote));
     }
 
     #[tokio::test]

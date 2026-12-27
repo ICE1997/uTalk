@@ -706,6 +706,73 @@ async fn directory_loopback_independent_group_recipients() {
 }
 
 #[tokio::test]
+#[ignore = "requires three loopback addresses with UDP 9011/9012"]
+async fn directory_loopback_address_change_rechecks_uid_and_limits_profile_updates() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let a = Addr::new(Ipv4Addr::new(127, 0, 0, 90), PORT);
+        let b = Addr::new(Ipv4Addr::new(127, 0, 0, 91), PORT);
+        let c = Addr::new(Ipv4Addr::new(127, 0, 0, 92), PORT);
+        let uid = new_id();
+        let (local, mut events) = node(a, b, new_id()).await;
+        let (old, mut former) = node(b, a, uid.clone()).await;
+        local.discover().await.unwrap();
+        live(&mut events).await;
+        live(&mut former).await;
+        let (new, mut moved) = node(c, a, uid.clone()).await;
+        assert!(local.check_native_move(b, c, uid.clone()).await.is_err());
+        local
+            .set_discovery(vec![c], "总部/研发/新组".into())
+            .await
+            .unwrap();
+        assert!(matches!(events.recv().await, Some(Event::Offline { addr, .. }) if addr == b));
+        live(&mut events).await;
+        let card = loop {
+            if let Some(Event::Online { peer }) = moved.recv().await
+                && peer.native_chat
+            {
+                break peer;
+            }
+        };
+        assert_eq!(card.group, "总部/研发/新组");
+        local.check_native_move(b, c, uid.clone()).await.unwrap();
+        assert!(local.check_native_move(c, b, uid).await.is_err());
+        assert!(local.check_native_move(b, c, new_id()).await.is_err());
+        while let Ok(evt) = former.try_recv() {
+            assert!(!matches!(evt, Event::Online { peer } if peer.group == "总部/研发/新组"));
+        }
+        local.stop().await.unwrap();
+        old.stop().await.unwrap();
+        new.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires two loopback addresses with UDP 9011/9012"]
+async fn directory_loopback_retry_missed_discovery() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let a = Addr::new(Ipv4Addr::LOCALHOST, PORT);
+        let b = Addr::new(Ipv4Addr::new(127, 0, 0, 2), PORT);
+        let lost = UdpSocket::bind((*b.ip(), wire::PORT)).await.unwrap();
+        let (first, mut left) = node(a, b, new_id()).await;
+        first.discover().await.unwrap();
+        let mut packet = [0; wire::SIZE];
+        assert_eq!(lost.recv_from(&mut packet).await.unwrap().1.ip(), *a.ip());
+        drop(lost);
+        // The other endpoint starts after the first probe. No discovery
+        // command on this side and no explicit retry on the initiating side.
+        let (late, mut right) = node(b, a, new_id()).await;
+        live(&mut left).await;
+        live(&mut right).await;
+        first.stop().await.unwrap();
+        late.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires two loopback addresses with UDP 9011/9012"]
 async fn directory_loopback_live_card_and_photo() {
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -733,12 +800,29 @@ async fn directory_loopback_live_card_and_photo() {
                 break;
             }
         }
+        for invalid in ["研发//一组", "总部/研发/平台/一组", "测试🙂"] {
+            assert!(owner.set_discovery(vec![b], invalid.into()).await.is_err());
+        }
+        for (value, expected) in [
+            ("总部 / 研发 / 平台", "总部/研发/平台"),
+            ("总部/设计/一组", "总部/设计/一组"),
+            ("", ""),
+        ] {
+            owner.set_discovery(vec![b], value.into()).await.unwrap();
+            let Event::Online { peer } = right.recv().await.unwrap() else {
+                panic!("department update dropped the active route");
+            };
+            assert_eq!(peer.group, expected);
+            assert!(peer.native_chat && peer.native_info.custom_avatar);
+            assert_eq!(peer.native_info.signature, "研发 & 测试");
+        }
         owner.update_card(3, String::new(), None).await.unwrap();
         loop {
             if let Event::Online { peer } = right.recv().await.unwrap()
                 && peer.native_info.status == Some(NativeStatus::Away)
             {
                 assert!(!peer.native_info.custom_avatar && peer.native_info.signature.is_empty());
+                assert!(peer.group.is_empty());
                 assert!(user.native_avatar(peer.addr, &x).await.is_err());
                 break;
             }
@@ -1374,6 +1458,43 @@ async fn classic_push() {
     assert!(
         matches!(next_room(&mut events).await,Update::Message{details,text,..} if details.author.id==owner && text=="测试 & 群消息")
     );
+    // Simulate a lost push while the owner connection stays up. An unchanged
+    // refresh must not invalidate a draft or bump the local room revision.
+    for changed in [false, true] {
+        local.discover().await.unwrap();
+        loop {
+            if let Ok(NativeEvent {
+                payload: Payload::Group(f),
+                ..
+            }) = remote.next()
+                && f.id == id
+                && f.code == 3006
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if changed {
+            group.native.as_mut().unwrap().info_version = 1;
+            group.room.announcement = "补发公告".into();
+        }
+        remote
+            .send(a, &me, None, false, group::roster(3007, &group))
+            .unwrap();
+        if changed {
+            let update = roster(&mut events).await;
+            assert_eq!(update.room.version, joined.room.version + 1);
+            assert_eq!(update.room.announcement, "补发公告");
+            assert!(update.native.unwrap().synced);
+        } else {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(300), next_room(&mut events))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    let send = |bytes| remote.send(a, &me, None, false, bytes).unwrap();
     group.room.members.pop();
     send(group::roster(3003, &group)); // same version, different members
     group.native.as_mut().unwrap().user_version = 2;
@@ -1583,4 +1704,55 @@ async fn folder_event(rx: &mut Rx<Event>, expected: Stage) -> Transfer {
         }
     }
     panic!("transfer channel closed")
+}
+
+#[tokio::test]
+#[ignore = "requires isolated loopback UDP 9011/9012"]
+async fn directory_loopback_durable_room_text() {
+    use crate::rooms::{Classic, Member, Room, TextIdentity, TextRetry};
+    tokio::time::timeout(Duration::from_secs(18),async {
+        let [a,b]=[93,94].map(|v|Addr::new(Ipv4Addr::new(127,0,0,v),PORT));
+        let x="a".repeat(32);
+        let y="b".repeat(32);
+        let id=format!("nwt:{}",new_id());
+        let snapshot=|me:&str|{
+            let mut c=Classic::default();
+            c.confirmed=true;
+            c.synced=true;
+            c.info_version=2;
+            c.user_version=2;
+            let seat=Seat{
+                native:Some(c),me:me.into(),state:State::Active,
+                room:Room{id:id.clone(),owner:x.clone(),version:2,name:"离线验证".into(),
+                    announcement:String::new(),members:[&x,&y].into_iter().map(|s|Member{
+                        id:s.clone(),nick:s[..5].into(),joined:true,
+                    }).collect()
+                }
+            };
+            Book{me:me.into(),seats:HashMap::from([(id.clone(),seat)])}
+        };
+        let (owner,mut left)=restore(a,b,snapshot(&x)).await;
+        let text=post(&snapshot(&x).seats[&id],"离线后仅发一次");
+        owner.post_room_text(text.clone(),true).await.unwrap();
+        let Update::Text(plan)=next_room(&mut left).await else {panic!()};
+        assert!(plan.automatic);
+        assert_eq!(plan.details.deliveries[0].status,"offline");
+        let (user,mut right)=restore(b,a,snapshot(&y)).await;
+        user.discover().await.unwrap();
+        owner.discover().await.unwrap();
+        live(&mut left).await;
+        loop {
+            if matches!(next_room(&mut right).await,Update::Roster(s) if s.native.as_ref().is_some_and(|c|c.synced)){break}
+        }
+        let retry=|addr|TextRetry{claim:new_id(),author:x.clone(),owner:x.clone(),member:y.clone(),
+            identity:Some(TextIdentity{addr,fingerprint:None}),deadline:None};
+        assert!(owner.retry_room_text(text.clone(),retry(a)).await.is_err());
+        let attempt=retry(b);
+        let claim=attempt.claim.clone();
+        owner.retry_room_text(text.clone(),attempt).await.unwrap();
+        assert!(matches!(next_room(&mut left).await, Update::TextResult(r) if r.claim==claim && r.route.is_none()));
+        assert!(matches!(next_room(&mut right).await, Update::Message{details,text:body,..} if details.id==text.id && body==text.text));
+        owner.stop().await.unwrap();
+        user.stop().await.unwrap();
+    }).await.unwrap();
 }

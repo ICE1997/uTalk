@@ -26,6 +26,7 @@ pub mod group_jobs;
 pub mod mcp;
 pub mod outbox;
 pub mod personal;
+pub mod room_text;
 mod rooms;
 pub use files::{FileFilter, FileStatus};
 pub mod journal;
@@ -59,7 +60,7 @@ pub enum Error {
     #[error("地址、设备标识或原会话已变化，请重新核对两端名片")]
     Relocation,
     #[error(
-        "名单须含有效且不重复的 IPv4、姓名和可选的三级部门。单次限 2048 人，通讯录限 4096 人。"
+        "名单须含有效且不重复的 IPv4、姓名和可选的三级部门。单次限 2048 人，通讯录限 16384 人。"
     )]
     InvalidCard,
     #[error("待发送消息过长、队列已满或设备标识无效")]
@@ -227,6 +228,7 @@ impl History {
             .execute(&mut *tx)
             .await?;
         group_jobs::recover(&mut tx).await?;
+        room_text::recover(&mut tx).await?;
         sqlx::query("UPDATE message_context SET details=replace(details,'\"status\":\"pending\"','\"status\":\"failed\"') WHERE id IN (SELECT id FROM messages WHERE status='pending')").execute(&mut *tx).await?;
         if !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name='expires')",
@@ -265,7 +267,10 @@ impl History {
                AND u.id>c.read_through) AS unread,
             (SELECT min(u.id) FROM messages u WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through) AS first_unread,
             EXISTS(SELECT 1 FROM messages u JOIN message_context x ON x.id=u.id JOIN json_each(x.details,'$.mentions') j
-                WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through AND x.recalled=0 AND j.value=(SELECT device FROM installation)) AS mentioned
+                WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through AND x.recalled=0
+                AND j.type='text' AND j.value=coalesce(
+                    (SELECT json_extract(r.data,'$.me') FROM rooms r WHERE r.id=substr(u.thread,6)),
+                    (SELECT device FROM installation WHERE singleton=1))) AS mentioned
             FROM conversations c JOIN message_details m ON m.id=(
                 SELECT max(id) FROM messages t WHERE t.thread=c.thread
             ) LEFT JOIN thread_flags f ON f.thread=c.thread ORDER BY m.id DESC",
@@ -379,9 +384,15 @@ impl History {
         extra: Option<Extra>,
     ) -> Result<Message> {
         let mut details = None;
+        let mut text_grant = None;
         let mut device = peer.node.clone();
         let mut text = text;
         let (transfer, mut reference) = match extra {
+            Some(Extra::RoomText(data, grant)) => {
+                details = Some(data);
+                text_grant = Some(grant);
+                (None, None)
+            }
             Some(Extra::Room(data, file)) => {
                 details = Some(data);
                 (file, None)
@@ -468,7 +479,12 @@ impl History {
         let status = mine.then_some(
             if sent {
                 "sent"
-            } else if deferred {
+            } else if deferred
+                || (text_grant.is_some()
+                    && details
+                        .as_ref()
+                        .is_some_and(|d| !d.deliveries.iter().any(|p| p.status == "pending")))
+            {
                 "timeout"
             } else {
                 "pending"
@@ -537,6 +553,17 @@ impl History {
                 .bind(details.as_ref().map(serde_json::to_string).transpose()?)
                 .execute(&mut *tx)
                 .await?;
+        }
+        if let Some(grant) = text_grant {
+            room_text::record(
+                &mut tx,
+                id,
+                at,
+                key,
+                details.as_deref().ok_or(Error::Missing)?,
+                grant,
+            )
+            .await?;
         }
         if let Some(item) = &transfer {
             sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")

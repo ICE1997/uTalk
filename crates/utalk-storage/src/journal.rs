@@ -107,6 +107,45 @@ impl Journal {
                     self.db.roster(&seat).await?;
                     Notice::Room { seat }
                 }
+                Update::Text(plan) => {
+                    let key = plan.seat.key();
+                    let peer = plan.seat.peer();
+                    let grant = super::room_text::Authorization {
+                        owner: plan.seat.room.owner,
+                        automatic: plan.automatic,
+                        identities: plan.identities,
+                    };
+                    let message = self
+                        .db
+                        .append(
+                            &key,
+                            &peer,
+                            plan.packet,
+                            plan.text,
+                            true,
+                            Some(Extra::RoomText(plan.details, grant)),
+                        )
+                        .await?;
+                    if let Some(details) = &message.details {
+                        for (i, delivery) in details.deliveries.iter().enumerate() {
+                            if let Some(route) = delivery.route {
+                                self.receipts.insert(route, (key.clone(), message.id, i));
+                            }
+                        }
+                    }
+                    Notice::Message { key, message }
+                }
+                Update::TextResult(result) => {
+                    let route = result.route;
+                    let Some((key, message, index)) = self.db.text_result(result).await? else {
+                        return Ok(None);
+                    };
+                    if let Some(route) = route {
+                        self.receipts
+                            .insert(route, (key.clone(), message.id, index));
+                    }
+                    Notice::Revised { key, message }
+                }
                 Update::Message {
                     seat,
                     packet,
@@ -118,7 +157,7 @@ impl Journal {
                     let outgoing = details.author.id == seat.me;
                     // A retransmission can arrive after the in-memory window expires
                     // or after reopening the app. Never count it as unread twice.
-                    if seat.native.is_some() && !outgoing && sqlx::query_scalar::<_,bool>(
+                    if !outgoing && sqlx::query_scalar::<_,bool>(
                         "SELECT EXISTS(SELECT 1 FROM received_posts WHERE thread=? AND author=? AND post=?)"
                     ).bind(&key).bind(&details.author.id).bind(&details.id).fetch_one(&self.db.0).await?{
                         return Ok(None)

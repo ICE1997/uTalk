@@ -219,7 +219,7 @@ enum Action {
     Policy(secure::Policy),
     Space(Box<rooms::Command>),
     Discover,
-    Targets(Vec<Addr>),
+    Targets(Vec<Addr>, Option<String>),
     NativeRich(Addr, String, Vec<transfer::native::Prepared>),
     NativeText(Addr, String, String, Option<Quote>),
     Send(Addr, String, Option<(String, String)>, Option<Quote>),
@@ -278,7 +278,15 @@ impl Handle {
     }
     pub async fn set_targets(&self, targets: Vec<Addr>) -> Result<()> {
         check_targets(self.addr, &targets)?;
-        self.request(Action::Targets(targets)).await
+        self.request(Action::Targets(targets, None)).await
+    }
+    /// Apply both changes in order. Peers removed from the target set must no
+    /// longer receive profile changes, even if the same save changed both.
+    pub async fn set_discovery(&self, targets: Vec<Addr>, department: String) -> Result<()> {
+        check_targets(self.addr, &targets)?;
+        let department = network::department(&department).map_err(Error::Room)?;
+        self.request(Action::Targets(targets, Some(department)))
+            .await
     }
     pub fn addr(&self) -> Addr {
         self.addr
@@ -785,7 +793,7 @@ impl Engine {
                 ..
             }
         ) && !self.policy.require_secure
-            && let Some(native) = &self.native
+            && let Some(native) = &mut self.native
             && let Err(e) = native.announce(&self.cfg.targets).await
         {
             self.diagnostics.record(Signal::AnnouncementFailed);
@@ -1322,11 +1330,15 @@ impl Engine {
                         },
                         Action::Discover=>{
                            if self.recovery.next.is_some(){self.ensure_directory().await;}
+                           self.refresh_directory();
                            self.announce(self.online(Presence::Entry)).await
                         },
-                        Action::Targets(targets)=>{
+                        Action::Targets(targets,department)=>{
                             self.replace_targets(targets);
-                            self.announce(self.online(Presence::Entry)).await
+                            match self.change_department(department) {
+                                Ok(()) => self.announce(self.online(Presence::Entry)).await,
+                                Err(e) => Err(e),
+                            }
                         },
                         Action::NativeRich(addr,uid,parts)=>self.send_rich(addr,uid,parts),
                         Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote).map(|id|self.track(to,id,receipt)),

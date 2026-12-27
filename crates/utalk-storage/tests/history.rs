@@ -1389,11 +1389,22 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
 
 #[tokio::test]
 async fn large_native_directory_survives_restarts_without_duplicating_profiles() {
+    directory_restarts(2048).await;
+}
+
+#[tokio::test]
+#[ignore = "writes an isolated 10k-contact database through the journal"]
+async fn ten_thousand_native_contacts() {
+    directory_restarts(10_000).await;
+}
+
+async fn directory_restarts(total: u32) {
+    let start = std::time::Instant::now();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("large.db");
     let db = History::open(&path).await.unwrap();
     let mut journal = Journal::new(db.clone(), None);
-    for n in 1..=2048u32 {
+    for n in 1..=total {
         let addr = SocketAddrV4::new(
             Ipv4Addr::new(10, 0, (n / 250) as u8, (n % 250 + 1) as u8),
             2425,
@@ -1409,16 +1420,23 @@ async fn large_native_directory_survives_restarts_without_duplicating_profiles()
     }
     journal.finish().await.unwrap();
     db.close().await;
+    println!("journaled {total} native contacts in {:?}", start.elapsed());
     for _ in 0..3 {
+        let reload = std::time::Instant::now();
         let db = History::open(&path).await.unwrap();
         let all = db.nwt_contacts().await.unwrap();
-        assert_eq!(all.len(), 2048);
+        println!(
+            "reopened and loaded {} contacts in {:?}",
+            all.len(),
+            reload.elapsed()
+        );
+        assert_eq!(all.len(), total as usize);
         assert_eq!(
             all.iter()
                 .map(|c| &c.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            2048
+            total as usize
         );
         assert!(all.iter().all(|c| c.last_seen.is_some()
             && !c.peer.native_chat

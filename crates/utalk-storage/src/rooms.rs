@@ -29,6 +29,7 @@ impl History {
             .bind(seat.key())
             .execute(&mut *tx)
             .await?;
+        super::room_text::revoke(&mut tx, seat).await?;
         if let Some(native) = &seat.native
             && (native.synced || seat.state != utalk_core::rooms::State::Active)
         {
@@ -86,6 +87,11 @@ impl History {
         let mut msg = message(&row)?;
         let details = msg.details.as_mut().ok_or(Error::Missing)?;
         let delivery = details.deliveries.get_mut(index).ok_or(Error::Missing)?;
+        if delivery.uid.is_none() && delivery.status == "cancelled" {
+            // Roster removal revokes this recipient. A late timeout from the
+            // former session must not make it look retryable again.
+            return Ok(msg);
+        }
         delivery.status = status.into();
         if let Some(link) = item.and_then(|t| t.group_share.as_deref()) {
             delivery.individual = link.ticket.is_none();
@@ -119,6 +125,12 @@ impl History {
         if let Some(uid) = &delivery.uid {
             sqlx::query("UPDATE group_jobs SET state=?,individual=?,addr=coalesce(addr,?),generation=generation+1 WHERE uid=? AND message_id=?")
                 .bind(status).bind(delivery.individual).bind(item.map(|t|t.addr.to_string())).bind(uid).bind(id).execute(&mut *tx).await?;
+        } else if status == "delivered" {
+            sqlx::query("DELETE FROM room_text_jobs WHERE message_id=? AND position=?")
+                .bind(id)
+                .bind(index as i64)
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(t) = item
             && msg

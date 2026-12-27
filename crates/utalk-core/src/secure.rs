@@ -74,7 +74,12 @@ impl Policy {
     pub fn blocked(&self, p: &Peer) -> bool {
         (self.require_secure && p.fingerprint.is_none())
             || self.blocked.iter().any(|b| {
-                matches_device(b, p) || (b.fingerprint.is_some() && b.fingerprint == p.fingerprint)
+                matches_device(b, p)
+                    || (b.fingerprint.is_some() && b.fingerprint == p.fingerprint)
+                    // A Classic UID is suitable for denying access after a
+                    // move, never for granting trust at a new IP.
+                    || (b.client == Client::Nwt && p.client == Client::Nwt
+                        && b.nwt_uid.is_some() && p.nwt_uid == b.nwt_uid)
             })
     }
     pub fn changed(&self, p: &Peer) -> bool {
@@ -397,6 +402,22 @@ mod resume_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_classic_uid_stays_blocked_after_a_subnet_change() {
+        let mut old = Peer::nwt_device("192.0.2.4:2425".parse().unwrap());
+        old.nwt_uid = Some("a".repeat(32));
+        let mut moved = old.clone();
+        moved.addr = "198.51.100.5:2425".parse().unwrap();
+        let policy = Policy {
+            blocked: vec![old.clone()],
+            ..Default::default()
+        };
+        assert!(policy.blocked(&moved));
+        assert!(!matches_device(&old, &moved));
+        moved.nwt_uid = Some("b".repeat(32));
+        assert!(!policy.blocked(&moved));
+    }
 
     #[tokio::test]
     async fn mismatched_responder_cannot_receive_an_application_frame() {

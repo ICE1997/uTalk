@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS message_order ON messages(thread, id);
+CREATE INDEX IF NOT EXISTS message_date ON messages(thread, sent_at);
 CREATE INDEX IF NOT EXISTS incoming_order ON messages(thread, id) WHERE status IS NULL;
 CREATE INDEX IF NOT EXISTS awaiting_ack ON messages(id) WHERE status = 'pending';
 
@@ -161,6 +162,25 @@ CREATE TABLE IF NOT EXISTS group_jobs (
     UNIQUE(message_id,member)
 );
 CREATE INDEX IF NOT EXISTS group_pending ON group_jobs(state,member);
+
+-- Local room text grants are not part of chat backups. The message stores
+-- the body and per-member receipt; these rows never duplicate either.
+CREATE TABLE IF NOT EXISTS room_text_jobs (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    member TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    identity TEXT,
+    auto_until INTEGER NOT NULL DEFAULT 0,
+    generation INTEGER NOT NULL DEFAULT 0,
+    claim TEXT UNIQUE,
+    PRIMARY KEY(message_id,member)
+);
+CREATE INDEX IF NOT EXISTS room_text_online ON room_text_jobs(member,auto_until) WHERE claim IS NULL;
+CREATE TRIGGER IF NOT EXISTS remove_recalled_text_jobs AFTER UPDATE OF recalled ON message_context
+WHEN NEW.recalled=1 BEGIN
+    DELETE FROM room_text_jobs WHERE message_id=NEW.id;
+END;
 
 CREATE TABLE IF NOT EXISTS quick_replies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

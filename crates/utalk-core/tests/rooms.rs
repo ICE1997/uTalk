@@ -100,6 +100,66 @@ async fn invited_nodes() -> (ClientNode, ClientNode, ClientNode, String) {
 }
 
 #[tokio::test]
+async fn durable_room_text_uses_one_route_keeps_the_original_id_and_checks_identity() {
+    let (mut a, mut b, mut c, id) = invited_nodes().await;
+    b.h.edit_room(Edit::Join { id: id.clone() }).await.unwrap();
+    b.version(2, State::Active).await;
+    c.h.edit_room(Edit::Join { id: id.clone() }).await.unwrap();
+    for n in [&mut a, &mut b, &mut c] {
+        n.version(3, State::Active).await;
+    }
+    let mut text = post(&id, 3);
+    text.mentions.push(b.id.clone());
+    let retry = |addr| TextRetry {
+        claim: new_id(),
+        author: a.id.clone(),
+        owner: a.id.clone(),
+        member: b.id.clone(),
+        identity: Some(TextIdentity {
+            addr,
+            fingerprint: None,
+        }),
+        deadline: None,
+    };
+    assert!(
+        a.h.retry_room_text(text.clone(), retry(c.h.addr()))
+            .await
+            .is_err()
+    );
+    let mut expired = retry(b.h.addr());
+    expired.deadline = Some(1);
+    assert!(a.h.retry_room_text(text.clone(), expired).await.is_err());
+    let attempt = retry(b.h.addr());
+    let claim = attempt.claim.clone();
+    a.h.retry_room_text(text.clone(), attempt).await.unwrap();
+    let Event::Space(update) = a
+        .wait(|e| matches!(e,Event::Space(u) if matches!(&**u,Update::TextResult(_))))
+        .await
+    else {
+        panic!()
+    };
+    let Update::TextResult(result) = *update else {
+        panic!()
+    };
+    assert_eq!(result.claim, claim);
+    let (addr, packet) = result.route.unwrap();
+    assert_eq!(addr, b.h.addr());
+    assert!(
+        matches!(b.message().await,Update::Message{details,..} if details.id==text.id && details.mentions==text.mentions)
+    );
+    a.wait(|e| matches!(e,Event::Delivered{addr:a,id} if *a==addr && *id==packet))
+        .await;
+    assert!(
+        timeout(Duration::from_millis(150), c.message())
+            .await
+            .is_err()
+    );
+    for n in [a, b, c] {
+        n.h.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn selected_posts_validate_the_entire_roster_before_sending_and_keep_delivery_routes() {
     let (mut a, mut b, mut c, id) = invited_nodes().await;
     b.h.edit_room(Edit::Join { id: id.clone() }).await.unwrap();

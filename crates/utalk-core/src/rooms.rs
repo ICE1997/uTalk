@@ -1,10 +1,12 @@
 //! Direct unicast rooms. A single owner versions the roster, including invitations.
 //! Installation IDs distinguish endpoints but are not authenticated identities.
 mod classic;
+mod text;
 use super::*;
 pub use classic::Classic;
 use serde::Deserialize;
 use std::path::PathBuf;
+pub use text::{TextIdentity, TextPlan, TextResult, TextRetry};
 use utalk_protocol::{FileMeta, valid_id};
 use uuid::Uuid;
 
@@ -199,6 +201,8 @@ pub struct Details {
 #[derive(Debug, Clone, Serialize)]
 pub enum Update {
     Roster(Seat),
+    Text(Box<TextPlan>),
+    TextResult(TextResult),
     Message {
         seat: Seat,
         packet: u64,
@@ -246,6 +250,7 @@ pub enum Inline {
     Image(PathBuf),
 }
 pub(super) enum Command {
+    Text(Post, bool, Option<Box<TextRetry>>),
     Rich(Post, Vec<Inline>, Option<Vec<String>>),
     Edit(Edit),
     Send(Post, Option<(PathBuf, bool)>, Option<Vec<String>>),
@@ -523,6 +528,7 @@ impl Engine {
             return Err(Error::Room("仅内网通原生模式不支持 uTalk 群聊"));
         }
         match cmd {
+            Command::Text(post, automatic, retry) => self.room_text(post, automatic, retry).await,
             Command::Edit(Edit::Save {
                 id,
                 version,
@@ -616,7 +622,9 @@ impl Engine {
                 if let Some(s) = &roster {
                     check(s.state == State::Active)?;
                 }
-                let mut addr = None;
+                // A wholly offline room post exists only on the sender.
+                let mut addr = (roster.is_some() && peers.is_empty())
+                    .then(|| Addr::new(Ipv4Addr::UNSPECIFIED, 0));
                 for node in peers {
                     if roster.as_ref().is_some_and(|s| !s.room.joined(&node)) {
                         continue;
