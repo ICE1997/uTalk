@@ -370,3 +370,19 @@ test("常用语分类、编辑、删除、光标插入和斜杠选中不发送",
     0,
   );
 });
+
+test("拖到最低的输入框仍完整显示附件卡片", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  const handle = page.getByLabel("调整输入框高度");
+  for (let i = 0; i < 4; i++) await handle.press("ArrowDown");
+  await click("选择文件");
+  const card = page.locator(".compose-attachment");
+  await card.waitFor();
+  const [box, frame] = await Promise.all([
+    card.boundingBox(),
+    page.locator(".rich-editor").boundingBox(),
+  ]);
+  assert.ok(box.y >= frame.y && box.y + box.height <= frame.y + frame.height);
+});

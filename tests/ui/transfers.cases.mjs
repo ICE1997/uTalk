@@ -414,13 +414,17 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
     ),
     { uid: "priority", rate: null, first: true },
   );
-  await click("已发送 1/6");
+  // WebKit never focuses a clicked button, so the focus checks below use the
+  // keyboard.
+  await page.getByRole("button", { name: "已发送 1/6" }).focus();
+  await page.keyboard.press("Enter");
   await page.getByText(/约剩 6 秒/).waitFor();
-  await page
+  const limit = page
     .getByRole("dialog")
     .last()
-    .getByRole("button", { name: "单项限速" })
-    .click();
+    .getByRole("button", { name: "单项限速" });
+  await limit.focus();
+  await page.keyboard.press("Enter");
   const input = page.getByLabel("速度上限（KiB/s）");
   await input.fill("8");
   assert.ok(await page.getByRole("button", { name: "应用限速" }).isDisabled());

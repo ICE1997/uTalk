@@ -64,22 +64,43 @@ pub(crate) async fn image_policy(
         db.set_image_rule(&key, &scope, mib).await.map_err(error)?;
         return Ok(mib);
     }
+    // A rule set for another device or group falls back to the default.
     Ok(db
         .image_rule(&key)
         .await
         .map_err(error)?
         .filter(|(s, _)| s == &scope)
-        .map_or(0, |(_, n)| n))
+        .map_or(DEFAULT_IMAGE_MIB, |(_, n)| n))
 }
+
+/// Images up to this size arrive without asking unless the thread says
+/// otherwise.
+const DEFAULT_IMAGE_MIB: u8 = 8;
+
 pub(crate) async fn auto_image(app: &AppHandle, h: &utalk_core::Handle, key: &str, uid: String) {
     let db = app.state::<History>();
-    if let Ok(Some((scope, mib))) = db.image_rule(key).await
-        && let Ok(dir) = download_root(app, &db).await
-    {
-        let _ = h
-            .receive_image(uid, scope, dir, u64::from(mib) * 1024 * 1024)
-            .await;
+    let Ok(rule) = db.image_rule(key).await else {
+        return;
+    };
+    if matches!(rule, Some((_, 0))) {
+        return;
     }
+    let Ok(dir) = download_root(app, &db).await else {
+        return;
+    };
+    let bytes = |mib: u8| u64::from(mib) * 1024 * 1024;
+    // A rule granted to one device or group applies only to it; anything else
+    // falls back to the default.
+    if let Some((scope, mib)) = rule
+        && h.receive_image(uid.clone(), Some(scope), dir.clone(), bytes(mib))
+            .await
+            .is_ok()
+    {
+        return;
+    }
+    let _ = h
+        .receive_image(uid, None, dir, bytes(DEFAULT_IMAGE_MIB))
+        .await;
 }
 async fn download_root(app: &AppHandle, db: &History) -> Result<PathBuf, String> {
     match db.download_dir().await.map_err(error)? {

@@ -31,9 +31,12 @@
 .compose-send {
   position: relative;
 }
+/* A dragged height is a floor, not a cap: an attachment card or more text
+   still grows the box, since macOS hides the scrollbar that would show it. */
 .rich-editor {
-  min-height: 3.2rem;
-  height: var(--composer-height, auto);
+  min-height: max(3.2rem, var(--composer-height, 0px));
+  display: flex;
+  flex-direction: column;
   max-height: min(40vh, 20rem);
   overflow: auto;
   cursor: text;
@@ -41,7 +44,8 @@
 .rich-editor .tiptap {
   min-height: 3.2rem;
   font-size: var(--message-size);
-  height: 100%;
+  /* Fill the floor above so the whole box takes clicks. */
+  flex: 1 0 auto;
   outline: none;
   white-space: pre-wrap;
   word-break: break-word;

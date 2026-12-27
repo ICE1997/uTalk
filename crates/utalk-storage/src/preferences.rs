@@ -101,20 +101,15 @@ impl History {
         Ok(())
     }
 
+    /// `mib` 0 is kept as an explicit "off": without a row, images are
+    /// received under the default rule.
     pub async fn set_image_rule(&self, key: &str, scope: &str, mib: u8) -> Result<()> {
-        if mib == 0 {
-            sqlx::query("DELETE FROM image_rules WHERE thread=?")
-                .bind(key)
-                .execute(&self.0)
-                .await?;
-        } else {
-            sqlx::query("INSERT OR REPLACE INTO image_rules(thread,scope,mib) VALUES(?,?,?)")
-                .bind(key)
-                .bind(scope)
-                .bind(mib)
-                .execute(&self.0)
-                .await?;
-        }
+        sqlx::query("INSERT OR REPLACE INTO image_rules(thread,scope,mib) VALUES(?,?,?)")
+            .bind(key)
+            .bind(scope)
+            .bind(mib)
+            .execute(&self.0)
+            .await?;
         Ok(())
     }
 

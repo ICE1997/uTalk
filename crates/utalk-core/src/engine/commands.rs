@@ -101,7 +101,7 @@ pub(crate) enum Action {
         expected: ExpectedIdentity,
         payload: Direct,
     },
-    ReceiveImage(String, String, PathBuf, u64),
+    ReceiveImage(String, Option<String>, PathBuf, u64),
     Limits(TransferLimits),
     Pause {
         uid: String,

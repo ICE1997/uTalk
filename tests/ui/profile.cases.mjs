@@ -268,7 +268,8 @@ test("昵称默认跟随设备名称，保留自定义值，恢复默认后自�
   assert.equal(await sentName(), "OFFICE-PC03");
   await page.locator("aside .profile").getByText("OFFICE-PC03").waitFor();
   await click("设置");
-  await dialog.getByText("当前昵称跟随设备名称").waitFor();
+  await dialog.getByLabel("显示昵称").waitFor();
+  assert.equal(await dialog.getByText("使用设备名称").count(), 0);
   await shot("nickname");
   await page.setViewportSize({ width: 390, height: 680 });
   assert(await dialog.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));

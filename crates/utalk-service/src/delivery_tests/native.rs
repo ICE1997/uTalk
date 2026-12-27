@@ -171,7 +171,7 @@ async fn receive(receiver: &Handle, incoming: &mut Events, dir: PathBuf) {
 
     fs::create_dir_all(&dir).unwrap();
     receiver
-        .receive_image(image.uid, SENDER.into(), dir.clone(), 1024)
+        .receive_image(image.uid, Some(SENDER.into()), dir.clone(), 1024)
         .await
         .unwrap();
     receiver.accept(file.uid, dir).await.unwrap();

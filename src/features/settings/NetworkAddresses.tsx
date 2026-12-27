@@ -185,7 +185,9 @@ export function NetworkAddresses({
             <small className="truncate">
               {peer
                 ? peer.native_chat
-                  ? displayName(peer) + " · " + discoveryLabel(peer)
+                  ? [displayName(peer), discoveryLabel(peer)]
+                      .filter(Boolean)
+                      .join(" · ")
                   : peer.discovery_only
                     ? peer.native_profile
                       ? displayName(peer) + " · 仅名片"

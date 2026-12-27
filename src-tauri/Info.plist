@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- macOS 15+ blocks LAN connections ("No route to host") until the user allows Local Network access. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>uTalk 需要访问局域网，以发现同事并收发消息和文件。</string>
+</dict>
+</plist>

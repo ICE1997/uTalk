@@ -108,8 +108,10 @@ export function nativeStatus(peer: Contact) {
     ? nativeStatuses[status]
     : "";
 }
+// Full support is the normal case and needs no label; only reduced
+// capabilities are named.
 export function discoveryLabel(peer: Peer) {
-  if (peer.native_file_port && peer.native_chat) return "原生图文与文件";
+  if (peer.native_file_port && peer.native_chat) return "";
   if (peer.native_chat) return "原生文字";
   return peer.native_profile ? "在线 · 仅名片" : "仅发现";
 }

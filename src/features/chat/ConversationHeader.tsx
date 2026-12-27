@@ -109,7 +109,9 @@ export function ConversationHeader({
               <>
                 {contact.online
                   ? contact.native_chat || contact.discovery_only
-                    ? "内网通 · " + discoveryLabel(contact)
+                    ? ["内网通", discoveryLabel(contact)]
+                        .filter(Boolean)
+                        .join(" · ")
                     : contact.client
                   : "离线"}{" "}
                 ·{" "}

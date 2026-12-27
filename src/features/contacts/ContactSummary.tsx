@@ -69,7 +69,7 @@ export const ContactSummary = memo(function ContactSummary({
           aria-label={
             p.online
               ? p.discovery_only || p.native_chat
-                ? discoveryLabel(p)
+                ? discoveryLabel(p) || "在线"
                 : "在线"
               : "离线"
           }
@@ -147,7 +147,7 @@ export const ContactSummary = memo(function ContactSummary({
           ) : (
             (p.online
               ? p.discovery_only || p.native_chat
-                ? discoveryLabel(p)
+                ? discoveryLabel(p) || "内网通"
                 : p.client
               : "离线") +
             " · " +

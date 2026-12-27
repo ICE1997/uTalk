@@ -81,7 +81,18 @@ export function useAttachmentSelection({
     );
   }
 
-  function paste(images: File[]) {
+  async function paste(images: File[], files: boolean) {
+    // Files copied in Finder or Explorer behave like a drop. A screenshot or
+    // copied image has no file list and falls through to the pixels.
+    const token = files && isTauri() ? await transferApi.pasteFiles() : null;
+    if (token) {
+      if (textOnly && !folders) {
+        report("当前连接仅支持文字，对方未提供文件传输端口。");
+        return;
+      }
+      return choose(token);
+    }
+    if (!images.length) return;
     if (textOnly) {
       report(
         contact.online

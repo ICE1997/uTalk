@@ -142,6 +142,7 @@ fn main() {
             settings::desktop_settings,
             settings::set_desktop_setting,
             selection::choose_files,
+            selection::paste_files,
             composition::send_composition,
             selection::preview_selection,
             files::file_page,

@@ -261,8 +261,7 @@ export function ImagePolicy({
           <DialogTitle>图片自动接收</DialogTitle>
           <DialogDescription>
             仅对当前
-            {scope.startsWith("nwt:") ? "群的所有成员" : "联系人的这台设备"}
-            生效。请只为可信来源开启，内网通的设备标识未经身份验证。
+            {scope.startsWith("nwt:") ? "群" : "联系人的这台设备"}生效。
           </DialogDescription>
         </DialogHeader>
         <label className="flex items-center justify-between gap-2 text-sm">
@@ -282,7 +281,7 @@ export function ImagePolicy({
           </Select>
         </label>
         <p className="hint">
-          仅自动接收原生聊天图片，保存到文件接收目录。超限时停止下载，可能需要对方重发。普通文件和文件夹仍需手动接收。
+          超过上限的图片需要对方重发。文件和文件夹仍需手动接收。
         </p>
         {error && <p role="alert">{error}</p>}
         <DialogFooter>

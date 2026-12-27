@@ -353,7 +353,7 @@ test("仅内网通原生模式显示实际服务端口，可建原生群且保�
   await click("网络诊断");
   await modal.getByText(/不监听 UDP \/ TCP 2425/).waitFor();
   await modal.getByText("连接日志", { exact: true }).click();
-  await modal.getByText(/192\.0\.2\.13:9012.*原生图文与文件已连接/).waitFor();
+  await modal.getByText(/192\.0\.2\.13:9012.*内网通已连接/).waitFor();
   await shot("native-ports");
   await page.setViewportSize({ width: 390, height: 680 });
   assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));

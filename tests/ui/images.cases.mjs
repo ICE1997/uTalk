@@ -48,7 +48,9 @@ test("内网通切换作为图片时重算连续图文字数，分开发送的�
   await edit.press("End");
   await click("选择文件");
   await edit.getByAltText("待发送图片").waitFor();
-  await edit.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+  await edit.press(
+    process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
+  );
   await page.keyboard.insertText("后".repeat(2000));
   await click("发送");
   const dialog = page.getByRole("dialog");
@@ -339,4 +341,27 @@ test("原生图片预览支持滚轮、拖拽和双击复位", async (t) => {
   await page.getByText("100%", { exact: true }).waitFor();
   await page.keyboard.press("-");
   await page.getByText("80%", { exact: true }).waitFor();
+});
+
+test("粘贴在访达或资源管理器中复制的文件，按拖入处理，不当作图片", async (t) => {
+  const { page, edit } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await edit.click();
+  await page.evaluate(() => {
+    window.clipboardFiles = true;
+    // A copied file: the web paste carries its contents but no path.
+    const data = new DataTransfer();
+    data.items.add(new File(["x"], "排期.xlsx"));
+    document
+      .querySelector(".ProseMirror")
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: data, bubbles: true }),
+      );
+  });
+  await page.locator(".compose-attachment").getByText("排期.xlsx").waitFor();
+  const picks = await page.evaluate(() =>
+    window.calls.filter((c) => c.cmd === "choose_files").map((c) => c.args),
+  );
+  assert.deepEqual(picks, [{ dropToken: "paste-token", folder: false }]);
 });

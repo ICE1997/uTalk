@@ -31,7 +31,7 @@ type Props = {
   ctrl: boolean;
   change: (parts: Block[]) => void;
   submit: () => void;
-  paste: (files: File[]) => void;
+  paste: (images: File[], files: boolean) => void;
 };
 function parts(doc: PMNode) {
   const list: Block[] = [];
@@ -390,7 +390,9 @@ export default function RichText(props: Props) {
             const images = Array.from(data.files).filter((f) =>
               f.type.startsWith("image/"),
             );
-            if (images.length) latest.current.paste(images);
+            // Copied files arrive as "Files"; their paths are read natively.
+            const files = data.types.includes("Files");
+            if (images.length || files) latest.current.paste(images, files);
             else {
               const text = data.getData("text/plain").replace(/\r\n?/g, "\n");
               if (text)

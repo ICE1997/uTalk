@@ -804,7 +804,12 @@ async fn native_files(standalone: bool) {
                 .is_err()
         );
         let auto = |scope: String| {
-            handle.receive_image(incoming.uid.clone(), scope, dir.path().to_owned(), 1024)
+            handle.receive_image(
+                incoming.uid.clone(),
+                Some(scope),
+                dir.path().to_owned(),
+                1024,
+            )
         };
         assert!(auto("wrong".into()).await.is_err());
         if image {
@@ -861,7 +866,7 @@ async fn native_files(standalone: bool) {
             let card = transfer_event(&mut events, Stage::Waiting).await;
             assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 78 });
             handle
-                .receive_image(card.uid, "b".repeat(32), dir.path().to_owned(), 1024)
+                .receive_image(card.uid, Some("b".repeat(32)), dir.path().to_owned(), 1024)
                 .await
                 .unwrap();
             let reused = transfer_event(&mut events, Stage::Completed).await;

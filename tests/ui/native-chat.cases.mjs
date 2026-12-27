@@ -60,29 +60,29 @@ test("原生单聊图文同一气泡，双击复制文字，从图片撤回整�
   assert.equal(await page.locator(".recalled").count(), 1);
 });
 
-test("内网通自动接收图片按会话和设备设置，默认关闭", async (t) => {
+test("内网通图片默认自动接收，可按会话和设备调整或关闭", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await click("会话设置");
   await page.getByRole("menuitem", { name: "图片自动接收" }).click();
   const select = page.getByLabel("单张图片上限");
-  assert.equal(await select.inputValue(), "0");
-  await select.selectOption("4");
+  assert.equal(await select.inputValue(), "8");
+  await select.selectOption("0");
   await shot("auto-image");
   await click("保存设置");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   const args = await page.evaluate(
     () => window.calls.filter((c) => c.cmd === "image_policy").at(-1).args,
   );
-  assert.equal(args.mib, 4);
+  assert.equal(args.mib, 0);
   assert.equal(args.scope, "a".repeat(32));
   await click("会话设置");
   await page.getByRole("menuitem", { name: "图片自动接收" }).click();
   await page.waitForFunction(
     () =>
       document.querySelector('select[aria-label="单张图片上限"]')?.value ===
-      "4",
+      "0",
   );
 });
 
@@ -90,9 +90,7 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   const { page, click, shot, edit } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page
-    .getByText(/内网通 · 原生图文与文件 · 192.0.2.13:9012 · UTF-8/)
-    .waitFor();
+  await page.getByText(/内网通 · 192.0.2.13:9012 · UTF-8/).waitFor();
   await click("选择文件");
   await click("发送");
   await click("确认发送");

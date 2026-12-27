@@ -1106,7 +1106,7 @@ export function desktop() {
           return;
         case "image_policy":
           if (args.mib !== undefined) window.imageRule = args.mib;
-          return window.imageRule ?? 0;
+          return window.imageRule ?? 8;
         case "merge_native": {
           const { old, current, uid } = args.request;
           const source = "nwt:" + old + ":" + uid;
@@ -1117,6 +1117,8 @@ export function desktop() {
         }
         case "screen_clip":
           return;
+        case "paste_files":
+          return window.clipboardFiles ? "paste-token" : null;
         case "choose_files":
           if (args?.folder || args?.dropToken === "drop-folder")
             return [picks.folder];

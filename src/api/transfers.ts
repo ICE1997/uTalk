@@ -50,6 +50,7 @@ export const transferApi = {
     "choose_files",
   ),
   previewSelection: command<{ token: string }, string>("preview_selection"),
+  pasteFiles: query<string | null>("paste_files"),
   clip: query("screen_clip"),
   sendComposition: command<
     { draft: Composition },

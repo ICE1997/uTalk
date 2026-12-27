@@ -156,7 +156,7 @@ impl Engine {
     pub(crate) fn auto_image(
         &mut self,
         uid: String,
-        scope: String,
+        scope: Option<String>,
         dir: PathBuf,
         limit: u64,
     ) -> Result<()> {
@@ -168,7 +168,7 @@ impl Engine {
             .get(&uid)
             .map(|(room, _)| room)
             .unwrap_or(&n.device);
-        if &scope != identity
+        if scope.is_some_and(|scope| &scope != identity)
             || n.digest.is_none()
             || n.share.is_some()
             || a.item.outgoing

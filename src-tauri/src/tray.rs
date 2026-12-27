@@ -290,8 +290,9 @@ fn act_on_alert(app: &AppHandle) -> bool {
     }
 }
 
-/// The app became active (macOS) or its Dock icon was clicked: act on an
+/// The app became active or its Dock icon was clicked (macOS only): act on an
 /// outstanding alert, and never leave the user facing an app without a window.
+#[cfg(target_os = "macos")]
 pub fn reopen(app: &AppHandle) {
     if !act_on_alert(app)
         && let Some(main) = app.get_webview_window("main")

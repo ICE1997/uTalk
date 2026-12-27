@@ -2,7 +2,7 @@
 // native clipboard, user database or real file picker is involved.
 import { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { createServer } from "vite";
 import { join } from "node:path";
 import { desktop } from "./desktop.mjs";
@@ -15,18 +15,23 @@ before(async () => {
     logLevel: "error",
   });
   await server.listen();
-  browser = await chromium.launch({
-    channel:
-      process.env.UTALK_BROWSER ||
-      (process.platform === "win32" ? "msedge" : undefined),
-  });
+  // UTALK_BROWSER=webkit matches the macOS WebView; Edge matches WebView2.
+  browser =
+    process.env.UTALK_BROWSER === "webkit"
+      ? await webkit.launch()
+      : await chromium.launch({
+          channel:
+            process.env.UTALK_BROWSER ||
+            (process.platform === "win32" ? "msedge" : undefined),
+        });
 });
 after(async () => {
   await browser?.close();
   await server?.close();
 });
 
-export async function screen(t, scale = 1) {
+// Scenarios start disconnected; `auto` keeps the launch-time discovery.
+export async function screen(t, scale = 1, { auto = false } = {}) {
   const page = await browser.newPage({
     viewport: { width: 1080, height: 720 },
     deviceScaleFactor: scale,
@@ -42,6 +47,10 @@ export async function screen(t, scale = 1) {
     await page.close();
     assert.deepEqual(errors, []);
   });
+  if (!auto)
+    await page.addInitScript(() =>
+      localStorage.setItem("utalk.autoConnect", "off"),
+    );
   await page.addInitScript(desktop);
   await page.goto(server.resolvedUrls.local[0], { waitUntil: "networkidle" });
   assert.ok(page.url().startsWith(server.resolvedUrls.local[0]));
@@ -61,7 +70,7 @@ export async function screen(t, scale = 1) {
       });
   };
   const open = async () => {
-    await click("开始发现");
+    if (!auto) await click("开始发现");
     await page.getByText("林清", { exact: true }).first().click();
     await page.getByLabel("输入消息").waitFor();
   };

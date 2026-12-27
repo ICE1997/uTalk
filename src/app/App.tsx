@@ -165,6 +165,12 @@ export function App() {
   const tab = useSession((s) => s.tab);
   const unreadJump = useSession((s) => s.unreadJump);
   const error = useSession((s) => s.error);
+  // Discover on launch; the connect page is only for after a disconnect or a
+  // failure.
+  useEffect(() => {
+    if (localStorage.getItem("utalk.autoConnect") !== "off")
+      void useSession.getState().connect("lan");
+  }, []);
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -176,8 +182,13 @@ export function App() {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
-  const library = modal === "search" || modal === "stars";
-  const settings = modal === "settings" || modal === "addresses";
+  // Keep rendering the last page while the dialog plays its close
+  // animation; clearing it at once collapses the popup to an empty box.
+  const [shown, setShown] = useState(modal);
+  if (modal && modal !== shown) setShown(modal);
+  const view = modal ?? shown;
+  const library = view === "search" || view === "stars";
+  const settings = view === "settings" || view === "addresses";
   function show(next: "recent" | "contacts" | "rooms") {
     useSession.setState({ tab: next });
     if (window.matchMedia("(max-width: 700px)").matches)
@@ -332,13 +343,16 @@ export function App() {
         onOpenChange={(v) => {
           if (!v) setModal(null);
         }}
+        onOpenChangeComplete={(v) => {
+          if (!v) setShown(null);
+        }}
       >
         <DialogContent
-          finalFocus={modal === "transfers" ? fileOpener : undefined}
+          finalFocus={view === "transfers" ? fileOpener : undefined}
           className={
             library
               ? "library-dialog"
-              : modal === "transfers"
+              : view === "transfers"
                 ? "transfer-dialog"
                 : settings
                   ? "settings-dialog preferences-dialog"
@@ -348,7 +362,7 @@ export function App() {
           {library ? (
             <Suspense fallback={<span role="status">正在加载记录…</span>}>
               <Library
-                starred={modal === "stars"}
+                starred={view === "stars"}
                 open={(key, id) => {
                   setModal(null);
                   setDrawer(false);
@@ -357,13 +371,13 @@ export function App() {
                 }}
               />
             </Suspense>
-          ) : modal === "transfers" ? (
+          ) : view === "transfers" ? (
             <Suspense fallback={null}>
               <Transfers thread={fileKey} recovery={recoveryOnly} />
             </Suspense>
           ) : settings ? (
             <Suspense fallback={<span role="status">正在加载设置…</span>}>
-              <Preferences addContact={modal === "addresses"} locate={locate} />
+              <Preferences addContact={view === "addresses"} locate={locate} />
             </Suspense>
           ) : null}
         </DialogContent>

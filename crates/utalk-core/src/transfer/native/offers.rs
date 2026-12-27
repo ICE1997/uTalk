@@ -9,10 +9,13 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 impl Handle {
+    /// Fetch a waiting native image without asking. `scope`, when given, must
+    /// match the sending device or group, so a rule granted to one source is
+    /// not used by another; `None` is the default rule for any source.
     pub async fn receive_image(
         &self,
         uid: String,
-        scope: String,
+        scope: Option<String>,
         dir: PathBuf,
         limit: u64,
     ) -> Result<()> {

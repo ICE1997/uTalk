@@ -80,6 +80,8 @@ test("大部门里检索完整名单，中文输入法完成组词后按最终�
   await result.filter({ hasText: "职工1199" }).waitFor();
   assert.equal(await result.count(), 1);
   await field.clear();
+  // IME composition can only be driven through Chromium's DevTools protocol.
+  if (page.context().browser().browserType().name() !== "chromium") return;
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Input.imeSetComposition", {
     text: "linqing",

@@ -177,10 +177,8 @@ export function ProfileSettings({
         <Field>
           <div className="flex items-center gap-2">
             <FieldLabel htmlFor="nick">显示昵称</FieldLabel>
-            {mode && (
-              <small className="text-xs text-muted-foreground">
-                {nickLocked ? "昵称待保存，断开后可继续编辑" : "断开后可修改"}
-              </small>
+            {mode && nickLocked && (
+              <small className="text-xs text-muted-foreground">待保存</small>
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -206,28 +204,24 @@ export function ProfileSettings({
               </Button>
             )}
           </div>
-          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            <Monitor className="size-3.5 shrink-0" aria-hidden />
-            {(mode ? customNick : nick) === null ? (
-              <span>当前昵称跟随设备名称</span>
-            ) : (
-              <>
-                <span title={deviceNick} className="truncate">
-                  设备名称 · {deviceNick}
-                </span>
-                {!mode && (
-                  <button
-                    type="button"
-                    className="shrink-0 text-primary hover:underline"
-                    disabled={busy || pending}
-                    onClick={() => edit({ nick: null })}
-                  >
-                    使用设备名称
-                  </button>
-                )}
-              </>
-            )}
-          </div>
+          {(mode ? customNick : nick) !== null && (
+            <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+              <Monitor className="size-3.5 shrink-0" aria-hidden />
+              <span title={deviceNick} className="truncate">
+                设备名称 · {deviceNick}
+              </span>
+              {!mode && (
+                <button
+                  type="button"
+                  className="shrink-0 text-primary hover:underline"
+                  disabled={busy || pending}
+                  onClick={() => edit({ nick: null })}
+                >
+                  使用设备名称
+                </button>
+              )}
+            </div>
+          )}
         </Field>
         <Field>
           <FieldLabel htmlFor="my-department">我的部门</FieldLabel>
@@ -236,7 +230,7 @@ export function ProfileSettings({
             value={department}
             maxLength={98}
             disabled={pending || !network}
-            placeholder="如 总部/研发/平台，最多三级"
+            placeholder="总部/研发/平台"
             onChange={(e) => edit({ department: e.target.value })}
           />
         </Field>
@@ -247,7 +241,6 @@ export function ProfileSettings({
             value={signature}
             maxLength={128}
             disabled={pending || !card}
-            placeholder="写一句签名"
             onChange={(e) => edit({ signature: e.target.value })}
           />
         </Field>
@@ -263,11 +256,7 @@ export function ProfileSettings({
                 saved ? "text-sm text-primary" : "text-xs text-muted-foreground"
               }
             >
-              {saved
-                ? nickLocked
-                  ? "其他资料已保存"
-                  : "资料已保存"
-                : "头像、状态、部门和签名会向内网通联系人公开。"}
+              {saved ? (nickLocked ? "其他资料已保存" : "资料已保存") : ""}
             </p>
           )}
           <Button

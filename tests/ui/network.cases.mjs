@@ -199,3 +199,14 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
   await page.evaluate(() => (window.portBusy = false));
   await diagnostic.getByText(/已建立原生连接/).waitFor({ timeout: 7000 });
 });
+
+test("启动后自动发现局域网，不停在连接页", async (t) => {
+  const { page } = await screen(t, 1, { auto: true });
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "connect" && !c.args?.local),
+  );
+  assert.equal(
+    await page.getByRole("button", { name: "开始发现", exact: true }).count(),
+    0,
+  );
+});

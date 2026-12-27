@@ -7,7 +7,7 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
   const button = page.getByRole("button", { name: "选择文件夹", exact: true });
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByText(/内网通 · 原生图文与文件/).waitFor();
+  await page.getByText(/内网通 · 192\.0\.2\.13:9012/).waitFor();
   await button.click();
   await page.getByText(/文件夹 · 18 项/).waitFor();
   await click("发送");

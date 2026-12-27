@@ -257,7 +257,8 @@ test("下拉框在窄屏和深浅主题可完整展开并用键盘选择", async
       return {
         fits:
           el.clientHeight >=
-          parseFloat(s.lineHeight) +
+          // WebKit reports "normal" for a native select.
+          (parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.2) +
             parseFloat(s.paddingTop) +
             parseFloat(s.paddingBottom),
         popup: s.appearance === "base-select",

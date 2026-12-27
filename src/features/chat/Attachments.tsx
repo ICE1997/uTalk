@@ -173,6 +173,9 @@ export default function Composer({
           {settings && (
             <div
               className="send-options"
+              // WebKit does not focus a clicked button, so the blur below
+              // would close the menu before the click lands.
+              onMouseDown={(e) => e.preventDefault()}
               onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget))
                   settingsOpen(false);

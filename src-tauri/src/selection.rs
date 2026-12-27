@@ -46,6 +46,31 @@ pub fn drag(window: &Window, event: &WindowEvent) {
     let _ = window.emit("utalk-drag", (position.map(|p| [p.x, p.y]), token));
 }
 
+/// Files copied in Finder or Explorer. A web paste only carries contents, so
+/// read the paths from the system clipboard here. The WebView receives just a
+/// token, and the paths take the same slot and checks as a drag and drop.
+#[tauri::command]
+pub async fn paste_files(window: Window) -> Result<Option<String>, String> {
+    let paths = tokio::task::spawn_blocking(|| {
+        use clipboard_rs::{Clipboard, ClipboardContext};
+        ClipboardContext::new().ok()?.get_files().ok()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .unwrap_or_default();
+    let paths: Vec<PathBuf> = paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .collect();
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let token = Uuid::new_v4().to_string();
+    *window.state::<DropSlot>().0.lock().unwrap() = Some((token.clone(), paths));
+    Ok(Some(token))
+}
+
 pub(super) async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> {
     if paths.len() > LIMIT {
         return Err(format!("每批最多选择 {LIMIT} 个文件"));
