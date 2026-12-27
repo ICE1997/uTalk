@@ -1,7 +1,7 @@
 //! Classic QGROUP. Only the identifier on the wire is shared with other clients.
 use super::*;
-use crate::rooms::{Member, Seat};
 use std::collections::HashSet;
+use utalk_domain::{Seat, rooms::Member};
 
 pub(super) const TAGS: [&str; 12] = [
     "X_QGROUP_INVITE",
@@ -19,7 +19,7 @@ pub(super) const TAGS: [&str; 12] = [
 ];
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Info {
+pub struct Info {
     pub owner: String,
     pub name: String,
     pub announcement: String,
@@ -28,7 +28,7 @@ pub(crate) struct Info {
     pub users: Option<Vec<Member>>,
 }
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Body {
+pub enum Body {
     Update(Info),
     Response(bool),
     Request,
@@ -39,7 +39,7 @@ pub(crate) enum Body {
     Retrieve(String),
 }
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Frame {
+pub struct Frame {
     pub id: String,
     pub code: u32,
     pub body: Body,
@@ -150,10 +150,10 @@ pub(super) fn parse(code: u32, root: Node) -> Option<Frame> {
 fn identifier(id: &str) -> String {
     format!("<QGROUP_ID>{}</QGROUP_ID>", id.trim_start_matches("nwt:"))
 }
-pub(crate) fn signal(code: u32, id: &str) -> Vec<u8> {
+pub fn signal(code: u32, id: &str) -> Vec<u8> {
     encode(code, identifier(id))
 }
-pub(crate) fn response(id: &str, nick: &str, accept: bool) -> Vec<u8> {
+pub fn response(id: &str, nick: &str, accept: bool) -> Vec<u8> {
     encode(
         3001,
         format!(
@@ -164,10 +164,10 @@ pub(crate) fn response(id: &str, nick: &str, accept: bool) -> Vec<u8> {
         ),
     )
 }
-pub(crate) fn removed(id: &str, code: u32) -> Vec<u8> {
+pub fn removed(id: &str, code: u32) -> Vec<u8> {
     encode(code, format!("<RET>10</RET>{}", identifier(id)))
 }
-pub(crate) fn roster(code: u32, seat: &Seat) -> Vec<u8> {
+pub fn roster(code: u32, seat: &Seat) -> Vec<u8> {
     let room = &seat.room;
     let versions = seat.native.as_ref().expect("native room");
     let id = identifier(&room.id);
@@ -199,10 +199,10 @@ pub(crate) fn roster(code: u32, seat: &Seat) -> Vec<u8> {
     }
     encode(code, body)
 }
-pub(crate) fn message(id: &str, number: u64, part: Value) -> Vec<u8> {
+pub fn message(id: &str, number: u64, part: Value) -> Vec<u8> {
     document(id, number, part, &Uuid::new_v4().simple().to_string())
 }
-pub(crate) fn document(id: &str, number: u64, part: Value, doc: &str) -> Vec<u8> {
+pub fn document(id: &str, number: u64, part: Value, doc: &str) -> Vec<u8> {
     encode(
         3011,
         format!(

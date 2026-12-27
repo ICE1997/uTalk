@@ -7,9 +7,18 @@ fn packet_id() -> u64 {
     (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61)
 }
 
-pub(super) enum Destination {
-    Direct(Option<u64>),
-    GroupImage,
+/// Files send their own invitation. Images must always append to a document.
+pub(super) enum Destination<'a> {
+    File,
+    DirectImage {
+        receipt_id: u64,
+        digest: [u8; 16],
+        parts: &'a mut Vec<serde_json::Value>,
+    },
+    GroupImage {
+        digest: [u8; 16],
+        parts: &'a mut Vec<serde_json::Value>,
+    },
 }
 
 pub(crate) enum Prepared {
@@ -126,9 +135,11 @@ impl Engine {
                             addr,
                             device.clone(),
                             *src,
-                            Some(digest),
-                            Some(&mut dt),
-                            Destination::Direct(Some(id)),
+                            Destination::DirectImage {
+                                receipt_id: id,
+                                digest,
+                                parts: &mut dt,
+                            },
                         )?;
                         self.bind_classic_document(&mut item, &doc);
                         items.push(item.clone());
@@ -163,17 +174,6 @@ pub(super) struct Native {
     pub(super) folder: Option<String>,
     pub(super) fid: u64,
     pub(super) digest: Option<[u8; 16]>,
-}
-impl codec::Offer {
-    fn meta(&self) -> FileMeta {
-        FileMeta {
-            id: self.fid as u32,
-            name: self.name.clone(),
-            size: self.size,
-            image: self.digest.is_some(),
-            modified: 0,
-        }
-    }
 }
 impl Handle {
     pub async fn receive_image(
@@ -331,25 +331,10 @@ impl Engine {
         uid: &str,
         folder: bool,
     ) -> Result<(&nwt_directory::Worker, u16)> {
-        let peer = self
-            .group_peer(uid)
-            .filter(|peer| peer.addr == addr)
-            .ok_or(Error::Offline)?;
-        if peer.fingerprint.is_none() {
-            return self.native_endpoint(addr, uid, folder);
-        }
-        let port = if folder {
-            peer.native_info.group_folder_port
-        } else {
-            peer.native_info.group_port
-        }
-        .ok_or(Error::Offline)?;
-        let service = self
-            .native
-            .as_ref()
-            .and_then(|n| n.service(*addr.ip(), uid))
-            .ok_or(Error::Offline)?;
-        Ok((service, port))
+        self.group_session(uid)
+            .filter(|session| session.addr() == addr)
+            .ok_or(Error::Offline)?
+            .file_endpoint(folder)
     }
     pub(super) fn transfer_endpoint(
         &self,
@@ -357,10 +342,14 @@ impl Engine {
         device: &str,
     ) -> Result<(&nwt_directory::Worker, u16)> {
         if let Some((room, member)) = self.room_files.get(&item.uid) {
-            if member != device || self.share_peer(room, member)? != item.addr {
+            if member != device {
                 return Err(Error::Identity);
             }
-            self.group_file_endpoint(item.addr, device, item.folder)
+            let session = self.share_session(room, member)?;
+            if session.addr() != item.addr {
+                return Err(Error::Identity);
+            }
+            session.file_endpoint(item.folder)
         } else {
             self.native_endpoint(item.addr, device, item.folder)
         }
@@ -380,8 +369,7 @@ impl Engine {
                 vec![Prepared::Image(Box::new(source), digest)],
             );
         }
-        let item =
-            self.queue_native(addr, device, source, None, None, Destination::Direct(None))?;
+        let item = self.queue_native(addr, device, source, Destination::File)?;
         (self.emit)(Event::Transfer { item });
         Ok(())
     }
@@ -403,9 +391,7 @@ impl Engine {
             addr,
             device,
             source,
-            Some(digest),
-            Some(parts),
-            Destination::GroupImage,
+            Destination::GroupImage { digest, parts },
         )
     }
     pub(super) fn queue_native(
@@ -413,25 +399,31 @@ impl Engine {
         addr: Addr,
         device: String,
         source: Source,
-        digest: Option<[u8; 16]>,
-        parts: Option<&mut Vec<serde_json::Value>>,
-        destination: Destination,
+        destination: Destination<'_>,
     ) -> Result<Transfer> {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
         }
-        let ((service, port), task) = match destination {
-            Destination::GroupImage => {
-                (self.group_file_endpoint(addr, &device, false)?, packet_id())
-            }
-            Destination::Direct(packet) => {
+        let ((service, port), task, image) = match destination {
+            Destination::File => (self.native_route(addr, &device)?, packet_id(), None),
+            Destination::DirectImage {
+                receipt_id,
+                digest,
+                parts,
+            } => {
                 let route = self.native_route(addr, &device)?;
-                if digest.is_some() && !self.peers[&addr].0.native_chat {
+                if !self.peers[&addr].0.native_chat {
                     return Err(Error::Offline);
                 }
-                (route, packet.unwrap_or_else(packet_id))
+                (route, receipt_id, Some((parts, digest)))
             }
+            Destination::GroupImage { digest, parts } => (
+                self.group_file_endpoint(addr, &device, false)?,
+                packet_id(),
+                Some((parts, digest)),
+            ),
         };
+        let digest = image.as_ref().map(|(_, digest)| *digest);
         let fid = if digest.is_some() {
             u64::from(source.meta.id.max(1))
         } else {
@@ -444,16 +436,16 @@ impl Engine {
         }) {
             return Err(Error::Capacity);
         }
-        let offer = codec::Offer {
-            task,
-            fid,
-            name: source.meta.name.clone(),
-            size: source.meta.size,
-            digest,
-        };
-        if let (Some(parts), Some(digest)) = (parts, digest) {
+        if let Some((parts, digest)) = image {
             parts.push(serde_json::json!({"img":{"t":"feihu","v":format!("{}|{}",fid,hex::encode(digest))}}));
         } else {
+            let offer = codec::Offer {
+                task,
+                fid,
+                name: source.meta.name.clone(),
+                size: source.meta.size,
+                digest: None,
+            };
             service.file(
                 *addr.ip(),
                 &device,
@@ -461,6 +453,7 @@ impl Engine {
                 codec::offer(&offer, source.meta.modified),
             )?;
         }
+        service.hold(*addr.ip(), true);
         let item = self.invite_with_id(
             source.uid,
             addr,
@@ -469,13 +462,6 @@ impl Engine {
             Some((source.file, source.path)),
             None,
         );
-        if let Some(w) = self
-            .native
-            .as_ref()
-            .and_then(|n| n.service(*addr.ip(), &device))
-        {
-            w.hold(*addr.ip(), true);
-        }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
             share: None,
             folder: None,

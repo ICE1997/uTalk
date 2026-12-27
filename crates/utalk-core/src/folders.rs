@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use utalk_protocol::FileMeta;
 
 pub(crate) const LIMIT: usize = 10_000;
-pub(crate) const PATH_LIMIT: usize = 299;
+pub(crate) use utalk_domain::MAX_RELATIVE_PATH as PATH_LIMIT;
 const DEPTH: usize = 32;
 
 #[derive(Clone, Debug, PartialEq)]

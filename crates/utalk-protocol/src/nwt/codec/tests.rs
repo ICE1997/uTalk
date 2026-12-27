@@ -1,0 +1,365 @@
+
+use super::*;
+#[test]
+fn classic_document_fixtures_and_control_boundaries() {
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/nwt-3055-documents.json"
+    ))
+    .unwrap();
+    let mut session = Session {
+        chat: true,
+        sent: true,
+        ..Default::default()
+    };
+    let mut decode = |msg: &Value| {
+        let buf = encode(
+            1004,
+            format!(
+                "<MSG_ID>14</MSG_ID><MSG>{}</MSG><HIDE_RECORD>0</HIDE_RECORD>",
+                escape(&msg.to_string())
+            ),
+        );
+        session.receive("", buf).unwrap()
+    };
+    let target = "0123456789abcdef0123456789abcdef";
+    assert!(
+        matches!(&decode(&samples["direct"])[..],[Payload::Message{message:14,document:Some(doc),..}] if doc==target)
+    );
+    let mut msg = samples["retrieve"].clone();
+    assert_eq!(
+        retrieve(target)[1]["retrieve"]["v"],
+        msg["dt"][1]["retrieve"]["v"]
+    );
+    for original in [None, Some(samples["direct"].to_string())] {
+        if let Some(o) = original {
+            msg["dt"][1]["retrieve"]["m"] = json!(o);
+        }
+        assert!(
+            matches!(&decode(&msg)[..],[Payload::Retrieve{message:14,target:doc}] if doc==target)
+        );
+    }
+    for invalid in [
+        json!([{"retrieve":{"v":"14"}}]),
+        json!([{"retrieve":{"v":target,"m":samples["mention"].to_string()}}]),
+        json!([{"retrieve":{"v":target}},{"txt":"extra"}]),
+        json!([{"retrieve":{"v":target},"file2":{}}]),
+        json!([{"retrieve":{"v":target}},{"retrieve":{"v":target}}]),
+    ] {
+        msg["dt"] = invalid;
+        assert!(decode(&msg).is_empty());
+    }
+    msg = samples["retrieve"].clone();
+    msg["type"] = json!("0");
+    assert!(decode(&msg).is_empty());
+    let frame = group::document(
+        &format!("nwt:{}", "f".repeat(32)),
+        17,
+        samples["mention"]["dt"].clone(),
+        samples["mention"]["id"].as_str().unwrap(),
+    );
+    session.info.groups = true;
+    let recall = group::document(
+        &format!("nwt:{}", "f".repeat(32)),
+        18,
+        retrieve(target),
+        samples["retrieve"]["id"].as_str().unwrap(),
+    );
+    assert!(
+        matches!(&session.receive("",recall).unwrap()[..],[Payload::Group(g)] if matches!(&g.body,group::Body::Retrieve(id) if id==target))
+    );
+    assert!(
+        matches!(&session.receive("",frame).unwrap()[..],[Payload::Group(g)] if matches!(&g.body,group::Body::Message(17,Some(_),parts) if parts==&[Part::Text("@测试成员 QG015".into())]))
+    );
+}
+
+// Structure observed in a disposable Classic 3.4.3055 profile with IPMsg
+// disabled. The fixture contains only synthetic identifiers and names.
+#[test]
+fn classic_handshake_and_live_card_changes() {
+    let fixture = include_str!("../../../tests/fixtures/nwt-3055-profile.xml").trim();
+    let fixture = roxmltree::Document::parse(fixture).unwrap();
+    let expected = fixture.root_element();
+    let uid = "b".repeat(32);
+    let [mut ours, ready] = hello(&uid, "A & B", "部门/测试", 9013);
+    transform(&mut ours[8..], false);
+    let sent = roxmltree::Document::parse(std::str::from_utf8(&ours[8..]).unwrap()).unwrap();
+    let actual = sent.root_element();
+    let names = |node: Node| {
+        node.descendants()
+            .filter(Node::is_element)
+            .map(|n| n.tag_name().name().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(actual), names(expected));
+    assert_eq!(
+        child(child(actual, "INFO").unwrap(), "USER_FACE")
+            .unwrap()
+            .attribute("id"),
+        Some("0")
+    );
+    assert_eq!(
+        field(child(actual, "NET").unwrap(), "FILE_TRAN_TCP_PORT"),
+        Some("13603")
+    );
+    let mut session = Session::default();
+    let change = |value: &str| encode(1001, format!("<STATUS>{value}</STATUS>"));
+    assert!(session.receive(&uid, change("1")).unwrap().is_empty());
+    let body = expected
+        .children()
+        .filter(Node::is_element)
+        .map(|e| &fixture.input_text()[e.range()])
+        .collect::<String>();
+    assert!(
+        session
+            .receive(&uid, encode(1000, body))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        matches!(&session.receive(&uid,ready).unwrap()[..],[Payload::Profile{ name,department,chat:true,port:Some(9013),info }] if name=="测试设备" && department=="总部/设计/一组" && info.folder_port==Some(9014) && info.status==Some(NativeStatus::Available))
+    );
+    for (id, state) in [
+        ("1", NativeStatus::Busy),
+        ("2", NativeStatus::Meeting),
+        ("3", NativeStatus::Away),
+        ("0", NativeStatus::Available),
+    ] {
+        assert!(
+            matches!(&session.receive(&uid,change(id)).unwrap()[..],[Payload::Profile{info,..}] if info.status==Some(state))
+        );
+        assert!(session.receive(&uid, change(id)).unwrap().is_empty());
+    }
+    assert!(session.receive(&uid, change("9")).unwrap().is_empty());
+    let patch = encode(
+            1003,
+            r#"<SIGN>设计 &amp; 研发</SIGN><USER_FACE id="123">aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</USER_FACE><STATUS>1</STATUS>"#.into(),
+        );
+    assert!(
+        matches!(&session.receive(&uid,patch).unwrap()[..],[Payload::Profile{info,department,..}] if department=="总部/设计/一组" && info.signature=="设计 & 研发" && info.custom_avatar && info.status==Some(NativeStatus::Busy))
+    );
+    for dept in ["总部 / 研发 / 平台", "总部//平台", "总部/研发/平台/第四层"] {
+        let patch = encode(
+            1003,
+            format!("<NAME>新设备</NAME><DEPARTMENT>{dept}</DEPARTMENT>"),
+        );
+        assert!(
+            matches!(&session.receive(&uid,patch).unwrap()[..],[Payload::Profile{name,department,..}] if name=="新设备" && department=="总部/研发/平台")
+        );
+    }
+    let reset = encode(1003, r#"<SIGN/><DEPARTMENT/><USER_FACE id="0"/>"#.into());
+    assert!(
+        matches!(&session.receive(&uid,reset).unwrap()[..],[Payload::Profile{info,department,..}] if department.is_empty() && info.signature.is_empty() && !info.custom_avatar && info.status==Some(NativeStatus::Busy))
+    );
+}
+
+#[test]
+fn legacy_fixture_and_session_gates() {
+    let mut old=hex::decode("0000003d000003ed69e9b754d98ba061ca62f3adf3e714e4f8ca7b8a5b67be1474f62a31bc582f40429761ace28e52eea8324cf6624946ba5f41434b3e").unwrap();
+    let mut s = Session::default();
+    let uid = "b".repeat(32);
+    assert!(s.receive(&uid, old.clone()).unwrap().is_empty());
+    let [card, ready] = hello(&uid, "A & B", "开发 / 一组", 41234);
+    assert!(s.receive(&uid, ready).unwrap().is_empty());
+    assert!(
+        matches!(&s.receive(&uid,card).unwrap()[..],[Payload::Profile{port:Some(41234),name,department,..}] if name=="A & B" && department=="开发/一组")
+    );
+    assert_eq!(
+        s.receive(&uid, old.clone()),
+        Ok(vec![Payload::Ack { ack: 123 }])
+    );
+    transform(&mut old[8..], false);
+    assert_eq!(
+        &old[8..],
+        b"<X_SEND_MSG_ACK><MSG_ID>123</MSG_ID></X_SEND_MSG_ACK>"
+    );
+    assert!(
+        s.receive(&uid, hello(&"a".repeat(32), "", "", 0)[1].clone())
+            .is_err()
+    );
+    assert!(s.receive(&uid, vec![0; 7]).is_err());
+}
+#[test]
+fn profile_updates_and_disabled_features() {
+    let mut s = Session::default();
+    let uid = "a".repeat(32);
+    let [card, ready] = hello(&uid, "小林", "一级/二级", 80);
+    let text = message(12, json!({"txt":"早上好"}));
+    assert!(s.receive(&uid, card).unwrap().is_empty());
+    assert!(s.receive(&uid, text.clone()).unwrap().is_empty());
+    assert!(matches!(
+        &s.receive(&uid, ready).unwrap()[..],
+        [Payload::Profile { port: None, .. }]
+    ));
+    assert!(
+        matches!(&s.receive(&uid,encode(1003,"<INFO><NAME>林工</NAME><DEPARTMENT>总部/研发/平台</DEPARTMENT></INFO>".into())).unwrap()[..],
+            [Payload::Profile{name,department,..}] if name=="林工"&&department=="总部/研发/平台")
+    );
+    let unadvertised = encode(
+        1000,
+        "<INFO><NAME>林工</NAME></INFO><NET><FILE_TRAN_TCP_PORT>5555</FILE_TRAN_TCP_PORT></NET>"
+            .into(),
+    );
+    assert!(matches!(
+        &s.receive(&uid, unadvertised).unwrap()[..],
+        [Payload::Profile {
+            chat: false,
+            port: None,
+            ..
+        }]
+    ));
+    assert!(s.receive(&uid, text).unwrap().is_empty());
+    assert!(s.receive(&uid, receipt(12)).unwrap().is_empty());
+    assert_eq!(
+        s.receive(&uid, encode(1017, String::new())),
+        Ok(vec![Payload::Quit])
+    );
+}
+
+#[test]
+fn reject_hidden_messages_and_protected_files() {
+    let mut s = Session {
+        chat: true,
+        sent: true,
+        port: Some(43333),
+        ..Default::default()
+    };
+    let json = escape(&json!({"app":"shiyeline","type":"0","dt":[{"txt":"hello"}]}).to_string());
+    let private = encode(
+        1004,
+        format!("<MSG_ID>8</MSG_ID><MSG>{json}</MSG><HIDE_RECORD>1</HIDE_RECORD>"),
+    );
+    assert!(s.receive("", private).unwrap().is_empty());
+    for extra in ["<PWD>locked</PWD>", "<OFFLINE>1</OFFLINE>"] {
+        let packet = encode(
+            1009,
+            format!("<TASK_ID>4</TASK_ID><FILE_ID>5</FILE_ID><NAME>a</NAME><SIZE>32</SIZE>{extra}"),
+        );
+        assert!(s.receive("", packet).unwrap().is_empty());
+    }
+    let mut malformed = receipt(76);
+    malformed[3] ^= 1;
+    assert!(s.receive("", malformed).is_err());
+}
+
+#[test]
+fn supported_parts_only() {
+    let mut s = Session {
+        sent: true,
+        chat: true,
+        ..Default::default()
+    };
+    let raw = |dt: Value| {
+        encode(
+            1004,
+            format!(
+                "<MSG_ID>3</MSG_ID><MSG>{}</MSG>",
+                escape(&json!({"app":"shiyeline","type":1,"dt":dt}).to_string())
+            ),
+        )
+    };
+    assert_eq!(
+        s.receive(
+            "",
+            raw(json!([{"txt":"Hi "},{"fmt":"br"},{"link":{"href":"https://test.local"}}]))
+        )
+        .unwrap(),
+        [Payload::Message {
+            message: 3,
+            document: None,
+            parts: vec![Part::Text("Hi \nhttps://test.local".into())]
+        }]
+    );
+    assert_eq!(
+        s.receive(
+            "",
+            raw(json!([{"txt":{"t":"normal","v":"「同事：@李川 资料」\r收到\r\n谢谢"}}]))
+        )
+        .unwrap(),
+        [Payload::Message {
+            message: 3,
+            document: None,
+            parts: vec![Part::Text("「同事：@李川 资料」\n收到\n谢谢".into())]
+        }]
+    );
+    let picture = json!({"img":{"t":"feihu","v":"4|0123456789abcdef0123456789abcdef"}});
+    for invalid in [
+        json!([{"txt":"前文"},picture,picture]),
+        json!([{"txt":"x".repeat(3000)},picture,{"txt":"x".repeat(2000)}]),
+        json!([{"txt":"前文"},{"img":{"t":"feihu","v":"bad"}}]),
+    ] {
+        assert!(s.receive("", raw(invalid)).unwrap().is_empty());
+    }
+    for bad in [
+        json!({"img":{"t":"feihu","v":"1|00"}}),
+        json!({"retrieve":true}),
+        json!({"url":"file:///xxx"}),
+    ] {
+        assert!(s.receive("", message(2, bad)).unwrap().is_empty())
+    }
+}
+#[test]
+fn classic_replays_folders_between_binary_profile_and_ready() {
+    let uid = "a".repeat(32);
+    let [mut card, ready] = hello(&uid, "Lab", "研发", 9014);
+    transform(&mut card[8..], false);
+    let pos = card.windows(9).position(|b| b == b"<CORP_ID>").unwrap() + 9;
+    card[pos] = 1;
+    transform(&mut card[8..], true);
+    let mut s = Session::default();
+    assert!(s.receive(&uid, card).unwrap().is_empty());
+    let b=encode(1013,r"<TASK_ID>abc</TASK_ID><FOLDER_NAME>D:\private\文件夹</FOLDER_NAME><FOLDER_SIZE>3</FOLDER_SIZE><MAX_ITEM_PATH>8</MAX_ITEM_PATH><MAX_ITEM_SIZE>3</MAX_ITEM_SIZE><OFFLINE>0</OFFLINE>".into());
+    for _ in 0..2 {
+        assert!(s.receive(&uid, b.clone()).unwrap().is_empty());
+    }
+    assert!(
+        matches!(&s.receive(&uid,ready).unwrap()[..],[Payload::Profile{..},Payload::Folder(o)] if o.name=="文件夹")
+    );
+}
+
+#[test]
+fn folder_control_is_separate_and_requires_capability() {
+    let mut session = Session::default();
+    let uid = "c".repeat(32);
+    let [card, ready] = hello(&uid, "Lab", "", 9014);
+    let offer = FolderOffer {
+        task: "test-id".into(),
+        name: "项目 & 样本".into(),
+        size: 4,
+        max_file: 4,
+        max_path: 12,
+    };
+    let b = folder_offer(&offer);
+    assert_eq!(&b[4..8], &1013u32.to_be_bytes());
+    assert!(session.receive(&uid, b.clone()).unwrap().is_empty());
+    session.receive(&uid, card).unwrap();
+    session.receive(&uid, ready).unwrap();
+    assert_eq!(
+        session.receive(&uid, b.clone()).unwrap(),
+        [Payload::Folder(offer.clone())]
+    );
+    for (receiver, op, code) in [(true, 2, 1015u32), (true, 3, 1015), (false, 1, 1014)] {
+        let message = folder_op(&offer.task, receiver, op);
+        assert_eq!(&message[4..8], &code.to_be_bytes());
+        assert_eq!(
+            session.receive(&uid, message).unwrap(),
+            [Payload::FolderOp {
+                task: offer.task.clone(),
+                from_receiver: receiver,
+                op
+            }]
+        );
+    }
+    let bad = FolderOffer {
+        max_file: 5,
+        ..offer
+    };
+    assert!(
+        session
+            .receive(&uid, folder_offer(&bad))
+            .unwrap()
+            .is_empty()
+    );
+    session.info.folder_port = None;
+    assert!(!session.supports(&b, true));
+    assert!(session.receive(&uid, b).unwrap().is_empty());
+}

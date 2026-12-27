@@ -1580,11 +1580,13 @@ async fn resync() {
                     "旧公告".into()
                 },
             };
-            let mut n = Classic::default();
-            n.confirmed = true;
-            n.synced = true;
-            n.info_version = if me == x { 5 } else { 3 };
-            n.user_version = 2;
+            let n = Classic {
+                confirmed: true,
+                synced: true,
+                info_version: if me == x { 5 } else { 3 },
+                user_version: 2,
+                ..Default::default()
+            };
             book.seats.insert(
                 id.clone(),
                 Seat {
@@ -1718,11 +1720,10 @@ async fn directory_loopback_durable_room_text() {
         let y="b".repeat(32);
         let id=format!("nwt:{}",new_id());
         let snapshot=|me:&str|{
-            let mut c=Classic::default();
-            c.confirmed=true;
-            c.synced=true;
-            c.info_version=2;
-            c.user_version=2;
+            let c=Classic{
+                confirmed:true, synced:true, info_version:2, user_version:2,
+                ..Default::default()
+            };
             let seat=Seat{
                 native:Some(c),me:me.into(),state:State::Active,
                 room:Room{id:id.clone(),owner:x.clone(),version:2,name:"离线验证".into(),

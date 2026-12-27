@@ -19,8 +19,6 @@ tempfile = "3"
 uuid = {version = "1", features = ["v4"]}
 
 rusty_enet = "0.4.1"
-roxmltree = "0.21"
-xtea = "0.1.0"
 sha2 = "0.10"
 md-5 = "0.10.6"
 
@@ -28,4 +26,5 @@ md-5 = "0.10.6"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+utalk-protocol = { workspace = true, features = ["test-fixtures"] }
 tokio = {workspace = true, features = ["test-util"]}

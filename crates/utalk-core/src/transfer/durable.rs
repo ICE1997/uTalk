@@ -127,27 +127,30 @@ impl Engine {
         }
         let mut deliveries = Vec::new();
         let mut addresses = HashMap::new();
-        if individual
-            && self.peers.values().any(|(p, _)| {
-                p.node
-                    .as_deref()
-                    .is_some_and(|id| seat.room.joined(id) && id != seat.me)
-            })
-        {
-            return Err(Error::Room("互通群包含 uTalk 成员，请使用群文件卡片"));
+        if individual {
+            let members: HashSet<_> = seat
+                .room
+                .members
+                .iter()
+                .filter(|m| m.joined && m.id != seat.me)
+                .map(|m| m.id.as_str())
+                .collect();
+            if self
+                .peers
+                .values()
+                .any(|(p, _)| p.node.as_deref().is_some_and(|id| members.contains(id)))
+            {
+                return Err(Error::Room("互通群包含 uTalk 成员，请使用群文件卡片"));
+            }
         }
-        for member in seat
-            .room
-            .members
-            .iter()
-            .filter(|m| m.joined && m.id != seat.me)
-        {
-            let available = self.share_peer(&post.room, &member.id).is_ok_and(|addr| {
-                addresses.insert(member.id.clone(), addr);
+        for (member, session) in self.group_recipients(&post.room)? {
+            let available = session.is_some_and(|session| {
+                addresses.insert(member.id.clone(), session.addr());
                 if individual {
-                    self.native_endpoint(addr, &member.id, folder).is_ok()
+                    self.native_endpoint(session.addr(), &member.id, folder)
+                        .is_ok()
                 } else {
-                    self.group_file_endpoint(addr, &member.id, folder).is_ok()
+                    session.file_endpoint(folder).is_ok()
                 }
             });
             deliveries.push(rooms::Delivery {
@@ -245,17 +248,15 @@ impl Engine {
         {
             return Err(Error::Inactive);
         }
-        let addr = self.share_peer(&target.room, &target.member)?;
+        let session = self.share_session(&target.room, &target.member)?;
+        let addr = session.addr();
         if target.addr.is_some_and(|a| a != addr) {
             return Err(Error::Identity);
         }
         let folder = offer.snapshot.items.is_some();
-        let (_, port) = if target.individual {
-            self.native_endpoint(addr, &target.member, folder)?
-        } else {
-            self.group_file_endpoint(addr, &target.member, folder)?
-        };
         let mut item = if target.individual {
+            // Direct queues resolve their own plaintext-only endpoint. A
+            // Classic group session by itself never authorizes a direct file.
             match offer.content {
                 Content::File(mut source) => {
                     source.uid = id;
@@ -263,9 +264,7 @@ impl Engine {
                         addr,
                         target.member.clone(),
                         source,
-                        None,
-                        None,
-                        native::Destination::Direct(None),
+                        native::Destination::File,
                     )?
                 }
                 Content::Folder(tree) => {
@@ -273,6 +272,7 @@ impl Engine {
                 }
             }
         } else {
+            let (service, port) = session.file_endpoint(folder)?;
             let (meta, source, tree) = match offer.content {
                 Content::File(s) => (s.meta, Some((s.file, s.path)), None),
                 Content::Folder(t) => (t.meta.clone(), None, Some(t)),
@@ -297,9 +297,7 @@ impl Engine {
             } else {
                 group::document(&target.room, packet, card.part(), doc)
             };
-            self.group_file_endpoint(addr, &target.member, folder)?
-                .0
-                .group(*addr.ip(), &target.member, vec![(Some(packet), frame)])?;
+            service.group(*addr.ip(), &target.member, vec![(Some(packet), frame)])?;
             let mut t = self.invite_with_id(id, addr, packet, meta, source, None);
             if let Some(tree) = tree {
                 t = self.mark_folder(t, Some(tree))

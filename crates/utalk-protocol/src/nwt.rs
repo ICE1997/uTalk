@@ -1,6 +1,7 @@
 //! Plain public LAN presence used by ShiYeLine 3.4.3055. See the wire
 //! references and limitations in docs/compatibility.md. Never use the
 //! announcement as proof of identity, or connect to addresses in its body.
+pub mod codec;
 use std::net::Ipv4Addr;
 
 pub const PORT: u16 = 9011;

@@ -1,10 +1,10 @@
 //! QGROUP attachments are per-recipient share tickets. No directory browsing,
 //! password prompts or persistent share service are exposed here.
 use super::*;
-use utalk_protocol::FileMeta;
+use crate::FileMeta;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Attachment {
+pub struct Attachment {
     pub id: String,
     pub name: String,
     pub size: u64,
@@ -58,7 +58,7 @@ pub(super) fn attachment(item: &Value) -> Option<Attachment> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Control {
+pub enum Control {
     Request {
         request: u64,
         id: String,
@@ -146,7 +146,7 @@ pub(super) fn parse(code: u32, root: Node) -> Option<Control> {
     })
 }
 
-pub(crate) fn request(req: u64, id: &str, channel: Option<&str>) -> Vec<u8> {
+pub fn request(req: u64, id: &str, channel: Option<&str>) -> Vec<u8> {
     let extra = channel
         .map(|c| format!("<CHANNEL_ID>{c}</CHANNEL_ID>"))
         .unwrap_or_default();
@@ -158,7 +158,7 @@ pub(crate) fn request(req: u64, id: &str, channel: Option<&str>) -> Vec<u8> {
     )
 }
 
-pub(crate) fn file_reply(req: u64, fid: u64, meta: &FileMeta) -> Vec<u8> {
+pub fn file_reply(req: u64, fid: u64, meta: &FileMeta) -> Vec<u8> {
     encode(
         5005,
         format!(
@@ -167,7 +167,7 @@ pub(crate) fn file_reply(req: u64, fid: u64, meta: &FileMeta) -> Vec<u8> {
         ),
     )
 }
-pub(crate) fn folder_reply(req: u64, channel: &str) -> Vec<u8> {
+pub fn folder_reply(req: u64, channel: &str) -> Vec<u8> {
     encode(
         5007,
         format!("<ERR>0</ERR><REQ_ID>{req}</REQ_ID><CHANNEL_ID>{channel}</CHANNEL_ID>"),

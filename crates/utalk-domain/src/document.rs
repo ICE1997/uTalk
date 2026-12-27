@@ -40,8 +40,14 @@ impl DocumentId {
         let mut fields = device.strip_prefix("nwt:")?.split(':');
         let id = Self::from_parts(fields.next()?, fields.next()?)?;
         if let Some(segment) = fields.next() {
-            let position = segment.strip_prefix('t')?.parse::<u16>().ok()?;
-            if position == 0 || fields.next().is_some() {
+            let digits = segment.strip_prefix('t')?;
+            if !digits
+                .as_bytes()
+                .first()
+                .is_some_and(|b| matches!(b, b'1'..=b'9'))
+                || digits.parse::<u16>().is_err()
+                || fields.next().is_some()
+            {
                 return None;
             }
         }
@@ -79,6 +85,10 @@ mod tests {
             "nwt:127.0.0.1:2425",
             "nwt:x:y",
             &format!("{}:t3:other", id.as_str()),
+            &format!("{}:t+2", id.as_str()),
+            &format!("{}:t02", id.as_str()),
+            &format!("{}:t0", id.as_str()),
+            &format!("{}:t65536", id.as_str()),
         ] {
             assert!(DocumentId::parse(bad).is_none());
         }

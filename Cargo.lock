@@ -4829,7 +4829,6 @@ dependencies = [
  "hex",
  "if-addrs",
  "md-5",
- "roxmltree",
  "rustix",
  "rusty_enet",
  "serde",
@@ -4842,7 +4841,6 @@ dependencies = [
  "utalk-domain",
  "utalk-protocol",
  "uuid",
- "xtea",
  "zeroize",
 ]
 
@@ -4872,9 +4870,14 @@ name = "utalk-protocol"
 version = "1.2.0"
 dependencies = [
  "encoding_rs",
+ "hex",
+ "roxmltree",
  "serde",
+ "serde_json",
  "thiserror 2.0.24",
  "utalk-domain",
+ "uuid",
+ "xtea",
 ]
 
 [[package]]

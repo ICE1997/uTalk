@@ -352,7 +352,7 @@ Windows 内网通经典版 3.4.3055 与 WSL2 的 uTalk Rust 测试端，仅启�
 
 - 单聊 1004 和群聊 3011 都使用 `shiyeline` 文档。实测 `HIDE_RECORD=0`，撤回文档 `type="4"`。首段为兼容提示，第二段 `retrieve.v` 指向原文档的 32 位十六进制 `id`。经典版还附上 `retrieve.m`，内容是原消息 JSON。解析时核对其中的 ID。数字消息序号继续用于传输和回执。
 - 只处理同一会话、同一作者和收发方向、两分钟内的纯文字。群聊还要求当前成员名单已同步。复制的文本、他人引用的摘要、导出记录及离线设备上的副本不会随之删除。原生设备标识无法提供加密身份认证。
-- 同一设备重发带相同文档 ID 的纯文字时，即使序号改变也只记一次。重启后仍以会话历史去重。文本相同且 ID 不同的两次发送均会保留。仓库内的合成报文位于 `crates/utalk-core/tests/fixtures/nwt-3055-documents.json`。
+- 同一设备重发带相同文档 ID 的纯文字时，即使序号改变也只记一次。重启后仍以会话历史去重。文本相同且 ID 不同的两次发送均会保留。仓库内的合成报文位于 `crates/utalk-protocol/tests/fixtures/nwt-3055-documents.json`。
 
 ### 重连与续传
 
@@ -578,7 +578,7 @@ Windows 内网通经典版 3.4.3055 与 WSL2 的 uTalk Rust 测试端，仅启�
 ### 自动回归与手工复测
 
 - Windows 上运行 Rust 工作区测试及单独启用的 8 项本机测试，共 99 项通过。Edge 界面测试 22 项通过。
-- 脱敏测试数据见 `crates/utalk-core/tests/fixtures/nwt-3055-profile.xml` 和 `nwt-3055-mixed.json`。自动测试覆盖同一条混合图文重传时整条去重、每次回执、邀请冲突或容量不足时整条拒绝、不同消息的乱序和重复回执，以及头像过大或摘要错误。
+- 脱敏测试数据见 `crates/utalk-protocol/tests/fixtures/nwt-3055-profile.xml` 和 `nwt-3055-mixed.json`。自动测试覆盖同一条混合图文重传时整条去重、每次回执、邀请冲突或容量不足时整条拒绝、不同消息的乱序和重复回执，以及头像过大或摘要错误。
 - 手工复测使用 `crates/utalk-core/examples/nwt_lab.rs`，仅限一次性隔离测试网。可在项目根目录用 PowerShell 构建 Linux 测试程序。
 
 ```powershell

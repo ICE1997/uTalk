@@ -170,9 +170,9 @@ impl Engine {
                 member,
                 folder,
                 reply,
-            } => self.share_peer(&room, &member).and_then(|addr| {
-                self.group_file_endpoint(addr, &member, folder)?;
-                reply.send(addr).map_err(|_| Error::Closed)
+            } => self.share_session(&room, &member).and_then(|session| {
+                session.file_endpoint(folder)?;
+                reply.send(session.addr()).map_err(|_| Error::Closed)
             }),
             Action::PlanGroup {
                 offer,

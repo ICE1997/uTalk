@@ -3,10 +3,10 @@
 mod classic;
 mod text;
 use super::*;
-pub use classic::Classic;
 use serde::Deserialize;
 use std::path::PathBuf;
 pub use text::{TextIdentity, TextPlan, TextResult, TextRetry};
+use utalk_protocol::utalk::{Envelope, Wire};
 use utalk_protocol::{FileMeta, valid_id};
 use uuid::Uuid;
 
@@ -24,15 +24,12 @@ use utalk_domain::rooms::label;
 pub use utalk_domain::rooms::{
     Delivery, Details, Member, Post, Room, Snippet, State, TransferSummary,
 };
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Seat {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub native: Option<Classic>,
-    pub room: Room,
-    pub me: String,
-    pub state: State,
+pub use utalk_domain::{Classic, Seat};
+
+trait RecipientSelection {
+    fn recipients(&self, selected: Option<&[String]>) -> Result<Vec<&Member>>;
 }
-impl Seat {
+impl RecipientSelection for Seat {
     // Resolve the entire selection against the actor's current roster before
     // sending anything. An invalid or empty selection never means "everyone".
     fn recipients(&self, selected: Option<&[String]>) -> Result<Vec<&Member>> {
@@ -50,34 +47,6 @@ impl Seat {
             check(pending.is_empty())?;
         }
         Ok(members)
-    }
-    pub fn key(&self) -> String {
-        format!("room:{}", self.room.id)
-    }
-    pub fn peer(&self) -> Peer {
-        Peer {
-            addr: Addr::new(Ipv4Addr::UNSPECIFIED, 0),
-            user: self.room.id.clone(),
-            host: "room".into(),
-            nick: self.room.name.clone(),
-            group: String::new(),
-            client: Client::IpMsg,
-            charset: Charset::Utf8,
-            clipboard: true,
-            replies: true,
-            folders: false,
-            resume: false,
-            node: None,
-            fingerprint: None,
-            changed: false,
-            discovery_only: false,
-            nwt_uid: None,
-            native_profile: false,
-            native_info: Default::default(),
-            native_chat: false,
-            native_file_port: None,
-            nwt_thread: false,
-        }
     }
 }
 #[derive(Default)]
@@ -152,29 +121,6 @@ pub(super) enum Command {
         room: Option<String>,
         target: String,
         peers: Vec<String>,
-    },
-}
-
-#[derive(Serialize, Deserialize)]
-struct Envelope {
-    from: String,
-    to: String,
-    body: Wire,
-}
-#[derive(Serialize, Deserialize)]
-enum Wire {
-    Roster(Room),
-    Removed {
-        id: String,
-        version: u32,
-    },
-    Join(String),
-    Leave(String),
-    Sync(String),
-    Post(Post),
-    Recall {
-        room: Option<String>,
-        target: String,
     },
 }
 
@@ -329,16 +275,12 @@ impl Engine {
         Ok(p)
     }
     fn payload(&self, to: &str, body: Wire) -> Result<String> {
-        let data = serde_json::to_string(&Envelope {
+        Ok(Envelope {
             from: self.rooms.me.clone(),
             to: to.into(),
             body,
-        })
-        .map_err(|_| Error::Address)?;
-        if data.len() > MAX_PACKET - 200 {
-            return Err(utalk_protocol::Error::TooLong.into());
         }
-        Ok(data)
+        .encode()?)
     }
     async fn control(&mut self, to: &str, body: Wire) -> Result<u64> {
         let peer = self.endpoint(to)?;
@@ -779,7 +721,7 @@ impl Engine {
         data: String,
         file: Option<FileMeta>,
     ) -> Result<()> {
-        let env: Envelope = serde_json::from_str(&data).map_err(|_| Error::Address)?;
+        let env = Envelope::decode(&data).map_err(|_| Error::Address)?;
         check(
             !self.rooms.me.is_empty()
                 && env.to == self.rooms.me

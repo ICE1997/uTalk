@@ -8,6 +8,8 @@ $previousLinker = $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     . "$PSScriptRoot\env.ps1"
+    cargo test --locked -p utalk-protocol nwt -- --test-threads=1
+    if ($LASTEXITCODE) { throw "Native protocol tests failed" }
     cargo test --locked -p utalk-core --lib nwt -- --test-threads=1
     if ($LASTEXITCODE) { throw 'Native codec or transfer test failed' }
     cargo test --locked -p utalk-storage --test history -- --test-threads=1

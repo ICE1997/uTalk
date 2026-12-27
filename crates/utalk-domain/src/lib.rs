@@ -1,5 +1,10 @@
 //! Shared values. No networking, runtime, UI or database dependencies.
+mod card;
 mod document;
+mod seat;
+pub use card::OwnCard;
+pub use seat::{Classic, Seat};
+pub const MAX_RELATIVE_PATH: usize = 299;
 mod message;
 mod peer;
 pub mod rooms;

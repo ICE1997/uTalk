@@ -62,11 +62,13 @@ impl Engine {
         if to_direct && (a.item.stage != Stage::Failed || a.item.folder || link.ticket.is_none()) {
             return Err(Error::Room("仅能单聊补发传输中断的原生群文件"));
         }
-        let addr = self.share_peer(&link.room, &link.member)?;
-        let (service, port) = if to_direct || link.ticket.is_none() {
+        let session = self.share_session(&link.room, &link.member)?;
+        let addr = session.addr();
+        let direct = to_direct || link.ticket.is_none();
+        let (service, port) = if direct {
             self.native_endpoint(addr, &link.member, a.item.folder)?
         } else {
-            self.group_file_endpoint(addr, &link.member, a.item.folder)?
+            session.file_endpoint(a.item.folder)?
         };
         if addr != a.item.addr
             || port != a.native.as_ref().unwrap().port
@@ -77,7 +79,7 @@ impl Engine {
         }
         // A repeated direct invitation must get a fresh task and FID so a
         // delayed 1011 for the interrupted task cannot reject the new one.
-        let task = if to_direct || link.ticket.is_none() {
+        let task = if direct {
             let id = ticket();
             if id == a.item.packet
                 || self.pool.active.values().any(|other| {
@@ -174,7 +176,8 @@ impl Engine {
             }
             return Ok(());
         }
-        let addr = self.share_peer(&link.room, &link.member)?;
+        let session = self.share_session(&link.room, &link.member)?;
+        let addr = session.addr();
         let ticket = link.ticket.as_ref().ok_or(Error::Inactive)?;
         let id = utalk_protocol::nwt::device_id(ticket.as_bytes()).ok_or(Error::Inactive)?;
         old.file.validate()?;
@@ -184,9 +187,12 @@ impl Engine {
             size: old.file.size,
             folder: old.folder,
         };
-        let port = self
-            .share_port(addr, &link.member, &offer)
-            .ok_or(Error::Inactive)?;
+        if !self.can_receive_share(addr, &offer) {
+            return Err(Error::Inactive);
+        }
+        let (_, port) = session
+            .file_endpoint(offer.folder)
+            .map_err(|_| Error::Inactive)?;
         let mut item = self.incoming_share(
             addr,
             link.member.clone(),
@@ -252,14 +258,8 @@ impl Engine {
         post: &rooms::Post,
     ) -> Result<Transfer> {
         let source = Source::open(path, false).await?;
-        let mut item = self.queue_native(
-            addr,
-            device.clone(),
-            source,
-            None,
-            None,
-            native::Destination::Direct(None),
-        )?;
+        let mut item =
+            self.queue_native(addr, device.clone(), source, native::Destination::File)?;
         item.group_share = Some(Box::new(GroupShare {
             durable: false,
             auto_until: 0,
@@ -331,19 +331,13 @@ impl Engine {
             }
         }
     }
-    pub(crate) fn share_port(&self, addr: Addr, device: &str, offer: &Attachment) -> Option<u16> {
-        if !self.pool.has_capacity(1)
-            || self.pool.active.values().any(|a| {
+    pub(crate) fn can_receive_share(&self, addr: Addr, offer: &Attachment) -> bool {
+        self.pool.has_capacity(1)
+            && !self.pool.active.values().any(|a| {
                 !a.item.outgoing
                     && a.item.addr == addr
                     && a.native.as_ref().and_then(|n| n.share.as_ref()) == Some(&offer.id)
             })
-        {
-            return None;
-        }
-        self.group_file_endpoint(addr, device, offer.folder)
-            .ok()
-            .map(|(_, port)| port)
     }
     pub(crate) fn incoming_share(
         &mut self,

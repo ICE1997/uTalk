@@ -1,0 +1,278 @@
+use super::*;
+use crate::FileMeta;
+
+impl Offer {
+    pub fn meta(&self) -> FileMeta {
+        FileMeta {
+            id: self.fid as u32,
+            name: self.name.clone(),
+            size: self.size,
+            image: self.digest.is_some(),
+            modified: 0,
+        }
+    }
+}
+
+pub(super) fn rich_text(part: Value, document: &str) -> String {
+    let dt = if part.is_array() { part } else { json!([part]) };
+    let control = dt
+        .as_array()
+        .is_some_and(|parts| parts.iter().any(|part| part.get("retrieve").is_some()));
+    let font = if control {
+        json!({"s":"10"})
+    } else {
+        json!({"n":"微软雅黑","s":"9","c":"0x000000","b":"0","i":"0","u":"0"})
+    };
+    let content = json!({"app":"shiyeline","type":if control{"4"}else{"0"},"ver":"6.0","id":document,"dt":dt,"ft":font});
+    escape(&content.to_string()).replace(' ', "&nbsp;")
+}
+pub fn message(id: u64, part: Value) -> Vec<u8> {
+    direct_document(id, part, &Uuid::new_v4().simple().to_string())
+}
+pub fn retrieve(target: &str) -> Value {
+    // 3.4.3055 accepts the v field alone. Do not echo the optional original message (m).
+    json!([{"txt":{"t":"compatible","v":"请使用新版客户端查看撤回提示"}},{"retrieve":{"v":target}}])
+}
+pub fn direct_document(id: u64, part: Value, document: &str) -> Vec<u8> {
+    let body = rich_text(part, document);
+    encode(
+        1004,
+        format!(
+            "<MSG_ID>{id}</MSG_ID><RECEIPT>0</RECEIPT><MSG>{body}</MSG><MSG_TIME>0</MSG_TIME><OFFLINE>0</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>"
+        ),
+    )
+}
+#[cfg(feature = "test-fixtures")]
+pub fn mixed_fixture(id: u64) -> Vec<u8> {
+    let content = escape(include_str!("../../../tests/fixtures/nwt-3055-mixed.json"));
+    encode(
+        1004,
+        format!("<MSG_ID>{id}</MSG_ID><MSG>{content}</MSG><HIDE_RECORD>0</HIDE_RECORD>"),
+    )
+}
+pub fn receipt(id: u64) -> Vec<u8> {
+    encode(1005, format!("<MSG_ID>{id}</MSG_ID>"))
+}
+pub fn offer(o: &Offer, mtime: u64) -> Vec<u8> {
+    if let Some(d) = o.digest {
+        return message(
+            o.task,
+            json!({"img":{"t":"feihu","v":format!("{}|{}",o.fid,hex::encode(d))}}),
+        );
+    }
+    encode(
+        1009,
+        format!(
+            "<TASK_ID>{}</TASK_ID><FILE_ID>{}</FILE_ID><NAME>{}</NAME><PWD/><SIZE>{}</SIZE><LAST_MODIFY>{mtime}</LAST_MODIFY><OFFLINE>0</OFFLINE>",
+            o.task,
+            o.fid,
+            escape(&o.name),
+            o.size
+        ),
+    )
+}
+pub fn operation(task: u64, receiver: bool, op: u8) -> Vec<u8> {
+    encode(
+        if receiver { 1011 } else { 1010 },
+        format!("<TASK_ID>{task}</TASK_ID><OP>{op}</OP>"),
+    )
+}
+pub fn complete(task: u64, size: u64) -> Vec<u8> {
+    encode(
+        1012,
+        format!(
+            "<TASK_ID>{task}</TASK_ID><TOTAL_SIZE>{size}</TOTAL_SIZE><RECVD_SIZE>{size}</RECVD_SIZE><SPEED>已完成</SPEED>"
+        ),
+    )
+}
+
+pub(super) fn link(mut value: &Value) -> Option<&str> {
+    for _ in 0..2 {
+        if !value.is_object() {
+            break;
+        }
+        value = ["href", "url", "lnk", "link", "target", "v"]
+            .iter()
+            .find_map(|k| value.get(*k))?;
+    }
+    let s = value.as_str()?;
+    let lower = s.to_ascii_lowercase();
+    ((lower.starts_with("https://") || lower.starts_with("http://"))
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control()))
+    .then_some(s)
+}
+pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
+    if field(root, "HIDE_RECORD").unwrap_or("0") != "0" {
+        return None;
+    }
+    let body: Value = serde_json::from_str(field(root, "MSG")?).ok()?;
+    let recall = body["type"] == "4" || body["type"] == 4;
+    if body["app"] != "shiyeline"
+        || !(recall
+            || matches!(body["type"].as_str(), Some("0" | "1"))
+            || matches!(body["type"].as_u64(), Some(0 | 1)))
+    {
+        return None;
+    }
+    let parts = body["dt"].as_array()?;
+    if !(1..=256).contains(&parts.len()) {
+        return None;
+    }
+    let document = body["id"]
+        .as_str()
+        .and_then(|s| wire::device_id(s.as_bytes()));
+    if recall {
+        let control = match parts.as_slice() {
+            [control] => control,
+            [hint, control]
+                if hint.as_object()?.len() == 1
+                    && hint["txt"]["t"] == "compatible"
+                    && hint["txt"]["v"].is_string() =>
+            {
+                control
+            }
+            _ => return None,
+        };
+        let obj = control["retrieve"].as_object()?;
+        if control.as_object()?.len() != 1 || obj.keys().any(|k| k != "v" && k != "m") {
+            return None;
+        }
+        let target = wire::device_id(obj.get("v")?.as_str()?.as_bytes())?;
+        if document.as_ref()? == &target {
+            return None;
+        }
+        if let Some(original) = obj.get("m") {
+            let raw = original.as_str()?;
+            if !raw.is_empty() {
+                let msg: Value = serde_json::from_str(raw).ok()?;
+                if msg["id"].as_str()?.to_ascii_lowercase() != target {
+                    return None;
+                }
+            }
+        }
+        return Some(Payload::Retrieve {
+            message: id,
+            target,
+        });
+    }
+    let mut text = String::new();
+    let mut output = vec![];
+    let mut images = std::collections::HashSet::new();
+    let mut total = 0;
+    let mut flush = |text: &mut String, output: &mut Vec<Part>| {
+        if !text.trim().is_empty() {
+            total += text.chars().count();
+            if total > MAX_TEXT || !valid_text(text) {
+                return None;
+            }
+            // Classic's RichEdit emits a bare CR between pasted lines, including
+            // the line after a quote. Keep the wire size check above this step.
+            if text.contains('\r') {
+                *text = text.replace("\r\n", "\n").replace('\r', "\n");
+            }
+            output.push(Part::Text(std::mem::take(text)));
+        } else {
+            text.clear()
+        }
+        Some(())
+    };
+    let links = ["lnk", "link", "href", "url", "hyperlink"];
+    let mut shares = std::collections::HashSet::new();
+    for (index, part) in parts.iter().enumerate() {
+        if group && part.get("file2").is_some() {
+            let offer = share::attachment(part)?;
+            if !shares.insert(offer.id.clone()) || shares.len() > 32 {
+                return None;
+            }
+            flush(&mut text, &mut output)?;
+            output.push(Part::Share(offer));
+            continue;
+        }
+        // Only suppress an upgrade hint adjacent to the card it describes.
+        if group
+            && part.as_object()?.len() == 1
+            && part["txt"]["t"] == "compatible"
+            && parts
+                .get(index + 1)
+                .is_some_and(|next| next.get("file2").is_some())
+        {
+            continue;
+        }
+        if ["file", "file2", "retrieve"]
+            .iter()
+            .any(|k| part.get(*k).is_some())
+        {
+            return None;
+        }
+        if let Some(img) = part.get("img") {
+            if img["t"] != "feihu" || images.len() >= 16 {
+                return None;
+            }
+            let (fid, d) = img["v"].as_str()?.split_once('|')?;
+            let fid = number(fid)?;
+            let digest = hex::decode(d).ok()?.try_into().ok()?;
+            if !images.insert(fid) {
+                return None;
+            }
+            flush(&mut text, &mut output)?;
+            output.push(Part::Image(Offer {
+                task: id,
+                fid,
+                name: format!("图片-{fid}.png"),
+                size: 0,
+                digest: Some(digest),
+            }));
+        } else if let Some(v) = links.iter().find_map(|k| part.get(*k)) {
+            text.push_str(link(v)?)
+        } else if let Some(v) = part.get("txt").or_else(|| part.get("text")) {
+            let t = v.get("t").and_then(Value::as_str).unwrap_or("normal");
+            if links.contains(&t)
+                || links
+                    .iter()
+                    .chain(["target"].iter())
+                    .any(|k| v.get(*k).is_some())
+            {
+                text.push_str(link(v)?)
+            } else if matches!(t, "normal" | "compatible" | "sys" | "md") {
+                text.push_str(v.as_str().or_else(|| v["v"].as_str())?)
+            } else {
+                return None;
+            }
+        } else if part.get("br").or_else(|| part.get("nl")).is_some() {
+            text.push('\n')
+        } else {
+            let fmt = part.get("fmt")?;
+            if matches!(
+                fmt.get("t")
+                    .or_else(|| fmt.get("v"))
+                    .unwrap_or(fmt)
+                    .as_str(),
+                Some("nl" | "br" | "\n")
+            ) {
+                text.push('\n')
+            }
+        }
+    }
+    flush(&mut text, &mut output)?;
+    (!output.is_empty()).then_some(Payload::Message {
+        message: id,
+        document,
+        parts: output,
+    })
+}
+
+pub(super) fn file(root: Node) -> Option<Offer> {
+    if !field(root, "PWD").unwrap_or_default().is_empty()
+        || field(root, "OFFLINE").unwrap_or("0") != "0"
+    {
+        return None;
+    }
+    let name = field(root, "NAME")?.rsplit(['\\', '/']).next()?.to_string();
+    Some(Offer {
+        task: number(field(root, "TASK_ID")?)?,
+        fid: number(field(root, "FILE_ID")?)?,
+        size: number(field(root, "SIZE")?)?,
+        name,
+        digest: None,
+    })
+}

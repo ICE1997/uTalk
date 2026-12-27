@@ -14,7 +14,7 @@ mod nwt_folders;
 mod resume;
 pub use folders::Folder;
 mod nwt;
-mod nwt_codec;
+use utalk_protocol::nwt::codec as nwt_codec;
 mod nwt_directory;
 mod nwt_streams;
 mod nwt_text;
@@ -142,12 +142,7 @@ pub enum Event {
     },
 }
 
-#[derive(Clone, Default)]
-struct OwnCard {
-    signature: String,
-    status: u8,
-    image: Option<(u64, [u8; 16], Arc<Vec<u8>>)>,
-}
+use utalk_domain::OwnCard;
 #[derive(Clone)]
 pub struct Handle {
     nwt: Arc<AtomicBool>,

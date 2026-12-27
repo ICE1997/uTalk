@@ -4,17 +4,8 @@ use super::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use uuid::Uuid;
 
-pub(super) const MAX_TEXT: usize = 4096;
+pub(super) use utalk_protocol::nwt::codec::{MAX_TEXT, valid_text};
 pub(crate) const RECEIPT_WAIT: Duration = Duration::from_secs(8);
-
-pub(super) fn valid_text(s: &str) -> bool {
-    !s.trim().is_empty()
-        && s.chars().count() <= MAX_TEXT
-        && s.chars().all(|ch| {
-            matches!(ch, '\t' | '\r' | '\n')
-                || (ch >= ' ' && !matches!(ch, '\u{fffe}' | '\u{ffff}'))
-        })
-}
 
 #[derive(Default)]
 pub(super) struct RecentMessages {

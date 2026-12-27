@@ -1,0 +1,197 @@
+//! Classic ENet documents. This legacy wire format does not authenticate a peer.
+//! Protocol references and the independent v0.9.5 fixture are in docs/compatibility.md.
+use crate::nwt as wire;
+use roxmltree::Node;
+use serde_json::{Value, json};
+use utalk_domain::{NativeInfo, NativeStatus, OwnCard};
+use uuid::Uuid;
+use xtea::{
+    Xtea,
+    cipher::{Block, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
+};
+
+pub mod group;
+pub mod share;
+
+pub const LIMIT: usize = 65536;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Payload {
+    Share(share::Control),
+    Group(Box<group::Frame>),
+    Profile {
+        name: String,
+        department: String,
+        info: NativeInfo,
+        chat: bool,
+        port: Option<u16>,
+    },
+    Retrieve {
+        message: u64,
+        target: String,
+    },
+    Message {
+        message: u64,
+        document: Option<String>,
+        parts: Vec<Part>,
+    },
+    Ack {
+        ack: u64,
+    },
+    Failed {
+        failed: u64,
+    },
+    Quit,
+    Lost,
+    Folder(FolderOffer),
+    FolderOp {
+        task: String,
+        from_receiver: bool,
+        op: u8,
+    },
+    Offer(Offer),
+    Operation {
+        task: u64,
+        from_receiver: bool,
+        op: u8,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Share(share::Attachment),
+    Text(String),
+    Image(Offer),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Offer {
+    pub task: u64,
+    pub fid: u64,
+    pub name: String,
+    pub size: u64,
+    pub digest: Option<[u8; 16]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderOffer {
+    pub task: String,
+    pub name: String,
+    pub size: u64,
+    pub max_path: u64,
+    pub max_file: u64,
+}
+
+fn transform(body: &mut [u8], send: bool) {
+    // Classic stores words in network order. RustCrypto uses little-endian words.
+    let words: [u32; 4] = [0x38617366, 0x686A406B, 0x372A3230, 0x68626C61];
+    let cipher = Xtea::new_from_slice(&words.map(u32::to_le_bytes).concat()).unwrap();
+    for chunk in body.as_chunks_mut::<8>().0 {
+        let mut block = Block::<Xtea>::default();
+        block.copy_from_slice(chunk);
+        for word in block.as_chunks_mut::<4>().0 {
+            word.reverse()
+        }
+        if send {
+            cipher.encrypt_block(&mut block)
+        } else {
+            cipher.decrypt_block(&mut block)
+        }
+        for word in block.as_chunks_mut::<4>().0 {
+            word.reverse()
+        }
+        chunk.copy_from_slice(&block);
+    }
+}
+
+pub fn command(data: &[u8]) -> Option<u32> {
+    if !(8..=LIMIT).contains(&data.len()) || data[..4] != (data.len() as u32).to_be_bytes() {
+        return None;
+    }
+    Some(u32::from_be_bytes(data[4..8].try_into().ok()?))
+}
+
+pub fn tag(code: u32) -> Option<&'static str> {
+    Some(match code {
+        1000 => "X_HANDSHARK",
+        1001 => "X_CHANGE_STATUS",
+        1003 => "X_CHANGE_INFO",
+        1004 => "X_SEND_MSG",
+        1005 => "X_SEND_MSG_ACK",
+        1009 => "X_SEND_FILE",
+        1010 => "X_OPERATE_SEND_FILE",
+        1011 => "X_OPERATE_RECV_FILE",
+        1012 => "X_PROGRESS_RECV_FILE",
+        1013 => "X_SEND_FOLDER",
+        1014 => "X_OPERATE_SEND_FOLDER",
+        1015 => "X_OPERATE_RECV_FOLDER",
+        1017 => "X_QUIT",
+        1018 => "X_READY",
+        5004 => "X_SHARE_DOWNLOAD_FILE",
+        5005 => "X_SHARE_DOWNLOAD_FILE_RSP",
+        5006 => "X_SHARE_DOWNLOAD_FOLDER",
+        5007 => "X_SHARE_DOWNLOAD_FOLDER_RSP",
+        3000..=3011 => group::TAGS[(code - 3000) as usize],
+        _ => return None,
+    })
+}
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+fn encode(code: u32, body: String) -> Vec<u8> {
+    let root = tag(code).unwrap();
+    let doc = format!(r#"<{root} docver="1">{body}</{root}>"#);
+    let mut bytes = Vec::with_capacity(doc.len() + 8);
+    bytes.extend(((doc.len() + 8) as u32).to_be_bytes());
+    bytes.extend(code.to_be_bytes());
+    bytes.extend(doc.as_bytes());
+    transform(&mut bytes[8..], true);
+    bytes
+}
+fn child<'a, 'b>(node: Node<'a, 'b>, key: &str) -> Option<Node<'a, 'b>> {
+    node.children().find(|n| n.has_tag_name(key))
+}
+fn field<'a, 'b>(node: Node<'a, 'b>, key: &str) -> Option<&'a str> {
+    child(node, key)?.text()
+}
+fn number(s: &str) -> Option<u64> {
+    (s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
+        .filter(|&v| v > 0)
+}
+
+mod document;
+mod folder;
+mod profile;
+mod session;
+#[cfg(test)]
+mod tests;
+
+pub use document::{complete, direct_document, message, offer, operation, receipt, retrieve};
+pub use folder::{folder_offer, folder_op};
+pub use profile::{changed_card, hello, hello_card};
+pub use session::Session;
+
+use document::{content, file, rich_text};
+use folder::parse_folder;
+use profile::{ProfileUpdate, sanitize_company_id, status};
+
+#[cfg(feature = "test-fixtures")]
+pub use document::mixed_fixture;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("无效的内网通报文")]
+pub struct MalformedFrame;
+
+pub const MAX_TEXT: usize = 4096;
+pub fn valid_text(s: &str) -> bool {
+    !s.trim().is_empty()
+        && s.chars().count() <= MAX_TEXT
+        && s.chars().all(|ch| {
+            matches!(ch, '\t' | '\r' | '\n')
+                || (ch >= ' ' && !matches!(ch, '\u{fffe}' | '\u{ffff}'))
+        })
+}
