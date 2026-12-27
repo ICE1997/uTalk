@@ -10,6 +10,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { future, lastMinute, localMinute } from "./mcpDates";
 import {
   DialogDescription,
   DialogHeader,
@@ -21,11 +23,13 @@ import { useSecurity } from "./privacy";
 import "./approvals.css";
 
 type Locate = (key: string, id: number) => void;
+type DraftEdit = Pick<McpDraft, "text" | "due_at">;
 const labels = {
   pending: "待审批",
   sending: "正在发送",
   sent: "已发出",
   delivered: "已送达",
+  accepted: "已加入待办",
   failed: "发送失败",
   partial: "部分失败",
   rejected: "已拒绝",
@@ -41,9 +45,14 @@ function remaining(ms: number) {
 }
 function Status({ draft, now }: { draft: McpDraft; now: number }) {
   const status = state(draft, now);
+  const action = draft.kind === "action";
   return (
     <span className="approval-state" data-status={status}>
-      {labels[status]}
+      {action && status === "sending"
+        ? "正在保存"
+        : action && status === "failed"
+          ? "保存失败"
+          : labels[status]}
     </span>
   );
 }
@@ -60,7 +69,7 @@ function Review({
   setBusy,
 }: {
   draft: McpDraft;
-  edit: (text: string) => void;
+  edit: (value: DraftEdit) => void;
   now: number;
   locate: Locate;
   back: () => void;
@@ -70,17 +79,25 @@ function Review({
   setBusy: (busy: boolean) => void;
 }) {
   const { text } = draft;
+  const isAction = draft.kind === "action";
+  const dueAt = draft.due_at ?? null;
+  const invalidDue = isAction && dueAt !== null && !future(dueAt, now);
+  const limit = isAction ? 200 : 2000;
   const [confirm, review] = useState(false);
   const [error, fail] = useState("");
   const editable = pending(draft, now);
   const count = Array.from(text).length;
   // Match the desktop guard against hidden bidi overrides and control codes.
   const invalidChars =
+    (isAction && /[\r\n\t]/u.test(text)) ||
     /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufffe\uffff]/u.test(
       text,
     );
   const valid =
-    count <= 2000 && (!!draft.attachment || !!text.trim()) && !invalidChars;
+    count <= limit &&
+    (!!draft.attachment || !!text.trim()) &&
+    !invalidChars &&
+    !invalidDue;
   const disabled = busy || blocked || !valid;
   const quoted = draft.quote !== null;
   async function decide(
@@ -96,6 +113,13 @@ function Review({
       return;
     if (action === "approve" && (!confirm || !valid)) return;
     if (
+      action === "approve" &&
+      isAction &&
+      dueAt !== null &&
+      !future(dueAt, Date.now())
+    )
+      return;
+    if (
       action === "retry" &&
       (!members.length ||
         members.some(
@@ -110,7 +134,10 @@ function Review({
       if (action === "retry")
         await invoke("mcp_retry", { id: draft.id, members });
       else if (action === "approve")
-        await invoke("mcp_approve", { id: draft.id, text });
+        await invoke(
+          "mcp_approve",
+          isAction ? { id: draft.id, text, dueAt } : { id: draft.id, text },
+        );
       else await invoke("mcp_reject", { id: draft.id });
     } catch (e) {
       fail(String(e));
@@ -142,22 +169,24 @@ function Review({
         )}
       </div>
       <div className="approval-recipient">
-        <span>{draft.group ? "群聊" : "单聊"}</span>
+        <span>{isAction ? "关联会话" : draft.group ? "群聊" : "单聊"}</span>
         <div>
           <strong>
             <bdi>{draft.name}</bdi>
           </strong>
-          {draft.group && draft.member_count != null && (
+          {!isAction && draft.group && draft.member_count != null && (
             <span> · 收件人 {draft.member_count} 人</span>
           )}
-          <p>
-            <bdi>{draft.protocol}</bdi>{" "}
-            {draft.address && (
-              <>
-                · <bdi>{draft.address}</bdi>
-              </>
-            )}
-          </p>
+          {!isAction && (
+            <p>
+              <bdi>{draft.protocol}</bdi>{" "}
+              {draft.address && (
+                <>
+                  · <bdi>{draft.address}</bdi>
+                </>
+              )}
+            </p>
+          )}
         </div>
         <span>来自</span>
         <div>
@@ -166,7 +195,7 @@ function Review({
             hour12: false,
           })}
         </div>
-        {!!draft.mentions?.length && (
+        {!isAction && !!draft.mentions?.length && (
           <>
             <span>提醒</span>
             <div className="approval-mentions">
@@ -181,7 +210,7 @@ function Review({
       {(quoted || draft.source !== null) && (
         <div className="approval-quote">
           <div className="approval-line">
-            <strong>引用内容</strong>
+            <strong>{isAction ? "关联消息" : "引用内容"}</strong>
             {draft.source !== null && (
               <Button
                 size="sm"
@@ -197,35 +226,41 @@ function Review({
           {quoted && <blockquote>{draft.quote}</blockquote>}
         </div>
       )}
-      <DraftAttachment draft={draft} editable={editable} />
+      {!isAction && <DraftAttachment draft={draft} editable={editable} />}
       <div className="approval-line">
         {editable && !confirm ? (
           <label htmlFor="draft-text">
-            {draft.attachment ? "附件说明（选填）" : "草稿正文"}
+            {isAction
+              ? "待办标题"
+              : draft.attachment
+                ? "附件说明（选填）"
+                : "草稿正文"}
           </label>
         ) : (
           <strong>
-            {draft.attachment
-              ? "附件说明"
-              : confirm && editable
-                ? "待发送正文"
-                : "消息正文"}
+            {isAction
+              ? "待办标题"
+              : draft.attachment
+                ? "附件说明"
+                : confirm && editable
+                  ? "待发送正文"
+                  : "消息正文"}
           </strong>
         )}
         {editable && !confirm && (
-          <small className={count > 2000 ? "text-destructive" : ""}>
-            {count} / 2000
+          <small className={count > limit ? "text-destructive" : ""}>
+            {count} / {limit}
           </small>
         )}
       </div>
       {editable && !confirm ? (
         <textarea
-          rows={draft.attachment ? 2 : 6}
+          rows={isAction || draft.attachment ? 2 : 6}
           id="draft-text"
           value={text}
           disabled={busy || blocked}
           onChange={(e) => {
-            edit(e.target.value);
+            edit({ text: e.target.value, due_at: dueAt });
             fail("");
           }}
         />
@@ -236,8 +271,61 @@ function Review({
       )}
       {invalidChars && editable && (
         <p role="alert" className="file-error">
-          请移除正文中的无效控制字符。
+          {isAction
+            ? "请使用单行待办标题，移除换行和控制字符。"
+            : "请移除正文中的无效控制字符。"}
         </p>
+      )}
+      {isAction && (
+        <div className="approval-due">
+          {editable && !confirm ? (
+            <>
+              <label htmlFor="draft-due">截止时间（选填）</label>
+              <div className="approval-line">
+                <Input
+                  id="draft-due"
+                  type="datetime-local"
+                  max={lastMinute}
+                  value={localMinute(dueAt)}
+                  disabled={busy || blocked}
+                  onChange={(e) => {
+                    edit({
+                      text,
+                      due_at: e.target.value
+                        ? new Date(e.target.value).getTime()
+                        : null,
+                    });
+                    fail("");
+                  }}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || blocked || dueAt === null}
+                  onClick={() => {
+                    edit({ text, due_at: null });
+                    fail("");
+                  }}
+                >
+                  清除时间
+                </Button>
+              </div>
+              <small>确认后加入本机待办，关联会话不会收到消息。</small>
+            </>
+          ) : (
+            <p>
+              <strong>截止时间</strong> ·{" "}
+              {dueAt === null
+                ? "不设截止时间"
+                : new Date(dueAt).toLocaleString("zh-CN", { hour12: false })}
+            </p>
+          )}
+          {editable && invalidDue && (
+            <p className="file-error" role="alert">
+              请选择未来的截止时间，或清除时间。
+            </p>
+          )}
+        </div>
       )}
       {(error || draft.error) && (
         <p role="alert" className="file-error">
@@ -247,25 +335,29 @@ function Review({
       {editable && confirm && (
         <p className="approval-confirm">
           <ShieldCheck size={17} />
-          <span>
-            确认后将
-            {draft.attachment ? (
-              <>
-                附件「<bdi>{draft.attachment.name}</bdi>」
-              </>
-            ) : (
-              "此消息"
-            )}
-            发到
-            {draft.group ? "群聊" : "单聊"}「<bdi>{draft.name}</bdi>」
-            {draft.group && draft.member_count != null
-              ? "（收件人 " + draft.member_count + " 人）"
-              : ""}
-            。
-            {draft.group &&
-              !!draft.mentions?.length &&
-              "群内其他成员也能看到消息。"}
-          </span>
+          {isAction ? (
+            <span>确认将这项待办保存到本机？不会发送聊天消息。</span>
+          ) : (
+            <span>
+              确认后将
+              {draft.attachment ? (
+                <>
+                  附件「<bdi>{draft.attachment.name}</bdi>」
+                </>
+              ) : (
+                "此消息"
+              )}
+              发到
+              {draft.group ? "群聊" : "单聊"}「<bdi>{draft.name}</bdi>」
+              {draft.group && draft.member_count != null
+                ? "（收件人 " + draft.member_count + " 人）"
+                : ""}
+              。
+              {draft.group &&
+                !!draft.mentions?.length &&
+                "群内其他成员也能看到消息。"}
+            </span>
+          )}
         </p>
       )}
       {editable && (
@@ -279,8 +371,17 @@ function Review({
                 disabled={disabled}
                 onClick={() => void decide("approve")}
               >
-                <Send />
-                确认发送
+                {isAction ? (
+                  <>
+                    <ClipboardCheck />
+                    确认加入待办
+                  </>
+                ) : (
+                  <>
+                    <Send />
+                    确认发送
+                  </>
+                )}
               </Button>
               <Button
                 variant="outline"
@@ -307,13 +408,13 @@ function Review({
                   review(true);
                 }}
               >
-                核对发送
+                {isAction ? "核对待办" : "核对发送"}
               </Button>
             </>
           )}
         </div>
       )}
-      {!editable && (
+      {!editable && !isAction && (
         <DraftDeliveries
           draft={draft}
           disabled={busy || blocked}
@@ -326,6 +427,8 @@ function Review({
 }
 
 function matches(d: McpDraft, kind: string, stage: string, now: number) {
+  if (kind === "action" && d.kind !== "action") return false;
+  if (d.kind === "action" && kind && kind !== "action") return false;
   if (kind === "group" && !d.group) return false;
   if (kind === "direct" && d.group) return false;
   if (kind === "attachment" && !d.attachment) return false;
@@ -356,7 +459,7 @@ export default function McpApprovals({
   const [feedback, notify] = useState("");
   // Switching between recipients must never transfer or silently lose an edit.
   // This map lives only until the dialog closes. Confirmation stays per-selection.
-  const [edits, setEdits] = useState(() => new Map<string, string>());
+  const [edits, setEdits] = useState(() => new Map<string, DraftEdit>());
   const [chosen, select] = useState<string | null>(() =>
     window.matchMedia("(max-width:650px)").matches
       ? null
@@ -371,8 +474,8 @@ export default function McpApprovals({
   const active = rows
     .filter((d) => pending(d, now))
     .map((d) => {
-      const text = edits.get(d.id);
-      return text === undefined ? d : { ...d, text };
+      const edit = edits.get(d.id);
+      return edit === undefined ? d : { ...d, ...edit };
     });
   const ordered = [
     ...active,
@@ -437,7 +540,8 @@ export default function McpApprovals({
           </Button>
         </DialogTitle>
         <DialogDescription>
-          仅保留本次运行的草稿。待审草稿 15 分钟后过期，未经你确认不会发送。
+          草稿仅保留到本次应用退出，待审草稿 15
+          分钟后过期。发送消息和加入待办都需你确认。
         </DialogDescription>
       </DialogHeader>
       {error && (
@@ -469,6 +573,7 @@ export default function McpApprovals({
                 <option value="direct">单聊</option>
                 <option value="group">群聊</option>
                 <option value="attachment">附件</option>
+                <option value="action">待办</option>
               </select>
               <select
                 aria-label="筛选审批状态"
@@ -576,7 +681,8 @@ export default function McpApprovals({
                         : d.text}
                     </span>
                     <small className="truncate">
-                      {d.group ? "群聊" : "单聊"} · {d.client}
+                      {d.kind === "action" ? "待办" : d.group ? "群聊" : "单聊"}{" "}
+                      · {d.client}
                     </small>
                   </button>
                 </div>
@@ -587,7 +693,7 @@ export default function McpApprovals({
             <Review
               key={selected.id}
               draft={selected}
-              edit={(text) => setEdits(new Map(edits).set(selected.id, text))}
+              edit={(value) => setEdits(new Map(edits).set(selected.id, value))}
               now={now}
               refresh={refresh}
               blocked={!!error || verifying}

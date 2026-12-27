@@ -11,6 +11,8 @@ import { useSecurity } from "./privacy";
 
 export type McpDraft = {
   id: string;
+  kind?: string;
+  due_at?: number | null;
   client: string;
   key: string;
   name: string;
@@ -43,6 +45,7 @@ export type McpDraft = {
     | "sending"
     | "sent"
     | "delivered"
+    | "accepted"
     | "failed"
     | "partial"
     | "rejected"

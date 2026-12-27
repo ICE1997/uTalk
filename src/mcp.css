@@ -59,6 +59,123 @@
 .mcp-policy .setting-switch {
   flex: none;
 }
+.mcp-expiry,
+.mcp-audit-filter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: end;
+  gap: 0.45rem 0.75rem;
+}
+.mcp-expiry label {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.mcp-expiry .file-error {
+  grid-column: 1 / -1;
+}
+.mcp-expiry select,
+.mcp-audit-filter select {
+  height: 2rem;
+  font-size: 0.84rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.55rem;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  min-width: 0;
+  padding: 0 0.5rem;
+}
+.mcp-tools {
+  border: 1px solid var(--color-border);
+  border-radius: 0.7rem;
+  font-size: 0.84rem;
+}
+.mcp-tools summary {
+  font-weight: 600;
+  color: var(--accent-ink);
+  cursor: pointer;
+  padding: 0.62rem 0.75rem;
+}
+.mcp-tool-content {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0 0.72rem 0.72rem;
+}
+.mcp-keyword {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.45rem;
+  border-radius: 0.62rem;
+  background: var(--tint);
+  padding: 0.72rem;
+}
+.mcp-tool-list {
+  max-height: min(37dvh, 20rem);
+  overflow: auto;
+}
+.mcp-tool-list legend {
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0.5rem 0.25rem;
+}
+.mcp-tool-list fieldset > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.22rem;
+}
+.mcp-tool-list label,
+.mcp-audit-filter label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.38rem 0.45rem;
+  border-radius: 0.45rem;
+  font-weight: normal;
+  cursor: pointer;
+  font-size: 0.83rem;
+}
+.mcp-tool-list label:hover {
+  background: var(--color-muted);
+}
+.mcp-tool-list label:has(:checked) {
+  background: var(--tint);
+  color: var(--accent-ink);
+}
+.mcp-tool-list input,
+.mcp-audit-filter input {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  accent-color: var(--color-primary);
+}
+.mcp-tool-list code {
+  display: block;
+  font-size: 0.71rem;
+  color: var(--shade);
+}
+.mcp-audit-filter {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.mcp-audit-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--color-muted);
+  border-radius: 0.6rem;
+  text-align: center;
+  padding: 0.65rem 0.2rem;
+}
+.mcp-audit-stats dt {
+  color: var(--shade);
+  font-size: 0.76rem;
+}
+.mcp-audit-stats dd {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.mcp-audit-rows p {
+  font-size: 0.8rem;
+}
 .mcp-review span {
   color: var(--accent-ink);
 }
@@ -234,6 +351,10 @@
   height: 1rem;
 }
 @media (max-width: 450px) {
+  .mcp-expiry,
+  .mcp-tool-list fieldset > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .mcp-policy {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.66rem;

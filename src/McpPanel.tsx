@@ -26,6 +26,17 @@ import {
 } from "@/components/ui/dialog";
 import { displayName, useSession, type Contact } from "./session";
 import { groupType } from "./rooms";
+import {
+  allowedTools,
+  supportsRule,
+  deadline,
+  ExpiryEditor,
+  ToolPicker,
+  toolNames,
+  totalTools,
+  type Expiry,
+} from "./McpTools";
+import { future, useExpiryClock } from "./mcpDates";
 import "./mcp.css";
 
 type Client = {
@@ -38,6 +49,9 @@ type Client = {
   can_group: boolean;
   can_members: boolean;
   can_attach: boolean;
+  tools?: string[] | null;
+  expires_at?: number | null;
+  action_keyword?: string | null;
   roots: { id: string; path: string }[];
   last_used: number | null;
 };
@@ -52,6 +66,8 @@ type Status = {
     tool: string;
     count: number;
     ok: boolean;
+    elapsed_ms?: number;
+    error?: string | null;
   }[];
   path: string;
 };
@@ -69,6 +85,9 @@ type Grant = {
   canGroup: boolean;
   canMembers: boolean;
   canAttach: boolean;
+  tools: string[] | null;
+  expiresAt: number | null;
+  actionKeyword: string | null;
   roots: string[];
 };
 
@@ -144,12 +163,23 @@ function Permission({
 }
 
 function permissions(client: Client) {
+  const tools = allowedTools(client.tools);
+  const has = (tool: string) => tools.includes(tool);
+  const attachment = client.can_attach && has("draft_attachment");
   return (
     [
-      client.can_draft && "单聊草稿",
-      client.can_group && "群聊草稿",
-      client.can_members && "群成员读取",
-      client.can_attach && "附件草稿",
+      client.can_draft &&
+        (has("draft_message") || has("draft_reply")) &&
+        "单聊草稿",
+      client.can_group &&
+        (has("draft_group_message") || has("draft_reply")) &&
+        "群聊草稿",
+      client.can_members && has("list_group_members") && "群成员读取",
+      attachment && "附件草稿",
+      has("list_pending_actions") && "读取待办",
+      has("draft_action") && "待办草稿",
+      has("wait_for_events") && "事件订阅",
+      client.action_keyword && "关键词规则",
     ]
       .filter(Boolean)
       .join("、") || "只读"
@@ -172,6 +202,17 @@ function GrantEditor({
   const peers = useSession((s) => s.peers);
   const [name, rename] = useState(client?.name ?? "");
   const [days, setDays] = useState(String(client?.days ?? 7));
+  const [tools, changeTools] = useState<string[] | null>(client?.tools ?? null);
+  const [keyword, changeKeyword] = useState(client?.action_keyword ?? "");
+  const actionKeyword = (supportsRule(tools) && keyword.trim()) || null;
+  const invalidKeyword =
+    actionKeyword !== null &&
+    (Array.from(actionKeyword).length > 32 || /\p{Cc}/u.test(actionKeyword));
+  const [expiry, changeExpiry] = useState<Expiry>(() => ({
+    mode: client?.expires_at == null ? "permanent" : "custom",
+    custom: client?.expires_at ?? null,
+  }));
+  const now = useExpiryClock([expiry.custom]);
   const [canDraft, allowDraft] = useState(client?.can_draft ?? false);
   const [canGroup, allowGroup] = useState(client?.can_group ?? false);
   const [canMembers, allowMembers] = useState(client?.can_members ?? false);
@@ -234,6 +275,9 @@ function GrantEditor({
     (canGroup || canMembers) &&
     ![...keys].some((k) => peers[k]?.seat && eligible(peers[k]));
   const valid =
+    tools?.length !== 0 &&
+    !invalidKeyword &&
+    (expiry.mode !== "custom" || future(expiry.custom, now)) &&
     !needsDirect &&
     !needsGroup &&
     (!canAttach ||
@@ -259,7 +303,12 @@ function GrantEditor({
       className="mcp-edit"
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid && !editingDisabled)
+        const expiresAt = deadline(expiry, Date.now());
+        if (
+          valid &&
+          !editingDisabled &&
+          (expiresAt === null || future(expiresAt, Date.now()))
+        )
           save({
             id: client?.id ?? null,
             name: name.trim(),
@@ -270,6 +319,9 @@ function GrantEditor({
             canMembers,
             canAttach,
             roots: canAttach ? roots : [],
+            tools,
+            expiresAt,
+            actionKeyword,
           });
       }}
     >
@@ -306,6 +358,12 @@ function GrantEditor({
         每次查询可读取最近 1–90 天内的记录，包含授权后收到的新消息。AI
         客户端可能会将查询结果发送给云端模型。
       </p>
+      <ExpiryEditor
+        value={expiry}
+        change={changeExpiry}
+        now={now}
+        disabled={editingDisabled}
+      />
       <div className="mcp-policy" role="group" aria-label="额外权限">
         <Permission
           label="允许提交单聊草稿"
@@ -383,6 +441,36 @@ function GrantEditor({
               {rootError}
             </p>
           )}
+        </div>
+      )}
+      <ToolPicker
+        tools={tools}
+        change={(next) => {
+          changeTools(next);
+          if (!supportsRule(next)) changeKeyword("");
+        }}
+        disabled={editingDisabled}
+      />
+      {supportsRule(tools) && (
+        <div className="mcp-keyword">
+          <label htmlFor="mcp-keyword">待办关键词（选填）</label>
+          <Input
+            id="mcp-keyword"
+            disabled={editingDisabled}
+            value={keyword}
+            aria-invalid={invalidKeyword}
+            onChange={(e) => changeKeyword(e.target.value)}
+            placeholder="输入 1–32 字，留空关闭规则"
+          />
+          {invalidKeyword && (
+            <p role="alert" className="file-error">
+              关键词最多 32 字，请移除控制字符。
+            </p>
+          )}
+          <p className="mcp-caption">
+            授权会话新收到的纯文字包含该词时，本机会用前 200
+            字生成待办草稿，等你审批。锁定期间、离线历史和附件不会触发此规则。
+          </p>
         </div>
       )}
       {needsDirect && (
@@ -532,41 +620,109 @@ function Confirmation({
 }
 
 const tabs = ["授权客户端", "调用记录", "消息定位", "配置检查"];
-const tools: Record<string, string> = {
-  list_contacts: "联系人",
-  list_conversations: "会话列表",
-  search_messages: "搜索消息",
-  get_messages: "读取消息",
-  list_transfers: "传输状态",
-  list_unread: "未读消息",
-  draft_message: "创建草稿",
-  draft_reply: "创建回复草稿",
-  list_group_members: "读取群成员",
-  draft_group_message: "创建群聊草稿",
-  list_attachment_roots: "读取授权目录",
-  draft_attachment: "创建附件草稿",
-  get_draft_status: "草稿状态",
-  list_drafts: "草稿列表",
-  cancel_draft: "取消草稿",
-};
 function stamp(ms: number) {
   return new Date(ms).toLocaleString("zh-CN", { hour12: false });
 }
-function Audit({ logs }: { logs: Status["logs"] }) {
+function expired(c: Client, now: number) {
+  return c.expires_at != null && c.expires_at <= now;
+}
+const diagnostics: Record<string, string> = {
+  "授权已变化、过期或应用锁定": "请先解锁 uTalk，再核对客户端授权和有效期。",
+  读取本机记录失败: "请在 uTalk 中确认记录仍可读取，再重试。",
+  工具未授权: "请在「编辑授权 → 工具权限」中核对这个工具。",
+  请求超时: "请稍后重试，并检查客户端连接状态。",
+  文件或目录校验失败: "请核对授权目录，并确认文件未被移动或修改。",
+  参数或访问范围不符: "请核对调用参数、授权会话和可查询的最近天数。",
+};
+
+function Audit({ status }: { status: Status }) {
+  const { logs, clients } = status;
+  const [name, select] = useState("");
+  const [errorsOnly, filter] = useState(false);
+  const names = new Set([...clients, ...logs].map((item) => item.name));
+  const active = name && names.has(name) ? name : "";
+  const calls = logs.filter((item) => !active || item.name === active);
+  const failures = calls.filter((item) => !item.ok);
+  const durations = calls.flatMap((item) =>
+    item.elapsed_ms != null && item.tool !== "wait_for_events"
+      ? [item.elapsed_ms]
+      : [],
+  );
+  const shown = errorsOnly ? failures : calls;
   return (
     <>
       <p className="mcp-caption">
-        保留本次启动后最近 100 条调用记录，不记录消息正文。
+        按客户端名称统计本次启动后最近 100
+        次调用，不记录消息正文。平均耗时不计入事件长轮询。
       </p>
-      <div className="mcp-list">
-        {!logs.length && <p className="mcp-empty">暂无调用记录</p>}
-        {logs.map((item, i) => (
+      <div className="mcp-audit-filter">
+        <select
+          aria-label="筛选调用客户端"
+          value={active}
+          onChange={(e) => select(e.target.value)}
+        >
+          <option value="">全部客户端</option>
+          {Array.from(names).map((client) => (
+            <option key={client} value={client}>
+              {client}
+            </option>
+          ))}
+        </select>
+        <label>
+          <input
+            type="checkbox"
+            checked={errorsOnly}
+            onChange={(e) => filter(e.target.checked)}
+          />
+          仅看异常
+        </label>
+      </div>
+      <dl className="mcp-audit-stats">
+        <div>
+          <dt>调用次数</dt>
+          <dd>{calls.length}</dd>
+        </div>
+        <div>
+          <dt>异常次数</dt>
+          <dd className={failures.length ? "text-destructive" : ""}>
+            {failures.length}
+          </dd>
+        </div>
+        <div>
+          <dt>平均耗时</dt>
+          <dd>
+            {durations.length
+              ? Math.round(
+                  durations.reduce((a, b) => a + b, 0) / durations.length,
+                ) + " ms"
+              : "—"}
+          </dd>
+        </div>
+      </dl>
+      <div className="mcp-list mcp-audit-rows">
+        {!shown.length && (
+          <p className="mcp-empty">
+            {errorsOnly ? "暂无异常记录" : "暂无调用记录"}
+          </p>
+        )}
+        {shown.map((item, i) => (
           <div key={i} className="mcp-row">
             <div className="min-w-0">
               <b>
-                {item.name} · {tools[item.tool] ?? item.tool}
+                {item.name} · {toolNames[item.tool] ?? item.tool}
               </b>
-              <small className="block">{stamp(item.at)}</small>
+              <small className="block">
+                {stamp(item.at)}
+                {item.elapsed_ms != null && " · " + item.elapsed_ms + " ms"}
+              </small>
+              {!item.ok && item.error && (
+                <>
+                  <p className="text-destructive">{item.error}</p>
+                  {diagnostics[item.error] && (
+                    <small>{diagnostics[item.error]}</small>
+                  )}
+                </>
+              )}
             </div>
             <span className={item.ok ? "text-primary" : "text-destructive"}>
               {item.ok ? "返回 " + item.count + " 条" : "未通过"}
@@ -578,8 +734,11 @@ function Audit({ logs }: { logs: Status["logs"] }) {
   );
 }
 
-function ConfigurationCheck({ status }: { status: Status }) {
-  const active = status.clients.filter((c) => status.enabled && c.connected);
+function ConfigurationCheck({ status, now }: { status: Status; now: number }) {
+  const active = status.clients.filter(
+    (c) => status.enabled && c.connected && !expired(c, now),
+  );
+  const ended = status.clients.filter((c) => expired(c, now));
   return (
     <>
       <dl className="mcp-checks">
@@ -610,6 +769,12 @@ function ConfigurationCheck({ status }: { status: Status }) {
           </dd>
         </div>
       </dl>
+      {!!ended.length && (
+        <p className="mcp-warning">
+          「{ended.map((c) => c.name).join("、")}
+          」的授权已到期。请在「编辑授权」中更新有效期。
+        </p>
+      )}
       <p className="mcp-caption">
         {!status.available
           ? "请将 utalk-mcp.exe 与桌面程序放在同一目录。"
@@ -617,11 +782,13 @@ function ConfigurationCheck({ status }: { status: Status }) {
             ? "启用本机 MCP 服务后再尝试连接。"
             : !status.clients.length
               ? "请添加受信任的客户端并复制配置。"
-              : !active.length
-                ? "请核对客户端的启动路径，发起一次工具调用后刷新。"
-                : "当前已验证的连接来自 " +
-                  active.map((c) => c.name).join("、") +
-                  "。"}
+              : ended.length === status.clients.length
+                ? "请先更新授权，再尝试连接。"
+                : !active.length
+                  ? "请核对客户端的启动路径，发起一次工具调用后刷新。"
+                  : "当前已验证的连接来自 " +
+                    active.map((c) => c.name).join("、") +
+                    "。"}
       </p>
     </>
   );
@@ -639,6 +806,7 @@ export default function McpPanel({
   pending: number;
 }) {
   const [status, setStatus] = useState<Status>();
+  const now = useExpiryClock(status?.clients.map((c) => c.expires_at) ?? []);
   const [view, navigate] = useState<View>({ page: "main" });
   const [tab, select] = useState(0);
   const [reference, setReference] = useState("");
@@ -823,7 +991,7 @@ export default function McpPanel({
           {view.page === "reset" ? (
             <>
               「{view.client.name}
-              」的旧密钥将立即失效。请用新配置重新连接，授权范围保持不变。
+              」的旧密钥将立即失效。请使用新配置，授权范围和有效期保持不变。
             </>
           ) : (
             <>
@@ -926,17 +1094,29 @@ export default function McpPanel({
                   <div key={c.id} className="mcp-client">
                     <div className="mcp-row">
                       <b>{c.name}</b>
-                      {c.connected && status.enabled && (
-                        <span className="mcp-active">
-                          <Check size={14} />
-                          已连接
-                        </span>
+                      {expired(c, now) ? (
+                        <span className="text-destructive">授权已到期</span>
+                      ) : (
+                        c.connected &&
+                        status.enabled && (
+                          <span className="mcp-active">
+                            <Check size={14} />
+                            已连接
+                          </span>
+                        )
                       )}
                     </div>
                     <p>
                       {c.keys.length} 个会话 · 最近 {c.days} 天 ·{" "}
                       {permissions(c)}
                     </p>
+                    <small className="block">
+                      {c.tools ? "自定义工具" : "默认工具"}{" "}
+                      {allowedTools(c.tools).length}/{totalTools} ·{" "}
+                      {c.expires_at == null
+                        ? "永久有效"
+                        : stamp(c.expires_at) + " 到期"}
+                    </small>
                     <small>
                       {c.last_used
                         ? "上次调用 " + stamp(c.last_used)
@@ -978,9 +1158,9 @@ export default function McpPanel({
               )}
             </>
           ) : tab === 1 ? (
-            <Audit logs={status.logs} />
+            <Audit status={status} />
           ) : tab === 3 ? (
-            <ConfigurationCheck status={status} />
+            <ConfigurationCheck status={status} now={now} />
           ) : (
             <form
               className="mcp-lookup"

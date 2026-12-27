@@ -503,7 +503,20 @@ function desktop() {
             throw Error("草稿不可用");
           if (window.failDraft) throw Error("接收方已离线");
           draft.text = text;
-          window.updateDraft(id, "sending");
+          if (draft.kind === "action") {
+            draft.due_at = args.dueAt;
+            marks.set("action:" + draft.source, {
+              id: draft.source,
+              key: draft.key,
+              excerpt: draft.quote,
+              pinned: false,
+              notified: false,
+              due: args.dueAt,
+              action: text,
+            });
+            handlers["utalk-reminder"]?.();
+            window.updateDraft(id, "accepted");
+          } else window.updateDraft(id, "sending");
           return;
         }
         case "mcp_reject":
@@ -515,8 +528,18 @@ function desktop() {
           mcp.enabled = args.enabled;
           return;
         case "mcp_grant": {
-          const { canDraft, canGroup, canMembers, canAttach, roots, ...grant } =
-            args;
+          const {
+            canDraft,
+            canGroup,
+            canMembers,
+            canAttach,
+            roots,
+            expiresAt,
+            actionKeyword,
+            ...grant
+          } = args;
+          grant.expires_at = expiresAt;
+          grant.action_keyword = actionKeyword;
           grant.can_draft = canDraft;
           grant.can_group = canGroup;
           grant.can_members = canMembers;
@@ -562,6 +585,10 @@ function desktop() {
             ),
           );
         case "mark_message": {
+          if (change.kind === "finish_action") {
+            marks.delete("action:" + id);
+            return;
+          }
           const row = marks.get(id) || {
             key,
             id,
@@ -2592,6 +2619,22 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   );
   await page.getByText("图片消息已送达").waitFor();
   await page.getByText(/可能已有缓存/).waitFor();
+  await page.evaluate(() =>
+    window.receiveNative("[图片] 无回执.png", {
+      uid: "unconfirmed-image",
+      classic_document: "b".repeat(32),
+      file: { name: "无回执.png", size: 68, image: true },
+      stage: "waiting",
+      done: 0,
+      outgoing: true,
+      path: null,
+    }),
+  );
+  const unconfirmed = page
+    .locator(".file-card")
+    .filter({ hasText: "无回执.png" });
+  await unconfirmed.getByText("图片已发出，未确认下载").waitFor();
+  assert.equal(await unconfirmed.getByText("图片消息已送达").count(), 0);
   await shot("native-files");
   const policy = page.getByLabel("同名处理");
   await policy.selectOption("replace");
@@ -4009,6 +4052,9 @@ test("MCP 管理按需加载、单独授权会话、配置只可复制一次、�
   );
   const client = await page.evaluate(() => window.mcp.clients[0]);
   assert.equal(client.can_draft, false);
+  assert.equal(client.tools, null);
+  assert.equal(client.expires_at, null);
+  assert.equal(client.action_keyword, null);
   assert.deepEqual(client.keys, [
     "room:nwt:" + "f".repeat(32),
     "192.0.2.13:2425",
@@ -4709,4 +4755,379 @@ test("MCP 筛选单聊、群聊与文件，批量拒绝不包含新到和已取�
   await stage.selectOption("processed");
   assert.equal(await list.getByText("已拒绝").count(), 2);
   assert.equal(await list.getByText("已取消").count(), 1);
+});
+
+test("MCP 工具白名单、临时有效期和自定义续期，旧授权保留原时间", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => {
+    window.mcp.enabled = true;
+  });
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("新增客户端");
+  const modal = page.getByRole("dialog");
+  const period = modal.getByLabel("授权有效期");
+  const submit = modal.getByRole("button", { name: "授权并生成配置" });
+  const tools = modal.locator(".mcp-tools");
+  await modal.getByLabel("客户端名称").fill("待办助手");
+  await modal.getByRole("checkbox", { name: /林清/ }).check();
+  assert.equal(await period.inputValue(), "permanent");
+  await tools.locator("summary").click();
+  assert.equal(await tools.getByRole("checkbox").count(), 22);
+  assert.equal(await tools.locator("input:checked").count(), 19);
+  const tool = (name) =>
+    tools.getByRole("checkbox", { name: new RegExp(name) });
+  for (const key of ["list_pending_actions", "draft_action", "wait_for_events"])
+    assert.equal(await tool(key).isChecked(), false);
+  for (const key of [
+    "get_new_messages",
+    "list_mentions",
+    "get_conversation_context",
+    "get_transfer_status",
+  ])
+    assert.ok(await tool(key).isChecked());
+  await click("清空选择");
+  await modal.getByText(/请至少选择一个工具/).waitFor();
+  assert.ok(await submit.isDisabled());
+  await tool("draft_action").check();
+  await tool("wait_for_events").check();
+  assert.ok(await submit.isEnabled());
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("mcp-tool-policy");
+  await tools.locator("summary").click();
+  await period.selectOption("hour");
+  const start = await page.evaluate(() => Date.now());
+  await submit.click();
+  await click("暂不复制");
+  const current = () => page.evaluate(() => window.mcp.clients[0]);
+  const created = await current();
+  assert.equal(created.can_draft, false);
+  assert.deepEqual(created.tools, ["draft_action", "wait_for_events"]);
+  assert.ok(
+    created.expires_at >= start + 3600000 &&
+      created.expires_at <= (await page.evaluate(() => Date.now() + 3600000)),
+  );
+  await modal.getByText(/自定义工具 2\/22/).waitFor();
+  await click("编辑授权");
+  assert.equal(await period.inputValue(), "custom");
+  const save = modal.getByRole("button", { name: "保存授权" });
+  await save.click();
+  await modal.getByText("授权已更新").waitFor();
+  assert.equal((await current()).expires_at, created.expires_at);
+  for (const [mode, duration] of [
+    ["day", 86400000],
+    ["week", 604800000],
+  ]) {
+    await click("编辑授权");
+    await period.selectOption(mode);
+    const start = await page.evaluate(() => Date.now());
+    await save.click();
+    await modal.getByText("授权已更新").waitFor();
+    const expires = (await current()).expires_at;
+    assert.ok(
+      expires >= start + duration &&
+        expires <= (await page.evaluate((d) => Date.now() + d, duration)),
+    );
+  }
+  await click("编辑授权");
+  const at = modal.getByLabel("到期时间（本地）");
+  await at.fill("2001-01-01T10:00");
+  assert.ok(await save.isDisabled());
+  await at.fill("2090-01-02T17:45");
+  await tools.locator("summary").click();
+  await click("恢复默认工具");
+  await save.click();
+  await modal.getByText("授权已更新").waitFor();
+  const updated = await current();
+  assert.equal(updated.tools, null);
+  assert.equal(
+    updated.expires_at,
+    await page.evaluate(() => new Date("2090-01-02T17:45").getTime()),
+  );
+});
+
+test("MCP 授权到期自动更新，按客户端诊断异常，长轮询不计平均耗时", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    Object.assign(window.mcp, {
+      enabled: true,
+      clients: [
+        {
+          id: "one",
+          name: "工作助理",
+          keys: ["a"],
+          days: 7,
+          connected: true,
+          last_used: Date.now(),
+        },
+      ],
+      logs: [
+        {
+          name: "工作助理",
+          tool: "draft_action",
+          at: Date.now(),
+          count: 0,
+          ok: false,
+          error: "工具未授权",
+          elapsed_ms: 3,
+        },
+        {
+          name: "工作助理",
+          tool: "get_new_messages",
+          at: Date.now(),
+          count: 2,
+          ok: true,
+          error: null,
+          elapsed_ms: 11,
+        },
+        {
+          name: "工作助理",
+          tool: "wait_for_events",
+          at: Date.now(),
+          count: 1,
+          ok: true,
+          error: null,
+          elapsed_ms: 30000,
+        },
+        {
+          name: "个人助理",
+          tool: "list_mentions",
+          at: Date.now(),
+          count: 0,
+          ok: false,
+          error: "读取本机记录失败",
+          elapsed_ms: 22,
+        },
+      ],
+    });
+  });
+  await click("设置");
+  await click("AI 与 MCP");
+  const modal = page.getByRole("dialog");
+  await modal.getByText("已连接", { exact: true }).waitFor();
+  await page.evaluate(
+    () => (window.mcp.clients[0].expires_at = Date.now() + 1200),
+  );
+  await click("刷新 MCP 状态");
+  await modal.getByText("授权已到期", { exact: true }).waitFor();
+  assert.equal(await modal.getByText("已连接", { exact: true }).count(), 0);
+  await click("重置密钥");
+  await modal.getByText(/授权范围和有效期保持不变/).waitFor();
+  await click("确认重置");
+  await click("暂不复制");
+  await modal.getByText("授权已到期", { exact: true }).waitFor();
+  await click("配置检查");
+  await modal.getByText("0 / 1 已连接").waitFor();
+  await modal.getByText(/「工作助理」的授权已到期/).waitFor();
+  await click("调用记录");
+  await modal.getByLabel("筛选调用客户端").selectOption("工作助理");
+  assert.deepEqual(
+    await modal.locator(".mcp-audit-stats dd").allTextContents(),
+    ["3", "1", "7 ms"],
+  );
+  await modal.getByText(/工作助理 · 订阅事件/).waitFor();
+  await modal.getByLabel("仅看异常").check();
+  await modal.getByText("工具未授权").waitFor();
+  await modal.getByText(/请在「编辑授权 → 工具权限」/).waitFor();
+  assert.equal(await modal.locator(".mcp-audit-rows .mcp-row").count(), 1);
+  await shot("mcp-audit");
+  await modal.getByLabel("筛选调用客户端").selectOption("个人助理");
+  await modal.getByText("读取本机记录失败").waitFor();
+  assert.deepEqual(
+    await modal.locator(".mcp-audit-stats dd").allTextContents(),
+    ["1", "1", "22 ms"],
+  );
+});
+
+test("MCP 待办审批只添加本机待办，标题和日期按草稿隔离，关联消息可定位", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => {
+    window.addDraft({
+      name: "林清",
+      kind: "action",
+      source: 1,
+      quote: "明天上午十点开会，可以吗？",
+      text: "整理会议纪要",
+      due_at: Date.now() + 7200000,
+    });
+    window.addDraft({
+      name: "陈松",
+      kind: "action",
+      text: "提交第一版",
+      due_at: null,
+    });
+    window.addDraft({ name: "第三条", text: "普通消息" });
+  });
+  await page.locator(".draft-toast").waitFor();
+  await click("AI 草稿审批");
+  const modal = page.getByRole("dialog");
+  const review = modal.locator(".approval-review");
+  const list = modal.locator(".approval-list");
+  const title = review.getByLabel("待办标题");
+  const due = review.getByLabel("截止时间（选填）");
+  const start = review.getByRole("button", { name: "核对待办" });
+  const approvals = () =>
+    page.evaluate(() =>
+      window.calls.filter((c) => c.cmd === "mcp_approve").map((c) => c.args),
+    );
+  await modal.getByLabel("筛选草稿类型").selectOption("action");
+  assert.equal(await list.getByRole("button").count(), 2);
+  await list.getByText("陈松").click();
+  assert.equal(
+    await review.getByRole("button", { name: "核对发送" }).count(),
+    0,
+  );
+  await review.getByText("关联消息").waitFor();
+  assert.equal(await due.inputValue(), "");
+  await title.fill("多行\n标题");
+  await review.getByText(/请使用单行待办标题/).waitFor();
+  assert.ok(await start.isDisabled());
+  await title.fill("🙂".repeat(201));
+  assert.ok(await start.isDisabled());
+  await title.fill("🙂".repeat(200));
+  assert.ok(await start.isEnabled());
+  await title.fill("提交联调结果");
+  await due.fill("2001-01-01T11:10");
+  await review.getByText(/请选择未来的截止时间/).waitFor();
+  assert.ok(await start.isDisabled());
+  await due.fill("2090-06-01T15:20");
+  await click("草稿列表");
+  await list.getByText("林清").click();
+  assert.equal(await title.inputValue(), "整理会议纪要");
+  await click("清除时间");
+  await start.click();
+  await review.getByText(/不设截止时间/).waitFor();
+  assert.deepEqual(await approvals(), []);
+  await click("确认加入待办");
+  await review.getByText("已加入待办").waitFor();
+  await click("草稿列表");
+  await list.getByText("陈松").click();
+  assert.equal(await title.inputValue(), "提交联调结果");
+  assert.equal(await due.inputValue(), "2090-06-01T15:20");
+  await start.click();
+  await review.getByText(/不会发送聊天消息/).waitFor();
+  await shot("mcp-action");
+  assert.ok(
+    await review.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  assert.equal(
+    await review.getByRole("button", { name: "确认发送" }).count(),
+    0,
+  );
+  await click("继续编辑");
+  await start.click();
+  await click("确认加入待办");
+  await review.getByText("已加入待办").waitFor();
+  assert.deepEqual(await approvals(), [
+    { id: "draft-1", text: "整理会议纪要", dueAt: null },
+    {
+      id: "draft-2",
+      text: "提交联调结果",
+      dueAt: await page.evaluate(() => new Date("2090-06-01T15:20").getTime()),
+    },
+  ]);
+  await click("定位原消息");
+  await page.locator('.located[data-id="4"]').waitFor();
+});
+
+test("MCP 关键词规则需三项工具，撤掉任一项或留空都会清除", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    window.mcp.enabled = true;
+  });
+  await click("设置");
+  await click("AI 与 MCP");
+  await click("新增客户端");
+  const modal = page.getByRole("dialog");
+  const tools = modal.locator(".mcp-tools");
+  const keyword = modal.getByLabel("待办关键词（选填）");
+  const toggle = (name) =>
+    tools.getByRole("checkbox", { name: new RegExp(name) });
+  const grant = modal.getByRole("button", { name: "授权并生成配置" });
+  const stored = () =>
+    page.evaluate(() => window.mcp.clients[0].action_keyword);
+  await modal.getByLabel("客户端名称").fill("项目助手");
+  await modal.getByRole("checkbox", { name: /林清/ }).check();
+  assert.equal(await keyword.count(), 0);
+  await tools.locator("summary").click();
+  await toggle("draft_action").check();
+  assert.equal(await keyword.count(), 0);
+  await toggle("wait_for_events").check();
+  assert.equal(await keyword.inputValue(), "");
+  await keyword.fill("🙂".repeat(33));
+  assert.ok(await grant.isDisabled());
+  await keyword.fill("🙂".repeat(32));
+  assert.ok(await grant.isEnabled());
+  for (const key of ["wait_for_events", "draft_action", "get_new_messages"]) {
+    await keyword.fill("跟进");
+    await toggle(key).uncheck();
+    assert.equal(await keyword.count(), 0);
+    await toggle(key).check();
+    assert.equal(await keyword.inputValue(), "");
+  }
+  await tools.locator("summary").click();
+  await keyword.fill("  跟进  ");
+  await shot("mcp-keyword");
+  await grant.click();
+  await click("暂不复制");
+  assert.equal(await stored(), "跟进");
+  await click("编辑授权");
+  assert.equal(await keyword.inputValue(), "跟进");
+  await keyword.fill("   ");
+  await click("保存授权");
+  await modal.getByText("授权已更新").waitFor();
+  assert.equal(await stored(), null);
+  await click("编辑授权");
+  await keyword.fill("项目确认");
+  await click("保存授权");
+  await modal.getByText("授权已更新").waitFor();
+  assert.equal(await stored(), "项目确认");
+  await click("编辑授权");
+  await tools.locator("summary").click();
+  await toggle("get_new_messages").uncheck();
+  await click("保存授权");
+  await modal.getByText("授权已更新").waitFor();
+  assert.equal(await stored(), null);
+});
+
+test("MCP 审批后待办可定位原消息，完成无截止时间的待办不会清除同一消息的提醒", async (t) => {
+  const { page, click, menu, entry, shot } = await screen(t);
+  await menu(4);
+  await entry("稍后提醒");
+  await click("5 分钟后");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.evaluate(() =>
+    window.addDraft({ kind: "action", text: "周五前发送第一版", due_at: null }),
+  );
+  await page.locator(".draft-toast").waitFor();
+  await click("AI 草稿审批");
+  await click("核对待办");
+  await click("确认加入待办");
+  await page.locator(".approval-review").getByText("已加入待办").waitFor();
+  await page.keyboard.press("Escape");
+  const modal = page.getByRole("dialog");
+  await modal.waitFor({ state: "detached" });
+  await click("消息提醒");
+  await modal.getByText("消息提醒与待办").waitFor();
+  await modal.getByText(/无截止时间/).waitFor();
+  assert.equal(await modal.locator(".phrase-insert").count(), 2);
+  await shot("mcp-approved-action");
+  await modal.getByText("周五前发送第一版").click();
+  await page.locator('.located[data-id="4"]').waitFor();
+  await click("消息提醒");
+  await click("完成待办");
+  await modal.getByText("周五前发送第一版").waitFor({ state: "detached" });
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "mark_message").at(-1).args,
+    ),
+    { key: "a", id: 4, change: { kind: "finish_action" } },
+  );
+  assert.equal(await modal.locator(".phrase-insert").count(), 1);
+  await click("完成提醒");
+  await modal.getByText(/暂无提醒/).waitFor();
 });

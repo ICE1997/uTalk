@@ -108,7 +108,9 @@ export function Popup({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const m = at.message;
-  const marked = usePersonal((s) => s.marks.find((row) => row.id === m?.id));
+  const marked = usePersonal((s) =>
+    s.marks.find((row) => !row.action && row.id === m?.id),
+  );
   useEffect(() => {
     const el = ref.current!;
     el.style.top =

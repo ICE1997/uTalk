@@ -1,8 +1,6 @@
 import { Reminders } from "./Reminders";
 import { useMcpDrafts } from "./mcpDrafts";
 import { Portrait, loadPortrait } from "./OwnCard";
-import { Security } from "./Security";
-import { Library } from "./Library";
 import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import {
   Star,
@@ -27,7 +25,6 @@ import {
   EmptyDescription,
   EmptyContent,
 } from "@/components/ui/empty";
-import { Preferences } from "./Preferences";
 import type { NetworkTab } from "./NetworkPanel";
 import { Separator } from "@/components/ui/separator";
 import { UsersRound as GroupIcon } from "lucide-react";
@@ -37,6 +34,15 @@ import { Conversation } from "./Conversation";
 import { useSession, inProgress } from "./session";
 import bubbles from "./bubbles.svg";
 
+const Preferences = lazy(async () => ({
+  default: (await import("./Preferences")).Preferences,
+}));
+const Security = lazy(async () => ({
+  default: (await import("./Security")).Security,
+}));
+const Library = lazy(async () => ({
+  default: (await import("./Library")).Library,
+}));
 const NetworkPanel = lazy(async () => ({
   default: (await import("./NetworkPanel")).NetworkPanel,
 }));
@@ -385,21 +391,25 @@ export function App() {
           }
         >
           {library ? (
-            <Library
-              starred={modal === "stars"}
-              open={(key, id) => {
-                setModal(null);
-                setDrawer(false);
-                if (id) void useSession.getState().locate(key, id);
-                else choose(key);
-              }}
-            />
+            <Suspense fallback={<span role="status">正在加载记录…</span>}>
+              <Library
+                starred={modal === "stars"}
+                open={(key, id) => {
+                  setModal(null);
+                  setDrawer(false);
+                  if (id) void useSession.getState().locate(key, id);
+                  else choose(key);
+                }}
+              />
+            </Suspense>
           ) : modal === "transfers" ? (
             <Suspense fallback={null}>
               <Transfers thread={fileKey} recovery={recoveryOnly} />
             </Suspense>
           ) : modal === "security" ? (
-            <Security back={() => setModal("settings")} />
+            <Suspense fallback={<span role="status">正在加载安全设置…</span>}>
+              <Security back={() => setModal("settings")} />
+            </Suspense>
           ) : modal === "mcp" ? (
             <Suspense fallback={<span role="status">正在加载 MCP 设置…</span>}>
               <McpPanel
@@ -418,12 +428,14 @@ export function App() {
               />
             </Suspense>
           ) : modal === "settings" ? (
-            <Preferences
-              openMcp={() => setModal("mcp")}
-              openSecurity={() => setModal("security")}
-              close={() => setModal(null)}
-              openNetwork={() => setModal("network")}
-            />
+            <Suspense fallback={<span role="status">正在加载个人设置…</span>}>
+              <Preferences
+                openMcp={() => setModal("mcp")}
+                openSecurity={() => setModal("security")}
+                close={() => setModal(null)}
+                openNetwork={() => setModal("network")}
+              />
+            </Suspense>
           ) : modal ? (
             <Suspense fallback={<span role="status">正在加载网络设置…</span>}>
               <NetworkPanel initial={modal} />

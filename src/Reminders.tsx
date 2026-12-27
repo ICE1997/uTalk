@@ -59,7 +59,8 @@ export function Schedule({
   close: () => void;
 }) {
   const due = usePersonal(
-    (s) => s.marks.find((m) => m.key === thread && m.id === id)?.due,
+    (s) =>
+      s.marks.find((m) => !m.action && m.key === thread && m.id === id)?.due,
   );
   const [custom, set] = useState("");
   const [error, report] = useState("");
@@ -172,9 +173,11 @@ export function Reminders({ onJump }: { onJump: () => void }) {
       for (const l of listeners) void l.then((off) => off()).catch(fail);
     };
   }, []);
-  const reminders = marks.filter((r) => r.due !== null);
+  const reminders = marks.filter((r) => r.action || r.due !== null);
   const pending = reminders.filter((r) => r.notified);
-  const stamp = pending.map((m) => m.id + "-" + m.due).join(",");
+  const stamp = pending
+    .map((m) => (m.action ? "a" : "r") + m.id + "-" + m.due)
+    .join(",");
   useEffect(() => {
     if (!stamp || hidden === stamp || open) return;
     const timer = setTimeout(() => hide(stamp), 9000);
@@ -197,7 +200,7 @@ export function Reminders({ onJump }: { onJump: () => void }) {
         variant="ghost"
         aria-label="消息提醒"
         aria-pressed={open}
-        title="消息提醒"
+        title="消息提醒与待办"
         onClick={openList}
       >
         <Bell />
@@ -220,32 +223,44 @@ export function Reminders({ onJump }: { onJump: () => void }) {
         <Dialog open onOpenChange={show}>
           <DialogContent className="action-dialog">
             <DialogHeader>
-              <DialogTitle>消息提醒</DialogTitle>
+              <DialogTitle>
+                消息提醒{reminders.some((r) => r.action) ? "与待办" : ""}
+              </DialogTitle>
               <DialogDescription>
-                点击定位到原消息，处理后可标记完成。右键消息可以调整时间。
+                点击待办或提醒可定位原消息。完成后将从本机列表移除。
               </DialogDescription>
             </DialogHeader>
             <div className="phrase-list">
               {reminders.map((r) => (
-                <div key={r.id}>
+                <div key={(r.action ? "a" : "r") + r.id}>
                   <button className="phrase-insert" onClick={() => jump(r)}>
                     <small>
+                      {r.action ? "待办 · " : ""}
                       {r.notified ? "已到期 · " : ""}
-                      {new Date(r.due!).toLocaleString()} ·{" "}
-                      {peers[r.key] ? displayName(peers[r.key]) : "本地会话"}
+                      {r.due
+                        ? new Date(r.due).toLocaleString()
+                        : "无截止时间"}{" "}
+                      · {peers[r.key] ? displayName(peers[r.key]) : "本地会话"}
                     </small>
+                    {r.action && <b className="wrap-anywhere">{r.action}</b>}
                     <span>{r.excerpt || "[附件]"}</span>
                   </button>
                   <Button
                     variant="ghost"
-                    aria-label="完成提醒"
+                    aria-label={r.action ? "完成待办" : "完成提醒"}
                     size="icon-sm"
-                    title="完成提醒"
+                    title={r.action ? "完成待办" : "完成提醒"}
                     onClick={() =>
-                      void mark(r.key, r.id, {
-                        kind: "remind",
-                        due: null,
-                      }).catch((e) => report(String(e)))
+                      void mark(
+                        r.key,
+                        r.id,
+                        r.action
+                          ? { kind: "finish_action" }
+                          : {
+                              kind: "remind",
+                              due: null,
+                            },
+                      ).catch((e) => report(String(e)))
                     }
                   >
                     <Check />

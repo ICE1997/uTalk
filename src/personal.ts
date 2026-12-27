@@ -9,9 +9,12 @@ export type Mark = {
   pinned: boolean;
   due: number | null;
   notified: boolean;
+  action?: string | null;
 };
 type Marker =
-  { kind: "pin"; pinned: boolean } | { kind: "remind"; due: number | null };
+  | { kind: "finish_action" }
+  | { kind: "pin"; pinned: boolean }
+  | { kind: "remind"; due: number | null };
 export const usePersonal = create<{
   marks: Mark[];
   phrases: Phrase[];

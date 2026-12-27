@@ -144,6 +144,7 @@
   color: var(--warn-fg);
 }
 .approval-state[data-status="sent"],
+.approval-state[data-status="accepted"],
 .approval-state[data-status="delivered"] {
   color: var(--accent-ink);
   background: var(--tint);
@@ -283,6 +284,18 @@
 }
 .approval-review label[for="draft-text"] {
   font-weight: 600;
+}
+.approval-due {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.42rem;
+}
+.approval-due label {
+  font-weight: 600;
+}
+.approval-due input {
+  min-width: 0;
+  font-size: 0.86rem;
 }
 .approval-review textarea {
   flex: 1 0 8rem;
