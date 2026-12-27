@@ -130,7 +130,16 @@ fn message(row: &SqliteRow) -> Result<Message> {
         .try_get::<Option<&str>, _>("details")?
         .map(serde_json::from_str)
         .transpose()?;
-    let status = if native_sent(details.as_deref()) {
+    let transfer: Option<Box<Transfer>> = row
+        .try_get::<Option<&str>, _>("data")?
+        .map(serde_json::from_str)
+        .transpose()?;
+    let status = if native_sent(details.as_deref())
+        || (details.is_none()
+            && transfer
+                .as_deref()
+                .is_some_and(Transfer::image_sent_without_download))
+    {
         Some("sent".into())
     } else {
         row.try_get("status")?
@@ -155,10 +164,7 @@ fn message(row: &SqliteRow) -> Result<Message> {
         },
         at: row.try_get("sent_at")?,
         status,
-        transfer: row
-            .try_get::<Option<&str>, _>("data")?
-            .map(serde_json::from_str)
-            .transpose()?,
+        transfer,
     })
 }
 
@@ -609,7 +615,7 @@ impl History {
         if item.outgoing {
             outbox::complete_attachment(&mut tx, item).await?;
             sqlx::query("UPDATE messages SET status=? WHERE id=(SELECT message_id FROM attachments WHERE uid=?)")
-                .bind(if item.stage==Stage::Completed{"delivered"}else{"timeout"}).bind(&item.uid)
+                .bind(if item.stage==Stage::Completed || item.image_sent_without_download(){"delivered"}else{"timeout"}).bind(&item.uid)
                 .execute(&mut *tx).await?;
         }
         tx.commit().await?;

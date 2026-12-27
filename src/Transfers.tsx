@@ -200,21 +200,36 @@ export function FileCard({
     ? " " + Math.min(99, Math.floor((100 * done) / file.size)) + "%"
     : "";
   const imageConfirmed = outgoing && file.image && item.image_acknowledged;
-  const label = {
-    queued: "排队中",
-    waiting: imageConfirmed
-      ? "图片消息已送达"
-      : outgoing
-        ? "等待对方接收"
-        : "等待接收",
-    transferring:
-      (item.paused ? "已暂停" : outgoing ? "发送中" : "接收中") + percent,
-    completed: outgoing ? "已发送" : "已保存",
-    rejected: outgoing ? "对方已拒绝" : "已拒绝",
-    expired: imageConfirmed ? "图片消息已送达" : "已过期",
-    cancelled: item.interrupted ? "已中断" : "已取消",
-    failed: "传输失败",
-  }[stage];
+  const unconfirmedGroupImage =
+    outgoing &&
+    file.image &&
+    item.classic_document &&
+    !imageConfirmed &&
+    done === 0 &&
+    (stage === "waiting" ||
+      stage === "expired" ||
+      (stage === "cancelled" && item.interrupted));
+  const label = unconfirmedGroupImage
+    ? "图片已发出，未确认下载"
+    : {
+        queued: "排队中",
+        waiting: imageConfirmed
+          ? "图片消息已送达"
+          : outgoing
+            ? "等待对方接收"
+            : "等待接收",
+        transferring:
+          (item.paused ? "已暂停" : outgoing ? "发送中" : "接收中") + percent,
+        completed: outgoing ? "已发送" : "已保存",
+        rejected: outgoing ? "对方已拒绝" : "已拒绝",
+        expired: imageConfirmed ? "图片消息已送达" : "已过期",
+        cancelled: item.interrupted
+          ? imageConfirmed && !done
+            ? "图片消息已送达"
+            : "已中断"
+          : "已取消",
+        failed: "传输失败",
+      }[stage];
   const image = isImage(item);
   const Icon = item.folder
     ? Folder
@@ -299,7 +314,7 @@ export function FileCard({
             {file.size ? formatSize(file.size) : "接收后显示大小"}
             <span>
               {!groupUpload && stage === "completed" && <CircleCheck />}
-              {groupUpload
+              {groupUpload && !unconfirmedGroupImage
                 ? item.group_share?.ticket === null && !item.classic_document
                   ? "逐人发送 · 单聊接收"
                   : compact
@@ -490,6 +505,9 @@ export function FileCard({
             {collision === "replace" ? "选择文件…" : "接收"}
           </Button>
         </div>
+      )}
+      {unconfirmedGroupImage && (
+        <p className="hint mt-1">对方可能已有缓存，当前没有完整下载记录。</p>
       )}
       {imageConfirmed && (stage === "waiting" || stage === "expired") && (
         <p className="hint mt-1">

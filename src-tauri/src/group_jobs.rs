@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use utalk_core::{CheckedOffer, FileSnapshot, GroupPlan, Handle, rooms};
 use utalk_storage::{
     History,
-    group_jobs::{Job, Trigger},
+    group_jobs::{Claim, Job, Trigger},
     journal::Notice,
 };
 
@@ -16,11 +16,11 @@ fn error(e: impl std::fmt::Display) -> String {
 
 async fn failed(
     db: &History,
-    uid: &str,
+    claim: &Claim,
     status: &str,
     notify: &impl Fn(Notice),
 ) -> Result<(), String> {
-    if let Some((key, message)) = db.group_failure(uid, status).await.map_err(error)? {
+    if let Some((key, message)) = db.group_failure(claim, status).await.map_err(error)? {
         notify(Notice::Revised { key, message });
     }
     Ok(())
@@ -38,10 +38,11 @@ pub(super) async fn dispatch(
     trigger: Trigger,
     notify: &impl Fn(Notice),
 ) -> Result<(), String> {
-    let uid = job.target.uid.clone();
     if h.needs_rebind() {
-        if trigger == Trigger::Initial && db.claim_group(&job, false).await.map_err(error)? {
-            failed(db, &uid, "offline", notify).await?;
+        if trigger == Trigger::Initial
+            && let Some(claim) = db.claim_group(&job, false).await.map_err(error)?
+        {
+            failed(db, &claim, "offline", notify).await?;
         }
         return Err("网络正在恢复".into());
     }
@@ -55,8 +56,10 @@ pub(super) async fn dispatch(
     let addr = match endpoint {
         Ok(a) if job.target.addr.is_none_or(|expected| expected == a) => a,
         other => {
-            if trigger == Trigger::Initial && db.claim_group(&job, false).await.map_err(error)? {
-                failed(db, &uid, "offline", notify).await?;
+            if trigger == Trigger::Initial
+                && let Some(claim) = db.claim_group(&job, false).await.map_err(error)?
+            {
+                failed(db, &claim, "offline", notify).await?;
             }
             return Err(match other {
                 Ok(_) => "成员地址已变化，请重新选择文件并确认".into(),
@@ -80,16 +83,18 @@ pub(super) async fn dispatch(
         );
     }
     let auto = trigger == Trigger::Online;
-    if !db.claim_group(&job, auto).await.map_err(error)? {
-        return Err("任务已取消、过期或正在处理".into());
-    }
+    let claim = db
+        .claim_group(&job, auto)
+        .await
+        .map_err(error)?
+        .ok_or("任务已取消、过期或正在处理")?;
     let previous = job.previous().to_owned();
     let checked = match prepared {
         Some(Ok(v)) => v,
         _ => {
             failed(
                 db,
-                &uid,
+                &claim,
                 if previous == "delivered" {
                     "delivered"
                 } else {
@@ -110,7 +115,7 @@ pub(super) async fn dispatch(
         } else {
             &previous
         };
-        failed(db, &uid, state, notify).await?;
+        failed(db, &claim, state, notify).await?;
         return Err(error(e));
     }
     Ok(())
@@ -274,14 +279,16 @@ pub(super) async fn cancel_group_job(
         .map_err(error)?
         .pop()
         .ok_or("当前任务无法取消")?;
-    if !db.claim_group(&job, false).await.map_err(error)? {
-        return Err("任务状态已变化".into());
-    }
+    let claim = db
+        .claim_group(&job, false)
+        .await
+        .map_err(error)?
+        .ok_or("任务状态已变化")?;
     // Revoke a surviving pull ticket too. Offline jobs have no active engine.
     if let Ok(h) = node(&state).await {
         let _ = h.cancel(recipient.clone()).await;
     }
-    failed(&db, &recipient, "cancelled", &|n| {
+    failed(&db, &claim, "cancelled", &|n| {
         if let Some(mcp) = app.try_state::<crate::mcp::Bridge>() {
             mcp.observe(&n);
         }

@@ -92,6 +92,19 @@ pub struct Transfer {
     pub path: Option<PathBuf>,
 }
 
+impl Transfer {
+    /// Classic clients may display a cached inline image without a TCP pull.
+    /// Never infer transferred bytes or a read receipt from this state.
+    pub fn image_sent_without_download(&self) -> bool {
+        self.outgoing
+            && self.file.image
+            && self.done == 0
+            && (self.image_acknowledged || self.classic_document.is_some())
+            && (matches!(self.stage, Stage::Waiting | Stage::Expired)
+                || (self.stage == Stage::Cancelled && self.interrupted))
+    }
+}
+
 pub(super) struct Source {
     uid: Uuid,
     file: File,
@@ -947,7 +960,10 @@ impl Engine {
     // user cancellation still goes straight to end() and discards new data.
     pub(super) async fn interrupt_transfers(&mut self) {
         for a in self.pool.active.values_mut() {
-            if a.item.outgoing && a.item.group_share.as_ref().is_some_and(|s| s.durable) {
+            if a.item.outgoing
+                && (a.item.group_share.as_ref().is_some_and(|s| s.durable)
+                    || a.item.image_sent_without_download())
+            {
                 a.item.interrupted = true;
             }
             if a.item.stage != Stage::Transferring {

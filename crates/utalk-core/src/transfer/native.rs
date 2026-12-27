@@ -838,7 +838,8 @@ impl Engine {
         for id in keys {
             if let Some(a) = self.pool.active.get_mut(&id)
                 && a.item.outgoing
-                && a.item.group_share.as_ref().is_some_and(|s| s.durable)
+                && (a.item.group_share.as_ref().is_some_and(|s| s.durable)
+                    || a.item.image_sent_without_download())
             {
                 a.item.interrupted = true;
             }

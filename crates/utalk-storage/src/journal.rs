@@ -363,6 +363,9 @@ impl Journal {
                             "interrupted"
                         }
                         Stage::Completed => "delivered",
+                        Stage::Expired | Stage::Cancelled if item.image_sent_without_download() => {
+                            "sent"
+                        }
                         Stage::Cancelled => "cancelled",
                         Stage::Rejected => "rejected",
                         Stage::Expired | Stage::Failed => "failed",
@@ -411,7 +414,17 @@ impl Journal {
                         message,
                     }
                 } else {
-                    // A transfer can report many progress events per second. Persist only terminal states.
+                    // Keep progress in memory. A single Classic image receipt is worth persisting even if the recipient never pulls bytes.
+                    if item.stage == Stage::Waiting
+                        && item.image_acknowledged
+                        && self.transfers.contains_key(&item.uid)
+                    {
+                        sqlx::query("UPDATE attachments SET data=? WHERE uid=?")
+                            .bind(serde_json::to_string(&item)?)
+                            .bind(&item.uid)
+                            .execute(&self.db.0)
+                            .await?;
+                    }
                     let key = if matches!(
                         item.stage,
                         Stage::Queued | Stage::Waiting | Stage::Transferring

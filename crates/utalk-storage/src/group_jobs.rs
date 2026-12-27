@@ -20,6 +20,14 @@ pub struct Job {
     previous: String,
     generation: i64,
 }
+
+// A recipient UID survives retries. Only this particular dispatch may
+// publish a failure, even if another claim is active when it returns.
+pub struct Claim {
+    uid: String,
+    row: i64,
+    generation: i64,
+}
 impl Job {
     pub fn previous(&self) -> &str {
         &self.previous
@@ -184,12 +192,14 @@ impl History {
         Ok(jobs)
     }
 
-    pub async fn claim_group(&self, job: &Job, automatic: bool) -> Result<bool> {
-        let n = sqlx::query(
+    pub async fn claim_group(&self, job: &Job, automatic: bool) -> Result<Option<Claim>> {
+        let generation = sqlx::query_scalar(
             "UPDATE group_jobs SET state='claimed', generation=generation+1
             WHERE uid=? AND message_id=? AND member=? AND state=? AND generation=?
+            AND EXISTS (SELECT 1 FROM message_context x WHERE x.id=group_jobs.message_id AND x.recalled=0)
             AND (?=0 OR (individual=1 AND state IN ('offline','interrupted') AND message_id IN
-                (SELECT message_id FROM group_sources WHERE auto_until>unixepoch())))",
+                (SELECT message_id FROM group_sources WHERE auto_until>unixepoch())))
+            RETURNING generation",
         )
         .bind(&job.target.uid)
         .bind(job.row)
@@ -197,14 +207,18 @@ impl History {
         .bind(&job.previous)
         .bind(job.generation)
         .bind(automatic)
-        .execute(&self.0)
+        .fetch_optional(&self.0)
         .await?;
-        Ok(n.rows_affected() == 1)
+        Ok(generation.map(|generation| Claim {
+            uid: job.target.uid.clone(),
+            row: job.row,
+            generation,
+        }))
     }
 
     pub async fn group_failure(
         &self,
-        uid: &str,
+        claim: &Claim,
         status: &str,
     ) -> Result<Option<(String, Message)>> {
         if !matches!(
@@ -213,12 +227,16 @@ impl History {
         ) {
             return Err(Error::Missing);
         }
+        let uid = &claim.uid;
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let Some((id, pos, key)) = sqlx::query_as::<_, (i64, i64, String)>(
             "SELECT j.message_id,j.position,m.thread FROM group_jobs j
-             JOIN messages m ON j.message_id=m.id WHERE j.uid=? AND j.state='claimed'",
+             JOIN messages m ON j.message_id=m.id JOIN message_context x ON x.id=m.id
+             WHERE j.uid=? AND j.message_id=? AND j.generation=? AND j.state='claimed' AND x.recalled=0",
         )
         .bind(uid)
+        .bind(claim.row)
+        .bind(claim.generation)
         .fetch_optional(&mut *tx)
         .await?
         else {
@@ -387,8 +405,8 @@ mod tests {
         .enumerate()
         {
             let j = &jobs[i];
-            assert!(db.claim_group(j, false).await?);
-            assert!(!db.claim_group(j, false).await?);
+            assert!(db.claim_group(j, false).await?.is_some());
+            assert!(db.claim_group(j, false).await?.is_none());
             let mut item = t.clone();
             item.uid = uid(i);
             let link = item.group_share.as_mut().unwrap();
@@ -402,7 +420,7 @@ mod tests {
             item.interrupted = i == 3;
             journal.push(Event::Transfer { item }).await?;
         }
-        assert!(db.claim_group(&jobs[4], false).await?);
+        assert!(db.claim_group(&jobs[4], false).await?.is_some());
         // Simulate a crash with one claim of unknown outcome and one unsent job.
         drop(journal);
         drop(db);
@@ -434,16 +452,39 @@ mod tests {
         assert_eq!(online.len(), 3);
         assert!(online[0].target.repeated);
         assert!(!online[1].target.repeated);
-        assert!(db.claim_group(&online[0], true).await?);
-        db.group_failure(&uid(3), "changed").await?;
-        assert!(!db.claim_group(&online[0], true).await?);
+        // Both passes verified the same snapshot before either had claimed it.
+        let manual = db
+            .group_jobs(Trigger::Manual, Some(&card), Some(&uid(3)), None)
+            .await?
+            .pop()
+            .unwrap();
+        let (a, b) = tokio::join!(
+            db.claim_group(&online[0], true),
+            db.claim_group(&manual, false)
+        );
+        let (a, b) = (a?, b?);
+        assert_ne!(a.is_some(), b.is_some());
+        let previous = a.or(b).unwrap();
+        // The next interruption returns the job to the same state, but
+        // neither the old snapshot nor a delayed failure can take it over.
+        assert!(db.group_failure(&previous, "interrupted").await?.is_some());
+        assert!(db.claim_group(&online[0], true).await?.is_none());
+        let retry = db
+            .group_jobs(Trigger::Online, None, None, Some(&others[3].id))
+            .await?
+            .pop()
+            .unwrap();
+        let claim = db.claim_group(&retry, true).await?.unwrap();
+        assert!(db.group_failure(&previous, "failed").await?.is_none());
+        assert!(db.group_failure(&claim, "changed").await?.is_some());
+        assert!(db.claim_group(&online[0], true).await?.is_none());
         let cancel = &online[1];
-        assert!(db.claim_group(cancel, false).await?);
-        db.group_failure(&uid(6), "cancelled").await?;
-        assert!(!db.claim_group(cancel, true).await?);
+        let claim = db.claim_group(cancel, false).await?.unwrap();
+        db.group_failure(&claim, "cancelled").await?;
+        assert!(db.claim_group(cancel, true).await?.is_none());
         seat.room.members.pop();
         db.roster(&seat).await?;
-        assert!(!db.claim_group(&online[2], true).await?);
+        assert!(db.claim_group(&online[2], true).await?.is_none());
         seat.room.members.push(others[7].clone());
         db.roster(&seat).await?;
         assert!(
@@ -481,14 +522,56 @@ mod tests {
         sqlx::query("UPDATE group_sources SET auto_until=1")
             .execute(&db.0)
             .await?;
-        assert!(!db.claim_group(&expired, true).await?);
+        assert!(db.claim_group(&expired, true).await?.is_none());
         assert!(
             db.group_jobs(Trigger::Online, None, None, None)
                 .await?
                 .is_empty()
         );
-        assert!(db.claim_group(&expired, false).await?);
-        db.group_failure(&uid(4), "cancelled").await?;
+        let claim = db.claim_group(&expired, false).await?.unwrap();
+        db.group_failure(&claim, "cancelled").await?;
+        // A normal group card remains manual even with an unexpired deadline.
+        // A recall invalidates both a selected retry and an outstanding claim.
+        let mut ordinary = *details;
+        ordinary.id = new_id();
+        ordinary.deliveries.truncate(3);
+        for (i, d) in ordinary.deliveries.iter_mut().enumerate() {
+            d.individual = false;
+            d.uid = Some(format!("ordinary-{i}"));
+            d.status = ["delivered", "offline", "interrupted"][i].into();
+        }
+        t.uid = "ordinary-0".into();
+        t.classic_document = Some(ordinary.id.clone());
+        t.group_share.as_mut().unwrap().post = ordinary.id.clone();
+        let mut journal = Journal::new(db.clone(), None);
+        journal
+            .push(Event::Space(Box::new(Update::Message {
+                seat,
+                packet: 4,
+                text: "[文件夹] folder".into(),
+                details: Box::new(ordinary.clone()),
+                file: Some(Box::new(t)),
+            })))
+            .await?;
+        let batch = || db.group_jobs(Trigger::Batch, Some("ordinary-0"), None, None);
+        let pending = batch().await?;
+        assert_eq!(states(batch().await?), ["ordinary-1", "ordinary-2"]);
+        assert!(
+            db.group_jobs(Trigger::Online, None, None, None)
+                .await?
+                .is_empty()
+        );
+        assert!(db.claim_group(&pending[0], true).await?.is_none());
+        let claim = db.claim_group(&pending[0], false).await?.unwrap();
+        assert_eq!(
+            db.redact(&key, &ordinary.author.id, &ordinary.id, true)
+                .await?
+                .len(),
+            1
+        );
+        assert!(db.claim_group(&pending[1], false).await?.is_none());
+        assert!(db.group_failure(&claim, "failed").await?.is_none());
+        assert!(batch().await?.is_empty());
         db.restore(&archive).await?;
         for status in [
             FileStatus::Active,

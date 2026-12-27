@@ -141,6 +141,12 @@ impl History {
             "pending"
         } else if details.deliveries.iter().all(|d| d.status == "delivered") {
             "delivered"
+        } else if details
+            .deliveries
+            .iter()
+            .all(|d| matches!(d.status.as_str(), "sent" | "delivered"))
+        {
+            "sent"
         } else {
             "timeout"
         };
@@ -150,8 +156,10 @@ impl History {
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        // As for initial native posts, the legacy column is restricted to
+        // three values. Details carry the distinct sent / delivered states.
         sqlx::query("UPDATE messages SET status=? WHERE id=?")
-            .bind(state)
+            .bind(if state == "sent" { "delivered" } else { state })
             .bind(id)
             .execute(&mut *tx)
             .await?;
