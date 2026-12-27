@@ -139,3 +139,28 @@ async fn interruption_cancels_failed_transfers_but_preserves_completed_files() {
         assert!(rx.is_empty(), "one terminal event per attempt");
     }
 }
+
+#[tokio::test]
+async fn slow_destination_probe_never_cancels_a_new_invitation() {
+    let mut engine = engine();
+    let id = Uuid::new_v4();
+    let uid = id.to_string();
+    invite(&mut engine, id, 40);
+    let original = engine.pool.destination(&uid).unwrap();
+    engine.end(&uid, Stage::Cancelled, None);
+    invite(&mut engine, id, 41);
+    let _new = engine.pool.destination(&uid).unwrap();
+    let choice = super::acceptance::Acceptance {
+        uid: uid.clone(),
+        dir: Default::default(),
+        name: None,
+        policy: super::Conflict::Skip,
+        checked: Some((original.attempt, true)),
+    };
+    assert!(matches!(
+        engine.accept_file(choice).await,
+        Err(crate::Error::Inactive)
+    ));
+    assert_eq!(engine.pool.active[&uid].item.packet, 41);
+    assert_eq!(engine.pool.active[&uid].item.stage, Stage::Waiting);
+}

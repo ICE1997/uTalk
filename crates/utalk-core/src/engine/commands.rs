@@ -100,7 +100,8 @@ pub(crate) enum Action {
     Limits(TransferLimits),
     Pause(String, bool),
     Tune(String, Option<u32>, bool),
-    Accept(String, PathBuf, Option<String>, transfer::Conflict),
+    Destination(String, oneshot::Sender<transfer::PendingDestination>),
+    Accept(transfer::Acceptance),
     Cancel(String),
     PlanGroup {
         offer: Box<(rooms::Post, CheckedOffer)>,
@@ -168,9 +169,11 @@ impl Engine {
             Action::Limits(limits) => self.configure_transfers(limits),
             Action::Pause(uid, paused) => self.pause_file(&uid, paused),
             Action::Tune(uid, rate, first) => self.tune(&uid, rate, first),
-            Action::Accept(uid, dir, name, policy) => {
-                self.accept_file(uid, dir, name, policy).await
-            }
+            Action::Destination(uid, reply) => self
+                .pool
+                .destination(&uid)
+                .and_then(|pending| reply.send(pending).map_err(|_| Error::Closed)),
+            Action::Accept(choice) => self.accept_file(choice).await,
             Action::GroupEndpoint {
                 room,
                 member,
