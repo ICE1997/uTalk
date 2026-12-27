@@ -1,6 +1,14 @@
-# uTalk 1.4.0
+# uTalk 1.5.0
 
 Windows 优先的无服务器局域网通信软件，支持单聊、群发和小型群聊。使用 Tauri 2、Rust、Tokio、React、Tiptap、ProseMirror、TypeScript、Vite、Tailwind CSS、shadcn/ui、Zustand、SQLx 与 SQLite。内网通兼容性和互通验证见 [测试记录](docs/compatibility.md)。
+
+## 1.5.0 · 前端架构与可读性
+
+保留现有界面布局、通信协议、聊天记录和 MCP 授权。聊天输入、记录滚动、群成员投递、文件传输和 MCP 设置现在可以分别维护。后台联系人刷新时，未读数和群邀请提示只有在显示内容变化时才更新。
+
+修复两处会话跳转问题。点击托盘未读通知时会保留正在编辑的草稿。断开连接后，迟到的历史定位结果不会重新打开旧会话。
+
+查看[前端维护指南](docs/architecture.md#前端模块与数据流)和[验证记录](docs/compatibility.md)。
 
 ## 1.4.0 · Rust 代码可读性专项重构
 
@@ -477,6 +485,7 @@ pnpm desktop
 . .\scripts\env.ps1
 cargo fmt --all -- --check
 .\scripts\check-architecture.ps1
+pnpm check:frontend
 cargo test --workspace --locked
 # 可选。用 Windows x64 发布构建对比在线设备查询与经典版群图片准备开销
 .\scripts\test-performance.ps1 -Runs 5
@@ -558,6 +567,10 @@ pnpm tauri build --no-bundle
 | `crates/utalk-mcp` | MCP 查询、发送和待办工具、标准输入输出和 Windows 本机管道客户端 |
 | `crates/utalk-cli` | 定向探测、交互文字收发和单次附件验证 |
 | `src-tauri` | 桌面生命周期、命令、事件和本机回声助手 |
-| `src` | React 组件、Zustand 会话状态和样式 |
+| `src/app`、`src/features` | 桌面导航、聊天、联系人、群聊、历史、传输、设置与 MCP |
+| `src/api`、`src/types` | 类型化桌面命令、事件和共享数据类型 |
+| `src/stores` | 会话状态、草稿、隐私与偏好 |
+| `src/components`、`src/styles` | 复用控件、主题和分区样式 |
+| `tests/support`、`tests/ui` | 隔离的桌面模拟、浏览器环境和分功能界面回归 |
 
 可通过 `start_with` 注入实现 `Codec` 的编解码器，复用 UDP 引擎和桌面事件。当前版本使用一个 IPMsg 兼容编解码器处理两种版本标记。新协议若需要独立传输通道或认证流程，需另外实现相应传输与会话逻辑。

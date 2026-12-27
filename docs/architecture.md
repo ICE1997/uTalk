@@ -1,6 +1,29 @@
-# Rust 架构与维护指南
+# uTalk 架构与维护指南
 
 从数据所属的位置判断改动应该放在哪里。设备和消息的含义由领域层定义，报文格式由协议层定义。通信核心拥有当前连接，存储层拥有持久化记录，服务层决定何时投递。桌面端负责操作系统集成、授权入口和界面事件。
+
+## 前端模块与数据流
+
+`src/main.tsx` 挂载锁屏和应用外壳。桌面端命令、事件通过 `src/api` 接入，React 组件按业务放在 `src/features`。跨功能的类型定义位于 `src/types`，使用 `import type` 引用。与单个命令耦合的请求和响应类型可放在对应的 API 模块中。
+
+| 要修改的行为 | 从这里开始 |
+| --- | --- |
+| 侧栏与未读角标 | `app/App.tsx` 负责导航和弹窗，`app/navigation.ts` 按联系人快照计算未读数与邀请状态 |
+| 联系人上线、断线和历史分页 | `stores/session.ts` 组装一个 Zustand store。子目录中的 `lifecycle` 订阅事件，`notices` 分发通知，`presence` 和 `updates` 更新对应数据，`history` 与 `paging` 管理异步请求 |
+| 聊天输入、回看与定位 | `features/chat/Conversation.tsx` 组装界面，`ConversationComposer` 订阅草稿，`MessageHistory` 渲染列表，`useConversationHistory` 维护阅读位置，`useMessageActions` 处理消息操作 |
+| 图片与附件 | `features/chat/attachments` 负责选择、预览和组合消息。原生文件选择结果只带令牌和元数据，转换成草稿时才标注内容类型 |
+| 建群、邀请、回执 | `features/groups/roomContacts.ts` 计算可选成员，`RoomForm` 管理确认流程，`BatchDelivery` 和 `DeliveryRow` 更新投递状态 |
+| 传输批量操作 | `features/transfers/batchTargets.ts` 筛选目标，`batchActions.ts` 执行操作，`TransferBatch.tsx` 显示确认和结果 |
+| MCP 客户端与授权 | `features/mcp/McpPanel.tsx` 管理面板，`GrantEditor` 编辑授权，`grantPolicy.ts` 生成和校验参数。实际权限由 Rust 端执行 |
+| 主题和窗口适配 | `styles.css` 定义全局加载次序。基础规则在前，桌面和窄窗口适配、深色主题及下拉框兼容规则在后。延迟加载的面板可保留局部样式 |
+
+### 接入命令与事件
+
+1. 在 Rust 端注册命令，在对应 `src/api` 文件声明参数和返回值。无参数调用用 `query`，有参数调用用 `command`。在 `api/events.ts` 中用 `subscription` 声明事件，订阅者负责释放监听。
+2. 同时影响消息、联系人和传输进度的数据用一次状态更新提交。切换会话、重新连接或断开时，让旧的分页请求失效。接收结果和处理异常前都要确认请求仍然有效。
+3. 组件订阅需要展示的字段。更新联系人时替换发生变化的对象和外层映射，确保派生值可按引用复用。草稿、预览和传输进度只在相关组件更新。
+4. 运行 `pnpm check:frontend` 检查前端依赖方向、静态循环、命令注册和事件名称，并执行 TypeScript 类型检查。名称检查不会验证 Rust 序列化结果，修改接口仍需核对可选参数、空值和返回结构。
+5. `pnpm test:ui` 统一运行数据和界面测试。可用 `node --test tests/ui/native-groups.cases.mjs` 单独运行内网通群聊。浏览器场景使用 `tests/support/desktop.mjs` 提供的合成数据，覆盖真实 React 组件，不读本机用户数据库。
 
 ## 依赖方向
 
