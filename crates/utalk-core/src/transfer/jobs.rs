@@ -31,7 +31,7 @@ impl Job {
         };
         pool.active
             .get(uid)
-            .and_then(|a| a.task.as_ref())
+            .and_then(|active| active.task.as_ref())
             .is_some_and(|running| running.id() == task)
     }
 }
@@ -84,14 +84,14 @@ impl Engine {
                 self.folder_stream(stream, hello)
             }
             Job::FolderDownload(uid, result) => {
-                let Some(a) = self.pool.active.get_mut(&uid) else {
+                let Some(active) = self.pool.active.get_mut(&uid) else {
                     return;
                 };
                 let result = result.and_then(|nwt_folders::Download(staging, link)| {
-                    a.item.path = Some(folders::publish(
+                    active.item.path = Some(folders::publish(
                         staging,
-                        &a.item.file.name,
-                        matches!(a.conflict, Conflict::Skip),
+                        &active.item.file.name,
+                        matches!(active.conflict, Conflict::Skip),
                     )?);
                     Ok(link)
                 });
@@ -106,32 +106,33 @@ impl Engine {
                         .await;
                         self.end(&uid, Stage::Completed, None)
                     }
-                    Err(e) => {
-                        if a.native.is_some() {
-                            self.diagnostics.file_error(e.kind());
+                    Err(error) => {
+                        if active.native.is_some() {
+                            self.diagnostics.file_error(error.kind());
                         }
-                        self.end(&uid, Stage::Failed, Some(transfer_error(&e)))
+                        self.end(&uid, Stage::Failed, Some(transfer_error(&error)))
                     }
                 }
             }
             Job::CachedImage(uid, path, size) => {
-                if let Some(a) = self.pool.active.get_mut(&uid) {
-                    a.item.file.name = path.file_name().unwrap().to_string_lossy().into_owned();
-                    a.item.file.size = size;
-                    a.item.path = Some(path);
-                    a.count.advance(size);
+                if let Some(active) = self.pool.active.get_mut(&uid) {
+                    active.item.file.name =
+                        path.file_name().unwrap().to_string_lossy().into_owned();
+                    active.item.file.size = size;
+                    active.item.path = Some(path);
+                    active.count.advance(size);
                     self.end(&uid, Stage::Completed, None);
                 }
             }
             Job::NativeDownload(uid, result) => {
-                let Some(a) = self.pool.active.get_mut(&uid) else {
+                let Some(active) = self.pool.active.get_mut(&uid) else {
                     return;
                 };
                 let result = result.map(|download| {
-                    a.item.file.size = download.size;
+                    active.item.file.size = download.size;
                     if let Some(ext) = download.extension {
-                        a.item.file.name =
-                            format!("图片-{}.{}", a.native.as_ref().unwrap().fid, ext);
+                        active.item.file.name =
+                            format!("图片-{}.{}", active.native.as_ref().unwrap().fid, ext);
                     }
                     Some(download.path)
                 });
@@ -142,26 +143,26 @@ impl Engine {
     }
 
     fn file_done(&mut self, uid: String, result: io::Result<Option<tempfile::TempPath>>) {
-        let Some(a) = self.pool.active.get_mut(&uid) else {
+        let Some(active) = self.pool.active.get_mut(&uid) else {
             return;
         };
         let result = result.and_then(|tmp| {
             if let Some(tmp) = tmp {
-                a.item.path = Some(streams::publish(
+                active.item.path = Some(streams::publish(
                     tmp,
-                    a.save_as.as_deref().unwrap_or(&a.item.file.name),
-                    a.conflict,
+                    active.save_as.as_deref().unwrap_or(&active.item.file.name),
+                    active.conflict,
                 )?)
             }
             Ok(())
         });
         match result {
             Ok(()) => self.end(&uid, Stage::Completed, None),
-            Err(e) => {
-                if a.item.outgoing
-                    && a.item.group_share.as_ref().is_some_and(|s| s.durable)
+            Err(error) => {
+                if active.item.outgoing
+                    && active.item.group_share.as_ref().is_some_and(|s| s.durable)
                     && matches!(
-                        e.kind(),
+                        error.kind(),
                         io::ErrorKind::ConnectionReset
                             | io::ErrorKind::ConnectionAborted
                             | io::ErrorKind::BrokenPipe
@@ -170,42 +171,37 @@ impl Engine {
                             | io::ErrorKind::NotConnected
                     )
                 {
-                    a.item.interrupted = true;
+                    active.item.interrupted = true;
                 }
-                if a.native.is_some() {
-                    self.diagnostics.file_error(e.kind());
+                if active.native.is_some() {
+                    self.diagnostics.file_error(error.kind());
                 }
-                self.end(&uid, Stage::Failed, Some(transfer_error(&e)))
+                self.end(&uid, Stage::Failed, Some(transfer_error(&error)))
             }
         }
     }
 
-    // A session replacement would otherwise abort all file workers before
-    // Cache::finish can validate and retain their partial downloads. Explicit
-    // user cancellation still goes straight to end() and discards new data.
+    /// 重连前先等下载任务校验并保存可续传的部分。用户主动取消时直接结束，丢弃新增数据。
     pub(crate) async fn interrupt_transfers(&mut self) {
-        for a in self.pool.active.values_mut() {
-            if a.item.outgoing
-                && (a.item.group_share.as_ref().is_some_and(|s| s.durable)
-                    || a.item.image_sent_without_download())
+        for active in self.pool.active.values_mut() {
+            if active.item.outgoing
+                && (active.item.group_share.as_ref().is_some_and(|s| s.durable)
+                    || active.item.image_sent_without_download())
             {
-                a.item.interrupted = true;
+                active.item.interrupted = true;
             }
-            if a.item.stage != Stage::Transferring {
+            if active.item.stage != Stage::Transferring {
                 continue;
             }
-            a.item.interrupted = true;
-            if !a.item.outgoing && !a.item.file.image {
-                a.count.interrupt();
+            active.item.interrupted = true;
+            if !active.item.outgoing && !active.item.file.image {
+                active.count.interrupt();
             }
         }
         let draining = async {
-            while self
-                .pool
-                .active
-                .values()
-                .any(|a| a.item.interrupted && !a.item.outgoing && !a.item.file.image)
-            {
+            while self.pool.active.values().any(|active| {
+                active.item.interrupted && !active.item.outgoing && !active.item.file.image
+            }) {
                 let Some(done) = self.pool.jobs.join_next().await else {
                     break;
                 };

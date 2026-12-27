@@ -337,9 +337,11 @@ pub(crate) async fn tune_transfer(
     rate: Option<u32>,
     first: bool,
 ) -> Result<(), String> {
+    // 前端命令沿用 first 字段，内部明确表示将任务移到队首。
+    let move_to_front = first;
     node(&state)
         .await?
-        .tune_transfer(uid, rate, first)
+        .tune_transfer(uid, rate, move_to_front)
         .await
         .map_err(error)
 }

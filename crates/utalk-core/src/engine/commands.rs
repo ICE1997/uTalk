@@ -98,8 +98,15 @@ pub(crate) enum Action {
     },
     ReceiveImage(String, String, PathBuf, u64),
     Limits(TransferLimits),
-    Pause(String, bool),
-    Tune(String, Option<u32>, bool),
+    Pause {
+        uid: String,
+        paused: bool,
+    },
+    Tune {
+        uid: String,
+        rate_kib: Option<u32>,
+        move_to_front: bool,
+    },
     Destination(String, oneshot::Sender<transfer::PendingDestination>),
     Accept(transfer::Acceptance),
     Cancel(String),
@@ -167,8 +174,12 @@ impl Engine {
             Action::Space(cmd) => self.room_command(*cmd).await,
             Action::ReceiveImage(uid, scope, dir, limit) => self.auto_image(uid, scope, dir, limit),
             Action::Limits(limits) => self.configure_transfers(limits),
-            Action::Pause(uid, paused) => self.pause_file(&uid, paused),
-            Action::Tune(uid, rate, first) => self.tune(&uid, rate, first),
+            Action::Pause { uid, paused } => self.pause_file(&uid, paused),
+            Action::Tune {
+                uid,
+                rate_kib,
+                move_to_front,
+            } => self.tune(&uid, rate_kib, move_to_front),
             Action::Destination(uid, reply) => self
                 .pool
                 .destination(&uid)

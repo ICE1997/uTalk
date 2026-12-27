@@ -1,55 +1,64 @@
+//! 每个会话只有一个传输池，负责保存邀请、运行中的任务和可重试票据。
+//! `invitation` 控制邀请名额，`scheduler` 分配 TCP 并发名额，两者互不占用。
+//! `lifecycle` 处理撤回与中断，`completion` 统一结算任务并发出终态事件。
 mod acceptance;
-pub(crate) use acceptance::{Acceptance, PendingDestination};
 mod checked;
 mod completion;
-mod jobs;
-use jobs::{Job, Jobs};
-mod durable;
-pub use durable::{GroupPlan, GroupTarget};
-mod folder;
-pub use checked::{CheckedOffer, FileSnapshot};
 #[cfg(test)]
 mod completion_tests;
+mod durable;
+mod folder;
 mod group_file;
+mod invitation;
+mod jobs;
+mod lifecycle;
 pub(super) mod native;
+mod peer_stream;
+mod progress;
+mod scheduler;
 mod share;
+mod source;
 mod upload;
+
+pub(crate) use acceptance::{Acceptance, PendingDestination};
+pub use checked::{CheckedOffer, FileSnapshot};
+pub use durable::{GroupPlan, GroupTarget};
 pub(crate) use group_file::{FileAccess, GroupFile, GroupFiles};
+use jobs::{Job, Jobs};
 pub(crate) use upload::Upload;
-pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
+pub use utalk_domain::{GroupShare, Stage, Transfer};
+
 use crate::{
-    Action, Addr, Body, Charset, Client, Direct, Engine, Error, Event, Folder, Handle, Packet,
-    Result, TransferLimits, bandwidth, nwt_folders, resume, secure, streams,
+    Action, Error, Folder, Handle, Result, TransferLimits, bandwidth, nwt_folders, streams,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
-    net::SocketAddr,
+    path::PathBuf,
+    pin::Pin,
     sync::Arc,
-    time::{Duration, UNIX_EPOCH},
+    time::Duration,
 };
-use std::{collections::VecDeque, path::PathBuf, pin::Pin};
 use tokio::{
     fs::File,
     net::{TcpListener, TcpStream},
+    sync::oneshot,
     task::AbortHandle,
+    time::Instant,
 };
-use tokio::{sync::oneshot, time::Instant};
-pub use utalk_domain::Stage;
 use utalk_protocol::FileMeta;
 use uuid::Uuid;
 
-const INVITATIONS_PER_PEER: usize = 3;
+pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
 const MAX_OFFERS: usize = 128;
 const TTL: Duration = Duration::from_secs(600);
-
-pub use utalk_domain::{GroupShare, Transfer};
 
 impl From<utalk_domain::InvalidFileName> for Error {
     fn from(_: utalk_domain::InvalidFileName) -> Self {
         Self::Wire(utalk_protocol::Error::FileName)
     }
 }
+
 pub(super) struct Source<F = File> {
     uid: Uuid,
     file: F,
@@ -58,97 +67,28 @@ pub(super) struct Source<F = File> {
 }
 
 impl Handle {
-    pub async fn offer(
-        &self,
-        to: Addr,
-        user: String,
-        host: String,
-        path: PathBuf,
-        image: bool,
-    ) -> Result<()> {
-        let source = Source::open(path, image).await?;
-        self.direct(
-            to,
-            Direct::Offer {
-                user,
-                host,
-                source: Box::new(source),
-            },
-        )
-        .await
-    }
-}
-impl Source {
-    pub(super) async fn open(path: PathBuf, image: bool) -> Result<Self> {
-        Self::open_file(path, image, false).await
-    }
-
-    /// The desktop has already checked the entire path and holds it against
-    /// replacement. Keep the contents immutable until this transfer completes.
-    pub(crate) async fn open_reviewed(path: PathBuf, image: bool) -> Result<Self> {
-        Self::open_file(path, image, true).await
-    }
-
-    async fn open_file(path: PathBuf, image: bool, _reviewed: bool) -> Result<Self> {
-        let name = path
-            .file_name()
-            .and_then(|v| v.to_str())
-            .ok_or(Error::File)?
-            .to_owned();
-        if !tokio::fs::symlink_metadata(&path).await?.is_file() {
-            return Err(Error::File);
-        }
-        let mut options = tokio::fs::OpenOptions::new();
-        options.read(true);
-        // Keep a replacement symlink from redirecting the final component
-        // between symlink_metadata and open. Review still guards ancestors.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-        #[cfg(windows)]
-        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-        #[cfg(windows)]
-        if _reviewed {
-            options.share_mode(1); // FILE_SHARE_READ
-        }
-        let file = options.open(&path).await?;
-        let stat = file.metadata().await?;
-        #[cfg(windows)]
-        if std::os::windows::fs::MetadataExt::file_attributes(&stat) & 0x400 != 0 {
-            return Err(Error::File);
-        }
-        if !stat.is_file() || stat.len() == 0 {
-            return Err(Error::File);
-        }
-        let meta = FileMeta {
-            id: Uuid::new_v4().as_fields().0 & 0x7fff_ffff,
-            name,
-            size: stat.len(),
-            image,
-            modified: stat
-                .modified()?
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        };
-        meta.validate()?;
-        Ok(Source {
-            uid: Uuid::new_v4(),
-            file,
-            meta,
-            path,
-        })
-    }
-}
-impl Handle {
     pub async fn set_transfer_limits(&self, limits: TransferLimits) -> Result<()> {
         self.request(Action::Limits(limits)).await
     }
-    pub async fn tune_transfer(&self, uid: String, rate: Option<u32>, first: bool) -> Result<()> {
-        self.request(Action::Tune(uid, rate, first)).await
+
+    pub async fn tune_transfer(
+        &self,
+        uid: String,
+        rate_kib: Option<u32>,
+        move_to_front: bool,
+    ) -> Result<()> {
+        self.request(Action::Tune {
+            uid,
+            rate_kib,
+            move_to_front,
+        })
+        .await
     }
+
     pub async fn pause(&self, uid: String, paused: bool) -> Result<()> {
-        self.request(Action::Pause(uid, paused)).await
+        self.request(Action::Pause { uid, paused }).await
     }
+
     pub async fn cancel(&self, uid: String) -> Result<()> {
         self.request(Action::Cancel(uid)).await
     }
@@ -165,6 +105,7 @@ pub(super) enum Conflict {
     },
 }
 
+/// 会话内部的任务状态。`item` 供界面和日志使用，句柄和队列只在本次连接有效。
 struct Active {
     accept_token: Option<Arc<()>>,
     conflict: Conflict,
@@ -185,17 +126,6 @@ struct Active {
     task: Option<AbortHandle>,
 }
 
-impl Active {
-    fn update_duration(&mut self) {
-        if let Some(start) = &mut self.running {
-            let now = Instant::now();
-            let elapsed = now.duration_since(*start).as_millis() as u64;
-            self.item.elapsed_ms = self.item.elapsed_ms.saturating_add(elapsed);
-            *start += Duration::from_millis(elapsed);
-        }
-    }
-}
-
 type StreamJob = Pin<Box<dyn Future<Output = Job> + Send>>;
 #[derive(Default)]
 pub(super) struct Pool {
@@ -206,11 +136,34 @@ pub(super) struct Pool {
     active: HashMap<String, Active>,
     replay: VecDeque<Active>,
     image_cache: VecDeque<(String, [u8; 16], PathBuf)>,
-    // Hold back further invitations until the recipient handles a previous one.
+    // 尚未发出的邀请，按对端限制待处理数量。
     offers: VecDeque<(String, Vec<u8>)>,
-    // Uploads and accepted downloads share a single bounded set of TCP workers.
+    // 已确认的上传和下载，共享全局并发上限。
     ready: VecDeque<(String, StreamJob)>,
 }
+
+impl Pool {
+    pub fn can_add(&self, additional: usize) -> bool {
+        self.listener.is_some() && self.has_capacity(additional)
+    }
+
+    pub(crate) fn has_capacity(&self, additional: usize) -> bool {
+        self.active.len() + additional <= MAX_OFFERS
+    }
+
+    pub fn listen(&self) -> bool {
+        self.jobs.len() < MAX_OFFERS + 16
+    }
+
+    pub fn read_header(&mut self, stream: TcpStream) {
+        if !self.active.values().any(|active| active.source.is_some()) {
+            return;
+        }
+        self.jobs
+            .spawn(async move { Job::Header(streams::handshake(stream).await) });
+    }
+}
+
 fn transfer_error(e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::StorageFull => "磁盘空间不足，请释放空间或更换接收目录后重试".into(),
@@ -227,615 +180,4 @@ fn transfer_error(e: &io::Error) -> String {
 fn report_local_storage_failures() {
     assert!(transfer_error(&io::ErrorKind::StorageFull.into()).contains("磁盘空间不足"));
     assert!(transfer_error(&io::ErrorKind::PermissionDenied.into()).contains("权限"));
-}
-fn promote_uid<T>(queue: &mut VecDeque<(String, T)>, uid: &str) -> bool {
-    let Some(index) = queue.iter().position(|(key, _)| key == uid) else {
-        return false;
-    };
-    queue.make_contiguous()[..=index].rotate_right(1);
-    true
-}
-
-#[test]
-fn priority_is_stable_within_the_runnable_queue() {
-    let mut q = VecDeque::from([("a".into(), 1), ("b".into(), 2), ("c".into(), 3)]);
-    assert!(!promote_uid(&mut q, "missing"));
-    assert!(promote_uid(&mut q, "c"));
-    assert_eq!(q.into_iter().map(|p| p.1).collect::<Vec<_>>(), [3, 1, 2]);
-}
-
-impl Pool {
-    fn can_advertise(&self, addr: Addr) -> bool {
-        // Waiting for a person to click Accept must not block other contacts.
-        // A queued upload with an open TCP request already used an invitation.
-        self.active
-            .values()
-            .filter(|a| {
-                a.item.addr == addr
-                    && a.item.outgoing
-                    && (a.item.stage != Stage::Queued || a.source.is_none())
-            })
-            .take(INVITATIONS_PER_PEER)
-            .count()
-            < INVITATIONS_PER_PEER
-    }
-    pub fn can_add(&self, n: usize) -> bool {
-        self.listener.is_some() && self.has_capacity(n)
-    }
-    pub(crate) fn has_capacity(&self, n: usize) -> bool {
-        self.active.len() + n <= MAX_OFFERS
-    }
-    pub fn listen(&self) -> bool {
-        self.jobs.len() < MAX_OFFERS + 16
-    }
-    pub fn read_header(&mut self, stream: TcpStream) {
-        if !self.active.values().any(|a| a.source.is_some()) {
-            return;
-        }
-        self.jobs
-            .spawn(async move { Job::Header(streams::handshake(stream).await) });
-    }
-}
-
-impl Engine {
-    pub(super) async fn offer(
-        &mut self,
-        addr: Addr,
-        user: String,
-        host: String,
-        source: Source<impl Into<Upload>>,
-        space: Option<String>,
-    ) -> Result<Transfer> {
-        self.route(addr)?;
-        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
-        if peer.user != user || peer.host != host {
-            return Err(Error::Offline);
-        }
-        if !self.pool.can_add(1) {
-            return Err(Error::Capacity);
-        }
-        let mut meta = source.meta.clone();
-        meta.image &= peer.clipboard;
-        let msg = if let Some(data) = space {
-            Body::Space {
-                data,
-                file: Some(meta),
-            }
-        } else {
-            Body::Files {
-                content: String::new(),
-                files: vec![meta],
-                receipt: true,
-            }
-        };
-        let (id, deferred) = if self.pool.can_advertise(addr)
-            && !self
-                .pool
-                .offers
-                .iter()
-                .any(|(id, _)| self.pool.active[id].item.addr == addr)
-        {
-            (self.send_packet(addr, &msg, peer.charset).await?, None)
-        } else {
-            let (id, bytes) = self.packet(&msg, peer.charset)?;
-            (id, Some(bytes))
-        };
-        Ok(self.invite_with_id(
-            source.uid,
-            addr,
-            id,
-            source.meta,
-            Some((source.file.into(), source.path)),
-            deferred,
-        ))
-    }
-
-    pub(super) fn invite(
-        &mut self,
-        addr: Addr,
-        packet: u64,
-        file: FileMeta,
-        source: Option<(Upload, PathBuf)>,
-        deferred: Option<Vec<u8>>,
-    ) -> Transfer {
-        self.invite_with_id(Uuid::new_v4(), addr, packet, file, source, deferred)
-    }
-
-    fn invite_with_id(
-        &mut self,
-        uid: Uuid,
-        addr: Addr,
-        packet: u64,
-        file: FileMeta,
-        source: Option<(Upload, PathBuf)>,
-        deferred: Option<Vec<u8>>,
-    ) -> Transfer {
-        let (source, path) = source.unzip();
-        let item = Transfer {
-            uid: uid.to_string(),
-            addr,
-            packet,
-            file,
-            outgoing: source.is_some(),
-            folder: false,
-            group_share: None,
-            classic_document: None,
-            image_acknowledged: false,
-            done: 0,
-            resumed: 0,
-            retained: 0,
-            bps: 0,
-            rate_kib: 0,
-            elapsed_ms: 0,
-            paused: false,
-            interrupted: false,
-            items: 0,
-            items_done: 0,
-            stage: if deferred.is_some() {
-                Stage::Queued
-            } else {
-                Stage::Waiting
-            },
-            detail: None,
-            path,
-        };
-        if let Some(bytes) = deferred {
-            self.pool.offers.push_back((item.uid.clone(), bytes));
-        }
-        self.pool.active.insert(
-            item.uid.clone(),
-            Active {
-                accept_token: None,
-                conflict: Conflict::Rename,
-                native: None,
-                tree: None,
-                waiting_folder: None,
-                waiting_share: None,
-                item: item.clone(),
-                detached: false,
-                snapshot: None,
-                source,
-                since: Instant::now(),
-                sample: 0,
-                created: Instant::now(),
-                running: None,
-                save_as: None,
-                count: streams::Counter::limited(self.pool.bandwidth.select(item.outgoing)),
-                task: None,
-            },
-        );
-        item
-    }
-
-    pub(super) async fn promote(&mut self) {
-        while !self.pool.offers.is_empty() && !self.messaging.receipts.full() {
-            let Some(index) = self
-                .pool
-                .offers
-                .iter()
-                .position(|(uid, _)| self.pool.can_advertise(self.pool.active[uid].item.addr))
-            else {
-                break;
-            };
-            let (uid, bytes) = self.pool.offers.remove(index).unwrap();
-            let t = &self.pool.active[&uid].item;
-            if let Err(e) = self.dispatch(t.addr, t.packet, bytes).await {
-                self.end(&uid, Stage::Failed, Some(e.to_string()));
-                continue;
-            }
-            let a = self.pool.active.get_mut(&uid).unwrap();
-            a.since = Instant::now();
-            a.item.stage = Stage::Waiting;
-            (self.emit)(Event::Transfer {
-                item: a.item.clone(),
-            });
-        }
-        self.schedule();
-    }
-
-    fn enqueue(&mut self, uid: String, job: impl Future<Output = Job> + Send + 'static) {
-        self.pool.ready.push_back((uid.clone(), Box::pin(job)));
-        self.schedule();
-        let a = self.pool.active.get_mut(&uid).unwrap();
-        if a.task.is_none() {
-            a.item.stage = Stage::Queued;
-            (self.emit)(Event::Transfer {
-                item: a.item.clone(),
-            });
-        }
-    }
-    pub(super) fn configure_transfers(&mut self, limits: TransferLimits) -> Result<()> {
-        limits.validate().map_err(Error::Room)?;
-        self.pool.bandwidth.upload.set(limits.upload_kib);
-        self.pool.bandwidth.download.set(limits.download_kib);
-        self.pool.limits = limits;
-        self.schedule();
-        Ok(())
-    }
-    fn schedule(&mut self) {
-        let parallel = usize::from(self.pool.limits.parallel);
-        if self.pool.ready.is_empty() {
-            return;
-        }
-        let mut running = self
-            .pool
-            .active
-            .values()
-            .filter(|a| a.task.is_some())
-            .count();
-        while running < parallel && !self.pool.ready.is_empty() {
-            // Give opened TCP requests priority. Reserve one worker for them
-            // when both peers have offers, so two full download queues cannot deadlock.
-            let upload = self
-                .pool
-                .ready
-                .iter()
-                .position(|(id, _)| self.pool.active[id].item.outgoing);
-            if upload.is_none()
-                && running == parallel - 1
-                && self
-                    .pool
-                    .active
-                    .values()
-                    .any(|a| a.item.outgoing && a.item.stage == Stage::Waiting)
-                && !self
-                    .pool
-                    .active
-                    .values()
-                    .any(|a| a.item.outgoing && a.task.is_some())
-            {
-                break;
-            }
-            let (uid, job) = self.pool.ready.remove(upload.unwrap_or(0)).unwrap();
-            let a = self.pool.active.get_mut(&uid).unwrap();
-            a.item.stage = Stage::Transferring;
-            a.sample = a.item.done.saturating_sub(a.count.resumed());
-            a.since = Instant::now();
-            a.running = Some(a.since);
-            a.task = Some(self.pool.jobs.spawn(job));
-            (self.emit)(Event::Transfer {
-                item: a.item.clone(),
-            });
-            running += 1;
-        }
-    }
-    pub(super) fn tune(&mut self, uid: &str, rate: Option<u32>, first: bool) -> Result<()> {
-        if rate.is_some_and(|k| !matches!(k, 0 | 64..=1048576)) {
-            return Err(Error::Room("单项限速须为 0 或 64 至 1048576 KiB/s"));
-        }
-        let a = self.pool.active.get_mut(uid).ok_or(Error::Inactive)?;
-        if first
-            && !(promote_uid(&mut self.pool.ready, uid) || promote_uid(&mut self.pool.offers, uid))
-        {
-            return Err(Error::Room("该任务已离开排队列表"));
-        }
-        if let Some(rate) = rate {
-            a.count.limit(rate);
-            a.item.rate_kib = rate;
-            (self.emit)(Event::Transfer {
-                item: a.item.clone(),
-            });
-        }
-        Ok(())
-    }
-    pub(super) fn pause_file(&mut self, uid: &str, paused: bool) -> Result<()> {
-        let a = self.pool.active.get_mut(uid).ok_or(Error::Inactive)?;
-        if a.item.stage != Stage::Transferring || a.task.is_none() {
-            return Err(Error::Inactive);
-        }
-        if a.item.paused == paused {
-            return Ok(());
-        }
-        a.update_duration();
-        a.running = (!paused).then(Instant::now);
-        a.count.pause(paused);
-        a.item.paused = paused;
-        a.item.bps = 0;
-        a.item.done = a.count.done();
-        a.sample = a.item.done.saturating_sub(a.count.resumed());
-        a.since = Instant::now();
-        (self.emit)(Event::Transfer {
-            item: a.item.clone(),
-        });
-        Ok(())
-    }
-    fn start_download(&mut self, uid: String, dir: PathBuf, name: Option<String>) -> Result<()> {
-        let a = &self.pool.active[&uid];
-        if a.item.folder {
-            if name.is_some() {
-                return Err(Error::Folder("请为文件夹选择接收目录"));
-            }
-            return self.accept_folder(uid, dir);
-        }
-        if let Some(n) = a.native.clone() {
-            return self.accept_native(uid, dir, name, n, None);
-        }
-        let addr = a.item.addr;
-        let route = self.route(addr)?;
-        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
-        let charset = peer.charset;
-        let packet = a.item.packet;
-        let meta = a.item.file.clone();
-        let file = meta.id;
-        let count = match &route {
-            Some((_, key)) if peer.resume && !meta.image => a
-                .count
-                .with_source(resume::Source::Secure(format!("file/{key}\0{}", meta.name))),
-            _ => a.count.clone(),
-        };
-        let codec = self.codec.clone();
-        let id = self.messaging.next_packet_id();
-        let req = move |offset| {
-            codec
-                .encode(
-                    id,
-                    &Body::GetFile {
-                        packet,
-                        file,
-                        offset,
-                    },
-                    charset,
-                )
-                .map_err(io::Error::other)
-        };
-        self.pool.active.get_mut(&uid).unwrap().save_as = name;
-        let bind = *self.cfg.bind.ip();
-        self.enqueue(uid.clone(), async move {
-            Job::Done(
-                uid,
-                streams::download(bind, addr, req, &dir, &meta, count, route)
-                    .await
-                    .map(Some),
-            )
-        });
-        Ok(())
-    }
-
-    pub(super) fn serve(&mut self, stream: secure::Link, req: Packet) {
-        let Body::GetFile {
-            packet,
-            file,
-            offset,
-        } = req.body
-        else {
-            return;
-        };
-        let Ok((SocketAddr::V4(remote), key)) = stream.peer() else {
-            return;
-        };
-        let Some(a) = self.pool.active.values_mut().find(|a| {
-            let t = &a.item;
-            a.native.is_none()
-                && t.outgoing
-                && t.stage == Stage::Waiting
-                && t.addr.ip() == remote.ip()
-                && t.packet == packet
-                && t.file.id == file
-                && offset < t.file.size
-                && self.peers.get(&t.addr).is_some_and(|(p, _)| {
-                    !p.changed
-                        && p.fingerprint.as_deref() == key
-                        && p.user == req.user
-                        && p.host == req.host
-                })
-        }) else {
-            return;
-        };
-        if a.item.folder {
-            if offset != 0 || !matches!(stream, secure::Link::Secure(_)) {
-                return;
-            }
-            let Some(folder) = a.tree.take() else { return };
-            self.messaging.receipts.forget(a.item.addr, packet);
-            let uid = a.item.uid.clone();
-            let count = a.count.clone();
-            self.enqueue(uid.clone(), async move {
-                Job::Done(
-                    uid,
-                    nwt_folders::upload(stream, packet.to_string(), folder, count)
-                        .await
-                        .map(|_| None),
-                )
-            });
-            return;
-        }
-        let Some(source) = a.source.take() else {
-            return;
-        };
-        let t = &mut a.item;
-        self.messaging.receipts.forget(t.addr, packet);
-        t.done = offset;
-        let uid = t.uid.clone();
-        let size = t.file.size;
-        let count = a.count.clone();
-        count.reused(offset);
-        self.enqueue(uid.clone(), async move {
-            Job::Done(
-                uid,
-                streams::upload(source, stream, offset, size, count)
-                    .await
-                    .map(|_| None),
-            )
-        });
-    }
-
-    pub(crate) fn bind_classic_document(&mut self, item: &mut Transfer, document: &str) {
-        item.classic_document = Some(document.to_owned());
-        self.pool
-            .active
-            .get_mut(&item.uid)
-            .unwrap()
-            .item
-            .classic_document = item.classic_document.clone();
-    }
-
-    // A peer can only withdraw its own attachment in this room. Invalidate
-    // outstanding offers and the sender's retry tickets, never a saved path.
-    pub(crate) fn withdraw_classic(&mut self, room: &str, author: &str, target: &str, mine: bool) {
-        if mine {
-            self.pool
-                .invalidate_shares(|s| s.room == room && s.post == target);
-        }
-        let ids: Vec<_> = self
-            .pool
-            .active
-            .values()
-            .filter(|a| {
-                a.created.elapsed() < Duration::from_secs(120)
-                    && a.item.outgoing == mine
-                    && a.item.classic_document.as_deref() == Some(target)
-                    && self
-                        .groups
-                        .files
-                        .get(&a.item.uid)
-                        .is_some_and(|(id, uid)| id == room && (mine || uid == author))
-            })
-            .map(|a| a.item.uid.clone())
-            .collect();
-        for uid in ids {
-            self.end(&uid, Stage::Cancelled, None);
-        }
-    }
-
-    pub(super) fn terminate(&mut self, filter: impl Fn(&Transfer) -> bool, stage: Stage) {
-        self.terminate_matching(filter, stage, false)
-    }
-    pub(super) fn terminate_legacy(&mut self, filter: impl Fn(&Transfer) -> bool, stage: Stage) {
-        self.terminate_matching(filter, stage, true)
-    }
-    fn terminate_matching(
-        &mut self,
-        filter: impl Fn(&Transfer) -> bool,
-        stage: Stage,
-        legacy: bool,
-    ) {
-        if !legacy {
-            self.pool.replay.retain(|a| !filter(&a.item));
-        }
-        let keys: Vec<_> = self
-            .pool
-            .active
-            .values()
-            .filter(|a| (!legacy || a.native.is_none()) && filter(&a.item))
-            .map(|a| a.item.uid.clone())
-            .collect();
-        for uid in keys {
-            self.end(&uid, stage, None)
-        }
-    }
-    pub(super) fn peer_left(&mut self, addr: Addr) {
-        self.pool.replay.retain(|a| a.item.addr != addr);
-        // Peer disappearance is distinct from a remote refusal or a local cancel.
-        for a in self.pool.active.values_mut().filter(|a| {
-            a.item.addr == addr
-                && a.item.outgoing
-                && a.item.group_share.is_none()
-                && !a.item.file.image
-        }) {
-            a.item.interrupted = true;
-        }
-        // UDP EXIT can overtake the tail of an accepted TCP download. Let the
-        // existing stream finish or time out; never signal a new owner of this IP.
-        self.terminate(
-            |t| t.addr == addr && (t.outgoing || t.stage != Stage::Transferring),
-            Stage::Cancelled,
-        );
-        for a in self
-            .pool
-            .active
-            .values_mut()
-            .filter(|a| a.item.addr == addr)
-        {
-            a.detached = true;
-        }
-    }
-    pub(super) async fn cancel_file(&mut self, uid: &str) -> Result<()> {
-        if let Some(index) = self.pool.replay.iter().position(|a| {
-            a.item.uid == uid && a.item.group_share.as_ref().is_some_and(|s| s.durable)
-        }) {
-            self.pool.replay.remove(index);
-            return Ok(());
-        }
-        self.cancel_with_detail(uid, None).await
-    }
-    async fn cancel_with_detail(&mut self, uid: &str, detail: Option<String>) -> Result<()> {
-        let a = self.pool.active.get(uid).ok_or(Error::Inactive)?;
-        let (addr, packet, outgoing) = (a.item.addr, a.item.packet, a.item.outgoing);
-        let file = a.item.file.id;
-        let rejecting = !outgoing && a.item.stage == Stage::Waiting;
-        let detached = a.detached || a.native.is_some();
-        if let Some(n) = &a.native
-            && !a.detached
-        {
-            self.signal_file(&a.item, n, Some(if rejecting { 3 } else { 1 }))
-        }
-        self.end(
-            uid,
-            if rejecting {
-                Stage::Rejected
-            } else {
-                Stage::Cancelled
-            },
-            detail,
-        );
-        if detached {
-            return Ok(());
-        }
-        if rejecting
-            && self
-                .peers
-                .get(&addr)
-                .is_some_and(|(peer, _)| peer.client == Client::Nwt)
-        {
-            let (_, bytes) = self.packet(&Body::RejectFile { packet, file }, Charset::Gbk)?;
-            self.transmit(addr, None, &bytes).await?;
-            return Ok(());
-        }
-        // RELEASEFILES affects the whole packet. Other entries may still be wanted.
-        if !outgoing
-            && !self
-                .pool
-                .active
-                .values()
-                .any(|a| !a.item.outgoing && a.item.addr == addr && a.item.packet == packet)
-        {
-            let (_, bytes) = self.packet(&Body::Release(packet), Charset::Gbk)?;
-            self.transmit(addr, None, &bytes).await?;
-        }
-        Ok(())
-    }
-    pub(super) fn progress(&mut self) {
-        self.pool.replay.retain(|a| a.since.elapsed() < TTL);
-        let mut expired = vec![];
-        for a in self.pool.active.values_mut() {
-            a.update_duration();
-            let done = a.count.done();
-            a.item.resumed = a.count.resumed().min(done);
-            let sent = done - a.item.resumed;
-            let previous = a.item.bps;
-            let elapsed = a.since.elapsed();
-            if !a.item.paused && a.task.is_some() && elapsed >= Duration::from_millis(500) {
-                a.item.bps = (sent.saturating_sub(a.sample) as f64 / elapsed.as_secs_f64()) as u64;
-                a.sample = sent;
-                a.since = Instant::now();
-            }
-            let items = a.count.items();
-            if a.item.done != done
-                || previous != a.item.bps
-                || items != (a.item.items, a.item.items_done)
-            {
-                (a.item.items, a.item.items_done) = items;
-                a.item.done = done;
-                (self.emit)(Event::Transfer {
-                    item: a.item.clone(),
-                });
-            }
-            if a.item.stage == Stage::Waiting && elapsed >= TTL {
-                expired.push(a.item.uid.clone())
-            }
-        }
-        for uid in expired {
-            self.end(&uid, Stage::Expired, None)
-        }
-    }
 }
