@@ -108,6 +108,34 @@ function Welcome() {
   );
 }
 
+// Keep background activity out of the component that owns the active chat.
+function UnreadBadge() {
+  const peers = useSession((s) => s.peers);
+  let count = 0;
+  for (const key in peers) {
+    count += peers[key].unread;
+    if (count > 99) break;
+  }
+  return (
+    count > 0 && <span className="nav-count">{count > 99 ? "99+" : count}</span>
+  );
+}
+
+function InviteBadge() {
+  const peers = useSession((s) => s.peers);
+  for (const key in peers)
+    if (peers[key].seat?.state === "invited")
+      return <span className="nav-count">!</span>;
+  return null;
+}
+
+function TransferBadge() {
+  const count = useSession((s) =>
+    s.transfers.reduce((n, r) => n + Number(inProgress(r.item)), 0),
+  );
+  return count > 0 && <span className="nav-count">{count}</span>;
+}
+
 export function App() {
   const [modal, setModal] = useState<
     "settings" | "addresses" | "transfers" | "search" | "stars" | null
@@ -132,7 +160,10 @@ export function App() {
     setDrawer(false);
     void useSession.getState().locate(key, id);
   }
-  const { peers, selected, select, error, tab, unreadJump } = useSession();
+  const contact = useSession((s) => s.peers[s.selected]);
+  const tab = useSession((s) => s.tab);
+  const unreadJump = useSession((s) => s.unreadJump);
+  const error = useSession((s) => s.error);
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -146,11 +177,6 @@ export function App() {
   }, []);
   const library = modal === "search" || modal === "stars";
   const settings = modal === "settings" || modal === "addresses";
-  const contact = peers[selected];
-  const tasks = useSession(
-    (s) => s.transfers.filter((r) => inProgress(r.item)).length,
-  );
-  const unread = Object.values(peers).reduce((n, p) => n + p.unread, 0);
   function show(next: "recent" | "contacts" | "rooms") {
     useSession.setState({ tab: next });
     if (window.matchMedia("(max-width: 700px)").matches)
@@ -159,7 +185,7 @@ export function App() {
       document.querySelector<HTMLInputElement>(".searchbox input")?.focus();
   }
   function choose(key: string) {
-    select(key);
+    useSession.getState().select(key);
     setDrawer(false);
   }
   return (
@@ -177,9 +203,7 @@ export function App() {
           onClick={() => show("recent")}
         >
           <MessagesSquare />
-          {unread > 0 && (
-            <span className="nav-count">{unread > 99 ? "99+" : unread}</span>
-          )}
+          <UnreadBadge />
         </Button>
         <Button
           size="icon"
@@ -200,9 +224,7 @@ export function App() {
           onClick={() => show("rooms")}
         >
           <GroupIcon />
-          {Object.values(peers).some((p) => p.seat?.state === "invited") && (
-            <span className="nav-count">!</span>
-          )}
+          <InviteBadge />
         </Button>
         <Button
           variant="ghost"
@@ -234,7 +256,7 @@ export function App() {
           onClick={() => showTransfers("")}
         >
           <ArrowDownUp />
-          {tasks > 0 && <span className="nav-count">{tasks}</span>}
+          <TransferBadge />
         </Button>
         <Button
           size="icon"

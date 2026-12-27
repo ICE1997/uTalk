@@ -62,7 +62,11 @@ function ConnectionStatus({
   advanced: boolean;
   disabled: boolean;
 }) {
-  const { mode, waiting, network, peers, connect, disconnect } = useSession();
+  const { connect, disconnect } = useSession.getState();
+  const mode = useSession((s) => s.mode);
+  const waiting = useSession((s) => s.waiting);
+  const network = useSession((s) => s.network);
+  const peers = useSession((s) => s.peers);
   const local = mode === "local";
   const prefs = network?.prefs;
   const nativeOnly = !local && !!prefs?.nativeOnly;
@@ -247,7 +251,13 @@ function NetworkLogs({
   refreshing: boolean;
   refreshButton: React.ReactNode;
 }) {
-  const { peers, mode, bound, waiting, tcp, network, log } = useSession();
+  const peers = useSession((s) => s.peers);
+  const mode = useSession((s) => s.mode);
+  const bound = useSession((s) => s.bound);
+  const waiting = useSession((s) => s.waiting);
+  const tcp = useSession((s) => s.tcp);
+  const network = useSession((s) => s.network);
+  const log = useSession((s) => s.log);
   const adapters = network?.interfaces ?? [];
   const discovered = Object.values(peers).filter((p) => p.online && !p.seat);
   const online = discovered.filter(canText);
@@ -330,16 +340,13 @@ export function NetworkPanel({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [loading, setLoading] = useState(isTauri());
-  const {
-    network,
-    inspect,
-    configure,
-    mode,
-    bound,
-    waiting,
-    busy,
-    error: sessionError,
-  } = useSession();
+  const { inspect, configure } = useSession.getState();
+  const network = useSession((s) => s.network);
+  const mode = useSession((s) => s.mode);
+  const bound = useSession((s) => s.bound);
+  const waiting = useSession((s) => s.waiting);
+  const busy = useSession((s) => s.busy);
+  const sessionError = useSession((s) => s.error);
   const disabled = pending || busy || loading || !network;
   const prefs = network?.prefs;
   const adapters = network?.interfaces ?? [];

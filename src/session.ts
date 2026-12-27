@@ -1,4 +1,10 @@
 import { refreshMarks } from "./personal";
+import {
+  directDocument,
+  mergeMessages,
+  updateMessages,
+  updateTransfer,
+} from "./messageUpdates";
 import { department } from "./contactDirectory";
 import {
   asRoom,
@@ -185,12 +191,6 @@ export function activeRecord(r: TransferRecord) {
     ? members.some((d) => d.status === "pending" || d.status === "queued")
     : inProgress(r.item);
 }
-export function directDocument(m: Message) {
-  return !m.details && m.device?.startsWith("nwt:")
-    ? m.device.split(":").slice(0, 3).join(":")
-    : undefined;
-}
-
 export type Message = {
   device?: string | null;
   details?: PostDetails;
@@ -288,7 +288,7 @@ export type Change =
   | { action: "star"; ids: number[]; value: boolean }
   | { action: "hide" | "clear"; through: number }
   | { action: "mute"; value: boolean };
-type Session = {
+export type Session = {
   anchor: number;
   muted: string[];
   locate: (key: string, id: number) => Promise<void>;
@@ -384,11 +384,6 @@ function offline(state: Session) {
 
 const matches = (body: string, query: string) =>
   body.toLowerCase().includes(query.toLowerCase());
-const merge = (older: Message[], latest: Message[]) => {
-  const items = new Map(older.map((m) => [m.id, m]));
-  for (const row of latest) items.set(row.id, row);
-  return [...items.values()].sort((a, b) => a.id - b.id);
-};
 
 export const useSession = create<Session>((set, get) => ({
   muted: [],
@@ -593,7 +588,7 @@ export const useSession = create<Session>((set, get) => ({
       set((s) => ({
         loading: false,
         page: {
-          messages: merge(data.messages, s.page.messages),
+          messages: mergeMessages(data.messages, s.page.messages),
           more: data.more,
         },
       }));
@@ -612,7 +607,10 @@ export const useSession = create<Session>((set, get) => ({
       if (request !== token || get().selected !== key) return;
       set((s) => ({
         loading: false,
-        page: { ...s.page, messages: merge(s.page.messages, data.messages) },
+        page: {
+          ...s.page,
+          messages: mergeMessages(s.page.messages, data.messages),
+        },
       }));
     } catch (e) {
       if (token === request) set({ loading: false, error: String(e) });
@@ -860,10 +858,17 @@ export const useSession = create<Session>((set, get) => ({
       const active = s.selected === key;
       if (event.type === "revised") {
         const m = event.message;
-        const progressByMember = { ...s.progressByMember };
+        let progressByMember = s.progressByMember;
         for (const d of m.details?.deliveries ?? [])
-          if (d.uid && (m.recalled || d.status !== "pending"))
+          if (
+            d.uid &&
+            progressByMember[d.uid] &&
+            (m.recalled || d.status !== "pending")
+          ) {
+            if (progressByMember === s.progressByMember)
+              progressByMember = { ...progressByMember };
             delete progressByMember[d.uid];
+          }
         const refresh = (old: Message) =>
           old.id === m.id
             ? m
@@ -872,13 +877,7 @@ export const useSession = create<Session>((set, get) => ({
               : old;
         return {
           progressByMember,
-          peers: {
-            ...s.peers,
-            [key]: { ...current, last: current.last && refresh(current.last) },
-          },
-          ...(active
-            ? { page: { ...s.page, messages: s.page.messages.map(refresh) } }
-            : {}),
+          ...updateMessages(s, key, refresh),
           ...(m.recalled
             ? {
                 lastRecall: m.id,
@@ -941,46 +940,30 @@ export const useSession = create<Session>((set, get) => ({
               }
             : {}),
           ...(active && !s.anchor && matches(m.text, s.query)
-            ? { page: { ...s.page, messages: merge(s.page.messages, [m]) } }
-            : {}),
-        };
-      }
-      if (event.type === "transfer") {
-        const item = event.item;
-        const apply = (m: Message): Message =>
-          m.transfer?.uid === item.uid ? { ...m, transfer: item } : m;
-        return {
-          ...(item.outgoing && key.startsWith("room:")
-            ? { progressByMember: { ...s.progressByMember, [item.uid]: item } }
-            : {}),
-          transfers: s.transfers.map((r) =>
-            r.item.uid === item.uid ? { ...r, item } : r,
-          ),
-          ...(active
-            ? { page: { ...s.page, messages: s.page.messages.map(apply) } }
-            : {}),
-          ...(current.last?.transfer?.uid === item.uid
             ? {
-                peers: {
-                  ...s.peers,
-                  [key]: { ...current, last: apply(current.last) },
+                page: {
+                  ...s.page,
+                  messages: mergeMessages(s.page.messages, [m]),
                 },
               }
             : {}),
         };
       }
+      if (event.type === "transfer") return updateTransfer(s, key, event.item);
       const update = (m: Message): Message =>
         m.id === event.id
           ? { ...m, status: event.delivered ? "delivered" : "timeout" }
           : m;
       return {
-        ...patch(
-          { last: current.last && update(current.last) },
-          (event.delivered ? "已确认" : "超时") + " · 记录 " + event.id,
+        ...updateMessages(s, key, update),
+        log: addLog(
+          s.log,
+          displayEndpoint(current) +
+            "  " +
+            (event.delivered ? "已确认" : "超时") +
+            " · 记录 " +
+            event.id,
         ),
-        ...(active
-          ? { page: { ...s.page, messages: s.page.messages.map(update) } }
-          : {}),
       };
     });
   },

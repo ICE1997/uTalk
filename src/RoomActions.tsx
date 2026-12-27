@@ -606,7 +606,11 @@ function MemberList({
 
 export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const { room, me, state } = seat;
-  const { peers, mode, manage, muted, network } = useSession();
+  const { manage } = useSession.getState();
+  const peers = useSession((s) => s.peers);
+  const mode = useSession((s) => s.mode);
+  const muted = useSession((s) => s.muted);
+  const network = useSession((s) => s.network);
   const online = live(peers);
   const memberPeer = (id: string) =>
     online.find((p) =>
@@ -850,7 +854,7 @@ export function DeliveryInfo({
 }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
-  const progress = useSession((s) => s.progressByMember);
+  const progress = useSession((s) => (open ? s.progressByMember : null));
   const list = m.details!.deliveries;
   const focus = useDialogFocus();
   const share = m.transfer?.group_share;
@@ -995,7 +999,7 @@ export function DeliveryInfo({
           ) : (
             <div className="room-list">
               {list.map((d) => {
-                const current = d.uid ? progress[d.uid] : undefined;
+                const current = d.uid ? progress?.[d.uid] : undefined;
                 return (
                   <div key={d.member.id} className="room-row flex-wrap">
                     <span className="mini-face">{d.member.nick[0]}</span>

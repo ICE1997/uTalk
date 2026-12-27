@@ -2652,6 +2652,70 @@ test("批量接收文件和文件夹，历史断点提示，跳过发送任务",
     ["pickup1", "pickup2"],
   );
 });
+test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映最新状态", async (t) => {
+  const { page, edit } = await screen(t);
+  await edit.fill("输入中的草稿");
+  await page.evaluate(async () => {
+    const { useSession } = await import("/src/session.ts");
+    const messages = Array.from({ length: 600 }, (_, i) => ({
+      id: 1000 + i,
+      text: "历史记录 " + i,
+      packet: String(i),
+      status: "delivered",
+      at: 1700000000000 + i * 3000,
+    }));
+    useSession.setState({ page: { messages, more: false } });
+    window.sample = {
+      uid: "progress",
+      file: { name: "计划.bin", size: 1048576, image: false },
+      done: 0,
+      stage: "transferring",
+      outgoing: true,
+      path: null,
+      detail: null,
+    };
+    window.mockTransfer({ id: 1601, item: window.sample });
+  });
+  const card = page.locator('.line[data-id="1601"]');
+  await card.getByText("发送中 0%").waitFor();
+  const invalidations = await page.evaluate(async () => {
+    const { useSession } = await import("/src/session.ts");
+    const counts = { list: 0, history: 0 };
+    const stop = useSession.subscribe((next, old) => {
+      if (next.page !== old.page) counts.history++;
+      if (next.peers !== old.peers) counts.list++;
+    });
+    for (let i = 1; i <= 40; i++)
+      window.mockProgress({ ...window.sample, done: i * 20480 });
+    stop();
+    return counts;
+  });
+  assert.deepEqual(invalidations, { list: 0, history: 0 });
+  await card.getByText("发送中 78%").waitFor();
+  assert.match(await edit.innerText(), /输入中的草稿/);
+  await page.evaluate(() =>
+    window.mockProgress({ ...window.sample, done: 819200, paused: true }),
+  );
+  await card.getByText("已暂停 78%").waitFor();
+  const viewport = page.locator(".messages");
+  await viewport.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await page.locator('.line[data-id="1000"]').getByText("历史记录 0").waitFor();
+  await page.evaluate(() =>
+    window.mockProgress({
+      ...window.sample,
+      done: 1048576,
+      stage: "completed",
+    }),
+  );
+  await viewport.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await card.getByText("已发送", { exact: true }).waitFor();
+  assert.equal(await card.getByRole("button", { name: "暂停" }).count(), 0);
+});
+
 test("传输中心调速、批量操作和恢复确认，不再提供断点管理", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => {

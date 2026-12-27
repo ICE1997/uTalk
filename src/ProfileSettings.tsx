@@ -22,17 +22,12 @@ export function ProfileSettings({
   draft: ProfileDraft;
   change: (value: ProfileDraft) => void;
 }) {
-  const {
-    customNick,
-    deviceNick,
-    mode,
-    busy,
-    disconnect,
-    network,
-    inspect,
-    configure,
-    save,
-  } = useSession();
+  const { disconnect, inspect, configure, save } = useSession.getState();
+  const customNick = useSession((s) => s.customNick);
+  const deviceNick = useSession((s) => s.deviceNick);
+  const mode = useSession((s) => s.mode);
+  const busy = useSession((s) => s.busy);
+  const network = useSession((s) => s.network);
   const { card, error: cardError } = useOwnCard();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");

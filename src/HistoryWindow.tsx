@@ -1,8 +1,17 @@
 import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import type { TimelineRow } from "./messageTimeline";
+
+type RenderRow = (row: TimelineRow) => ReactElement;
 
 // Keep actual variable heights for off-screen chunks. A fixed row estimate
 // jumps when a page contains a folded post, a gallery or a transfer card.
-function HistoryBlock({ children }: { children: ReactElement[] }) {
+function HistoryBlock({
+  rows,
+  render,
+}: {
+  rows: TimelineRow[];
+  render: RenderRow;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number>();
   useLayoutEffect(() => {
@@ -29,20 +38,22 @@ function HistoryBlock({ children }: { children: ReactElement[] }) {
   }, []);
   return (
     <div className="history-block" ref={ref} style={{ height }}>
-      {height === undefined && children}
+      {height === undefined && rows.map(render)}
     </div>
   );
 }
 
-export function windowHistory(rows: ReactElement[]) {
-  if (rows.length <= 180) return rows;
+export function windowHistory(rows: TimelineRow[], render: RenderRow) {
+  if (rows.length <= 180) return rows.map(render);
   const blocks = [];
   for (let i = 0; i < rows.length; i += 25) {
     const chunk = rows.slice(i, i + 25);
     blocks.push(
-      <HistoryBlock key={String(chunk[0].key) + "-" + chunk.at(-1)?.key}>
-        {chunk}
-      </HistoryBlock>,
+      <HistoryBlock
+        key={chunk[0].messages[0].id + "-" + chunk.at(-1)!.messages[0].id}
+        rows={chunk}
+        render={render}
+      />,
     );
   }
   return blocks;

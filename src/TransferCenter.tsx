@@ -53,7 +53,10 @@ type Filter = {
 };
 
 function Archive({ filter }: { filter: Filter }) {
-  const { peers, transfers, lastRecall, progressByMember } = useSession();
+  const peers = useSession((s) => s.peers);
+  const transfers = useSession((s) => s.transfers);
+  const lastRecall = useSession((s) => s.lastRecall);
+  const progressByMember = useSession((s) => s.progressByMember);
   const queue = usePendingFiles(filter);
   // SQLite removes recalled cards, but a page fetched before the recall
   // may still be in flight. Keep tombstones only for this open archive.

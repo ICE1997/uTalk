@@ -11,6 +11,7 @@ import { QueuedMessage } from "./QueuedTexts";
 import { MoveHint } from "./Relocation";
 import { windowHistory } from "./HistoryWindow";
 import { department } from "./contactDirectory";
+import { groupMessages, type TimelineRow } from "./messageTimeline";
 import { DeviceBadge } from "./DeviceBadge";
 import {
   PanelRight,
@@ -88,7 +89,6 @@ import {
   charset,
   displayEndpoint,
   discoveryLabel,
-  directDocument,
   canText,
   canFiles,
   peerInfo,
@@ -134,22 +134,6 @@ const clock = new Intl.DateTimeFormat("zh-CN", {
   minute: "2-digit",
   hour12: false,
 });
-function dateLabel(at: number) {
-  const d = new Date(at);
-  return d.toDateString() === new Date().toDateString()
-    ? "今天"
-    : d.toLocaleDateString("zh-CN");
-}
-
-function sameRun(prev: Message, m: Message) {
-  return (
-    !!prev.status === !!m.status &&
-    prev.details?.author.id === m.details?.author.id &&
-    m.at >= prev.at &&
-    m.at - prev.at < 120000 &&
-    dateLabel(prev.at) === dateLabel(m.at)
-  );
-}
 const MessageRow = memo(function MessageRow({
   grouped,
   hit,
@@ -528,36 +512,32 @@ export function Conversation({
   const [atBottom, setBottom] = useState(true);
   const viewport = useRef<HTMLDivElement>(null);
   const oldHeight = useRef<number | null>(null);
-  const {
-    send,
-    page,
-    loading,
-    load,
-    query,
-    read,
-    mode,
-    busy,
-    connect,
-    anchor,
-    manage,
-    muted,
-    peers,
-    select,
-  } = useSession();
-  const relocated =
-    !p.online && p.nwt_uid && !p.changed
-      ? Object.values(peers).find(
-          (other) =>
-            other.online &&
-            !other.changed &&
-            other.nwt_uid === p.nwt_uid &&
-            other.addr !== p.addr,
-        )
-      : undefined;
+  const { send, load, read, connect, manage, select } = useSession.getState();
+  const page = useSession((s) => s.page);
+  const loading = useSession((s) => s.loading);
+  const query = useSession((s) => s.query);
+  const mode = useSession((s) => s.mode);
+  const busy = useSession((s) => s.busy);
+  const anchor = useSession((s) => s.anchor);
+  const silent = useSession((s) => s.muted.includes(p.key));
+  const peers = useSession((s) =>
+    !p.online && p.nwt_uid && !p.changed ? s.peers : undefined,
+  );
+  const relocated = useMemo(
+    () =>
+      peers &&
+      Object.values(peers).find(
+        (other) =>
+          other.online &&
+          !other.changed &&
+          other.nwt_uid === p.nwt_uid &&
+          other.addr !== p.addr,
+      ),
+    [peers, p.nwt_uid, p.addr],
+  );
   const offline = !p.online && canQueue && !p.changed && !relocated;
   const last = page.messages.at(-1)?.id;
   const lastStage = page.messages.at(-1)?.transfer?.stage;
-  const silent = muted.includes(p.key);
   const peerName = displayName(p);
   const act = useCallback<Act>(
     (action, items) => {
@@ -700,80 +680,36 @@ export function Conversation({
     !busy;
   const canRetry =
     !!mode && p.online && canText(p) && !p.changed && !sending && !busy;
-  // Avoid regrouping the entire loaded history on every editor keystroke.
+  const selecting = checks !== null;
+  const filtering = !!query;
+  const rows = useMemo(
+    () =>
+      groupMessages(page.messages, {
+        firstUnread,
+        anchor,
+        selecting,
+        searching: filtering,
+      }),
+    [page.messages, firstUnread, anchor, selecting, filtering],
+  );
   const timeline = useMemo(() => {
-    const messages = page.messages;
-    const photo = (m: Message) =>
-      !query &&
-      !m.recalled &&
-      m.transfer?.file.image &&
-      isImage(m.transfer) &&
-      m.transfer.stage === "completed" &&
-      m.transfer.file.size <= 16 * 1024 * 1024;
-    const rows = [];
-    for (let i = 0; i < messages.length; i++) {
-      const first = messages[i];
-      const prev = messages[i - 1];
-      const date = dateLabel(first.at);
-      const unread = firstUnread === first.id && !query;
-      const same = prev && !query && !unread && sameRun(prev, first);
-      const doc = directDocument(first);
-      const shared =
-        same &&
-        (doc
-          ? doc === directDocument(prev)
-          : !!first.details?.document &&
-            first.details.document === prev.details?.document);
-      if (
-        shared &&
-        prev.recalled &&
-        first.recalled &&
-        !checks &&
-        anchor !== first.id
-      )
-        continue;
-      const run = [first];
-      if (doc && !first.recalled && !query) {
-        while (i + 1 < messages.length) {
-          const next = messages[i + 1];
-          if (
-            next.recalled ||
-            firstUnread === next.id ||
-            !sameRun(first, next) ||
-            directDocument(next) !== doc
-          )
-            break;
-          run.push(next);
-          i++;
-        }
-      } else if (photo(first)) {
-        while (i + 1 < messages.length && run.length < 9) {
-          const next = messages[i + 1];
-          if (
-            !photo(next) ||
-            directDocument(next) ||
-            firstUnread === next.id ||
-            !sameRun(first, next)
-          )
-            break;
-          run.push(next);
-          i++;
-        }
-      }
-      const gallery = run.length > 1 && run.length <= 9 && run.every(photo);
-      const grouped =
-        same &&
-        !first.recalled &&
-        !prev.recalled &&
-        (shared || (!first.transfer && !prev.transfer));
+    const selected = checks && new Set(checks);
+    function render({
+      messages: run,
+      grouped,
+      gallery,
+      unread,
+      date,
+    }: TimelineRow) {
+      const first = run[0];
       const items = run.map((m, j) => (
         <MessageRow
           key={m.id}
-          grouped={j > 0 || !!grouped}
+          grouped={j > 0 || grouped}
           gallery={gallery}
           thread={p.key}
           name={peerName}
-          selected={checks ? checks.includes(m.id) : null}
+          selected={selected ? selected.has(m.id) : null}
           onToggle={toggle}
           onMenu={setMenu}
           act={act}
@@ -783,11 +719,9 @@ export function Conversation({
           retry={canRetry ? setRetry : undefined}
         />
       ));
-      rows.push(
+      return (
         <Fragment key={first.id}>
-          {(!prev ||
-            date !== dateLabel(prev.at) ||
-            first.at - prev.at >= 300000) && (
+          {date && (
             <time className="date-line">
               {date} {clock.format(first.at)}
             </time>
@@ -808,15 +742,16 @@ export function Conversation({
           ) : (
             items
           )}
-        </Fragment>,
+        </Fragment>
       );
     }
-    return anchor || checks || query ? rows : windowHistory(rows);
+    return anchor || checks || query
+      ? rows.map(render)
+      : windowHistory(rows, render);
   }, [
-    page.messages,
+    rows,
     query,
     hit,
-    firstUnread,
     checks,
     anchor,
     p.key,

@@ -74,7 +74,11 @@ export function NetworkAddresses({
   setIp: (v: string) => void;
   feedback: (message: string, failed?: boolean) => void;
 }) {
-  const { network, mode, waiting, peers, refresh } = useSession();
+  const { refresh } = useSession.getState();
+  const network = useSession((s) => s.network);
+  const mode = useSession((s) => s.mode);
+  const waiting = useSession((s) => s.waiting);
+  const peers = useSession((s) => s.peers);
   const prefs = network?.prefs;
   const adapters = network?.interfaces ?? [];
   const discovered = Object.values(peers).filter((p) => p.online && !p.seat);
