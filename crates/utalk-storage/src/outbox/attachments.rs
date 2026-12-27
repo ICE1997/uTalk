@@ -1,6 +1,7 @@
 //! 附件在磁盘检查结束后再认领。传输 UID 只属于本次尝试，旧回执不能释放新任务。
 use super::{Schedule, recipient::file_identity};
 use crate::{Error, History, Result};
+use sqlx::SqliteConnection;
 use utalk_domain::{FileSnapshot, Peer, Stage, Transfer};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,6 +15,35 @@ pub enum AttachmentFailure {
     Rejected,
     /// 连接关闭前对方可能已收到邀请，不可直接重发。
     Unknown,
+}
+
+pub(super) fn snapshot_name(snapshot: &FileSnapshot) -> Result<&str> {
+    if snapshot.size == 0
+        || !snapshot.path.is_absolute()
+        || snapshot.items.is_some_and(|n| !(1..=10000).contains(&n))
+    {
+        return Err(Error::InvalidPending);
+    }
+    snapshot
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(Error::InvalidPending)
+}
+
+pub(super) async fn store_snapshot(
+    db: &mut SqliteConnection,
+    id: i64,
+    snapshot: &FileSnapshot,
+    recover: bool,
+) -> Result<()> {
+    sqlx::query("INSERT INTO outbox_files(id,snapshot,recover) VALUES(?,?,?)")
+        .bind(id)
+        .bind(serde_json::to_string(snapshot)?)
+        .bind(recover)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 impl History {
@@ -32,17 +62,7 @@ impl History {
         let mut tx = self.0.begin().await?;
         let mut ids = Vec::with_capacity(files.len());
         for snapshot in files {
-            let name = snapshot
-                .path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or(Error::InvalidPending)?;
-            if snapshot.size == 0
-                || !snapshot.path.is_absolute()
-                || snapshot.items.is_some_and(|n| !(1..=10000).contains(&n))
-            {
-                return Err(Error::InvalidPending);
-            }
+            let name = snapshot_name(snapshot)?;
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO outbox(thread,identity,body,state,expires)
                 SELECT ?1,?2,?3,?4,CASE WHEN ?5>0 THEN unixepoch()+?5 END
@@ -56,12 +76,7 @@ impl History {
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::InvalidPending)?;
-            sqlx::query("INSERT INTO outbox_files(id,snapshot,recover) VALUES(?,?,?)")
-                .bind(id)
-                .bind(serde_json::to_string(snapshot)?)
-                .bind(!schedule.manual)
-                .execute(&mut *tx)
-                .await?;
+            store_snapshot(&mut tx, id, snapshot, !schedule.manual).await?;
             ids.push(id);
         }
         tx.commit().await?;

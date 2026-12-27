@@ -150,6 +150,47 @@ CREATE TABLE IF NOT EXISTS outbox_files (
     recover INTEGER NOT NULL
 );
 
+-- 待发引用指向原会话的消息，不复制被引正文。删除或撤回原消息时保留任务，
+-- 标为不可发送，不能把引用静默降级成普通文字。列表只读这张小表。
+CREATE TABLE IF NOT EXISTS outbox_content (
+    id INTEGER PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,
+    reply INTEGER,
+    images INTEGER NOT NULL CHECK(images BETWEEN 0 AND 16),
+    CHECK(reply IS NOT NULL OR images>0)
+);
+CREATE INDEX IF NOT EXISTS outbox_reply ON outbox_content(reply) WHERE reply IS NOT NULL;
+
+-- 只在认领时按序取回原段落。粘贴图保留二进制，磁盘图片只保存校验快照。
+CREATE TABLE IF NOT EXISTS outbox_inline (
+    id INTEGER NOT NULL REFERENCES outbox_content(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    body TEXT,
+    png BLOB,
+    snapshot TEXT,
+    PRIMARY KEY(id,position),
+    CHECK((body IS NOT NULL)+(png IS NOT NULL)+(snapshot IS NOT NULL)=1)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS discard_terminal_content AFTER UPDATE OF state ON outbox
+WHEN NEW.state IN ('expired','unknown','changed') BEGIN
+    DELETE FROM outbox_inline WHERE id=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_deleted_reply AFTER DELETE ON messages BEGIN
+    UPDATE outbox SET state='changed' WHERE id IN (SELECT id FROM outbox_content WHERE reply=OLD.id)
+        AND state IN ('waiting','manual','failed');
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_recalled_reply AFTER UPDATE OF recalled ON message_context
+WHEN NEW.recalled=1 BEGIN
+    UPDATE outbox SET state='changed' WHERE id IN (SELECT id FROM outbox_content WHERE reply=NEW.id)
+        AND state IN ('waiting','manual','failed');
+END;
+-- 正在提交的任务由发送方决定结果。只有放回队列时才检查认领期间发生的撤回。
+CREATE TRIGGER IF NOT EXISTS invalidate_released_reply AFTER UPDATE OF state ON outbox
+WHEN OLD.state='sending' AND NEW.state IN ('waiting','failed') BEGIN
+    UPDATE outbox SET state='changed' WHERE id=NEW.id AND EXISTS (
+        SELECT 1 FROM outbox_content c WHERE c.id=NEW.id AND c.reply IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM message_details WHERE thread=NEW.thread AND id=c.reply AND recalled=0));
+END;
+
 -- Local-only send authorizations. Never exported or restored from archives.
 CREATE TABLE IF NOT EXISTS group_sources (
     message_id INTEGER PRIMARY KEY REFERENCES attachments(message_id) ON DELETE CASCADE,

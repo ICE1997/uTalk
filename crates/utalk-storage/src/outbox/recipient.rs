@@ -17,7 +17,7 @@ fn identity(peer: &Peer) -> Option<String> {
     Some(format!("classic:{}:{uid}", peer.addr))
 }
 
-fn text_identity(key: &str, peer: &Peer) -> Result<Option<String>> {
+pub(super) fn text_identity(key: &str, peer: &Peer) -> Result<Option<String>> {
     if key == journal::ECHO_KEY {
         // The local echo service gets a new port on each connection.
         // The desktop additionally checks the installation's own bot key.
@@ -31,6 +31,11 @@ fn text_identity(key: &str, peer: &Peer) -> Result<Option<String>> {
 }
 
 pub(super) fn text_target(key: &str, peer: &Peer, text: &str) -> Result<String> {
+    validate_text(text)?;
+    text_identity(key, peer)?.ok_or(Error::InvalidPending)
+}
+
+pub(super) fn validate_text(text: &str) -> Result<()> {
     if text.trim().is_empty()
         || text.chars().count() > 4096
         || text
@@ -39,7 +44,7 @@ pub(super) fn text_target(key: &str, peer: &Peer, text: &str) -> Result<String> 
     {
         return Err(Error::InvalidPending);
     }
-    text_identity(key, peer)?.ok_or(Error::InvalidPending)
+    Ok(())
 }
 
 pub(super) fn file_identity(key: &str, peer: &Peer) -> Result<String> {

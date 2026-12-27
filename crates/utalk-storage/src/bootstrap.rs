@@ -82,6 +82,8 @@ pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
     sqlx::query("UPDATE outbox SET state='unknown' WHERE state='sending'")
         .execute(&mut *db)
         .await?;
+    // 离线期间过期的图文也需要释放图片，不能等用户下次打开对应会话。
+    sqlx::query(crate::outbox::EXPIRE).execute(&mut *db).await?;
     // No outstanding UDP requests survive an application restart.
     sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending'")
         .execute(&mut *db)

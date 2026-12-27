@@ -1,6 +1,11 @@
 //! 待发队列的共用配置、列表和取消入口。各类任务分别负责自己的认领条件。
 mod attachments;
+mod composition;
+#[cfg(test)]
+mod composition_tests;
+mod inline;
 mod mcp;
+mod pending;
 mod recipient;
 #[cfg(test)]
 mod tests;
@@ -9,6 +14,9 @@ mod text;
 use crate::{Error, History, Result, room_text};
 pub(super) use attachments::complete_attachment;
 pub use attachments::{AttachmentFailure, SubmissionMode};
+pub use composition::Entry;
+pub use inline::QueuedInline;
+pub use pending::Next;
 use serde::Serialize;
 use sqlx::{Row, sqlite::SqliteRow};
 pub use text::TextSubmission;
@@ -26,14 +34,17 @@ pub struct Queued {
     pub key: String,
     pub mcp: bool,
     pub file: Option<FileInfo>,
+    pub reply: Option<i64>,
+    pub images: i64,
     pub body: String,
     pub state: String,
     pub expires: Option<i64>,
 }
 
-const EXPIRE: &str = "UPDATE outbox SET state='expired'
+pub(super) const EXPIRE: &str = "UPDATE outbox SET state='expired'
     WHERE state IN ('waiting','manual','failed') AND expires<=unixepoch()";
 const QUEUED: &str = "SELECT o.id,thread,body,state,expires,attempts,identity GLOB 'mcp:*' AS mcp,
+    c.reply, coalesce(c.images,0) AS images,
     json_extract(snapshot,'$.size') AS bytes,json_extract(snapshot,'$.items') AS items";
 
 impl sqlx::FromRow<'_, SqliteRow> for Queued {
@@ -51,6 +62,8 @@ impl sqlx::FromRow<'_, SqliteRow> for Queued {
             id: row.try_get("id")?,
             key: row.try_get("thread")?,
             mcp: row.try_get("mcp")?,
+            reply: row.try_get("reply")?,
+            images: row.try_get("images")?,
             file,
             body: row.try_get("body")?,
             state: row.try_get("state")?,
@@ -100,7 +113,7 @@ impl History {
     pub async fn outbox_rows(&self, key: Option<&str>) -> Result<Vec<Queued>> {
         let mut expire = sqlx::QueryBuilder::new(EXPIRE);
         let mut rows = sqlx::QueryBuilder::new(QUEUED);
-        rows.push(" FROM outbox o LEFT JOIN outbox_files f ON o.id=f.id");
+        rows.push(" FROM outbox o LEFT JOIN outbox_files f ON o.id=f.id LEFT JOIN outbox_content c ON o.id=c.id");
         // A nullable OR predicate prevents SQLite from seeking queued_for.
         if let Some(key) = key {
             expire.push(" AND thread=").push_bind(key);
@@ -123,6 +136,7 @@ impl History {
             .await?;
         Ok(sqlx::QueryBuilder::new(QUEUED)
             .push(" FROM outbox_files f JOIN outbox o ON o.id=f.id")
+            .push(" LEFT JOIN outbox_content c ON o.id=c.id")
             .push(" WHERE o.state!='sending' ORDER BY f.id")
             .build_query_as()
             .fetch_all(&self.0)

@@ -1,6 +1,6 @@
 //! 桌面待发文字。认领与过期校验在同一条 SQL 内完成。
 use super::{
-    Schedule,
+    Schedule, SubmissionMode,
     recipient::{ready_text_target, text_target},
 };
 use crate::{Error, History, Result};
@@ -10,6 +10,10 @@ use utalk_domain::Peer;
 pub enum TextSubmission {
     Accepted,
     Failed,
+    /// 可能已经发出，不能再次投递。
+    Unknown,
+    /// 原消息已失效或图片源文件发生变化。
+    Changed,
 }
 
 impl History {
@@ -33,7 +37,9 @@ impl History {
             sqlx::query(
                 "UPDATE outbox SET body=?1,state=?2,expires=CASE WHEN ?3 IS NULL THEN expires
                     WHEN ?3>0 THEN unixepoch()+?3 ELSE NULL END
-                WHERE id=?4 AND thread=?5 AND identity=?6 AND state IN ('waiting','manual')
+                WHERE id=?4 AND thread=?5 AND state IN ('waiting','manual')
+                AND (identity=?6 OR (identity='content:'||?6 AND EXISTS (
+                    SELECT 1 FROM outbox_content WHERE id=?4 AND images=0 AND reply IS NOT NULL)))
                 AND (expires IS NULL OR expires>unixepoch())",
             )
             .bind(text)
@@ -74,18 +80,46 @@ impl History {
         peer: &Peer,
         selected: Option<i64>,
     ) -> Result<Option<(i64, String)>> {
+        let mode = if selected.is_some() {
+            SubmissionMode::Manual
+        } else {
+            SubmissionMode::Automatic
+        };
+        self.claim_text_row(key, peer, selected, mode).await
+    }
+
+    /// 自动投递只能认领刚检查过的任务。期间取消、改为手动或进入失败状态都要停下。
+    pub async fn claim_waiting_text(
+        &self,
+        key: &str,
+        peer: &Peer,
+        id: i64,
+    ) -> Result<Option<(i64, String)>> {
+        self.claim_text_row(key, peer, Some(id), SubmissionMode::Automatic)
+            .await
+    }
+
+    async fn claim_text_row(
+        &self,
+        key: &str,
+        peer: &Peer,
+        selected: Option<i64>,
+        mode: SubmissionMode,
+    ) -> Result<Option<(i64, String)>> {
         let Some(target) = ready_text_target(key, peer)? else {
             return Ok(None);
         };
         Ok(sqlx::query_as(
             "UPDATE outbox SET state='sending' WHERE id=(
             SELECT id FROM outbox WHERE thread=?1 AND identity=?2 AND (expires IS NULL OR expires>unixepoch())
-            AND ((?3 IS NULL AND state='waiting') OR (id=?3 AND state IN ('waiting','manual','failed')))
+            AND (?3 IS NULL OR id=?3)
+            AND (state='waiting' OR (?4 AND state IN ('manual','failed')))
             ORDER BY id LIMIT 1) RETURNING id,body",
         )
         .bind(key)
         .bind(target)
         .bind(selected)
+        .bind(mode == SubmissionMode::Manual)
         .fetch_optional(&self.0)
         .await?)
     }
@@ -108,6 +142,12 @@ impl History {
             TextSubmission::Accepted => "DELETE FROM outbox WHERE id=? AND state='sending'",
             TextSubmission::Failed => {
                 "UPDATE outbox SET state='failed' WHERE id=? AND state='sending'"
+            }
+            TextSubmission::Unknown => {
+                "UPDATE outbox SET state='unknown' WHERE id=? AND state='sending'"
+            }
+            TextSubmission::Changed => {
+                "UPDATE outbox SET state='changed' WHERE id=? AND state='sending'"
             }
         };
         sqlx::query(statement).bind(id).execute(&self.0).await?;
