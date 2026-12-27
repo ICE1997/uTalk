@@ -1,5 +1,4 @@
 import { Select } from "./components/ui/select";
-import { OwnCard } from "./OwnCard";
 import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
@@ -96,7 +95,6 @@ export function NetworkPanel({
   back?: () => void;
 }) {
   const [tab, setTab] = useState<NetworkTab>(initial);
-  const [department, setDepartment] = useState<string>();
   const [ip, setIp] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -361,45 +359,6 @@ export function NetworkPanel({
                 <Switch.Thumb />
               </Switch.Root>
             </div>
-            <OwnCard />
-            <form
-              className="mt-4"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (
-                  department != null &&
-                  (await save(
-                    {
-                      department: department
-                        .split("/")
-                        .map((s) => s.trim())
-                        .join("/"),
-                    },
-                    "已保存我的部门",
-                  ))
-                )
-                  setDepartment(undefined);
-              }}
-            >
-              <label htmlFor="my-department">我的部门</label>
-              <div className="mt-2 flex gap-2">
-                <Input
-                  id="my-department"
-                  value={department ?? prefs?.department ?? ""}
-                  maxLength={98}
-                  disabled={disabled}
-                  placeholder="选填，如 总部/研发/平台"
-                  onChange={(e) => setDepartment(e.target.value)}
-                />
-                <Button type="submit" disabled={disabled || department == null}>
-                  保存
-                </Button>
-              </div>
-              <p className="hint">
-                {mode === "lan" ? "保存后立即公开部门。" : "上线时公开部门。"}
-                最多三级，用 / 分隔。
-              </p>
-            </form>
             <Directory
               disabled={disabled}
               pending={setPending}

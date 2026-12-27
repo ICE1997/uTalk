@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { SettingsNavigation, SettingsPage } from "./SettingsPage";
 import { useAppearance, defaults, themes, type Appearance } from "./appearance";
-import { OwnCard, Portrait } from "./OwnCard";
+import { ProfileSettings, type ProfileDraft } from "./ProfileSettings";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
@@ -26,8 +26,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { useSession } from "./session";
 
@@ -285,26 +283,13 @@ const categories = {
 type Category = keyof typeof categories;
 
 export function Preferences({
-  close,
   addContact,
   locate,
 }: {
-  close: () => void;
   addContact: boolean;
   locate: (key: string, id: number) => void;
 }) {
-  const {
-    customNick,
-    deviceNick,
-    mode,
-    bound,
-    busy,
-    save,
-    disconnect,
-    waiting,
-  } = useSession();
-  const [override, setOverride] = useState(customNick);
-  const name = override ?? deviceNick;
+  const [draft, setDraft] = useState<ProfileDraft>({});
   const [page, show] = useState<Category>(addContact ? "network" : "profile");
   const [home, setHome] = useState<Category>("profile");
   const [pending, setPending] = useState(false);
@@ -357,97 +342,7 @@ export function Preferences({
         }
       >
         {page === "profile" ? (
-          <SettingsPage title="个人资料">
-            <section className="profile-panel">
-              <div className="profile-summary">
-                <span className="avatar">
-                  <Portrait />
-                </span>
-                <div className="min-w-0">
-                  <strong className="block truncate">
-                    {customNick ?? deviceNick}
-                  </strong>
-                  {mode && <small>断开连接后可修改昵称。</small>}
-                </div>
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!mode && !busy && name.trim()) {
-                    save(override);
-                    close();
-                  }
-                }}
-              >
-                <Field>
-                  <div className="flex items-center justify-between gap-2">
-                    <FieldLabel htmlFor="nick">显示昵称</FieldLabel>
-                    {mode && (
-                      <small className="truncate">
-                        <i data-active={!waiting} />
-                        {waiting
-                          ? "等待重连"
-                          : (mode === "local" ? "本机测试" : "在线") +
-                            " · " +
-                            bound}
-                      </small>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      id="nick"
-                      required
-                      maxLength={24}
-                      value={name}
-                      disabled={!!mode || busy}
-                      onChange={(e) => setOverride(e.target.value)}
-                    />
-                    {mode ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={async (event) => {
-                          event.preventDefault();
-                          await disconnect();
-                          close();
-                        }}
-                      >
-                        断开连接
-                      </Button>
-                    ) : (
-                      <Button type="submit" disabled={busy || !name.trim()}>
-                        保存
-                      </Button>
-                    )}
-                  </div>
-                  <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                    <Monitor className="size-3.5 shrink-0" aria-hidden />
-                    {override === null ? (
-                      <span>当前昵称跟随设备名称</span>
-                    ) : (
-                      <>
-                        <span title={deviceNick} className="truncate">
-                          设备名称 · {deviceNick}
-                        </span>
-                        {!mode && (
-                          <button
-                            type="button"
-                            className="shrink-0 text-primary hover:underline"
-                            disabled={busy}
-                            onClick={() => setOverride(null)}
-                          >
-                            使用设备名称
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </Field>
-              </form>
-              <OwnCard />
-            </section>
-          </SettingsPage>
+          <ProfileSettings draft={draft} change={setDraft} />
         ) : page === "appearance" ? (
           <AppearancePanel />
         ) : page === "desktop" ? (

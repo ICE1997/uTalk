@@ -340,11 +340,7 @@ export function App() {
             </Suspense>
           ) : settings ? (
             <Suspense fallback={<span role="status">正在加载设置…</span>}>
-              <Preferences
-                addContact={modal === "addresses"}
-                locate={locate}
-                close={() => setModal(null)}
-              />
+              <Preferences addContact={modal === "addresses"} locate={locate} />
             </Suspense>
           ) : null}
         </DialogContent>
