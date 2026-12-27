@@ -5,7 +5,6 @@ import { isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
   Cable,
-  ArrowLeft,
   Monitor,
   Network,
   Plus,
@@ -15,11 +14,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { SettingsPage } from "./SettingsPage";
 import { Input } from "@/components/ui/input";
 import {
   useSession,
@@ -39,7 +34,7 @@ const tabs = {
   logs: "网络诊断",
 };
 type NetworkTab = keyof typeof tabs;
-export type NetworkEntry = "network" | "addresses";
+type NetworkEntry = "network" | "addresses";
 
 function validIp(ip: string) {
   const parts = ip.split(".");
@@ -196,26 +191,12 @@ export function NetworkPanel({
   }
   const Icon = waiting ? WifiOff : local ? Monitor : mode ? Radio : Cable;
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          {back && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              disabled={pending}
-              aria-label="返回设置"
-              onClick={back}
-            >
-              <ArrowLeft />
-            </Button>
-          )}
-          网络与连接
-        </DialogTitle>
-        <DialogDescription className="sr-only">
-          选择通信网卡、管理定向地址或查看网络诊断。
-        </DialogDescription>
-      </DialogHeader>
+    <SettingsPage
+      title="网络与连接"
+      back={back}
+      busy={pending}
+      className="network-dialog"
+    >
       <section className="link-summary" data-waiting={!!waiting}>
         <Icon aria-hidden />
         <div className="min-w-0 flex-1">
@@ -625,6 +606,6 @@ export function NetworkPanel({
           </p>
         )
       )}
-    </>
+    </SettingsPage>
   );
 }

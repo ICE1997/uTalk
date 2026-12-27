@@ -1,12 +1,7 @@
-.settings-dialog.mcp-dialog[data-slot] {
-  max-width: min(34.5rem, calc(100vw - 2rem));
-  gap: 0.95rem;
+.mcp-dialog .preferences-content {
   font-size: 0.9rem;
   line-height: 1.55;
   overflow-wrap: anywhere;
-}
-.mcp-dialog [data-slot="dialog-title"] {
-  padding-right: 1rem;
 }
 .mcp-service {
   display: grid;
@@ -406,10 +401,6 @@
   }
   .mcp-copy button svg {
     display: none;
-  }
-  .settings-dialog.mcp-dialog[data-slot] {
-    padding: 1rem;
-    gap: 0.76rem;
   }
   .mcp-dialog .security-tabs {
     font-size: 0.84rem;

@@ -3915,6 +3915,111 @@ test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
   await rows.first().press("Alt+ArrowDown");
   assert.deepEqual(await rows.locator("strong").allTextContents(), initial);
 });
+test("统一设置六个分类和 MCP 子页共用固定布局，窄屏下只滚动内容", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    window.mcp.enabled = true;
+    window.mcp.clients = [
+      { id: "saved", name: "测试客户端", keys: ["a"], days: 7, roots: [] },
+    ];
+  });
+  await click("设置");
+  const dialog = page.getByRole("dialog");
+  const menu = dialog.getByRole("group", { name: "设置分类" });
+  const content = dialog.locator(".preferences-content");
+  const button = (name) => dialog.getByRole("button", { name, exact: true });
+  const close = button("关闭");
+  const pages = [
+    ["个人资料", dialog.getByLabel("显示昵称")],
+    ["外观与聊天", button("恢复默认外观")],
+    ["桌面与文件", dialog.getByText("文件接收目录")],
+    ["网络与连接", dialog.getByLabel("通信网卡")],
+    ["安全与隐私", button("隐私")],
+    ["AI 与 MCP", button("新增客户端")],
+  ];
+  const labels = pages.map(([label]) => label);
+  await menu.waitFor();
+  await dialog.evaluate(async (el) => {
+    await Promise.all(
+      el.getAnimations().map((animation) => animation.finished),
+    );
+  });
+  async function frame(label) {
+    const selected = menu.getByRole("button", { pressed: true });
+    assert.deepEqual(await selected.allTextContents(), [label]);
+    assert.deepEqual(await menu.getByRole("button").allTextContents(), labels);
+    assert.ok(
+      await dialog.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return (
+          box.left >= 0 &&
+          box.right <= innerWidth &&
+          box.top >= 0 &&
+          box.bottom <= innerHeight &&
+          el.scrollHeight <= el.clientHeight + 1 &&
+          [
+            el,
+            ...el.querySelectorAll(".preferences-menu, .preferences-content"),
+          ].every((part) => part.scrollWidth <= part.clientWidth + 1)
+        );
+      }),
+      label + " 超出窗口",
+    );
+    return Promise.all(
+      [dialog, menu, content, close].map((el) => el.boundingBox()),
+    );
+  }
+  for (const [width, height, colorScheme] of [
+    [1080, 720, "light"],
+    [760, 510, "dark"],
+    [360, 640, "light"],
+    [360, 640, "dark"],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme });
+    await page
+      .locator(colorScheme === "dark" ? "html.dark" : "html:not(.dark)")
+      .waitFor();
+    let base;
+    async function check(label, ready) {
+      await ready.waitFor();
+      assert.equal(await content.evaluate((el) => el.scrollTop), 0, label);
+      const bounds = await frame(label);
+      base ??= bounds;
+      assert.deepEqual(bounds, base, label + " 布局变化");
+    }
+    for (const [label, ready] of pages) {
+      await menu.getByRole("button", { name: label }).click();
+      await check(label, ready);
+      if (label === "AI 与 MCP") {
+        for (const action of ["新增客户端", "编辑授权"]) {
+          await click(action);
+          await check(label, dialog.getByLabel("客户端名称"));
+          const back = button("返回 MCP 设置");
+          const before = await back.boundingBox();
+          await click("自定义");
+          await dialog.locator(".mcp-tools summary").click();
+          const offset = await content.evaluate((el) => {
+            el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+            return el.scrollTop;
+          });
+          assert.ok(offset > 0);
+          assert.deepEqual(await frame(label), base);
+          assert.deepEqual(await back.boundingBox(), before);
+          await back.click();
+          await check(label, ready);
+        }
+      }
+      if (["网络与连接", "安全与隐私", "AI 与 MCP"].includes(label)) {
+        await click("返回设置");
+        await check(...pages[2]);
+      }
+    }
+  }
+  await close.click();
+  await dialog.waitFor({ state: "hidden" });
+});
+
 test("外观主题跟随系统、字号与密度重启后保留", async (t) => {
   const { page, click, shot, edit } = await screen(t);
   await page.emulateMedia({ colorScheme: "light" });

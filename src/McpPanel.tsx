@@ -3,7 +3,6 @@ import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
-  ArrowLeft,
   Check,
   Copy,
   FolderOpen,
@@ -19,11 +18,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { SettingsPage } from "./SettingsPage";
 import { displayName, useSession, type Contact } from "./session";
 import { groupType } from "./rooms";
 import {
@@ -1065,36 +1060,28 @@ export default function McpPanel({
           ? "重置密钥"
           : "撤销授权";
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
+    <SettingsPage
+      title={title}
+      className="mcp-dialog"
+      back={main ? back : () => go()}
+      backLabel={main ? "返回设置" : "返回 MCP 设置"}
+      busy={busy}
+      actions={
+        main &&
+        isTauri() && (
           <Button
             variant="ghost"
             size="icon-sm"
+            title="刷新"
             disabled={busy}
-            aria-label={main ? "返回设置" : "返回 MCP 设置"}
-            onClick={() => (main ? back() : go())}
+            aria-label="刷新 MCP 状态"
+            onClick={() => void run(refresh)}
           >
-            <ArrowLeft />
+            <RefreshCw />
           </Button>
-          {title}
-          {main && isTauri() && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              title="刷新"
-              disabled={busy}
-              aria-label="刷新 MCP 状态"
-              onClick={() => void run(refresh)}
-            >
-              <RefreshCw />
-            </Button>
-          )}
-        </DialogTitle>
-        <DialogDescription className="sr-only">
-          管理本机 AI 客户端的会话访问、发送权限、调用记录和消息引用。
-        </DialogDescription>
-      </DialogHeader>
+        )
+      }
+    >
       {!isTauri() ? (
         <p>请在桌面应用中管理 MCP。</p>
       ) : !status ? (
@@ -1366,6 +1353,6 @@ export default function McpPanel({
           {note}
         </p>
       )}
-    </>
+    </SettingsPage>
   );
 }

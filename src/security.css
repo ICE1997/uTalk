@@ -49,10 +49,6 @@
   width: 0.93rem;
   height: 0.93rem;
 }
-.settings-dialog.security-dialog[data-slot] {
-  max-width: min(31rem, calc(100% - 2rem));
-  gap: 1rem;
-}
 .security-tabs {
   background: var(--pane);
   padding: 0.28rem;

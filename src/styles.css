@@ -910,18 +910,6 @@ mark {
 .network-heading button {
   color: var(--color-primary);
 }
-.network-dialog[data-slot] {
-  max-width: min(30rem, calc(100% - 2rem));
-  max-height: calc(100dvh - 2rem);
-  overflow: auto;
-  grid-template-columns: minmax(0, 1fr);
-  padding: 1.35rem;
-  gap: 1rem;
-}
-.network-dialog [data-slot="dialog-title"] {
-  font-size: 1.2rem;
-  font-weight: 650;
-}
 .link-summary {
   border-radius: 0.75rem;
   background: var(--tint);

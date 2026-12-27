@@ -2,7 +2,6 @@ import { Select } from "./components/ui/select";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowLeft,
   ShieldCheck,
   LockKeyhole,
   Archive,
@@ -13,11 +12,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
+import { SettingsPage } from "./SettingsPage";
 import {
   checkLock,
   deviceAction,
@@ -401,23 +396,7 @@ export function Security({ back }: { back: () => void }) {
   const [tab, select] = useState(0);
   const info = useSecurity((s) => s.info);
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="返回设置"
-            onClick={back}
-          >
-            <ArrowLeft />
-          </Button>
-          安全与隐私
-        </DialogTitle>
-        <DialogDescription className="sr-only">
-          管理设备验证、应用锁和本地备份
-        </DialogDescription>
-      </DialogHeader>
+    <SettingsPage title="安全与隐私" back={back} className="security-dialog">
       <div className="security-tabs">
         {tabs.map(({ name, icon: Icon }, i) => (
           <button key={name} aria-pressed={i === tab} onClick={() => select(i)}>
@@ -442,6 +421,6 @@ export function Security({ back }: { back: () => void }) {
           </p>
         </div>
       )}
-    </>
+    </SettingsPage>
   );
 }

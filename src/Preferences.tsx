@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { SettingsNavigation, SettingsPage } from "./SettingsPage";
 import { useAppearance, defaults, themes, type Appearance } from "./appearance";
 import { OwnCard, Portrait } from "./OwnCard";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -16,6 +17,8 @@ import {
   Laptop,
   Network,
   FolderDown,
+  Settings2,
+  RotateCcw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +30,14 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { useSession } from "./session";
+
+const NetworkPanel = lazy(async () => ({
+  default: (await import("./NetworkPanel")).NetworkPanel,
+}));
+const Security = lazy(async () => ({
+  default: (await import("./Security")).Security,
+}));
+const McpPanel = lazy(() => import("./McpPanel"));
 
 const options = [
   {
@@ -189,90 +200,98 @@ function DownloadFolder() {
 function AppearancePanel() {
   const { value, issue, update } = useAppearance();
   return (
-    <section className="look-panel">
-      <div className="look-heading">
-        <h3>外观与聊天</h3>
+    <SettingsPage
+      title="外观与聊天"
+      actions={
         <Button size="sm" variant="ghost" onClick={() => update(defaults)}>
+          <RotateCcw />
           恢复默认外观
         </Button>
-      </div>
-      <fieldset>
-        <legend>主题</legend>
-        <div className="segments">
-          {(Object.keys(themes) as Appearance["theme"][]).map((id) => {
-            const Icon = id === "system" ? Laptop : id === "dark" ? Moon : Sun;
-            return (
+      }
+    >
+      <section className="look-panel">
+        <fieldset>
+          <legend>主题</legend>
+          <div className="segments">
+            {(Object.keys(themes) as Appearance["theme"][]).map((id) => {
+              const Icon =
+                id === "system" ? Laptop : id === "dark" ? Moon : Sun;
+              return (
+                <button
+                  key={id}
+                  aria-pressed={id === value.theme}
+                  onClick={() => update({ theme: id })}
+                >
+                  <Icon />
+                  {themes[id]}
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>消息字号</legend>
+          <div className="segments">
+            {[14, 16, 18, 20].map((font) => (
               <button
-                key={id}
-                aria-pressed={id === value.theme}
-                onClick={() => update({ theme: id })}
+                key={font}
+                aria-pressed={font === value.font}
+                onClick={() => update({ font })}
               >
-                <Icon />
-                {themes[id]}
+                {font} px
               </button>
-            );
-          })}
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend>消息字号</legend>
-        <div className="segments">
-          {[14, 16, 18, 20].map((font) => (
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>显示密度</legend>
+          <div className="segments">
             <button
-              key={font}
-              aria-pressed={font === value.font}
-              onClick={() => update({ font })}
+              aria-pressed={!value.compact}
+              onClick={() => update({ compact: false })}
             >
-              {font} px
+              标准
             </button>
-          ))}
+            <button
+              aria-pressed={value.compact}
+              onClick={() => update({ compact: true })}
+            >
+              紧凑
+            </button>
+          </div>
+        </fieldset>
+        <div className="chat-preview" aria-label="聊天预览">
+          <div className="bubble">会议时间确定了吗？</div>
+          <div className="bubble">明天上午十点见。</div>
         </div>
-      </fieldset>
-      <fieldset>
-        <legend>显示密度</legend>
-        <div className="segments">
-          <button
-            aria-pressed={!value.compact}
-            onClick={() => update({ compact: false })}
-          >
-            标准
-          </button>
-          <button
-            aria-pressed={value.compact}
-            onClick={() => update({ compact: true })}
-          >
-            紧凑
-          </button>
-        </div>
-      </fieldset>
-      <div className="chat-preview" aria-label="聊天预览">
-        <div className="bubble">会议时间确定了吗？</div>
-        <div className="bubble">明天上午十点见。</div>
-      </div>
-      {issue && (
-        <p role="alert" className="file-error">
-          {issue}
-        </p>
-      )}
-    </section>
+        {issue && (
+          <p role="alert" className="file-error">
+            {issue}
+          </p>
+        )}
+      </section>
+    </SettingsPage>
   );
 }
-const categories = [
-  ["个人资料", UserRound],
-  ["外观与聊天", Palette],
-  ["桌面与文件", Monitor],
-] as const;
+const categories = {
+  profile: ["个人资料", UserRound],
+  appearance: ["外观与聊天", Palette],
+  desktop: ["桌面与文件", Monitor],
+  network: ["网络与连接", Network],
+  security: ["安全与隐私", ShieldCheck],
+  mcp: ["AI 与 MCP", PlugZap],
+} as const;
+
+type Category = keyof typeof categories;
 
 export function Preferences({
   close,
-  openNetwork,
-  openSecurity,
-  openMcp,
+  addContact,
+  locate,
 }: {
   close: () => void;
-  openNetwork: () => void;
-  openSecurity: () => void;
-  openMcp: () => void;
+  addContact: boolean;
+  locate: (key: string, id: number) => void;
 }) {
   const {
     customNick,
@@ -286,143 +305,168 @@ export function Preferences({
   } = useSession();
   const [override, setOverride] = useState(customNick);
   const name = override ?? deviceNick;
-  const [page, show] = useState(0);
+  const [page, show] = useState<Category>(addContact ? "network" : "profile");
+  const [home, setHome] = useState<Category>("profile");
+  const [pending, setPending] = useState(false);
+
+  function choose(category: Category) {
+    if (
+      category === "profile" ||
+      category === "appearance" ||
+      category === "desktop"
+    ) {
+      setHome(category);
+    }
+    show(category);
+  }
+  const back = () => show(home);
   return (
-    <>
+    <SettingsNavigation.Provider value={setPending}>
       <div className="preferences-menu">
         <DialogHeader>
-          <DialogTitle>设置</DialogTitle>
+          <DialogTitle>
+            <Settings2 aria-hidden />
+            设置
+          </DialogTitle>
           <DialogDescription className="sr-only">
             个人资料、外观、桌面、网络、安全和 MCP
           </DialogDescription>
         </DialogHeader>
         <div role="group" aria-label="设置分类">
-          {categories.map(([name, Icon], i) => (
-            <button
-              key={name}
-              onClick={() => show(i)}
-              aria-pressed={page === i}
-            >
-              <Icon />
-              {name}
-            </button>
-          ))}
-          <button onClick={openNetwork}>
-            <Network />
-            网络与连接
-          </button>
-          <button onClick={openSecurity}>
-            <ShieldCheck />
-            安全与隐私
-          </button>
-          <button onClick={openMcp}>
-            <PlugZap />
-            AI 与 MCP
-          </button>
+          {(Object.keys(categories) as Category[]).map((key) => {
+            const [label, Icon] = categories[key];
+            return (
+              <button
+                key={key}
+                onClick={() => choose(key)}
+                disabled={pending}
+                aria-pressed={page === key}
+              >
+                <Icon aria-hidden />
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
-      <div className="preferences-content" key={page}>
-        {page === 0 ? (
-          <section>
-            <h3>个人资料</h3>
-            <div className="profile-summary">
-              <span className="avatar">
-                <Portrait />
-              </span>
-              <div className="min-w-0">
-                <strong className="block truncate">
-                  {customNick ?? deviceNick}
-                </strong>
-                {mode && <small>断开连接后可修改昵称。</small>}
+      <Suspense
+        fallback={
+          <SettingsPage title={categories[page][0]}>
+            <span role="status">加载中…</span>
+          </SettingsPage>
+        }
+      >
+        {page === "profile" ? (
+          <SettingsPage title="个人资料">
+            <section className="profile-panel">
+              <div className="profile-summary">
+                <span className="avatar">
+                  <Portrait />
+                </span>
+                <div className="min-w-0">
+                  <strong className="block truncate">
+                    {customNick ?? deviceNick}
+                  </strong>
+                  {mode && <small>断开连接后可修改昵称。</small>}
+                </div>
               </div>
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!mode && !busy && name.trim()) {
-                  save(override);
-                  close();
-                }
-              }}
-            >
-              <Field>
-                <div className="flex items-center justify-between gap-2">
-                  <FieldLabel htmlFor="nick">显示昵称</FieldLabel>
-                  {mode && (
-                    <small className="truncate">
-                      <i data-active={!waiting} />
-                      {waiting
-                        ? "等待重连"
-                        : (mode === "local" ? "本机测试" : "在线") +
-                          " · " +
-                          bound}
-                    </small>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Input
-                    id="nick"
-                    required
-                    maxLength={24}
-                    value={name}
-                    disabled={!!mode || busy}
-                    onChange={(e) => setOverride(e.target.value)}
-                  />
-                  {mode ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={async (event) => {
-                        event.preventDefault();
-                        await disconnect();
-                        close();
-                      }}
-                    >
-                      断开连接
-                    </Button>
-                  ) : (
-                    <Button type="submit" disabled={busy || !name.trim()}>
-                      保存
-                    </Button>
-                  )}
-                </div>
-                <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                  <Monitor className="size-3.5 shrink-0" aria-hidden />
-                  {override === null ? (
-                    <span>当前昵称跟随设备名称</span>
-                  ) : (
-                    <>
-                      <span title={deviceNick} className="truncate">
-                        设备名称 · {deviceNick}
-                      </span>
-                      {!mode && (
-                        <button
-                          type="button"
-                          className="shrink-0 text-primary hover:underline"
-                          disabled={busy}
-                          onClick={() => setOverride(null)}
-                        >
-                          使用设备名称
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              </Field>
-            </form>
-            <OwnCard />
-          </section>
-        ) : page === 1 ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!mode && !busy && name.trim()) {
+                    save(override);
+                    close();
+                  }
+                }}
+              >
+                <Field>
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldLabel htmlFor="nick">显示昵称</FieldLabel>
+                    {mode && (
+                      <small className="truncate">
+                        <i data-active={!waiting} />
+                        {waiting
+                          ? "等待重连"
+                          : (mode === "local" ? "本机测试" : "在线") +
+                            " · " +
+                            bound}
+                      </small>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="nick"
+                      required
+                      maxLength={24}
+                      value={name}
+                      disabled={!!mode || busy}
+                      onChange={(e) => setOverride(e.target.value)}
+                    />
+                    {mode ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={async (event) => {
+                          event.preventDefault();
+                          await disconnect();
+                          close();
+                        }}
+                      >
+                        断开连接
+                      </Button>
+                    ) : (
+                      <Button type="submit" disabled={busy || !name.trim()}>
+                        保存
+                      </Button>
+                    )}
+                  </div>
+                  <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                    <Monitor className="size-3.5 shrink-0" aria-hidden />
+                    {override === null ? (
+                      <span>当前昵称跟随设备名称</span>
+                    ) : (
+                      <>
+                        <span title={deviceNick} className="truncate">
+                          设备名称 · {deviceNick}
+                        </span>
+                        {!mode && (
+                          <button
+                            type="button"
+                            className="shrink-0 text-primary hover:underline"
+                            disabled={busy}
+                            onClick={() => setOverride(null)}
+                          >
+                            使用设备名称
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </Field>
+              </form>
+              <OwnCard />
+            </section>
+          </SettingsPage>
+        ) : page === "appearance" ? (
           <AppearancePanel />
-        ) : (
-          <section>
+        ) : page === "desktop" ? (
+          <SettingsPage title="桌面与文件">
             <DesktopOptions />
             <Separator />
             <DownloadFolder />
-          </section>
+          </SettingsPage>
+        ) : page === "network" ? (
+          <NetworkPanel
+            initial={addContact ? "addresses" : "network"}
+            back={back}
+          />
+        ) : page === "security" ? (
+          <Security back={back} />
+        ) : (
+          <McpPanel back={back} locate={locate} />
         )}
-      </div>
-    </>
+      </Suspense>
+    </SettingsNavigation.Provider>
   );
 }

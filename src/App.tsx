@@ -22,7 +22,6 @@ import {
   EmptyDescription,
   EmptyContent,
 } from "@/components/ui/empty";
-import type { NetworkEntry } from "./NetworkPanel";
 import { Separator } from "@/components/ui/separator";
 import { UsersRound as GroupIcon } from "lucide-react";
 import { Contacts } from "./Contacts";
@@ -36,17 +35,10 @@ const Conversation = lazy(async () => ({
 const Preferences = lazy(async () => ({
   default: (await import("./Preferences")).Preferences,
 }));
-const Security = lazy(async () => ({
-  default: (await import("./Security")).Security,
-}));
 const Library = lazy(async () => ({
   default: (await import("./Library")).Library,
 }));
-const NetworkPanel = lazy(async () => ({
-  default: (await import("./NetworkPanel")).NetworkPanel,
-}));
 const Transfers = lazy(() => import("./TransferCenter"));
-const McpPanel = lazy(() => import("./McpPanel"));
 
 function SelfButton({ open }: { open: () => void }) {
   useEffect(loadPortrait, []);
@@ -118,14 +110,7 @@ function Welcome() {
 
 export function App() {
   const [modal, setModal] = useState<
-    | "settings"
-    | "security"
-    | "mcp"
-    | NetworkEntry
-    | "transfers"
-    | "search"
-    | "stars"
-    | null
+    "settings" | "addresses" | "transfers" | "search" | "stars" | null
   >(null);
   const fileOpener = useRef<HTMLElement | null>(null);
   const [recoveryOnly, setRecoveryOnly] = useState(false);
@@ -160,7 +145,7 @@ export function App() {
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
   const library = modal === "search" || modal === "stars";
-  const networkOpen = modal === "network" || modal === "addresses";
+  const settings = modal === "settings" || modal === "addresses";
   const contact = peers[selected];
   const tasks = useSession(
     (s) => s.transfers.filter((r) => inProgress(r.item)).length,
@@ -256,12 +241,7 @@ export function App() {
           variant="ghost"
           aria-label="设置"
           title="设置"
-          aria-pressed={
-            modal === "settings" ||
-            modal === "network" ||
-            modal === "security" ||
-            modal === "mcp"
-          }
+          aria-pressed={settings}
           onClick={() => setModal("settings")}
         >
           <Settings />
@@ -337,15 +317,9 @@ export function App() {
               ? "library-dialog"
               : modal === "transfers"
                 ? "transfer-dialog"
-                : modal === "security"
-                  ? "settings-dialog security-dialog"
-                  : modal === "mcp"
-                    ? "settings-dialog mcp-dialog"
-                    : modal === "settings"
-                      ? "settings-dialog preferences-dialog"
-                      : networkOpen
-                        ? "network-dialog"
-                        : ""
+                : settings
+                  ? "settings-dialog preferences-dialog"
+                  : ""
           }
         >
           {library ? (
@@ -364,30 +338,12 @@ export function App() {
             <Suspense fallback={null}>
               <Transfers thread={fileKey} recovery={recoveryOnly} />
             </Suspense>
-          ) : modal === "security" ? (
-            <Suspense fallback={<span role="status">正在加载安全设置…</span>}>
-              <Security back={() => setModal("settings")} />
-            </Suspense>
-          ) : modal === "mcp" ? (
-            <Suspense fallback={<span role="status">正在加载 MCP 设置…</span>}>
-              <McpPanel back={() => setModal("settings")} locate={locate} />
-            </Suspense>
-          ) : modal === "settings" ? (
-            <Suspense fallback={<span role="status">正在加载个人设置…</span>}>
+          ) : settings ? (
+            <Suspense fallback={<span role="status">正在加载设置…</span>}>
               <Preferences
-                openMcp={() => setModal("mcp")}
-                openSecurity={() => setModal("security")}
+                addContact={modal === "addresses"}
+                locate={locate}
                 close={() => setModal(null)}
-                openNetwork={() => setModal("network")}
-              />
-            </Suspense>
-          ) : modal ? (
-            <Suspense fallback={<span role="status">正在加载网络设置…</span>}>
-              <NetworkPanel
-                initial={modal}
-                back={
-                  modal === "network" ? () => setModal("settings") : undefined
-                }
               />
             </Suspense>
           ) : null}
