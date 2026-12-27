@@ -1,4 +1,4 @@
-/* Personal tools and forwarded records share the desktop theme. */
+/* 常用语、个人标记和转发记录。 */
 .messages .queued-line[data-mine] .bubble {
   background: var(--tint);
   border: 1px dashed var(--color-primary);
@@ -54,10 +54,6 @@
 .record-rows p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.mention-options {
-  grid-template-columns: minmax(0, 1fr);
-  max-width: min(27rem, 100%);
 }
 .mention-options button:has(.phrase-option) {
   min-width: 0;
@@ -200,6 +196,8 @@
   display: flex;
   align-items: center;
   gap: 0.45rem;
+}
+.transcript-card strong {
   font-size: 0.92rem;
 }
 .transcript-card small {

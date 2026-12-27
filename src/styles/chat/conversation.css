@@ -1,0 +1,172 @@
+/* 会话标题、消息气泡、搜索和布局。窄窗口的尺寸调整在 desktop/timeline.css 中。 */
+.conversation {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  position: relative;
+  min-width: 0;
+  flex: 1;
+}
+.conversation header {
+  display: flex;
+  align-items: center;
+  gap: 0.72rem;
+  background: var(--color-background);
+  border-bottom: 1px solid var(--color-border);
+  padding: 0.62rem 0.88rem;
+}
+.conversation h2 {
+  font-size: 1.3rem;
+  font-weight: 650;
+}
+.conversation header p {
+  color: var(--hint);
+  font-size: 0.86rem;
+}
+.messages {
+  display: flex;
+  flex-direction: column;
+  padding: 1rem 1.1rem;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+.line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  position: relative;
+  border-radius: 0.8rem;
+  min-width: 0;
+}
+.line[data-mine="true"] {
+  align-items: flex-end;
+}
+.bubble {
+  background: var(--color-background);
+  max-width: 82%;
+  border-radius: 0.7rem;
+  border: 1px solid var(--color-border);
+  padding: 0.5rem 1rem;
+  font-size: var(--message-size);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.line[data-mine="true"] .bubble {
+  background: var(--sent);
+  border-color: transparent;
+}
+.line small {
+  font-size: 0.8rem;
+  display: flex;
+  align-items: center;
+  gap: 0.28rem;
+  min-height: 1.14rem;
+}
+.original-toggle {
+  margin-left: 0.2rem;
+  color: var(--color-primary);
+  border-radius: 0.2rem;
+}
+.original-toggle:hover,
+.original-toggle:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 0.16rem;
+}
+.line small[data-status="timeout"] {
+  color: var(--color-destructive);
+}
+.retry-message {
+  font-weight: 600;
+  padding: 0 0.26rem;
+  color: var(--color-primary);
+}
+.retry-message:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.retry-message:disabled {
+  color: var(--hint);
+  cursor: default;
+}
+footer {
+  background: var(--color-background);
+  border-top: 1px solid var(--color-border);
+  padding: 1rem 1.35rem;
+}
+footer > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+footer > div > button {
+  min-width: 5rem;
+}
+.backdrop {
+  display: none;
+}
+
+.history-search,
+.offline-panel {
+  display: flex;
+  align-items: center;
+  padding: 0.75rem 1.25rem;
+  background: var(--color-background);
+}
+.history-search {
+  border-bottom: 1px solid var(--color-border);
+  gap: 0.36rem;
+}
+.history-search small {
+  white-space: nowrap;
+  margin-inline: 0.35rem;
+}
+.history-search input {
+  flex: 1;
+  min-width: 0;
+}
+.offline-panel {
+  gap: 1rem;
+  justify-content: center;
+  border-top: 1px solid var(--color-border);
+  min-height: 4.4rem;
+}
+.messages .date-line {
+  align-self: center;
+  color: var(--hint);
+  font-size: 0.8rem;
+}
+.line small svg {
+  height: 0.93rem;
+  width: 0.93rem;
+}
+.line small[data-status="delivered"] svg {
+  color: var(--color-primary);
+}
+mark {
+  color: var(--warn-fg);
+  background: var(--warn-border);
+  border-radius: 3px;
+}
+.jump {
+  align-self: center;
+  margin: 0 0 0.6rem;
+}
+.conversation footer [data-slot="button"] {
+  height: 2.25rem;
+}
+@media (max-width: 420px) {
+  .history-search,
+  .offline-panel {
+    padding: 0.6rem;
+  }
+  .conversation header {
+    padding: 0.65rem 0.4rem;
+  }
+  .offline-panel {
+    gap: 0.45rem;
+  }
+}

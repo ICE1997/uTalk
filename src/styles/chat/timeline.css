@@ -1,0 +1,183 @@
+.fold-toggle {
+  display: block;
+  margin-top: 0.3rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+.line[data-mine="true"] .fold-toggle {
+  color: inherit;
+  text-decoration: underline;
+}
+.photo-series {
+  width: min(100%, 60vh, 30rem);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  align-items: end;
+}
+.photo-series[data-mine="true"] {
+  align-self: flex-end;
+}
+.photo-series .line[data-grouped] {
+  margin-top: 0;
+}
+.photo-series .image-thumb {
+  margin: 0;
+  background: var(--color-muted);
+  border-radius: 0.8rem;
+  aspect-ratio: 1;
+  height: auto;
+}
+.photo-series .line.located .image-thumb {
+  outline: 2px solid var(--color-primary);
+}
+.photo-series small {
+  flex-wrap: wrap;
+}
+.photo-series .line-tools button {
+  padding-inline: 0.17rem;
+}
+.line[data-grouped="true"] {
+  margin-top: calc(-0.44 * var(--flow));
+}
+.line[data-grouped="true"][data-mine="false"] small:empty {
+  display: none;
+}
+.jump-unread {
+  align-self: center;
+  margin: 0.3rem auto;
+  padding: 0.2rem 0.85rem;
+  border-radius: 99px;
+  color: var(--accent-ink);
+  background: var(--color-muted);
+  font-size: 0.8rem;
+}
+.unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--accent-ink);
+  font-size: 0.78rem;
+}
+.unread-divider::before,
+.unread-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: currentColor;
+  opacity: 0.24;
+}
+
+.history-block,
+.direct-document {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+}
+.direct-document {
+  gap: 1rem;
+  background: var(--color-background);
+  width: fit-content;
+  align-self: flex-start;
+  max-width: min(88%, 22.85rem);
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.2rem 0.95rem 0.95rem;
+}
+.direct-document[data-mine="true"] {
+  align-self: flex-end;
+  background: var(--tint);
+  border-color: var(--tint-border);
+  border-radius: 0.95rem 0.2rem 0.95rem 0.95rem;
+}
+.direct-document .line[data-mine] .bubble {
+  max-width: 100%;
+  color: inherit;
+  background: none;
+  padding: 0;
+  align-self: flex-start;
+}
+.direct-document .line[data-mine] .file-card {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+.line .file-card {
+  padding: 0.68rem 1rem;
+  width: min(100%, 23.5rem);
+  border-radius: 0.72rem;
+}
+.line .file-card[data-photo="true"] {
+  width: fit-content;
+  min-width: min(100%, 13rem);
+  max-width: min(100%, 25rem);
+}
+.line .file-card[data-photo="true"] .image-thumb {
+  height: auto;
+  min-height: 2rem;
+  margin: 0 0 0.55rem;
+  background: transparent;
+}
+.line .file-card[data-photo="true"] .image-thumb img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(48vh, 24rem);
+}
+.line .file-card[data-photo="true"] .file-icon {
+  display: none;
+}
+.photo-series:not([data-count="2"], [data-count="4"]) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.photo-series .image-thumb img {
+  height: 100%;
+  object-fit: cover;
+}
+.photo-series .line {
+  align-self: start;
+}
+.photo-series .line > small,
+.direct-document .line:not(:last-child) > small:not([data-status="timeout"]) {
+  position: absolute;
+  z-index: 1;
+  right: 0.35rem;
+  max-width: 100%;
+  padding: 0.18rem 0.28rem;
+  background: var(--color-background);
+  box-shadow: 0 1px 7px #0a302521;
+  border-radius: 0.45rem;
+  opacity: 0;
+  pointer-events: none;
+}
+.direct-document .line:not(:last-child) > small:not([data-status="timeout"]) {
+  bottom: calc(100% - 0.25rem);
+}
+:is(.photo-series, .direct-document)
+  .line:is(:hover, :focus-within)
+  > small:not([data-status="timeout"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.direct-document .line[data-mine] .file-card[data-photo="true"] {
+  max-width: min(100%, 21rem);
+}
+.direct-document .line:not(:last-child) {
+  margin-bottom: 0.22rem;
+}
+.photo-series .line > small {
+  font-size: 0;
+  gap: 0;
+  bottom: 0.35rem;
+}
+.photo-series .line > small .line-tools {
+  flex-wrap: wrap;
+}
+.line.located {
+  background: #fac54526;
+  box-shadow: 0 0 0 0.24rem #fac54526;
+}

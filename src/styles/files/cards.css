@@ -1,0 +1,158 @@
+.file-tools,
+.file-top,
+.file-actions,
+.file-meta,
+.file-meta span,
+.task-peer,
+.task-toggle {
+  display: flex;
+  align-items: center;
+}
+.composer > .file-tools {
+  gap: 0.5rem;
+  color: var(--color-foreground);
+  margin: 0;
+  justify-content: flex-start;
+}
+.composer .file-tools button {
+  min-width: 0;
+}
+.composer .compose-toolbar {
+  margin: 0;
+  justify-content: flex-end;
+  gap: 1rem;
+}
+.composer .compose-toolbar small {
+  font-size: 0.78rem;
+}
+.composer .compose-send [data-slot="button"] {
+  height: 2.4rem;
+  font-size: 0.98rem;
+}
+.composer .compose-send [data-slot="button"]:first-child {
+  padding-inline: 1rem;
+}
+.file-tools {
+  gap: 0.1rem;
+  color: var(--accent-ink);
+}
+.file-tools small {
+  margin-left: 0.55rem;
+}
+.file-tools [data-slot] svg {
+  height: 1.2rem;
+  width: 1.2rem;
+}
+.file-card {
+  width: 20rem;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.85rem;
+  background: var(--color-background);
+  border: 1px solid var(--color-border);
+  border-radius: 0.2rem 0.85rem 0.85rem 0.85rem;
+  box-shadow: 0 2px 4px #14392e05;
+}
+.line[data-mine="true"] .file-card {
+  background: var(--tint);
+  border-color: var(--tint-border);
+  border-radius: 0.85rem 0.2rem 0.85rem 0.85rem;
+}
+.file-top {
+  gap: 0.7rem;
+  font-size: 0.91rem;
+}
+.file-top strong {
+  font-weight: 600;
+}
+.file-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.65rem;
+  height: 2.9rem;
+  border-radius: 0.6rem;
+  background: var(--surface-selected);
+  color: var(--accent-ink);
+}
+.file-icon[data-kind="sheet"] {
+  background: #13854d;
+  color: #fff;
+}
+.file-icon[data-kind="sheet"] svg {
+  width: 1.68rem;
+  height: 1.68rem;
+  stroke-width: 1.7;
+}
+.file-icon svg {
+  width: 1.45rem;
+  height: 1.45rem;
+}
+.file-meta,
+.task-peer,
+.file-actions span {
+  font-size: 0.76rem;
+  color: var(--shade);
+}
+.file-meta {
+  gap: 0.5rem;
+  margin-top: 0.18rem;
+  flex-wrap: wrap;
+  row-gap: 0.1rem;
+}
+.file-meta span {
+  gap: 0.22rem;
+}
+.file-meta svg,
+.task-peer svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+.file-card[data-stage="completed"] .file-meta span,
+.file-card[data-stage="transferring"] .file-meta span,
+.file-top button {
+  color: var(--color-primary);
+}
+.file-card[data-stage="failed"] .file-meta span,
+.file-error {
+  color: var(--color-destructive);
+}
+.file-error {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+  margin-top: 0.5rem;
+}
+.file-actions {
+  justify-content: flex-end;
+  gap: 0.25rem;
+  margin-top: 0.65rem;
+}
+.file-actions span {
+  margin-right: auto;
+}
+.file-card progress {
+  display: block;
+  width: 100%;
+  height: 0.34rem;
+  margin-top: 0.7rem;
+  accent-color: var(--accent-ink);
+  border-radius: 1rem;
+  overflow: hidden;
+}
+.file-card progress::-webkit-progress-bar {
+  background: var(--color-input);
+}
+.file-card progress::-webkit-progress-value {
+  background: var(--color-primary);
+  border-radius: 1rem;
+}
+.file-card .file-actions span {
+  flex: 1 0 8rem;
+  min-width: 0;
+}
+.line .file-actions span {
+  flex-basis: 100%;
+}
+.file-card .file-top [data-slot="button"] {
+  flex-shrink: 0;
+}

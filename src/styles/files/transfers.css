@@ -1,0 +1,309 @@
+/* 传输任务、拖放、批量操作与文件归档。 */
+.task-list .file-top {
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.task-list .file-top > .flex-1 {
+  min-width: min(12rem, 100%);
+}
+.task-list .file-card:has(+ .group-task) {
+  border-bottom: 0;
+  border-radius: 0.75rem 0.75rem 0 0;
+  padding-bottom: 0.35rem;
+}
+.task-list .file-card {
+  width: 100%;
+  border-radius: 0.75rem;
+}
+.task-peer {
+  gap: 0.3rem;
+  margin-bottom: 0.4rem;
+}
+.task-peer time {
+  margin-left: auto;
+  flex: none;
+}
+.empty-files {
+  display: grid;
+  place-items: center;
+  gap: 0.6rem;
+  padding: 3rem 0;
+  color: var(--hint);
+}
+.image-thumb,
+.preview-draft {
+  display: grid;
+  place-items: center;
+  background: var(--color-muted);
+  width: 100%;
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+.image-thumb {
+  height: 10rem;
+  margin-bottom: 0.8rem;
+}
+.image-thumb img {
+  width: 100%;
+  height: 10rem;
+  object-fit: contain;
+}
+.preview-draft {
+  max-height: 48vh;
+  object-fit: contain;
+}
+@media (max-width: 900px) {
+  .file-tools small:not(.clip-hint) {
+    display: none;
+  }
+  .file-tools .clip-hint {
+    font-size: 0.72rem;
+  }
+}
+.file-drop {
+  pointer-events: none;
+  position: absolute;
+  inset: 0.8rem;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 1rem;
+  background: #f2fcf9ed;
+  border: 2px dashed var(--color-primary);
+  color: var(--accent-ink);
+  backdrop-filter: blur(4px);
+}
+.file-drop svg {
+  width: 2.6rem;
+  height: 2.6rem;
+  margin-bottom: 0.45rem;
+}
+.file-drop strong {
+  font-size: 1.12rem;
+}
+.file-drop span {
+  font-size: 0.85rem;
+  color: var(--hint);
+  max-width: 90%;
+  overflow-wrap: anywhere;
+}
+.batch-dialog[data-slot] {
+  max-width: min(27rem, calc(100% - 2rem));
+  max-height: 94dvh;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: auto;
+}
+.draft-list {
+  overflow: auto;
+  max-height: 45dvh;
+  min-height: 3.5rem;
+}
+.draft-list .file-top {
+  padding: 0.55rem 0.1rem;
+}
+.draft-list .file-top + .file-top {
+  border-top: 1px solid var(--color-border);
+}
+.pending-block {
+  border: 1px solid var(--color-border);
+  border-radius: 0.7rem;
+  padding: 0.65rem 0.8rem;
+  background: var(--color-background);
+}
+.group-task {
+  border: 1px solid var(--color-border);
+  border-top: 0;
+  border-radius: 0 0 0.75rem 0.75rem;
+  padding: 0.25rem 0.85rem 0.8rem;
+  font-size: 0.8rem;
+  color: var(--hint);
+}
+.group-task .delivery-button svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+.group-task .delivery-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.83rem;
+  color: var(--accent-ink);
+  background: var(--tint);
+  border-radius: 0.5rem;
+  padding: 0.26rem 0.55rem;
+  margin: 0;
+}
+.group-task progress::-webkit-progress-bar,
+.room-row progress::-webkit-progress-bar {
+  background: var(--color-muted);
+  border-radius: 9px;
+}
+.group-task progress::-webkit-progress-value,
+.room-row progress::-webkit-progress-value {
+  background: var(--color-primary);
+  border-radius: 9px;
+}
+.group-task progress {
+  appearance: none;
+  border: none;
+  display: block;
+  width: 100%;
+  height: 0.42rem;
+  margin-top: 0.35rem;
+  accent-color: var(--color-primary);
+}
+.transfer-dialog .task-toggle {
+  gap: 0.25rem 0.8rem;
+}
+.transfer-dialog[data-slot] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+  max-width: min(46rem, calc(100% - 2rem));
+  height: min(45rem, 92dvh);
+  gap: 0.95rem;
+  padding: 1.35rem;
+}
+.archive-content {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.bulk-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  background: var(--tint);
+  border-radius: 0.65rem;
+  padding: 0.25rem 0.45rem;
+  color: var(--color-primary);
+}
+.transfer-dialog input[type="checkbox"] {
+  accent-color: var(--color-primary);
+  width: 1rem;
+  height: 1rem;
+}
+.task-list .file-speed {
+  white-space: normal;
+}
+.archive-search {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.file-actions select,
+.archive-search select {
+  max-width: 8rem;
+  font-size: 0.82rem;
+}
+.archive-filters {
+  min-width: 0;
+}
+.task-toggle {
+  border-bottom: 1px solid var(--color-border);
+  gap: 1.05rem;
+  flex-wrap: wrap;
+  margin-top: 0.85rem;
+  row-gap: 0.3rem;
+}
+.task-toggle button {
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--hint);
+  padding: 0.25rem 0.1rem 0.6rem;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+.task-toggle button[aria-pressed="true"] {
+  color: var(--accent-ink);
+  border-color: var(--accent-ink);
+  font-weight: 650;
+}
+.task-toggle button:hover {
+  color: var(--accent-ink);
+}
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 0.35rem;
+  overscroll-behavior: contain;
+}
+.task-list > div {
+  min-width: 0;
+  flex: none;
+}
+.file-resume {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.file-resume svg {
+  flex-shrink: 0;
+}
+.file-card .file-speed {
+  font-size: 0.75rem;
+  color: var(--accent-ink);
+  margin-top: 0.45rem;
+}
+.file-icon[data-kind="folder"] {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.file-icon[data-kind="archive"] {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.file-icon[data-kind="document"] {
+  background: var(--note-bg);
+  color: var(--note-fg);
+}
+.file-card .file-actions {
+  flex-wrap: wrap;
+  row-gap: 0.45rem;
+}
+.file-card .file-actions span {
+  max-width: 100%;
+}
+.file-card[data-stage="queued"] .file-meta span {
+  color: var(--warn-fg);
+}
+.file-icon.thumbnail {
+  overflow: hidden;
+}
+.file-icon.thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+@media (max-width: 700px) {
+  .transfer-dialog[data-slot] {
+    padding: 1rem;
+  }
+  .task-toggle {
+    gap: 0.5rem;
+    row-gap: 0.2rem;
+  }
+  .task-toggle button {
+    font-size: 0.8rem;
+  }
+  .archive-search select {
+    width: 6.6rem;
+  }
+  .archive-search {
+    gap: 0.35rem;
+  }
+  .archive-search input {
+    font-size: 0.8rem;
+  }
+}

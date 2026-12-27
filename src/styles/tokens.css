@@ -1,0 +1,76 @@
+/* Tailwind 与 WebView2 共用这些颜色和尺寸。深色覆盖在 dark.css 中定义。 */
+@custom-variant dark (&:where(.dark, .dark *));
+@theme {
+  --color-background: #fff;
+  --color-foreground: #17242c;
+  --color-muted: #eff4f7;
+  --color-muted-foreground: #60707c;
+  --color-primary: #087668;
+  --color-primary-foreground: #fff;
+  --color-border: #dce5eb;
+  --color-input: #dce3e3;
+  --color-ring: #29a483;
+  --color-popover: #fff;
+  --color-popover-foreground: #151d21;
+  --color-destructive: #ac382c;
+}
+:root {
+  font-family:
+    "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--color-foreground);
+  font-size: clamp(14px, 1.5vw, 16px);
+  --rail: #0b403e;
+  --selected: #147369;
+  --pane: #ebf2f8;
+  --hint: #61717e;
+  --rail-width: 4.75rem;
+  --message-size: 16px;
+  --list-width: 286px;
+  --sent: #ccf5db;
+  --surface-hover: #f0f5f7;
+  --surface-selected: #e0f6ee;
+  --row-spacing: 0.93rem;
+  --face: 2.42rem;
+  --flow: 1rem;
+  color-scheme: light;
+  --accent-ink: #10584e;
+  --tint: #edf8f4;
+  --tint-border: #cce8e0;
+  --shade: #4d606b;
+  --note-bg: #eaf3fe;
+  --note-fg: #23568e;
+  --warn-bg: #fff3de;
+  --warn-fg: #8d500e;
+  --warn-border: #ecd5a9;
+  --danger-bg: #ffe9e4;
+}
+
+* {
+  border-color: var(--color-border);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--hint) 36%, transparent) transparent;
+}
+button {
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: -2px;
+}
+
+/* The conversation list, timeline and composer share a density setting. */
+:root[data-density="compact"] {
+  --row-spacing: 0.48rem;
+  --face: 1.98rem;
+  --flow: 0.68rem;
+}
+:root[data-density="compact"] .bubble {
+  padding: 0.33rem 0.74rem;
+}
+:root[data-density="compact"] .line {
+  gap: 0.16rem;
+}
+:root[data-density="compact"] .person .avatar {
+  width: 2.26rem;
+  height: 2.26rem;
+}

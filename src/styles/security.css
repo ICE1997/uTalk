@@ -1,17 +1,17 @@
 .peer-security,
-.device-badge,
 .security-section h3,
 .security-tabs,
 .security-tabs button,
 .block-device,
 .fingerprint button,
-.security-accept,
-.security-row {
+.security-accept {
   display: flex;
   align-items: center;
   gap: 0.45rem;
 }
 .device-badge {
+  display: flex;
+  align-items: center;
   font-size: 0.74rem;
   font-weight: 550;
   line-height: 1.5;
@@ -78,6 +78,10 @@
 .verify-key {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+}
+.security-section,
+.security-item,
+.verify-key {
   gap: 0.58rem;
 }
 .security-body {
@@ -103,8 +107,6 @@
 .security-section p,
 .device-state p,
 .security-note,
-.security-item code,
-.security-confirm p,
 .lock-page p {
   color: var(--shade);
   font-size: 0.82rem;
@@ -113,14 +115,19 @@
 }
 .security-item code {
   font-size: 0.76rem;
+  color: var(--shade);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 .security-note,
 .security-confirm,
 .device-state,
 .fingerprint {
   padding: 0.85rem 1rem;
-  background: var(--pane);
   border-radius: 0.68rem;
+}
+.security-note {
+  background: var(--pane);
 }
 .security-confirm {
   background: var(--warn-bg);
@@ -128,6 +135,9 @@
 .security-confirm p {
   color: var(--warn-fg);
   margin-bottom: 0.65rem;
+  font-size: 0.82rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 .security-confirm button + button {
   margin-left: 0.5rem;
@@ -137,6 +147,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.security-row {
+  gap: 0.45rem;
 }
 .security-row input,
 .security-accept input {

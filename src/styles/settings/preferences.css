@@ -1,77 +1,3 @@
-:root {
-  color-scheme: light;
-  --accent-ink: #10584e;
-  --tint: #edf8f4;
-  --tint-border: #cce8e0;
-  --shade: #4d606b;
-  --note-bg: #eaf3fe;
-  --note-fg: #23568e;
-  --warn-bg: #fff3de;
-  --warn-fg: #8d500e;
-  --warn-border: #ecd5a9;
-  --danger-bg: #ffe9e4;
-}
-:root.dark {
-  color-scheme: dark;
-  --color-background: #19252e;
-  --color-foreground: #e5eef4;
-  --color-muted: #24343f;
-  --color-muted-foreground: #a4b7c5;
-  --color-primary: #63d5bc;
-  --color-primary-foreground: #072e2a;
-  --color-border: #30424e;
-  --color-input: #405361;
-  --color-ring: #53cbb2;
-  --color-popover: #19252e;
-  --color-popover-foreground: #e5eef4;
-  --color-destructive: #ff9e96;
-  --rail: #0b2e2e;
-  --selected: #155f58;
-  --pane: #101b24;
-  --hint: #a6b7c4;
-  --sent: #154f46;
-  --surface-hover: #21333f;
-  --surface-selected: #214741;
-  --accent-ink: #8de9ce;
-  --tint: #1d3737;
-  --tint-border: #315651;
-  --shade: #bdcdd6;
-  --note-bg: #203c55;
-  --note-fg: #9bcaff;
-  --warn-bg: #3f3424;
-  --warn-fg: #ffcd83;
-  --warn-border: #665132;
-  --danger-bg: #482e33;
-}
-.dark .unread,
-.dark .pick-dot:has(svg) {
-  color: var(--color-primary-foreground);
-}
-.dark .message-face[data-tone="self"] {
-  background: #197666;
-}
-.dark [data-tone]:not([data-tone="self"]) {
-  filter: brightness(0.87);
-}
-.dark .avatar i {
-  border-color: var(--color-background);
-}
-.dark mark {
-  background: #805f22;
-  color: #fff6d1;
-}
-.dark .choice-dot:not([aria-checked="true"]) {
-  color: transparent;
-}
-.dark .traffic svg path {
-  stroke: var(--color-border);
-}
-.dark .traffic svg g:first-of-type {
-  color: var(--color-primary);
-}
-.dark .traffic svg g:last-of-type {
-  color: var(--note-fg);
-}
 .preferences-dialog.settings-dialog[data-slot] {
   --settings-header: 4rem;
   --settings-inset: 1.55rem;
@@ -195,8 +121,10 @@
 .profile-panel,
 .look-panel {
   display: grid;
-  gap: 1.3rem;
   grid-template-columns: minmax(0, 1fr);
+}
+.look-panel {
+  gap: 1.3rem;
 }
 .profile-panel {
   gap: 1.15rem;
