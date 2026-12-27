@@ -4,6 +4,7 @@ use utalk_core::{
     CheckedOffer,
     rooms::{Inline, Post},
 };
+use utalk_service::routing::DirectText;
 use utalk_storage::group_jobs::Trigger;
 use uuid::Uuid;
 
@@ -80,9 +81,8 @@ impl Dispatch<'_> {
         let batch = &self.batch;
         let mut failed = false;
         if !batch.texts.is_empty() {
-            match self
-                .handle
-                .tracked_text_for(peer, self.text.clone(), self.proposal.quote.clone())
+            match DirectText::new(peer, self.text.clone(), self.proposal.quote.clone())
+                .track(self.handle)
                 .await
             {
                 Ok(receipt) => {

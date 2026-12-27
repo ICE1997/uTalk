@@ -2,13 +2,14 @@
 //! Only the acknowledged prefix is removed from the local composer. This is a
 //! submission cursor, not a guarantee of remote delivery.
 use crate::{
-    Connection, chat, files,
+    Connection, files,
     rooms::{self, Target},
     selection::{Picked, remember, take_selected},
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use utalk_core::{Handle, Peer};
+use utalk_service::{compose, routing::DirectText};
 use utalk_storage::{
     History,
     journal::{ECHO_KEY, peer_key},
@@ -224,11 +225,7 @@ impl Composition {
                 let post = rooms::compose_post(db, room, String::new(), reply, vec![]).await?;
                 handle.post_rich(post, parts).await
             } else {
-                let quote = if let Some(id) = reply {
-                    Some(chat::quote_for(db, &self.key, id).await?)
-                } else {
-                    None
-                };
+                let quote = compose::reply(db, &self.key, reply).await?;
                 let device = self.peer.nwt_uid.clone().ok_or("内网通设备已离线")?;
                 handle
                     .native_rich(self.peer.addr, device, parts, quote)
@@ -260,12 +257,10 @@ impl Composition {
                 .await?;
             handle.post(post, None).await
         } else {
-            let quote = if let Some(id) = reply {
-                Some(chat::quote_for(db, &self.key, id).await?)
-            } else {
-                None
-            };
-            handle.text_for(&self.peer, text.into(), quote).await
+            let quote = compose::reply(db, &self.key, reply).await?;
+            DirectText::new(&self.peer, text.into(), quote)
+                .submit(handle)
+                .await
         }
         .map_err(|e| e.to_string())
     }

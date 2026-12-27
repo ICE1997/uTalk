@@ -61,15 +61,15 @@ pub(super) async fn seed(bridge: &Bridge, port: u16, name: &str, text: &str) -> 
 
 // Two fresh secure identities bound to OS-assigned loopback ports. No broadcast.
 pub(super) type Events = tokio::sync::mpsc::UnboundedReceiver<Event>;
-pub(super) async fn launch(cfg: crate::Config) -> (crate::Handle, Events) {
+pub(super) async fn launch(cfg: utalk_core::Config) -> (utalk_core::Handle, Events) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let node = crate::secure::start(
+    let node = utalk_core::secure::start(
         cfg,
-        crate::Book {
+        utalk_core::rooms::Book {
             me: utalk_core::rooms::new_id(),
             ..Default::default()
         },
-        crate::Identity::generate().unwrap(),
+        utalk_core::secure::Identity::generate().unwrap(),
         Policy::default(),
         move |e| {
             let _ = tx.send(e);
@@ -80,9 +80,11 @@ pub(super) async fn launch(cfg: crate::Config) -> (crate::Handle, Events) {
     (node, rx)
 }
 
-pub(super) async fn pair(bridge: &Bridge) -> (String, crate::Handle, crate::Handle, Events) {
-    let (b, mut rb) = launch(crate::Config::local("本机测试员".into())).await;
-    let mut cfg = crate::Config::local("发送测试".into());
+pub(super) async fn pair(
+    bridge: &Bridge,
+) -> (String, utalk_core::Handle, utalk_core::Handle, Events) {
+    let (b, mut rb) = launch(utalk_core::Config::local("本机测试员".into())).await;
+    let mut cfg = utalk_core::Config::local("发送测试".into());
     cfg.targets.push(b.addr());
     let (a, mut ra) = launch(cfg).await;
     let mut journal = Journal::new(bridge.store.db.clone(), None);

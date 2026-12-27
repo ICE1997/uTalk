@@ -421,6 +421,7 @@ impl Bridge {
     pub fn observe(&self, notice: &Notice) {
         self.store.observe(notice);
     }
+    #[cfg(test)]
     pub(crate) fn online_peer(&self, key: &str) -> Option<Peer> {
         self.store.live.lock().unwrap().online.get(key).cloned()
     }

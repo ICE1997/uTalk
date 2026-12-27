@@ -61,7 +61,7 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
             let _ = tx.try_send(());
         }
     });
-    crate::connect(
+    crate::session::connect(
         app.clone(),
         app.state::<Connection>(),
         db.clone(),
@@ -101,7 +101,8 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
         .ok_or("no thread")?;
     if thread.unread != 1
         || thread.last.text != "后台测试"
-        || crate::mark_read(main, db.clone(), thread.key.clone(), thread.last.id).await? != 0
+        || crate::timeline::mark_read(main, db.clone(), thread.key.clone(), thread.last.id).await?
+            != 0
     {
         return Err("hidden chat lost its unread marker".into());
     }

@@ -6,11 +6,30 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, State, Window};
-use utalk_core::{Charset, Peer, Quote};
+use utalk_core::{Charset, Peer};
+pub(crate) use utalk_service::compose::ForwardSource;
+use utalk_service::{compose::quote_for, routing::DirectText};
 use utalk_storage::{
     Change, History, Hit, Message, Page, Search,
     journal::{ECHO_KEY, peer_key},
 };
+
+#[tauri::command]
+pub(super) async fn send_message(
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    source: Option<ForwardSource>,
+    peer: utalk_core::Peer,
+    text: String,
+) -> Result<(), String> {
+    if let Some(source) = source {
+        source.check(&db).await?;
+    }
+    DirectText::new(&peer, text, None)
+        .submit(&node(&state).await?)
+        .await
+        .map_err(|e| e.to_string())
+}
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -89,39 +108,10 @@ pub async fn reply_message(
         s.node.clone()
     };
     let quote = quote_for(&db, &key, id).await?;
-    handle.text_for(&peer, text, Some(quote)).await.map_err(err)
-}
-
-pub(crate) async fn quote_for(db: &History, key: &str, id: i64) -> Result<Quote, String> {
-    let original = db.get_message(key, id).await.map_err(err)?;
-    if original.recalled {
-        return Err("原消息已撤回".into());
-    }
-    Ok(Quote {
-        packet: original.packet.parse().map_err(err)?,
-        mine: original.status.is_some(),
-        excerpt: Quote::excerpt(&original.text),
-        local: Some(id),
-    })
-}
-
-#[derive(Deserialize)]
-pub struct ForwardSource {
-    key: String,
-    ids: Vec<i64>,
-}
-impl ForwardSource {
-    pub async fn check(self, db: &History) -> Result<(), String> {
-        if self.ids.is_empty() || self.ids.len() > 20 {
-            return Err("请选择 1–20 条消息".into());
-        }
-        for id in self.ids {
-            if db.get_message(&self.key, id).await.map_err(err)?.recalled {
-                return Err("原消息已撤回".into());
-            }
-        }
-        Ok(())
-    }
+    DirectText::new(&peer, text, Some(quote))
+        .submit(&handle)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

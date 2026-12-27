@@ -104,7 +104,7 @@ pub async fn recall_message(
     // The owner task can accept a retry just before its receipt is journaled.
     // Do not omit that recipient from an immediate withdrawal.
     let _guard = if key.starts_with("room:") {
-        let guard = crate::room_text::HANDOFF.lock().await;
+        let guard = crate::room_text::handoff(id).await;
         if db.room_text_submitting(id).await.map_err(err)? {
             return Err("群文字正在提交，请稍后再撤回".into());
         }
@@ -240,7 +240,10 @@ async fn distribute(
             failures: vec![],
         };
         if !text.trim().is_empty() {
-            match handle.text_for(&p, text.clone(), None).await {
+            match utalk_service::routing::DirectText::new(&p, text.clone(), None)
+                .submit(handle)
+                .await
+            {
                 Ok(()) => report.sent += 1,
                 Err(e) => report.failures.push(err(e)),
             }
