@@ -11,6 +11,7 @@ mod composition;
 mod dialogs;
 mod files;
 mod group_jobs;
+mod mcp;
 mod network;
 mod outbox;
 mod personal;
@@ -215,6 +216,9 @@ async fn write_events(
                 detail: format!("本地记录写入失败，消息可能不完整。{e}"),
             },
         };
+        if let Some(bridge) = app.try_state::<mcp::Bridge>() {
+            bridge.observe(&notice);
+        }
         if let Notice::Revisions { key, messages } = notice {
             for message in messages {
                 let _ = app.emit(
@@ -292,6 +296,9 @@ async fn write_events(
         {
             files::auto_image(&app, &handle, key, t.uid.clone()).await;
         }
+    }
+    if let Some(bridge) = app.try_state::<mcp::Bridge>() {
+        bridge.offline();
     }
     journal.finish().await.map_err(|e| e.to_string())
 }
@@ -509,6 +516,9 @@ fn main() {
             let db = tauri::async_runtime::block_on(History::open(&dir.join("history.sqlite3")))?;
             let vault = security::Vault::open(&dir)?;
             tauri::async_runtime::block_on(vault.cleanup(&db)).map_err(std::io::Error::other)?;
+            app.manage(tauri::async_runtime::block_on(async {
+                mcp::Bridge::open(&dir, db.clone(), &vault)
+            }));
             app.manage(vault);
             app.manage(db);
             tauri::async_runtime::spawn(network::monitor(app.handle().clone()));
@@ -524,6 +534,12 @@ fn main() {
             Ok(())
         })
         .invoke_handler(security::guard(tauri::generate_handler![
+            mcp::mcp_status,
+            mcp::mcp_toggle,
+            mcp::mcp_grant,
+            mcp::mcp_reset,
+            mcp::mcp_revoke,
+            mcp::mcp_locate,
             personal::list_phrases,
             personal::save_phrase,
             personal::remove_phrase,
@@ -615,6 +631,7 @@ fn main() {
             if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(windows)]
                 tray::remove(app);
+                app.state::<mcp::Bridge>().shutdown();
                 tauri::async_runtime::block_on(async {
                     let _ = shutdown(&app.state::<Connection>()).await;
                     app.state::<History>().close().await;

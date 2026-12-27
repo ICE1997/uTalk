@@ -360,10 +360,13 @@ pub async fn merge_native(
         .check_native_move(old, current, uid.clone())
         .await
         .map_err(|_| "新地址尚未就绪或设备已变化，请重新发现")?;
-    let merged = db
-        .merge_native(old, current, &uid, last, prefer_old)
-        .await
-        .map_err(|e| e.to_string())?;
+    let bridge = tauri::Manager::state::<crate::mcp::Bridge>(&app);
+    let merged = bridge
+        .change_history(
+            &[format!("nwt:{old}:{uid}"), format!("nwt:{current}:{uid}")],
+            db.merge_native(old, current, &uid, last, prefer_old),
+        )
+        .await?;
     drop(slot);
     #[cfg(windows)]
     crate::tray::refresh(&app, false).await;

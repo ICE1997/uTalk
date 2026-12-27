@@ -1,0 +1,310 @@
+use super::*;
+
+const TOOLS: [&str; 6] = [
+    "list_contacts",
+    "list_conversations",
+    "search_messages",
+    "get_messages",
+    "list_transfers",
+    "list_unread",
+];
+pub(super) struct Target {
+    name: String,
+    online: bool,
+}
+fn label(nick: &str) -> String {
+    let nick = nick.trim();
+    if nick.is_empty()
+        || nick.contains(['/', '\\'])
+        || nick.parse::<std::net::IpAddr>().is_ok()
+        || nick.parse::<std::net::SocketAddr>().is_ok()
+    {
+        return "联系人".into();
+    }
+    nick.chars().filter(|c| !c.is_control()).take(64).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Request {
+    pub token: String,
+    pub tool: String,
+    pub args: Value,
+}
+impl Drop for Request {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.token.zeroize()
+    }
+}
+
+fn contacts(
+    grant: &Grant,
+    directory: &HashMap<String, Target>,
+    args: &Value,
+) -> Result<Value, String> {
+    let input = args.as_object().ok_or(BAD_QUERY)?;
+    if input
+        .keys()
+        .any(|k| !matches!(k.as_str(), "limit" | "before" | "query"))
+    {
+        return Err(BAD_QUERY.into());
+    }
+    let limit = input
+        .get("limit")
+        .map_or(Some(20), Value::as_u64)
+        .filter(|n| (1..=50).contains(n))
+        .ok_or(BAD_QUERY)? as usize;
+    let end = input
+        .get("before")
+        .map_or(Some(grant.scopes.len() + 1), |v| {
+            v.as_str()?.parse::<usize>().ok()
+        })
+        .filter(|n| *n > 0 && *n <= grant.scopes.len() + 1)
+        .ok_or(BAD_QUERY)?;
+    let keyword = input
+        .get("query")
+        .map_or(Some(""), Value::as_str)
+        .ok_or(BAD_QUERY)?
+        .trim()
+        .to_lowercase();
+    if keyword.chars().count() > 256 || keyword.contains('\0') {
+        return Err(BAD_QUERY.into());
+    }
+    let mut items = vec![];
+    let mut last = 0;
+    let mut next = None;
+    for (i, s) in grant.scopes.iter().enumerate().rev() {
+        if i + 1 >= end || s.key.starts_with("room:") {
+            continue;
+        }
+        let Some(person) = directory.get(&s.key) else {
+            continue;
+        };
+        if !person.name.to_lowercase().contains(&keyword) {
+            continue;
+        }
+        if items.len() == limit {
+            next = Some(last.to_string());
+            break;
+        }
+        items.push(json!({"conversation_id":s.id,"name":person.name,"online":person.online}));
+        last = i + 1;
+    }
+    Ok(json!({"items":items,"next_before":next}))
+}
+
+impl Store {
+    pub(super) async fn directory(
+        &self,
+        keys: &[String],
+    ) -> Result<HashMap<String, Target>, String> {
+        let peers = self.db.mcp_peers(keys).await.map_err(|_| STORAGE)?;
+        let mut result = HashMap::new();
+        if keys.iter().any(|k| k.starts_with("room:")) {
+            let book = self.db.book().await.map_err(|_| STORAGE)?;
+            for key in keys {
+                if let Some(id) = key.strip_prefix("room:")
+                    && let Some(seat) = book.seats.get(id)
+                    && seat.state == utalk_core::rooms::State::Active
+                {
+                    result.insert(
+                        key.clone(),
+                        Target {
+                            name: label(&seat.room.name),
+                            online: false,
+                        },
+                    );
+                }
+            }
+        }
+        let (_, policy) = (self.access)().ok_or(DENIED)?;
+        let live = self.live.lock().unwrap();
+        for key in keys.iter().filter(|key| !key.starts_with("room:")) {
+            let online = live.online.get(key);
+            if let Some(p) = online.or_else(|| peers.get(key))
+                && !p.changed
+                && !policy.changed(p)
+                && !policy.blocked(p)
+            {
+                result.insert(
+                    key.clone(),
+                    Target {
+                        name: label(&p.nick),
+                        online: online.is_some(),
+                    },
+                );
+            }
+        }
+        Ok(result)
+    }
+    pub(super) fn authenticate(&self, token: &str) -> Result<(Grant, u64), String> {
+        if token.len() != 64 {
+            return Err(DENIED.into());
+        }
+        let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let l = self.live.lock().unwrap();
+        if !l.registry.enabled {
+            return Err(DENIED.into());
+        }
+        let client = l
+            .registry
+            .grants
+            .iter()
+            .find(|g| bool::from(g.digest.ct_eq(&hash)))
+            .ok_or(DENIED)?;
+        Ok((client.clone(), l.version))
+    }
+    async fn query(&self, grant: &Grant, req: &Request) -> Result<Value, String> {
+        let keys: Vec<_> = grant.scopes.iter().map(|s| s.key.clone()).collect();
+        let directory = self.directory(&keys).await?;
+        if req.tool == "list_contacts" {
+            return contacts(grant, &directory, &req.args);
+        }
+        // Search only the name we actually return. A stored historical label
+        // can contain a previous address or a nickname that is no longer in use.
+        let mut args = req.args.clone();
+        let mut filter = String::new();
+        if req.tool == "list_conversations"
+            && let Some(v) = args.as_object_mut().and_then(|m| m.remove("query"))
+        {
+            let q = v.as_str().ok_or(BAD_QUERY)?;
+            if q.chars().count() > 256 || q.contains('\0') {
+                return Err(BAD_QUERY.into());
+            }
+            filter = q.trim().to_lowercase();
+        }
+        let targets: Vec<_> = grant
+            .scopes
+            .iter()
+            .filter_map(|s| {
+                directory
+                    .get(&s.key)
+                    .filter(|p| filter.is_empty() || p.name.to_lowercase().contains(&filter))
+                    .map(|p| (s, p))
+            })
+            .collect();
+        let keys: Vec<_> = targets.iter().map(|(s, _)| s.key.clone()).collect();
+        if let Some(id) = args.get_mut("conversation_id") {
+            let i = targets
+                .iter()
+                .position(|(scope, _)| Some(scope.id.as_str()) == id.as_str())
+                .ok_or(BAD_QUERY)?;
+            *id = json!((i + 1).to_string());
+        }
+        let earliest = now() - i64::from(grant.days) * DAY;
+        let mut data = self.db.mcp_query(&keys, &req.tool, &args, earliest).await?;
+        for item in data["items"].as_array_mut().ok_or(STORAGE)? {
+            let n = item["conversation_id"]
+                .as_str()
+                .and_then(|s| s.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1))
+                .ok_or(STORAGE)?;
+            let (scope, person) = targets.get(n).ok_or(STORAGE)?;
+            let id = item["message_id"].as_str().ok_or(STORAGE)?;
+            item["reference"] = json!(format!("utalk:{}:{id}", scope.id));
+            item["conversation_id"] = json!(scope.id);
+            item["name"] = json!(person.name);
+            item["group"] = json!(scope.key.starts_with("room:"));
+        }
+        Ok(data)
+    }
+
+    pub(super) async fn dispatch(&self, request: Request) -> Result<Value, String> {
+        let (client, version) = self.authenticate(&request.token)?;
+        let epoch = (self.access)().map(|(epoch, _)| epoch);
+        let valid = TOOLS.contains(&request.tool.as_str());
+        let answer = if epoch.is_none() {
+            Err(DENIED.into())
+        } else if valid {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(6),
+                self.query(&client, &request),
+            )
+            .await
+            .unwrap_or_else(|_| Err("查询超时，请缩小范围".into()))
+        } else {
+            Err(BAD_QUERY.into())
+        };
+        // A query may have crossed an automatic lock or permission change.
+        let mut l = self.live.lock().unwrap();
+        let answer = if l.version != version
+            || !l.registry.enabled
+            || epoch.is_none()
+            || (self.access)().map(|(epoch, _)| epoch) != epoch
+        {
+            Err(DENIED.into())
+        } else {
+            answer
+        };
+        let count = answer
+            .as_ref()
+            .ok()
+            .and_then(|v| v["items"].as_array())
+            .map_or(0, Vec::len);
+        let at = now();
+        if version == l.version && l.registry.enabled {
+            l.recent.insert(client.id, at);
+        }
+        l.logs.push_front(Log {
+            at,
+            name: client.name,
+            tool: if valid {
+                request.tool.clone()
+            } else {
+                "未知工具".into()
+            },
+            count,
+            ok: answer.is_ok(),
+        });
+        l.logs.truncate(100);
+        answer
+    }
+
+    // Resolution is desktop-only. A reference cannot be used as a bearer credential.
+    pub(super) async fn locate(&self, reference: &str) -> Result<Value, String> {
+        let (scope, id) = reference
+            .trim()
+            .strip_prefix("utalk:")
+            .and_then(|s| s.split_once(':'))
+            .ok_or("请粘贴完整的消息引用")?;
+        let id = id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or(BAD_QUERY)?;
+        let (key, days, version) = {
+            let l = self.live.lock().unwrap();
+            if !l.registry.enabled {
+                return Err(DENIED.into());
+            }
+            l.registry
+                .grants
+                .iter()
+                .find_map(|g| {
+                    g.scopes
+                        .iter()
+                        .find(|s| s.id == scope)
+                        .map(|s| (s.key.clone(), g.days, l.version))
+                })
+                .ok_or(MISSING)?
+        };
+        let msg = self
+            .db
+            .get_message(&key, id)
+            .await
+            .map_err(|_| "消息已删除或不可用")?;
+        if msg.recalled
+            || msg.at < now() - i64::from(days) * DAY
+            || !self
+                .directory(std::slice::from_ref(&key))
+                .await?
+                .contains_key(&key)
+            || self.live.lock().unwrap().version != version
+            || (self.access)().is_none()
+        {
+            return Err("授权已变化、消息已撤回或超出时间范围".into());
+        }
+        Ok(json!({"key":key,"id":id}))
+    }
+}

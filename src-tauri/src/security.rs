@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State};
@@ -35,6 +35,7 @@ pub struct Info {
     days: u32,
 }
 struct StateData {
+    access_epoch: u64,
     settings: Settings,
     locked: bool,
     last: SystemTime,
@@ -44,7 +45,7 @@ pub struct Vault {
     pub device: Identity,
     pub bot: Identity,
     path: PathBuf,
-    inner: Mutex<StateData>,
+    inner: Arc<Mutex<StateData>>,
 }
 const DOMAIN: &[u8] = b"uTalk/preferences/v1";
 fn err(e: impl std::fmt::Display) -> String {
@@ -102,12 +103,13 @@ impl Vault {
             device: protection::identity(dir, "device.key")?,
             bot: protection::identity(dir, "echo.key")?,
             path,
-            inner: Mutex::new(StateData {
+            inner: Arc::new(Mutex::new(StateData {
+                access_epoch: 0,
                 settings,
                 locked,
                 last: SystemTime::now(),
                 retry: None,
-            }),
+            })),
         })
     }
     fn info(&self) -> Info {
@@ -138,6 +140,7 @@ impl Vault {
             true,
         )
         .map_err(err)?;
+        state.access_epoch = state.access_epoch.wrapping_add(1);
         state.settings = settings;
         state.last = SystemTime::now();
         drop(state);
@@ -162,6 +165,14 @@ impl Vault {
         db.expire_before(now - days as i64 * 86_400_000)
             .await
             .map_err(err)
+    }
+    // Background queries must not count as user activity or unlock the vault.
+    pub fn mcp_access(&self) -> impl Fn() -> Option<(u64, Policy)> + Send + Sync + 'static {
+        let inner = self.inner.clone();
+        move || {
+            let mut state = inner.lock().ok()?;
+            (!state.expired()).then(|| (state.access_epoch, state.settings.policy.clone()))
+        }
     }
     pub fn locked(&self) -> bool {
         self.inner.lock().unwrap().expired()
@@ -200,6 +211,7 @@ pub async fn unlock(app: tauri::AppHandle, pin: String) -> Result<(), String> {
         let mut state = vault.inner.lock().unwrap();
         state.verify(&Zeroizing::new(pin))?;
         state.last = SystemTime::now();
+        state.access_epoch = state.access_epoch.wrapping_add(1);
         state.locked = false;
         Ok(())
     })
@@ -315,7 +327,12 @@ mod tests {
         })
         .unwrap();
         assert!(!v.locked());
+        let read = v.mcp_access();
+        let idle = v.inner.lock().unwrap().last;
+        assert!(read().is_some());
+        assert_eq!(v.inner.lock().unwrap().last, idle);
         v.inner.lock().unwrap().last -= Duration::from_secs(62);
+        assert!(read().is_none());
         assert!(v.locked());
         let reopened = Vault::open(dir.path()).unwrap();
         assert!(reopened.locked());

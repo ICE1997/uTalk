@@ -86,7 +86,8 @@ pub async fn history_archive(
     if vault.locked() {
         return Err("已锁定，恢复已取消".into());
     }
-    db.restore(&data).await.map_err(err)?;
+    let bridge = tauri::Manager::state::<crate::mcp::Bridge>(&window);
+    bridge.change_history(&[], db.restore(&data)).await?;
     #[cfg(windows)]
     crate::tray::refresh(tauri::Manager::app_handle(&window), false).await;
     Ok(Some(guard.to_string_lossy().into_owned()))
