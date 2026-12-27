@@ -508,12 +508,7 @@ async fn directory_loopback_independent_group_recipients() {
             owner.group_endpoint(&seat.room.id, &z, true).await.unwrap(),
             c
         );
-        crate::CheckedOffer::inspect(&root)
-            .await
-            .unwrap()
-            .send_group(&owner, target(c))
-            .await
-            .unwrap();
+        plan.invite(&owner, target(c)).await.unwrap();
         let invitation = direct(&mut second).await;
         assert!(invitation.folder);
         two.accept(invitation.uid, out.path().into()).await.unwrap();

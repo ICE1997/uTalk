@@ -7,7 +7,27 @@ use crate::nwt_codec::{group, share::Attachment};
 #[derive(Debug, Clone)]
 pub struct GroupPlan {
     pub snapshot: FileSnapshot,
+    pub tree: Option<Folder>,
     pub addresses: HashMap<String, Addr>,
+}
+
+impl GroupPlan {
+    /// One verified manifest per dispatch pass. No descriptor is shared
+    /// between recipients (try_clone would also share the seek position).
+    pub fn verified(offer: CheckedOffer) -> Self {
+        Self {
+            tree: offer.folder().cloned(),
+            snapshot: offer.snapshot,
+            addresses: HashMap::new(),
+        }
+    }
+
+    pub async fn invite(&self, h: &Handle, target: GroupTarget) -> Result<()> {
+        CheckedOffer::for_invitation(self)
+            .await?
+            .send_group(h, target)
+            .await
+    }
 }
 
 #[derive(Debug)]
@@ -158,6 +178,7 @@ impl Engine {
             resumed: 0,
             retained: 0,
             bps: 0,
+            rate_kib: 0,
             elapsed_ms: 0,
             paused: false,
             interrupted: false,
@@ -176,6 +197,7 @@ impl Engine {
                 durable: true,
                 auto_until: until,
                 plan: Some(Box::new(GroupPlan {
+                    tree: offer.folder().cloned(),
                     snapshot: offer.snapshot,
                     addresses,
                 })),

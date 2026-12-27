@@ -229,6 +229,7 @@ enum Action {
     ReceiveImage(String, String, std::path::PathBuf, u64),
     Limits(TransferLimits),
     Pause(String, bool),
+    Tune(String, Option<u32>, bool),
     Accept(
         String,
         std::path::PathBuf,
@@ -1294,6 +1295,7 @@ impl Engine {
                         Action::ReceiveImage(uid,scope,dir,limit)=>self.auto_image(uid,scope,dir,limit),
                         Action::Limits(limits)=>self.configure_transfers(limits),
                         Action::Pause(uid,paused)=>self.pause_file(&uid,paused),
+                        Action::Tune(uid,rate,first)=>self.tune(&uid,rate,first),
                         Action::Accept(uid,dir,name,policy)=>self.accept_file(uid,dir,name,policy).await,
                         Action::GroupEndpoint(room,member,folder,tx)=>self.share_peer(&room,&member).and_then(|addr| {
                             self.native_endpoint(addr,&member,folder)?;

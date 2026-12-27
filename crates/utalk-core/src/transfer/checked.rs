@@ -70,6 +70,44 @@ impl FileSnapshot {
 }
 
 impl CheckedOffer {
+    // Only used to issue a durable group invitation. Both native upload
+    // workers recheck the full digest on acceptance, including card replays.
+    pub(super) async fn for_invitation(plan: &GroupPlan) -> Result<Self> {
+        let s = &plan.snapshot;
+        let meta = tokio::fs::symlink_metadata(&s.path).await?;
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            return Err(Error::File);
+        }
+        if meta.modified()? != s.modified {
+            return Err(Error::File);
+        }
+        let content = match &plan.tree {
+            Some(t)
+                if meta.is_dir()
+                    && t.root == s.path
+                    && t.size() == s.size
+                    && Some(t.items()) == s.items =>
+            {
+                Content::Folder(t.clone())
+            }
+            None if meta.is_file() && meta.len() == s.size && s.items.is_none() => {
+                let file = Source::open(s.path.clone(), false).await?;
+                if file.meta.size != s.size || file.file.metadata().await?.modified()? != s.modified
+                {
+                    return Err(Error::File);
+                }
+                Content::File(file)
+            }
+            _ => return Err(Error::File),
+        };
+        Ok(Self {
+            uid: Uuid::new_v4(),
+            content,
+            snapshot: s.clone(),
+        })
+    }
+
     pub async fn inspect(path: &Path) -> Result<Self> {
         let meta = tokio::fs::symlink_metadata(path).await?;
         #[cfg(windows)]
@@ -164,6 +202,33 @@ impl CheckedOffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn group_batch_uses_independent_streams_and_rechecks_on_pull() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("plan.bin");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let batch = GroupPlan::verified(CheckedOffer::inspect(&path).await.unwrap());
+        let Content::File(mut a) = CheckedOffer::for_invitation(&batch).await.unwrap().content
+        else {
+            panic!()
+        };
+        let Content::File(mut b) = CheckedOffer::for_invitation(&batch).await.unwrap().content
+        else {
+            panic!()
+        };
+        assert_eq!(a.file.read_u8().await.unwrap(), b'a');
+        assert_eq!(b.file.read_u8().await.unwrap(), b'a');
+        std::fs::write(&path, b"ABCDEF").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(batch.snapshot.modified)
+            .unwrap();
+        assert!(batch.snapshot.validate_file(&mut b.file).await.is_err());
+        std::fs::write(&path, b"short").unwrap();
+        assert!(CheckedOffer::for_invitation(&batch).await.is_err());
+    }
     #[tokio::test]
     async fn checks_contents_even_when_size_and_mtime_match() {
         let temp = tempfile::tempdir().unwrap();

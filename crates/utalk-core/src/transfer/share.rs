@@ -23,6 +23,7 @@ impl Pool {
         a.item.group_share.as_mut().unwrap().repeated = true;
         a.item.done = 0;
         a.item.bps = 0;
+        a.item.rate_kib = 0;
         a.item.paused = false;
         a.item.items_done = 0;
         a.item.resumed = 0;

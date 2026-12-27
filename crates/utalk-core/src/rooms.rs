@@ -147,6 +147,8 @@ impl Post {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub done: u64,
     pub resumed: u64,
     pub elapsed_ms: u64,

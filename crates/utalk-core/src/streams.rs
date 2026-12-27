@@ -31,6 +31,7 @@ pub(crate) struct Counter {
 }
 #[derive(Default)]
 struct Totals {
+    individual: std::sync::OnceLock<crate::bandwidth::Budget>,
     interrupt: tokio::sync::Notify,
     pause: std::sync::OnceLock<tokio::sync::watch::Sender<bool>>,
     items: AtomicU64,
@@ -47,11 +48,26 @@ impl Counter {
             ..Default::default()
         }
     }
+    pub fn limit(&self, kib: u32) {
+        self.totals
+            .individual
+            .get_or_init(Default::default)
+            .set(kib);
+    }
     pub async fn pace(&self, len: usize) {
+        // Reserve the same chunk against both ceilings concurrently. Adding
+        // the two delays would halve throughput for two equal limits.
+        let local = async {
+            if let Some(rate) = self.totals.individual.get() {
+                rate.wait(len).await;
+            }
+        };
         if let Some(budget) = &self.budget {
-            budget.wait(len).await;
-            self.ready().await;
+            tokio::join!(budget.wait(len), local);
+        } else {
+            local.await;
         }
+        self.ready().await;
     }
     pub fn with_source(&self, source: resume::Source) -> Self {
         Self {
@@ -352,4 +368,26 @@ mod tests {
         assert_eq!(bytes, out);
         assert_eq!(count.done(), bytes.len() as u64);
     }
+}
+#[tokio::test(start_paused = true)]
+async fn per_transfer_ceiling_combines_with_session_without_double_waiting() {
+    let b = crate::bandwidth::Bandwidth::default();
+    b.upload.set(64);
+    let first = Counter::limited(b.select(true));
+    let worker = first.clone();
+    let other = Counter::limited(b.select(true));
+    first.limit(64);
+    let start = tokio::time::Instant::now();
+    worker.pace(32768).await;
+    assert!((500..=505).contains(&start.elapsed().as_millis()));
+    b.upload.set(0);
+    let start = tokio::time::Instant::now();
+    other.pace(32768).await;
+    assert_eq!(start.elapsed().as_millis(), 0);
+    worker.pace(32768).await;
+    assert!((495..=505).contains(&start.elapsed().as_millis()));
+    first.limit(0);
+    let start = tokio::time::Instant::now();
+    worker.pace(32768).await;
+    assert_eq!(start.elapsed().as_millis(), 0);
 }

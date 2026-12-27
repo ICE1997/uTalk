@@ -74,6 +74,8 @@ pub struct Transfer {
     pub retained: u64,
     #[serde(default)]
     pub bps: u64,
+    #[serde(default)]
+    pub rate_kib: u32,
     /// Time spent in a worker, excluding the queue and explicit pauses.
     #[serde(default)]
     pub elapsed_ms: u64,
@@ -195,6 +197,9 @@ impl Handle {
     pub async fn set_transfer_limits(&self, limits: TransferLimits) -> Result<()> {
         self.request(Action::Limits(limits)).await
     }
+    pub async fn tune_transfer(&self, uid: String, rate: Option<u32>, first: bool) -> Result<()> {
+        self.request(Action::Tune(uid, rate, first)).await
+    }
     pub async fn pause(&self, uid: String, paused: bool) -> Result<()> {
         self.request(Action::Pause(uid, paused)).await
     }
@@ -268,6 +273,39 @@ pub(super) struct Pool {
     // Uploads and accepted downloads share a single bounded set of TCP workers.
     ready: VecDeque<(String, StreamJob)>,
 }
+fn transfer_error(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::StorageFull => "磁盘空间不足，请释放空间或更换接收目录后重试".into(),
+        io::ErrorKind::PermissionDenied => "无法读写文件，请检查权限或文件占用".into(),
+        io::ErrorKind::NotFound => "文件或目录不存在，请核对原路径".into(),
+        io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe => "连接已中断，请等待对方上线后重试".into(),
+        io::ErrorKind::TimedOut => "传输超时，请检查网络和限速设置".into(),
+        _ => e.to_string(),
+    }
+}
+#[test]
+fn report_local_storage_failures() {
+    assert!(transfer_error(&io::ErrorKind::StorageFull.into()).contains("磁盘空间不足"));
+    assert!(transfer_error(&io::ErrorKind::PermissionDenied.into()).contains("权限"));
+}
+fn promote_uid<T>(queue: &mut VecDeque<(String, T)>, uid: &str) -> bool {
+    let Some(index) = queue.iter().position(|(key, _)| key == uid) else {
+        return false;
+    };
+    queue.make_contiguous()[..=index].rotate_right(1);
+    true
+}
+
+#[test]
+fn priority_is_stable_within_the_runnable_queue() {
+    let mut q = VecDeque::from([("a".into(), 1), ("b".into(), 2), ("c".into(), 3)]);
+    assert!(!promote_uid(&mut q, "missing"));
+    assert!(promote_uid(&mut q, "c"));
+    assert_eq!(q.into_iter().map(|p| p.1).collect::<Vec<_>>(), [3, 1, 2]);
+}
+
 impl Pool {
     fn can_advertise(&self, addr: Addr) -> bool {
         // Waiting for a person to click Accept must not block other contacts.
@@ -389,6 +427,7 @@ impl Engine {
             resumed: 0,
             retained: 0,
             bps: 0,
+            rate_kib: 0,
             elapsed_ms: 0,
             paused: false,
             interrupted: false,
@@ -520,6 +559,25 @@ impl Engine {
             });
             running += 1;
         }
+    }
+    pub(super) fn tune(&mut self, uid: &str, rate: Option<u32>, first: bool) -> Result<()> {
+        if rate.is_some_and(|k| !matches!(k, 0 | 64..=1048576)) {
+            return Err(Error::Room("单项限速须为 0 或 64 至 1048576 KiB/s"));
+        }
+        let a = self.pool.active.get_mut(uid).ok_or(Error::Inactive)?;
+        if first
+            && !(promote_uid(&mut self.pool.ready, uid) || promote_uid(&mut self.pool.offers, uid))
+        {
+            return Err(Error::Room("该任务已离开排队列表"));
+        }
+        if let Some(rate) = rate {
+            a.count.limit(rate);
+            a.item.rate_kib = rate;
+            (self.emit)(Event::Transfer {
+                item: a.item.clone(),
+            });
+        }
+        Ok(())
     }
     pub(super) fn pause_file(&mut self, uid: &str, paused: bool) -> Result<()> {
         let a = self.pool.active.get_mut(uid).ok_or(Error::Inactive)?;
@@ -720,7 +778,7 @@ impl Engine {
                         if a.native.is_some() {
                             self.diagnostics.file_error(e.kind());
                         }
-                        self.end(&uid, Stage::Failed, Some(e.to_string()))
+                        self.end(&uid, Stage::Failed, Some(transfer_error(&e)))
                     }
                 }
             }
@@ -785,7 +843,7 @@ impl Engine {
                 if a.native.is_some() {
                     self.diagnostics.file_error(e.kind());
                 }
-                self.end(&uid, Stage::Failed, Some(e.to_string()))
+                self.end(&uid, Stage::Failed, Some(transfer_error(&e)))
             }
         }
     }
@@ -819,6 +877,7 @@ impl Engine {
         item.paused = false;
         (item.items, item.items_done) = a.count.items();
         item.bps = 0;
+        item.rate_kib = 0;
         item.stage = stage;
         item.detail = detail;
         if let Some(n) = &a.native {
