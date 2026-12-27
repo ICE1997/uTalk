@@ -100,11 +100,7 @@ impl Engine {
             return;
         }
         // A secondary interface announcing the same UID cannot displace a live chat.
-        if self.peers.values().any(|(known, _)| {
-            known.addr != addr
-                && (!known.discovery_only || known.native_chat || known.native_file_port.is_some())
-                && (known.nwt_uid == peer.nwt_uid || known.companion_id() == Some(&beacon.uid))
-        }) {
+        if self.peers.blocks_beacon(addr, &beacon.uid) {
             return;
         }
         if companion {
@@ -129,15 +125,10 @@ impl Engine {
         } else if self.peers.len() >= MAX_PEERS {
             return;
         }
-        if !companion
-            && let Some((known, _)) = self
-                .peers
-                .values()
-                .find(|(p, _)| p.addr != addr && p.discovery_only && p.nwt_uid == peer.nwt_uid)
-        {
-            n.seen.remove(known.addr.ip());
+        if !companion && let Some(previous) = self.peers.previous_native(addr, &beacon.uid, true) {
+            n.seen.remove(previous.ip());
             if let Some(w) = &n.worker {
-                let _ = w.forget(vec![*known.addr.ip()]);
+                let _ = w.forget(vec![*previous.ip()]);
             }
         }
         if n.seen.len() >= MAX_PEERS && !n.seen.contains_key(&ip) {
