@@ -1,0 +1,19 @@
+[package]
+name = "utalk-mcp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-io"] }
+serde.workspace = true
+serde_json = "1"
+tokio.workspace = true
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["process"] }

@@ -15,6 +15,7 @@ use utalk_core::{Peer, Stage, Transfer};
 
 mod archive;
 mod directory;
+mod mcp_peers;
 pub use archive::MAX_ARCHIVE;
 pub use directory::{AddressCard, DirectoryEntry};
 mod chat;
@@ -22,6 +23,7 @@ use chat::Extra;
 pub use chat::{Change, Hit, ReplyRef, Search};
 mod files;
 pub mod group_jobs;
+pub mod mcp;
 pub mod outbox;
 pub mod personal;
 mod rooms;
