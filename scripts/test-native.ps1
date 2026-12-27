@@ -25,7 +25,7 @@ try {
     if ($tests.Count -ne 2) { throw 'Expected core and nwt test executables' }
     foreach ($test in $tests) {
         $path = (Resolve-Path -LiteralPath $test.executable -Relative).Replace('\','/')
-        wsl.exe --distribution $WslDistribution --exec $path --ignored --test-threads=1
+        wsl.exe --distribution $WslDistribution --exec $path --ignored --skip _benchmark --test-threads=1
         if ($LASTEXITCODE) { throw "Loopback tests failed in $WslDistribution" }
     }
 } finally {

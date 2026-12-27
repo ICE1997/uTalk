@@ -109,26 +109,38 @@ async fn group_image_preparation_benchmark() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fixture.png");
     fixture(&path, SIZE);
-    IMAGE_BYTES.scope(Cell::new(0),async {
-        let mut legacy=Vec::with_capacity(MEMBERS);
-        let start=Instant::now();
-        for _ in 0..MEMBERS {
-            let mut source=Source::open(path.clone(),true).await.unwrap();
-            let digest=nwt_streams::image_digest(&mut source.file,source.meta.size).await.unwrap();
-            legacy.push((source,digest));
-        }
-        let old_time=start.elapsed();
-        let old_bytes=IMAGE_BYTES.with(|v|v.replace(0));
-        let start=Instant::now();
-        let mut group=GroupFiles::new(true,false);
-        let prepared=group.prepare(path,true).await.unwrap();
-        let recipients:Vec<_>=(0..MEMBERS).map(|_|prepared.for_member()).collect();
-        let new_time=start.elapsed();
-        let new_bytes=IMAGE_BYTES.with(Cell::get);
-        assert_eq!(recipients.len(),MEMBERS);
-        assert!(legacy.iter().all(|(_,digest)|*digest==prepared.image_digest().unwrap()));
-        assert_eq!(old_bytes,(SIZE*MEMBERS) as u64);
-        assert_eq!(new_bytes,SIZE as u64);
-        println!("members={MEMBERS} digest_bytes_before={old_bytes} digest_bytes_after={new_bytes} prepare_before={old_time:?} prepare_after={new_time:?}");
-    }).await;
+    IMAGE_BYTES
+        .scope(Cell::new(0), async {
+            let mut legacy = Vec::with_capacity(MEMBERS);
+            let start = Instant::now();
+            for _ in 0..MEMBERS {
+                let mut source = Source::open(path.clone(), true).await.unwrap();
+                let digest = nwt_streams::image_digest(&mut source.file, source.meta.size)
+                    .await
+                    .unwrap();
+                legacy.push((source, digest));
+            }
+            let old_time = start.elapsed();
+            let old_bytes = IMAGE_BYTES.with(|v| v.replace(0));
+
+            let start = Instant::now();
+            let mut group = GroupFiles::new(true, false);
+            let prepared = group.prepare(path, true).await.unwrap();
+            let recipients: Vec<_> = (0..MEMBERS).map(|_| prepared.for_member()).collect();
+            let new_time = start.elapsed();
+            let new_bytes = IMAGE_BYTES.with(Cell::get);
+
+            assert_eq!(recipients.len(), MEMBERS);
+            let expected = prepared.image_digest().unwrap();
+            assert!(legacy.iter().all(|(_, digest)| *digest == expected));
+            assert_eq!(old_bytes, (SIZE * MEMBERS) as u64);
+            assert_eq!(new_bytes, SIZE as u64);
+            println!(
+                "image_prepare members={MEMBERS} digest_bytes_before={old_bytes} \
+                 digest_bytes_after={new_bytes} before_us={} after_us={}",
+                old_time.as_micros(),
+                new_time.as_micros()
+            );
+        })
+        .await;
 }

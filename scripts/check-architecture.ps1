@@ -40,6 +40,14 @@ try {
         }
     }
 
+    # The codec and domain model should also stay free of runtime dependencies
+    # introduced transitively by another library's default features.
+    $models = cargo tree --locked -p utalk-domain -p utalk-protocol --edges normal --prefix none
+    if ($LASTEXITCODE) { throw 'Cannot read the codec and domain dependency graph' }
+    if ($models -match '^(tokio|rusty_enet|async-std|tauri|sqlx|libsqlite3-sys)( |-)') {
+        throw 'Domain or protocol unexpectedly pulls in a runtime, desktop or database library'
+    }
+
     # Storage tests use domain events. The live socket integration lives in service.
     $storage = cargo tree --locked -p utalk-storage --edges normal,dev --prefix none
     if ($LASTEXITCODE) { throw 'Cannot read the storage dependency graph' }
@@ -55,7 +63,7 @@ try {
     if ($deps -match '^(utalk-storage|tauri|sqlx|libsqlite3-sys)( |-)') {
         throw 'Command-line binaries unexpectedly pull in storage or desktop dependencies'
     }
-    Write-Output "Verified $($packages.Count) Rust packages and the command-line dependency graph."
+    Write-Output "Verified $($packages.Count) Rust packages and domain, protocol, storage and CLI dependencies."
 } finally {
     Pop-Location
 }
