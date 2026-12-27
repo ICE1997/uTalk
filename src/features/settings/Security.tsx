@@ -1,4 +1,5 @@
 import { settingsApi } from "@/api/settings";
+import { desktopEvents, type ArchiveProgress } from "@/api/events";
 import { Select } from "@/components/ui/select";
 import { useState } from "react";
 import {
@@ -280,13 +281,21 @@ function Privacy({ info }: { info: SecurityInfo }) {
   );
 }
 
+const stages = {
+  backup: "正在备份",
+  safety: "正在另存当前数据",
+  restore: "正在恢复",
+};
+
 function Backups({ info }: { info: SecurityInfo }) {
   const mode = useSession((s) => s.mode);
   const [status, note] = useState("");
   const [busy, wait] = useState(false);
   const [action, ask] = useState<"restore" | "expire">();
+  const [progress, report] = useState<ArchiveProgress>();
 
   async function run(kind: "restore" | "backup" | "expire") {
+    let unlisten: (() => void) | undefined;
     wait(true);
     note("");
     ask(undefined);
@@ -296,6 +305,9 @@ function Backups({ info }: { info: SecurityInfo }) {
         note("已清理 " + n + " 条过期记录");
         if (n) await Promise.all([reloadHistory(), refreshMarks()]);
       } else {
+        unlisten = await desktopEvents.archive(({ payload }) =>
+          report(payload),
+        );
         const path = await settingsApi.archive({
           restore: kind === "restore",
         });
@@ -311,6 +323,8 @@ function Backups({ info }: { info: SecurityInfo }) {
     } catch (e) {
       note(String(e));
     } finally {
+      unlisten?.();
+      report(undefined);
       wait(false);
     }
   }
@@ -326,8 +340,8 @@ function Backups({ info }: { info: SecurityInfo }) {
           包含聊天、群组、联系人、收藏、附件记录、消息置顶、提醒和待办。原文件、草稿、待发任务、常用语、密钥、信任列表和设置不备份。
         </p>
         <p>
-          备份限本机当前 Windows 账户和本次安装恢复，数据上限 128
-          MiB。请使用新文件名保存。
+          限本机当前 Windows 账户和本次安装恢复。请使用新文件名，新备份需要
+          uTalk 1.8.0 或更高版本。
         </p>
         {mode && (
           <p className="security-note">
@@ -348,6 +362,20 @@ function Backups({ info }: { info: SecurityInfo }) {
             恢复备份
           </Button>
         </div>
+        {progress && (
+          <div role="status" className="grid gap-1">
+            <div className="security-row">
+              <span>{stages[progress.stage]}</span>
+              <span>{progress.percent}%</span>
+            </div>
+            <progress
+              className="w-full h-1.5"
+              aria-label={stages[progress.stage]}
+              max={100}
+              value={progress.percent}
+            />
+          </div>
+        )}
       </section>
       <section className="security-section">
         <div className="security-row">
@@ -370,7 +398,7 @@ function Backups({ info }: { info: SecurityInfo }) {
         <div className="security-confirm">
           <p>
             {action === "restore"
-              ? "先在备份旁另存当前数据，再替换聊天、群组和联系人，撤销所有 MCP 会话授权。常用语和设置保留。旧版备份不含消息置顶、提醒和待办，恢复后这三项会清空。已到期的提醒不会再次通知。"
+              ? "先在备份旁另存当前数据，再替换聊天、群组和联系人，撤销所有 MCP 会话授权。常用语和设置保留。1.7.0 之前的旧版备份不含消息置顶、提醒和待办，恢复后这三项会清空。已到期的提醒不会再次通知。"
               : "过期消息和收藏将被删除，建议先备份。"}
           </p>
           <Button variant="outline" onClick={() => ask(undefined)}>

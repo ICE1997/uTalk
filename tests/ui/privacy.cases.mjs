@@ -125,6 +125,57 @@ test("还原后刷新个人标记，已到期的提醒只在列表显示", async
   await page.getByText("还原的提醒").waitFor();
 });
 
+test("备份、保护副本和恢复进度分开显示，失败后可重新操作", async (t) => {
+  const { page, click } = await screen(t);
+  await click("设置");
+  await click("断开连接");
+  await page
+    .getByRole("textbox", { name: "显示昵称", disabled: false })
+    .waitFor();
+  await click("安全与隐私");
+  await click("备份");
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (cmd, args) => {
+      if (
+        cmd === "plugin:event|listen" &&
+        args.event === "utalk-archive-progress"
+      )
+        window.progress = (stage, percent) =>
+          args.handler({ payload: { stage, percent } });
+      if (cmd === "history_archive") {
+        window.progress(args.restore ? "safety" : "backup", 40);
+        return new Promise((resolve, reject) => {
+          window.endArchive = () =>
+            args.restore
+              ? reject("聊天记录所在磁盘空间不足")
+              : resolve("D:/saved.utbackup");
+        });
+      }
+      return invoke(cmd, args);
+    };
+  });
+  const create = page.getByRole("button", { name: "创建备份" });
+  await create.click();
+  await page.getByRole("progressbar", { name: "正在备份" }).waitFor();
+  assert.ok(await create.isDisabled());
+  await page.evaluate(() => window.endArchive());
+  await page.getByText(/备份已保存至.*saved.utbackup/).waitFor();
+  assert.equal(await page.getByRole("progressbar").count(), 0);
+  await click("恢复备份");
+  await click("确认并选择备份");
+  await page.getByRole("progressbar", { name: "正在另存当前数据" }).waitFor();
+  await page.evaluate(() => window.progress("restore", 65));
+  const bar = page.getByRole("progressbar", { name: "正在恢复" });
+  await bar.waitFor();
+  assert.equal(await bar.getAttribute("value"), "65");
+  await page.evaluate(() => window.endArchive());
+  await page.getByText(/磁盘空间不足/).waitFor();
+  assert.equal(await page.getByRole("progressbar").count(), 0);
+  assert.ok(await create.isEnabled());
+});
+
 test("小窗口设备指纹和隐私设置不溢出", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.setViewportSize({ width: 390, height: 680 });
