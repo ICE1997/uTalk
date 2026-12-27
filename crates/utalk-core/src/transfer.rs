@@ -1,8 +1,13 @@
 mod checked;
+mod completion;
+mod jobs;
+use jobs::{Job, Jobs};
 mod durable;
 pub use durable::{GroupPlan, GroupTarget};
 mod folder;
 pub use checked::{CheckedOffer, FileSnapshot};
+#[cfg(test)]
+mod completion_tests;
 pub(super) mod native;
 mod share;
 pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
@@ -11,7 +16,7 @@ use std::{collections::VecDeque, path::PathBuf, pin::Pin};
 use tokio::{
     fs::File,
     net::{TcpListener, TcpStream},
-    task::{AbortHandle, JoinSet},
+    task::AbortHandle,
 };
 pub use utalk_domain::Stage;
 use utalk_protocol::FileMeta;
@@ -209,22 +214,13 @@ impl Active {
     }
 }
 
-pub(super) enum Job {
-    Avatar,
-    NativeHeader(io::Result<(TcpStream, nwt_streams::Request)>),
-    FolderDownload(String, io::Result<nwt_folders::Download>),
-    CachedImage(String, PathBuf, u64),
-    NativeDownload(String, io::Result<nwt_streams::Download>),
-    Header(io::Result<(TcpStream, Vec<u8>)>),
-    Done(String, io::Result<Option<tempfile::TempPath>>),
-}
 type StreamJob = Pin<Box<dyn Future<Output = Job> + Send>>;
 #[derive(Default)]
 pub(super) struct Pool {
     limits: TransferLimits,
     bandwidth: bandwidth::Bandwidth,
     pub listener: Option<TcpListener>,
-    pub jobs: JoinSet<Job>,
+    pub jobs: Jobs,
     active: HashMap<String, Active>,
     replay: VecDeque<Active>,
     image_cache: VecDeque<(String, [u8; 16], PathBuf)>,
@@ -695,236 +691,6 @@ impl Engine {
                     .map(|_| None),
             )
         });
-    }
-
-    pub(super) async fn job(&mut self, job: Job) {
-        match job {
-            Job::Header(Ok((stream, raw))) => {
-                if let Ok(packet) = self.codec.decode(&raw) {
-                    self.serve(secure::Link::Legacy(stream), packet)
-                }
-            }
-            Job::Avatar | Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
-            Job::NativeHeader(Ok((stream, nwt_streams::Request::File(fid)))) => {
-                self.serve_native(stream, fid).await
-            }
-            Job::NativeHeader(Ok((stream, nwt_streams::Request::Folder(hello)))) => {
-                self.folder_stream(stream, hello)
-            }
-            Job::FolderDownload(uid, result) => {
-                let Some(a) = self.pool.active.get_mut(&uid) else {
-                    return;
-                };
-                let result = result.and_then(|nwt_folders::Download(staging, link)| {
-                    a.item.path = Some(folders::publish(
-                        staging,
-                        &a.item.file.name,
-                        matches!(a.conflict, Conflict::Skip),
-                    )?);
-                    Ok(link)
-                });
-                match result {
-                    Ok(link) => {
-                        // Flush the final receipt before Completed can trigger shutdown.
-                        // Publication is irreversible, even if the sender disconnected.
-                        let _ = tokio::time::timeout(
-                            Duration::from_millis(500),
-                            nwt_folders::finish(link),
-                        )
-                        .await;
-                        self.end(&uid, Stage::Completed, None)
-                    }
-                    Err(e) => {
-                        if a.native.is_some() {
-                            self.diagnostics.file_error(e.kind());
-                        }
-                        self.end(&uid, Stage::Failed, Some(transfer_error(&e)))
-                    }
-                }
-            }
-            Job::CachedImage(uid, path, size) => {
-                if let Some(a) = self.pool.active.get_mut(&uid) {
-                    a.item.file.name = path.file_name().unwrap().to_string_lossy().into_owned();
-                    a.item.file.size = size;
-                    a.item.path = Some(path);
-                    a.count.advance(size);
-                    self.end(&uid, Stage::Completed, None);
-                }
-            }
-            Job::NativeDownload(uid, result) => {
-                let Some(a) = self.pool.active.get_mut(&uid) else {
-                    return;
-                };
-                let result = result.map(|download| {
-                    a.item.file.size = download.size;
-                    if let Some(ext) = download.extension {
-                        a.item.file.name =
-                            format!("图片-{}.{}", a.native.as_ref().unwrap().fid, ext);
-                    }
-                    Some(download.path)
-                });
-                self.file_done(uid, result)
-            }
-            Job::Done(uid, result) => self.file_done(uid, result),
-        }
-    }
-
-    fn file_done(&mut self, uid: String, result: io::Result<Option<tempfile::TempPath>>) {
-        let Some(a) = self.pool.active.get_mut(&uid) else {
-            return;
-        };
-        let result = result.and_then(|tmp| {
-            if let Some(tmp) = tmp {
-                a.item.path = Some(streams::publish(
-                    tmp,
-                    a.save_as.as_deref().unwrap_or(&a.item.file.name),
-                    a.conflict,
-                )?)
-            }
-            Ok(())
-        });
-        match result {
-            Ok(()) => self.end(&uid, Stage::Completed, None),
-            Err(e) => {
-                if a.item.outgoing
-                    && a.item.group_share.as_ref().is_some_and(|s| s.durable)
-                    && matches!(
-                        e.kind(),
-                        io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::NotConnected
-                    )
-                {
-                    a.item.interrupted = true;
-                }
-                if a.native.is_some() {
-                    self.diagnostics.file_error(e.kind());
-                }
-                self.end(&uid, Stage::Failed, Some(transfer_error(&e)))
-            }
-        }
-    }
-
-    fn end(&mut self, uid: &str, stage: Stage, detail: Option<String>) {
-        let Some(mut a) = self.pool.active.remove(uid) else {
-            return;
-        };
-        self.room_files.remove(uid);
-        self.pool.offers.retain(|(key, _)| key != uid);
-        self.pool.ready.retain(|(key, _)| key != uid);
-        if let Some(task) = a.task.take() {
-            task.abort()
-        }
-        a.update_duration();
-        let mut item = a.item.clone();
-        // A failed stream can still be pulled from the original Classic card.
-        // Explicit cancellation and roster invalidation must retire the ticket.
-        let replay_stage = stage;
-        let (stage, detail) = if stage == Stage::Completed {
-            item.interrupted = false;
-            (stage, detail)
-        } else if item.interrupted {
-            (Stage::Cancelled, None)
-        } else {
-            (stage, detail)
-        };
-        item.done = a.count.done();
-        item.resumed = a.count.resumed();
-        item.retained = a.count.retained();
-        item.paused = false;
-        (item.items, item.items_done) = a.count.items();
-        item.bps = 0;
-        item.rate_kib = 0;
-        item.stage = stage;
-        item.detail = detail;
-        if let Some(n) = &a.native {
-            if stage == Stage::Completed
-                && !item.outgoing
-                && a.count.image_limit.is_some()
-                && let Some(hash) = n.digest
-                && let Some(path) = &item.path
-            {
-                self.pool
-                    .image_cache
-                    .retain(|(id, d, _)| id != &n.device || *d != hash);
-                self.pool
-                    .image_cache
-                    .push_front((n.device.clone(), hash, path.clone()));
-                self.pool.image_cache.truncate(128);
-            }
-            self.native_finished(&item, n);
-            // A TCP disconnect alone can leave Classic's sender waiting.
-            // Close the failed receive task with 1011 (OP=1) so it can retry.
-            let failed_download =
-                stage == Stage::Failed && !item.outgoing && !a.detached && n.digest.is_none();
-            if failed_download || (item.folder && matches!(stage, Stage::Failed | Stage::Expired)) {
-                self.signal_file(&item, n, Some(1))
-            } else if stage == Stage::Completed && !item.outgoing {
-                self.signal_file(&item, n, None)
-            }
-        } else if item.outgoing {
-            self.receipts.forget(item.addr, item.packet);
-        }
-        if item.outgoing
-            && item
-                .group_share
-                .as_ref()
-                .is_some_and(|s| !s.durable || s.ticket.is_some())
-            && !a.detached
-            && matches!(replay_stage, Stage::Completed | Stage::Failed)
-            && a.item.stage == Stage::Transferring
-        {
-            // Retain the outcome so a completed or rejected offer cannot be
-            // converted to a direct invitation by a stale receipt.
-            a.item.stage = replay_stage;
-            a.item.interrupted = false;
-            self.pool.remember_share(a);
-        }
-        (self.emit)(Event::Transfer { item });
-    }
-
-    // A session replacement would otherwise abort all file workers before
-    // Cache::finish can validate and retain their partial downloads. Explicit
-    // user cancellation still goes straight to end() and discards new data.
-    pub(super) async fn interrupt_transfers(&mut self) {
-        for a in self.pool.active.values_mut() {
-            if a.item.outgoing
-                && (a.item.group_share.as_ref().is_some_and(|s| s.durable)
-                    || a.item.image_sent_without_download())
-            {
-                a.item.interrupted = true;
-            }
-            if a.item.stage != Stage::Transferring {
-                continue;
-            }
-            a.item.interrupted = true;
-            if !a.item.outgoing && !a.item.file.image {
-                a.count.interrupt();
-            }
-        }
-        let draining = async {
-            while self
-                .pool
-                .active
-                .values()
-                .any(|a| a.item.interrupted && !a.item.outgoing && !a.item.file.image)
-            {
-                let Some(done) = self.pool.jobs.join_next().await else {
-                    break;
-                };
-                // No new connections during shutdown.
-                if let Ok(
-                    job @ (Job::Done(..) | Job::NativeDownload(..) | Job::FolderDownload(..)),
-                ) = done
-                {
-                    self.job(job).await;
-                }
-            }
-        };
-        let _ = tokio::time::timeout(Duration::from_secs(1), draining).await;
     }
 
     pub(crate) fn bind_classic_document(&mut self, item: &mut Transfer, document: &str) {
