@@ -92,7 +92,12 @@ async function png(file: File): Promise<Media> {
 
 const hotkey = "utalk.sendKey";
 const pending = new Set<string>();
-function wire(parts: Block[], contact: Contact, individually: boolean) {
+function wire(
+  parts: Block[],
+  contact: Contact,
+  individually: boolean,
+  automatic: boolean,
+) {
   return parts.map((part) => {
     if (part.kind === "text")
       return {
@@ -102,8 +107,8 @@ function wire(parts: Block[], contact: Contact, individually: boolean) {
       };
     if (part.kind === "image")
       return { kind: part.kind, data: part.url.split(",")[1] };
-    if (individually && !part.picture && !part.items)
-      return { kind: "memberFile", token: part.token };
+    if (individually && !part.picture)
+      return { kind: "memberFile", token: part.token, automatic };
     return { kind: part.kind, token: part.token, picture: !!part.picture };
   });
 }
@@ -151,11 +156,12 @@ export default function Composer({
   const [snipping, setSnipping] = useState(false);
   const [confirm, review] = useState<Block[] | null>(null);
   const [individually, setIndividually] = useState(false);
+  const preference = "utalk.groupFileMode." + key;
+  const [remember, setRemember] = useState(false);
+  const [automatic, setAutomatic] = useState(false);
   const memberOption =
     nativeRoom &&
-    confirm?.some(
-      (part) => part.kind === "file" && !part.picture && !part.items,
-    );
+    confirm?.some((part) => part.kind === "file" && !part.picture);
   const recipient = useRef<Contact | null>(null);
   const [hover, setHover] = useState(false);
   function change(list: Block[]) {
@@ -291,7 +297,10 @@ export default function Composer({
       report("当前连接不支持草稿中的附件，请移除或等待重新连接");
       return;
     }
-    setIndividually(false);
+    const saved = nativeRoom ? localStorage.getItem(preference) : null;
+    setIndividually(saved === "direct");
+    setRemember(!!saved);
+    setAutomatic(false);
     recipient.current = contact;
     review(parts.filter((p) => p.kind !== "text" || p.text.trim()));
   }
@@ -325,12 +334,34 @@ export default function Composer({
             peer: peerInfo(contact),
             key,
             room: target(contact.seat),
-            parts: wire(confirm, contact, !!memberOption && individually),
+            parts: wire(
+              confirm,
+              contact,
+              !!memberOption && individually,
+              automatic,
+            ),
             reply: draft?.reply?.id,
           },
         },
       );
       if (result.submitted > 0) {
+        if (
+          memberOption &&
+          confirm
+            .slice(0, result.submitted)
+            .some((p) => p.kind === "file" && !p.picture)
+        ) {
+          try {
+            if (remember)
+              localStorage.setItem(
+                preference,
+                individually ? "direct" : "card",
+              );
+            else localStorage.removeItem(preference);
+          } catch {
+            /* A preference failure must not resubmit the batch. */
+          }
+        }
         const left = confirm.slice(result.submitted);
         const store = useDrafts.getState();
         if (store.entries[key] === draft) {
@@ -584,7 +615,7 @@ export default function Composer({
                   {!contact.fingerprint && "内网通原生传输为明文。"}
                 </p>
               )}
-              {contact.seat && (
+              {contact.seat && !memberOption && (
                 <p className="hint">
                   仅向当前在线且支持接收的群成员发送，离线成员不会补发。
                 </p>
@@ -596,15 +627,38 @@ export default function Composer({
                       type="checkbox"
                       disabled={busy}
                       checked={individually}
-                      onChange={(e) => setIndividually(e.target.checked)}
+                      onChange={(e) => {
+                        setIndividually(e.target.checked);
+                        setAutomatic(false);
+                      }}
                     />
-                    逐人发送普通文件，支持经典版续传
+                    可靠传输 · 逐人发送文件和文件夹，支持经典版续传
                   </label>
                   <p className="hint mt-1">
                     {individually
-                      ? "成员在单聊接收，群内可按成员重试，不能撤回。文字、图片和文件夹仍发到群里。"
-                      : "默认发送群文件卡片。经典版中断后点「接收」可能从头下载。"}
+                      ? "成员在单聊接收，邀请无法撤回。文字和图片仍发到群里。默认仅发给在线成员。"
+                      : "发送群文件卡片，离线成员不会自动补发。经典版重试可能从头下载。"}
                   </p>
+                  {individually && (
+                    <label className="mt-2 flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={automatic}
+                        onChange={(e) => setAutomatic(e.target.checked)}
+                      />
+                      仅本次，24 小时内自动补发给离线或断线成员
+                    </label>
+                  )}
+                  <label className="mt-2 flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={remember}
+                      onChange={(e) => setRemember(e.target.checked)}
+                    />
+                    记住本群发送方式
+                  </label>
                 </div>
               )}
               {media.some((p) => p.kind === "image") &&

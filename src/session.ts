@@ -127,6 +127,8 @@ export type Transfer = {
   group_share?: {
     ticket?: string | null;
     repeated?: boolean;
+    durable?: boolean;
+    auto_until?: number;
     room: string;
     member: string;
     post: string;

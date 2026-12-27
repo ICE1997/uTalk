@@ -828,6 +828,9 @@ export function MemberPicker({
 const labels: Record<string, string> = {
   sent: "已发送",
   offline: "离线",
+  queued: "准备中",
+  changed: "源已变化，请重选",
+  interrupted: "已中断",
   pending: "待确认",
   delivered: "已送达",
   failed: "未确认",
@@ -839,12 +842,38 @@ export function DeliveryInfo({ m }: { m: Message }) {
   const [error, setError] = useState("");
   const progress = useSession((s) => s.progressByMember);
   const list = m.details!.deliveries;
+  const share = m.transfer?.group_share;
+  const until = share?.auto_until ?? 0;
+  const [outcome, setOutcome] = useState("");
+  const retryable = (status: string) =>
+    status === "failed" ||
+    (!!share?.durable && ["interrupted", "offline"].includes(status));
+  const count = list.filter((d) => d.uid && retryable(d.status)).length;
   const [selected, select] = useState<string>();
   const [switching, setSwitching] = useState(false);
   const retry = list.find(
     (d) =>
-      d.uid && d.uid === selected && !d.individual && d.status === "failed",
+      d.uid &&
+      d.uid === selected &&
+      !d.individual &&
+      ["failed", "interrupted"].includes(d.status),
   );
+  async function batch() {
+    if (!m.transfer || switching) return;
+    setSwitching(true);
+    setOutcome("");
+    setError("");
+    try {
+      const n = await invoke<number>("retry_group_batch", {
+        uid: m.transfer.uid,
+      });
+      setOutcome(`已重新邀请 ${n} 人`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSwitching(false);
+    }
+  }
   async function resend() {
     if (!retry || !m.transfer || switching) return;
     setSwitching(true);
@@ -874,6 +903,7 @@ export function DeliveryInfo({ m }: { m: Message }) {
         onClick={() => {
           select(undefined);
           setError("");
+          setOutcome("");
           setOpen(true);
         }}
         title={native ? "查看成员发送情况" : "查看成员送达情况"}
@@ -882,22 +912,39 @@ export function DeliveryInfo({ m }: { m: Message }) {
         {action} {sent}/{list.length}
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>
               {native ? "成员发送情况" : "成员送达情况"}
             </DialogTitle>
             <DialogDescription>
               {action} {sent} / {list.length} ·{" "}
-              {native ? "原生群文字无送达回执，" : ""}离线成员不会自动补发。
+              {native ? "原生群文字无送达回执，" : ""}
+              {until * 1000 > Date.now()
+                ? "离线或断线成员上线时自动补发，有效至 " +
+                  new Date(until * 1000).toLocaleString() +
+                  "。"
+                : until
+                  ? "自动补发已过期。"
+                  : "离线成员不会自动补发。"}
               {list.some((d) => d.individual) &&
                 " 单聊接收的文件中断后，可重试对应成员，请对方选择「续传」。"}
               {m.transfer?.group_share &&
-                !m.transfer.folder &&
-                list.some((d) => !d.individual && d.status === "failed") &&
+                (!m.transfer.folder || share?.durable) &&
+                list.some((d) => !d.individual && retryable(d.status)) &&
                 " 经典版点群卡片「接收」可能从头下载。"}
             </DialogDescription>
           </DialogHeader>
+          {!retry && share?.durable && count > 0 && (
+            <Button variant="outline" disabled={switching} onClick={batch}>
+              批量重试未完成成员（{count}）
+            </Button>
+          )}
+          {outcome && (
+            <p role="status" className="hint">
+              {outcome}
+            </p>
+          )}
           {retry ? (
             <>
               <p className="text-sm wrap-anywhere">
@@ -922,13 +969,23 @@ export function DeliveryInfo({ m }: { m: Message }) {
               {list.map((d) => {
                 const current = d.uid ? progress[d.uid] : undefined;
                 return (
-                  <div key={d.member.id} className="room-row">
+                  <div key={d.member.id} className="room-row flex-wrap">
                     <span className="mini-face">{d.member.nick[0]}</span>
-                    <span className="min-w-0 flex-1">
+                    <span className="min-w-32 flex-1">
                       <span className="block truncate">
                         {d.member.nick}
                         {d.individual && " · 单聊接收"}
                       </span>
+                      {current &&
+                        d.status === "pending" &&
+                        current.stage === "transferring" && (
+                          <progress
+                            className="block mt-1 h-1.5 w-full accent-primary"
+                            aria-label={d.member.nick + " 的传输进度"}
+                            value={current.done}
+                            max={Math.max(1, current.file.size)}
+                          />
+                        )}
                       {d.summary && !m.transfer?.file.image && (
                         <small className="block text-muted-foreground">
                           {metrics(d.summary)}
@@ -960,73 +1017,100 @@ export function DeliveryInfo({ m }: { m: Message }) {
                             "% · " +
                             formatSize(current.bps ?? 0) +
                             "/s"
-                        : d.uid && d.status === "delivered"
-                          ? "已发送"
-                          : (labels[d.status] ?? d.status)}
+                        : d.uid && d.status === "pending"
+                          ? "等待接收"
+                          : d.uid && d.status === "failed"
+                            ? "待重试"
+                            : d.uid && d.status === "delivered"
+                              ? "已发送"
+                              : (labels[d.status] ?? d.status)}
                     </span>
-                    {d.uid &&
-                      m.transfer?.group_share &&
-                      !m.transfer.folder &&
-                      d.status === "failed" &&
-                      !d.individual &&
-                      !!d.summary?.done && (
+                    <div className="ml-auto flex flex-wrap items-center gap-1 empty:hidden">
+                      {d.uid &&
+                        m.transfer?.group_share &&
+                        (!m.transfer.folder || share?.durable) &&
+                        ["failed", "interrupted"].includes(d.status) &&
+                        !d.individual &&
+                        (share?.durable || !!d.summary?.done) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setError("");
+                              select(d.uid);
+                            }}
+                          >
+                            单聊补发
+                          </Button>
+                        )}
+                      {d.uid &&
+                        m.transfer?.group_share &&
+                        (retryable(d.status) || d.status === "delivered") && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={switching}
+                            onClick={() => {
+                              setSwitching(true);
+                              setError("");
+                              setOutcome("");
+                              invoke("retry_group_file", {
+                                uid: m.transfer!.uid,
+                                recipient: d.uid,
+                              })
+                                .catch((e) => setError(String(e)))
+                                .finally(() => setSwitching(false));
+                            }}
+                          >
+                            {d.status === "delivered" ? "再发一次" : "重试"}
+                          </Button>
+                        )}
+                      {d.uid && share?.durable && retryable(d.status) && (
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={switching}
                           onClick={() => {
                             setError("");
-                            select(d.uid);
-                          }}
-                        >
-                          单聊补发
-                        </Button>
-                      )}
-                    {d.uid &&
-                      m.transfer?.group_share &&
-                      ["failed", "delivered"].includes(d.status) && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setError("");
-                            invoke("retry_group_file", {
+                            invoke("cancel_group_job", {
                               uid: m.transfer!.uid,
                               recipient: d.uid,
                             }).catch((e) => setError(String(e)));
                           }}
                         >
-                          {d.status === "failed" ? "重试" : "再发一次"}
+                          取消补发
                         </Button>
                       )}
-                    {d.uid &&
-                      d.status === "pending" &&
-                      current?.stage === "transferring" && (
+                      {d.uid &&
+                        d.status === "pending" &&
+                        current?.stage === "transferring" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              invoke("pause_file", {
+                                uid: d.uid,
+                                paused: !current.paused,
+                              }).catch((e) => setError(String(e)))
+                            }
+                          >
+                            {current.paused ? "继续" : "暂停"}
+                          </Button>
+                        )}
+                      {d.uid && d.status === "pending" && (
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() =>
-                            invoke("pause_file", {
-                              uid: d.uid,
-                              paused: !current.paused,
-                            }).catch((e) => setError(String(e)))
+                            invoke("cancel_file", { uid: d.uid }).catch((e) =>
+                              setError(String(e)),
+                            )
                           }
                         >
-                          {current.paused ? "继续" : "暂停"}
+                          取消
                         </Button>
                       )}
-                    {d.uid && d.status === "pending" && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          invoke("cancel_file", { uid: d.uid }).catch((e) =>
-                            setError(String(e)),
-                          )
-                        }
-                      >
-                        取消
-                      </Button>
-                    )}
+                    </div>
                   </div>
                 );
               })}

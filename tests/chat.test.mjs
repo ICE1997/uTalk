@@ -277,11 +277,14 @@ function desktop() {
         uid: individual ? "member-task" : "group-id",
         file: { name: "评审附件.bin", size: 1048576, image: false },
         classic_document: individual ? undefined : "three",
+        folder: failed,
         group_share: {
           room: seat.room.id,
           post: "three",
           member: lin.id,
           ticket: individual ? null : "original",
+          durable: individual || failed,
+          auto_until: individual ? Date.now() / 1000 + 3600 : 0,
         },
         done: 1048576,
         outgoing: true,
@@ -701,6 +704,9 @@ function desktop() {
         case "file_page":
           return window.tasks ?? [];
         case "retry_file":
+        case "retry_group_batch":
+          return 1;
+        case "cancel_group_job":
         case "retry_group_file":
         case "pause_file":
         case "cancel_file":
@@ -2831,16 +2837,23 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
     await edit.press("End");
     await click(label);
     await click("发送");
-    await dialog.getByText(/离线成员不会补发/).waitFor();
-    const direct = dialog.getByLabel("逐人发送普通文件，支持经典版续传");
-    if (token === "folder-token") {
-      assert.equal(await direct.count(), 0);
-      await shot("native-group-folder");
-    } else {
+    const direct = dialog.getByLabel(/可靠传输/);
+    const remember = dialog.getByLabel("记住本群发送方式");
+    if (token === "picked") {
+      await dialog.getByText(/离线成员不会自动补发/).waitFor();
       assert.equal(await direct.isChecked(), false);
       await direct.check();
-      await dialog.getByText(/成员在单聊接收/).waitFor();
+      await remember.check();
+    } else {
+      assert.equal(await direct.isChecked(), true);
+      assert.equal(await remember.isChecked(), true);
+      await remember.uncheck();
+      await shot("native-group-folder");
     }
+    await dialog.getByText(/成员在单聊接收/).waitFor();
+    const auto = dialog.getByLabel(/仅本次，24 小时/);
+    assert.equal(await auto.isChecked(), false);
+    if (token === "picked") await auto.check();
     await click("确认发送");
     await dialog.waitFor({ state: "hidden" });
     const args = await page.evaluate(
@@ -2849,10 +2862,8 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
           .draft,
     );
     assert.equal(args.parts[0].text, "附件说明 " + token);
-    assert.equal(
-      args.parts[1].kind,
-      token === "picked" ? "memberFile" : "file",
-    );
+    assert.equal(args.parts[1].kind, "memberFile");
+    assert.equal(args.parts[1].automatic, token === "picked");
     assert.equal(args.room.id, create.id);
     assert.equal(args.room.version, create.version + 1);
     assert.deepEqual(
@@ -2862,10 +2873,7 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   }
   await click("选择文件");
   await click("发送");
-  assert.equal(
-    await dialog.getByLabel("逐人发送普通文件，支持经典版续传").isChecked(),
-    false,
-  );
+  assert.equal(await dialog.getByLabel(/可靠传输/).isChecked(), false);
   await click("确认发送");
   await dialog.waitFor({ state: "hidden" });
   assert.equal(
@@ -2881,6 +2889,16 @@ test("两种群聊隔离设备，原生群只收录声明群消息能力的在�
   await memberLine.getByText("逐人发送 · 单聊接收").waitFor();
   await memberLine.getByText("已发送 0/1").click();
   await dialog.getByText(/请对方选择「续传」/).waitFor();
+  await dialog.getByText(/自动补发，有效至/).waitFor();
+  await click("批量重试未完成成员（1）");
+  await dialog.getByText("已重新邀请 1 人").waitFor();
+  await click("取消补发");
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "cancel_group_job").args,
+    ),
+    { uid: "member-task", recipient: "member-task" },
+  );
   await click("重试");
   assert.deepEqual(
     await page.evaluate(
