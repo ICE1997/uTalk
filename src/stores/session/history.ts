@@ -1,0 +1,116 @@
+import { messageApi } from "@/api/messages";
+import type { Session } from "@/types/session";
+import { mergeMessages } from "@/features/chat/messageUpdates";
+import type { SessionAccess } from "./access";
+import { emptyPage, type PageRequests } from "./paging";
+
+type Actions = Pick<Session, "locate" | "select" | "load" | "later" | "read">;
+
+export function historyActions(
+  { set, get }: SessionAccess,
+  requests: PageRequests,
+): Actions {
+  return {
+    async locate(key, id) {
+      const current = requests.begin();
+      set({ loading: true, error: "" });
+      try {
+        const page = await messageApi.around({ key, id });
+        if (current())
+          set((s) => ({
+            selected: key,
+            query: "",
+            page,
+            anchor: id,
+            loading: false,
+            unreadJump: s.unreadJump + 1,
+          }));
+      } catch (e) {
+        if (current()) set({ loading: false, error: String(e) });
+      }
+    },
+    select(key) {
+      if (key === get().selected && key && !get().anchor && !get().query)
+        return;
+      requests.invalidate();
+      set({
+        selected: key,
+        anchor: 0,
+        query: "",
+        page: emptyPage,
+        error: "",
+        loading: false,
+      });
+      if (key) void get().load("");
+    },
+    async load(query, older = false) {
+      const key = get().selected;
+      if (!key || (older && (get().loading || !get().page.more))) return;
+      const current = requests.begin();
+      const before = older ? get().page.messages[0]?.id : null;
+      set({
+        loading: true,
+        query,
+        ...(!older ? { page: emptyPage, anchor: 0 } : {}),
+      });
+      try {
+        const data = await messageApi.history({ key, query, before });
+        if (!current() || get().selected !== key) return;
+        // 查询期间收到的实时消息可能与返回页重叠，保留客户端最新版本。
+        set((s) => ({
+          loading: false,
+          page: {
+            messages: mergeMessages(data.messages, s.page.messages),
+            more: data.more,
+          },
+        }));
+      } catch (e) {
+        if (current()) set({ loading: false, error: String(e) });
+      }
+    },
+    async later() {
+      const { selected: key, page, loading, anchor } = get();
+      const after = page.messages.at(-1)?.id;
+      if (!key || !anchor || loading || !after) return;
+      const current = requests.begin();
+      set({ loading: true });
+      try {
+        const data = await messageApi.after({ key, after });
+        if (!current() || get().selected !== key) return;
+        set((s) => ({
+          loading: false,
+          page: {
+            ...s.page,
+            messages: mergeMessages(s.page.messages, data.messages),
+          },
+        }));
+      } catch (e) {
+        if (current()) set({ loading: false, error: String(e) });
+      }
+    },
+    async read(key, through) {
+      try {
+        const changed = await messageApi.read({ key, through });
+        if (!changed) return;
+        set((s) => {
+          const contact = s.peers[key];
+          if (!contact?.unread) return s;
+          return {
+            peers: {
+              ...s.peers,
+              [key]: {
+                ...contact,
+                unread: Math.max(0, contact.unread - changed),
+                first_unread:
+                  changed >= contact.unread ? null : contact.first_unread,
+                mentioned: changed < contact.unread && contact.mentioned,
+              },
+            },
+          };
+        });
+      } catch (e) {
+        set({ error: String(e) });
+      }
+    },
+  };
+}

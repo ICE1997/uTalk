@@ -1,0 +1,114 @@
+import { asRoom } from "@/features/groups/rooms";
+import { updateTransfer } from "@/features/chat/messageUpdates";
+import type { Contact, Notice, Session } from "@/types/session";
+import { useDrafts } from "../drafts";
+import { refreshMarks } from "../personal";
+import { addLog, type SessionAccess } from "./access";
+import { displayEndpoint, charset, discoveryLabel } from "./capabilities";
+import { offlineFlags, onlineContacts } from "./presence";
+import { appendMessage, reviseMessage, confirmMessage } from "./updates";
+
+// 同一批消息可能属于一个会话。即使文件已不是最后一条，仍需让订阅者匹配单条回执。
+const observers = new Set<(event: Notice) => void>();
+export function watchNotices(cb: (event: Notice) => void) {
+  observers.add(cb);
+  return () => {
+    observers.delete(cb);
+  };
+}
+
+function connectionDescription(peer: Contact) {
+  if (peer.native_chat) return "内网通" + discoveryLabel(peer) + "已连接";
+  if (!peer.discovery_only) return peer.client + " 上线 · " + charset(peer);
+  return peer.native_profile
+    ? "已收到内网通名片"
+    : "已发现内网通设备，等待互通";
+}
+
+function markOffline(
+  state: Session,
+  contact: Contact,
+  lastSeen?: number | null,
+) {
+  const { key } = contact;
+  const peers = { ...state.peers };
+  if (
+    contact.remembered ||
+    contact.last ||
+    contact.details ||
+    useDrafts.getState().entries[key] ||
+    state.selected === key
+  ) {
+    peers[key] = { ...contact, ...offlineFlags, lastSeen };
+  } else {
+    delete peers[key];
+  }
+  return {
+    peers,
+    log: addLog(state.log, displayEndpoint(contact) + "  已下线"),
+  };
+}
+
+function clearRecalledReply(contact: Contact, id: number) {
+  void refreshMarks();
+  const drafts = useDrafts.getState();
+  const draft = drafts.entries[contact.key];
+  if (draft?.reply?.id === id)
+    drafts.update(contact, draft.text, undefined, draft.parts);
+}
+
+export function acceptNotice({ get, set }: SessionAccess, event: Notice) {
+  if (!get().mode) return;
+  for (const observer of observers) observer(event);
+  if (event.type === "warning") {
+    set((s) => ({ error: event.detail, log: addLog(s.log, event.detail) }));
+    return;
+  }
+  if (event.type === "room") {
+    const key = "room:" + event.seat.room.id;
+    set((s) => ({
+      peers: {
+        ...s.peers,
+        [key]: asRoom(event.seat, s.mode, s.peers[key], s.network?.prefs),
+      },
+    }));
+    return;
+  }
+
+  if (event.type === "online") {
+    const { peers, contact, follow } = onlineContacts(
+      get(),
+      event.key,
+      event.peer,
+      useDrafts.getState().entries,
+    );
+    set((state) => ({
+      peers,
+      log: addLog(
+        state.log,
+        displayEndpoint(contact) + "  " + connectionDescription(contact),
+      ),
+    }));
+    if (follow || (get().mode === "local" && !get().selected))
+      get().select(event.key);
+    return;
+  }
+  const { key } = event;
+  const current = get().peers[key];
+  if (!current) return;
+  switch (event.type) {
+    case "offline":
+      return set((state) => markOffline(state, current, event.last_seen));
+    case "message":
+      return set((state) => appendMessage(state, current, event.message));
+    case "revised":
+      if (event.message.recalled) clearRecalledReply(current, event.message.id);
+      return set((state) => reviseMessage(state, key, event.message));
+    case "transfer":
+      return set((state) => updateTransfer(state, key, event.item));
+    case "receipt":
+      return set((state) =>
+        confirmMessage(state, current, event.id, event.delivered),
+      );
+  }
+}
