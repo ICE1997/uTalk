@@ -1,0 +1,484 @@
+//! Persistent dispatch for Classic group attachments. Source paths and the
+//! expected recipient address stay in SQLite, never in retry IPC arguments.
+use super::*;
+use std::net::SocketAddrV4;
+use utalk_core::{FileSnapshot, GroupTarget, rooms::Details};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    Initial,
+    Online,
+    Manual,
+    Batch,
+    Direct,
+}
+
+pub struct Job {
+    pub target: GroupTarget,
+    pub source: FileSnapshot,
+    row: i64,
+    previous: String,
+    generation: i64,
+}
+impl Job {
+    pub fn previous(&self) -> &str {
+        &self.previous
+    }
+}
+pub(super) async fn record(
+    tx: &mut sqlx::SqliteConnection,
+    id: i64,
+    t: &Transfer,
+    d: &Details,
+) -> Result<()> {
+    let Some(link) = t.group_share.as_deref() else {
+        return Ok(());
+    };
+    let Some(plan) = link.plan.as_deref() else {
+        return Ok(());
+    };
+    if !link.durable || !t.outgoing || link.post != d.id {
+        return Err(Error::Missing);
+    }
+    let source = serde_json::to_string(&plan.snapshot)?;
+    sqlx::query("INSERT INTO group_sources(message_id,source,auto_until) VALUES(?,?,?)")
+        .bind(id)
+        .bind(source)
+        .bind(link.auto_until)
+        .execute(&mut *tx)
+        .await?;
+    for (i, delivery) in d.deliveries.iter().enumerate() {
+        let addr = if let Some(addr) = plan.addresses.get(&delivery.member.id) {
+            Some(addr.to_string())
+        } else {
+            // Pin the last unambiguous native address when the user is offline.
+            let matches: Vec<String> = sqlx::query_scalar(
+                "SELECT addr FROM nwt_contacts WHERE json_extract(peer_json,'$.nwt_uid')=? LIMIT 2",
+            )
+            .bind(&delivery.member.id)
+            .fetch_all(&mut *tx)
+            .await?;
+            if matches.len() == 1 {
+                matches.into_iter().next()
+            } else {
+                None
+            }
+        };
+        sqlx::query("INSERT INTO group_jobs(uid,message_id,position,member,addr,state,individual) VALUES(?,?,?,?,?,?,?)")
+            .bind(delivery.uid.as_ref().ok_or(Error::Missing)?).bind(id).bind(i as i64).bind(&delivery.member.id)
+            .bind(addr).bind(&delivery.status).bind(delivery.individual).execute(&mut *tx).await?;
+    }
+    Ok(())
+}
+
+// A crash in the gap between committing a claim and journaling the invitation
+// leaves delivery uncertain. Such a task must not silently send on startup.
+pub(super) async fn recover(tx: &mut sqlx::SqliteConnection) -> Result<()> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT message_id,position FROM group_jobs WHERE state IN ('queued','claimed','pending')",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (row, pos) in rows {
+        sqlx::query("UPDATE message_context SET details=json_set(details,?,'failed') WHERE id=?")
+            .bind(format!("$.deliveries[{pos}].status"))
+            .bind(row)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(
+        "UPDATE group_jobs SET state='failed' WHERE state IN ('queued','claimed','pending')",
+    )
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+impl History {
+    /// The primary attachment and the selected member task must belong to the
+    /// very same unrecalled local message. Auto queries can only select jobs
+    /// that the sender explicitly authorized, within the original deadline.
+    pub async fn group_jobs(
+        &self,
+        trigger: Trigger,
+        card: Option<&str>,
+        recipient: Option<&str>,
+        member: Option<&str>,
+    ) -> Result<Vec<Job>> {
+        let scope = match trigger {
+            Trigger::Initial => "j.state='queued'",
+            Trigger::Online => {
+                "j.state IN ('offline','interrupted') AND j.individual=1 AND s.auto_until>unixepoch()"
+            }
+            Trigger::Manual => "j.state IN ('failed','offline','interrupted','delivered')",
+            Trigger::Batch => "j.state IN ('failed','offline','interrupted')",
+            Trigger::Direct => "j.state IN ('failed','interrupted') AND j.individual=0",
+        };
+        if trigger != Trigger::Online && card.is_none()
+            || matches!(trigger, Trigger::Manual | Trigger::Direct) && recipient.is_none()
+        {
+            return Err(Error::Missing);
+        }
+        let query = format!(
+            "SELECT j.*,s.source,s.auto_until,m.thread,x.details,a.data
+            FROM group_jobs j JOIN group_sources s ON j.message_id=s.message_id
+            JOIN messages m ON m.id=j.message_id JOIN message_context x ON x.id=m.id
+            JOIN attachments a ON a.message_id=m.id
+            WHERE m.status IS NOT NULL AND x.recalled=0 AND m.thread LIKE 'room:nwt:%'
+            AND (?1 IS NULL OR a.uid=?1) AND (?2 IS NULL OR j.uid=?2)
+            AND (?3 IS NULL OR j.member=?3) AND {scope} ORDER BY j.message_id,j.position"
+        );
+        let rows = sqlx::query(&query)
+            .bind(card)
+            .bind(recipient)
+            .bind(member)
+            .fetch_all(&self.0)
+            .await?;
+        let mut jobs = vec![];
+        for r in rows {
+            let t: Transfer = serde_json::from_str(r.try_get("data")?)?;
+            let d: Details = serde_json::from_str(r.try_get("details")?)?;
+            let link = t.group_share.ok_or(Error::Missing)?;
+            let key: String = r.try_get("thread")?;
+            let uid: String = r.try_get("uid")?;
+            let member: String = r.try_get("member")?;
+            let pos: i64 = r.try_get("position")?;
+            let source: FileSnapshot = serde_json::from_str(r.try_get("source")?)?;
+            if !t.outgoing
+                || !link.durable
+                || format!("room:{}", link.room) != key
+                || d.id != link.post
+                || t.path.as_ref() != Some(&source.path)
+                || t.folder != source.items.is_some()
+                || !d
+                    .deliveries
+                    .get(pos as usize)
+                    .is_some_and(|p| p.uid.as_ref() == Some(&uid) && p.member.id == member)
+            {
+                return Err(Error::Missing);
+            }
+            let addr = r
+                .try_get::<Option<String>, _>("addr")?
+                .map(|v| v.parse::<SocketAddrV4>().map_err(|_| Error::Relocation))
+                .transpose()?;
+            let previous: String = r.try_get("state")?;
+            let target = GroupTarget {
+                uid,
+                member,
+                room: link.room,
+                post: d.id,
+                author: d.author.id,
+                addr,
+                individual: trigger == Trigger::Direct || r.try_get("individual")?,
+                repeated: !matches!(previous.as_str(), "offline" | "queued"),
+                document: t.classic_document,
+                auto_until: r.try_get("auto_until")?,
+            };
+            jobs.push(Job {
+                target,
+                source,
+                previous,
+                row: r.try_get("message_id")?,
+                generation: r.try_get("generation")?,
+            })
+        }
+        Ok(jobs)
+    }
+
+    pub async fn claim_group(&self, job: &Job, automatic: bool) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE group_jobs SET state='claimed', generation=generation+1
+            WHERE uid=? AND message_id=? AND member=? AND state=? AND generation=?
+            AND (?=0 OR (individual=1 AND state IN ('offline','interrupted') AND message_id IN
+                (SELECT message_id FROM group_sources WHERE auto_until>unixepoch())))",
+        )
+        .bind(&job.target.uid)
+        .bind(job.row)
+        .bind(&job.target.member)
+        .bind(&job.previous)
+        .bind(job.generation)
+        .bind(automatic)
+        .execute(&self.0)
+        .await?;
+        Ok(n.rows_affected() == 1)
+    }
+
+    pub async fn group_failure(
+        &self,
+        uid: &str,
+        status: &str,
+    ) -> Result<Option<(String, Message)>> {
+        if !matches!(
+            status,
+            "failed" | "changed" | "offline" | "interrupted" | "delivered" | "cancelled"
+        ) {
+            return Err(Error::Missing);
+        }
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let Some((id, pos, key)) = sqlx::query_as::<_, (i64, i64, String)>(
+            "SELECT j.message_id,j.position,m.thread FROM group_jobs j
+             JOIN messages m ON j.message_id=m.id WHERE j.uid=? AND j.state='claimed'",
+        )
+        .bind(uid)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(None);
+        };
+        sqlx::query("UPDATE group_jobs SET state=? WHERE uid=?")
+            .bind(status)
+            .bind(uid)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE message_context SET details=json_set(details,?,?) WHERE id=? AND recalled=0",
+        )
+        .bind(format!("$.deliveries[{pos}].status"))
+        .bind(status)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE attachments SET data=json_set(data,'$.stage',?) WHERE uid=? AND json_extract(data,'$.stage')='queued'")
+            .bind(if status=="cancelled"{"cancelled"}else{"failed"}).bind(uid).execute(&mut *tx).await?;
+        sqlx::query("UPDATE messages SET status='timeout' WHERE id=? AND status='pending' AND NOT EXISTS
+            (SELECT 1 FROM group_jobs WHERE message_id=? AND state IN ('queued','pending','claimed'))")
+            .bind(id).bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let msg = self.get_message(&key, id).await?;
+        Ok(Some((key, msg)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::journal::{Journal, Notice};
+    use utalk_core::{CheckedOffer, Event, GroupPlan, Stage, rooms::*};
+
+    #[tokio::test]
+    async fn durable_group_dispatch_survives_reopen_and_revokes_stale_claims() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.db");
+        let tree = dir.path().join("folder");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(tree.join("a"), b"abc").unwrap();
+        let source = CheckedOffer::inspect(&tree)
+            .await
+            .unwrap()
+            .snapshot()
+            .clone();
+        let db = History::open(&path).await?;
+        let mut journal = Journal::new(db.clone(), None);
+        let me = Member {
+            id: db.book().await?.me,
+            nick: "me".into(),
+            joined: true,
+        };
+        let others: Vec<_> = (0..8)
+            .map(|i| Member {
+                id: new_id(),
+                nick: format!("friend{i}"),
+                joined: true,
+            })
+            .collect();
+        let mut seat = Seat {
+            me: me.id.clone(),
+            state: State::Active,
+            native: Some(Classic::default()),
+            room: Room {
+                id: format!("nwt:{}", new_id()),
+                owner: me.id.clone(),
+                name: "dev".into(),
+                announcement: String::new(),
+                version: 1,
+                members: std::iter::once(me.clone()).chain(others.clone()).collect(),
+            },
+        };
+        seat.native.as_mut().unwrap().synced = true;
+        let key = seat.key();
+        let uid = |i: usize| format!("task-{i}");
+        let card = uid(0);
+        let post = new_id();
+        let addr = "127.0.0.1:2425".parse::<SocketAddrV4>().unwrap();
+        let mut t: Transfer = serde_json::from_value(serde_json::json!({
+            "uid":card,"addr":addr,"packet":3,"file":{"id":0,"name":"folder","size":3,"modified":0,"image":false},
+            "stage":"queued","done":0,"outgoing":true,"folder":true,"path":tree,
+            "group_share":{"room":seat.room.id,"member":others[0].id,"post":post,"durable":true,"auto_until":4102444800_i64}
+        }))?;
+        t.group_share.as_mut().unwrap().plan = Some(Box::new(GroupPlan {
+            snapshot: source.clone(),
+            addresses: others
+                .iter()
+                .take(6)
+                .map(|p| (p.id.clone(), addr))
+                .collect(),
+        }));
+        journal
+            .push(Event::Space(Box::new(Update::Roster(seat.clone()))))
+            .await?;
+        let details = Details {
+            id: post,
+            author: me,
+            document: None,
+            reply: None,
+            mentions: vec![],
+            deliveries: others
+                .iter()
+                .enumerate()
+                .map(|(i, m)| Delivery {
+                    member: m.clone(),
+                    summary: None,
+                    route: None,
+                    individual: true,
+                    uid: Some(uid(i)),
+                    status: if i < 6 { "queued" } else { "offline" }.into(),
+                })
+                .collect(),
+        };
+        let n = journal
+            .push(Event::Space(Box::new(Update::Message {
+                seat: seat.clone(),
+                packet: 3,
+                text: "[文件夹] folder".into(),
+                details: Box::new(details),
+                file: Some(Box::new(t.clone())),
+            })))
+            .await?;
+        let Some(Notice::Message { message, .. }) = n else {
+            panic!()
+        };
+        let row = message.id;
+        let archive = db.backup().await?;
+        assert!(matches!(
+            db.restore(&archive).await,
+            Err(Error::PendingGroup)
+        ));
+        let jobs = db
+            .group_jobs(Trigger::Initial, Some(&card), None, None)
+            .await?;
+        assert_eq!(jobs.len(), 6);
+        assert_eq!(jobs[0].source, source);
+        assert_eq!(jobs[0].target.addr, Some(addr));
+        assert!(
+            db.group_jobs(Trigger::Manual, Some("wrong"), Some(&uid(6)), None)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            db.group_jobs(Trigger::Direct, Some(&card), Some(&uid(6)), None)
+                .await?
+                .is_empty()
+        );
+        for (i, stage) in [
+            Stage::Completed,
+            Stage::Rejected,
+            Stage::Cancelled,
+            Stage::Cancelled,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let j = &jobs[i];
+            assert!(db.claim_group(j, false).await?);
+            assert!(!db.claim_group(j, false).await?);
+            let mut item = t.clone();
+            item.uid = uid(i);
+            let link = item.group_share.as_mut().unwrap();
+            link.plan = None;
+            link.member = others[i].id.clone();
+            item.stage = Stage::Waiting;
+            journal.push(Event::Transfer { item: item.clone() }).await?;
+            item.stage = stage;
+            item.done = 2;
+            item.elapsed_ms = 12;
+            item.interrupted = i == 3;
+            journal.push(Event::Transfer { item }).await?;
+        }
+        assert!(db.claim_group(&jobs[4], false).await?);
+        // Simulate a crash with one claim of unknown outcome and one unsent job.
+        drop(journal);
+        drop(db);
+        let db = History::open(&path).await?;
+        let states = |jobs: Vec<Job>| jobs.into_iter().map(|j| j.target.uid).collect::<Vec<_>>();
+        assert_eq!(
+            states(
+                db.group_jobs(Trigger::Batch, Some(&card), None, None)
+                    .await?
+            ),
+            [uid(3), uid(4), uid(5), uid(6), uid(7)]
+        );
+        let online = db.group_jobs(Trigger::Online, None, None, None).await?;
+        assert_eq!(online.len(), 3);
+        assert!(online[0].target.repeated);
+        assert!(!online[1].target.repeated);
+        assert!(db.claim_group(&online[0], true).await?);
+        db.group_failure(&uid(3), "changed").await?;
+        assert!(!db.claim_group(&online[0], true).await?);
+        let cancel = &online[1];
+        assert!(db.claim_group(cancel, false).await?);
+        db.group_failure(&uid(6), "cancelled").await?;
+        assert!(!db.claim_group(cancel, true).await?);
+        seat.room.members.pop();
+        db.roster(&seat).await?;
+        assert!(!db.claim_group(&online[2], true).await?);
+        seat.room.members.push(others[7].clone());
+        db.roster(&seat).await?;
+        assert!(
+            db.group_jobs(Trigger::Online, None, None, None)
+                .await?
+                .is_empty()
+        );
+        let details = db.get_message(&key, row).await?.details.unwrap();
+        assert_eq!(details.deliveries[3].summary.as_ref().unwrap().done, 2);
+        assert_eq!(
+            details
+                .deliveries
+                .iter()
+                .map(|d| d.status.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "delivered",
+                "rejected",
+                "cancelled",
+                "changed",
+                "failed",
+                "failed",
+                "cancelled",
+                "cancelled"
+            ]
+        );
+        sqlx::query("UPDATE group_jobs SET state='offline' WHERE uid='task-4'")
+            .execute(&db.0)
+            .await?;
+        let expired = db
+            .group_jobs(Trigger::Online, None, None, Some(&others[4].id))
+            .await?
+            .pop()
+            .unwrap();
+        sqlx::query("UPDATE group_sources SET auto_until=1")
+            .execute(&db.0)
+            .await?;
+        assert!(!db.claim_group(&expired, true).await?);
+        assert!(
+            db.group_jobs(Trigger::Online, None, None, None)
+                .await?
+                .is_empty()
+        );
+        assert!(db.claim_group(&expired, false).await?);
+        db.group_failure(&uid(4), "cancelled").await?;
+        db.restore(&archive).await?;
+        assert!(
+            db.group_jobs(Trigger::Online, None, None, None)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            db.get_message(&key, row)
+                .await?
+                .transfer
+                .unwrap()
+                .group_share
+                .is_none()
+        );
+        Ok(())
+    }
+}

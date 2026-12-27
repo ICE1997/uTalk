@@ -10,6 +10,7 @@ use utalk_core::rooms::{self as room_core, Book, Edit, State as Membership, Upda
 mod composition;
 mod dialogs;
 mod files;
+mod group_jobs;
 mod network;
 mod outbox;
 #[cfg(windows)]
@@ -204,6 +205,7 @@ async fn write_events(
     #[cfg(windows)]
     let mut previous_document = None;
     let mut ready = outbox::Ready::default();
+    let mut groups = group_jobs::Ready::default();
     while let Some(event) = rx.recv().await {
         let notice = match journal.push(event).await {
             Ok(Some(notice)) => notice,
@@ -254,6 +256,7 @@ async fn write_events(
             tray::notify(&app, !muted, preview).await;
         }
         let _ = app.emit("utalk-event", &notice);
+        groups.observe(&app, &handle, &notice);
         if let Notice::Online { key, peer } = &notice {
             outbox::flush(&app, &handle, key, peer).await;
             let notify = app.clone();
@@ -573,6 +576,8 @@ fn main() {
             files::clean_checkpoints,
             files::retry_file,
             files::retry_group_file,
+            group_jobs::retry_group_batch,
+            group_jobs::cancel_group_job,
             files::download_directory,
             files::save_copy,
             files::screen_clip,

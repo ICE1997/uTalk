@@ -86,6 +86,17 @@ impl History {
         {
             return Err(Error::PendingTexts);
         }
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(
+            SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
+            WHERE j.state IN ('queued','claimed','pending')
+               OR (j.state IN ('offline','interrupted') AND s.auto_until>unixepoch()))",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            return Err(Error::PendingGroup);
+        }
         for (name, _) in TABLES.iter().rev() {
             sqlx::query(&format!("DELETE FROM {name}"))
                 .execute(&mut *tx)
@@ -109,6 +120,19 @@ impl History {
             .execute(&mut *tx)
             .await?;
         }
+        // A backup contains only the historical receipt. No archive can
+        // authorize opening local paths or silently scheduling new sends.
+        sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending' AND id IN
+            (SELECT message_id FROM attachments WHERE json_extract(data,'$.group_share.durable')=1)")
+            .execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE attachments SET data=json_remove(
+            CASE WHEN json_extract(data,'$.stage') IN ('waiting','queued','transferring')
+                 THEN json_set(data,'$.stage','cancelled') ELSE data END,'$.group_share')
+            WHERE json_extract(data,'$.group_share.durable')=1",
+        )
+        .execute(&mut *tx)
+        .await?;
         promotion::rebuild(&mut tx).await?;
         if archive.version == 1 {
             directory::from_old_chats(&mut tx).await?;
@@ -123,6 +147,9 @@ impl History {
         let result=sqlx::query("DELETE FROM messages WHERE id IN (
             SELECT id FROM message_details WHERE sent_at<? AND status IS NOT 'pending'
             AND (data IS NULL OR json_extract(data,'$.stage') NOT IN ('waiting','transferring','queued'))
+            AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
+                WHERE j.message_id=message_details.id AND (j.state IN ('queued','claimed','pending')
+                OR (j.state IN ('offline','interrupted') AND s.auto_until>unixepoch())))
             AND NOT EXISTS(SELECT 1 FROM json_each(details,'$.deliveries') WHERE json_extract(value,'$.status')='pending')
         )").bind(cutoff_ms).execute(&self.0).await?;
         Ok(result.rows_affected())

@@ -1,0 +1,246 @@
+//! The journal owns delivery state. Work runs outside its event loop so a
+//! large folder never blocks presence, receipts or transfers in progress.
+use crate::{Connection, node};
+use std::collections::{HashMap, HashSet};
+use tauri::{AppHandle, Emitter, Manager, State};
+use utalk_core::{CheckedOffer, Handle, rooms};
+use utalk_storage::{
+    History,
+    group_jobs::{Job, Trigger},
+    journal::Notice,
+};
+
+fn error(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+async fn failed(
+    db: &History,
+    uid: &str,
+    status: &str,
+    notify: &impl Fn(Notice),
+) -> Result<(), String> {
+    if let Some((key, message)) = db.group_failure(uid, status).await.map_err(error)? {
+        notify(Notice::Revised { key, message });
+    }
+    Ok(())
+}
+
+pub(super) async fn dispatch(
+    db: &History,
+    h: &Handle,
+    mut job: Job,
+    trigger: Trigger,
+    notify: &impl Fn(Notice),
+) -> Result<(), String> {
+    let uid = job.target.uid.clone();
+    if h.needs_rebind() {
+        if trigger == Trigger::Initial && db.claim_group(&job, false).await.map_err(error)? {
+            failed(db, &uid, "offline", notify).await?;
+        }
+        return Err("网络正在恢复".into());
+    }
+    let endpoint = h
+        .group_endpoint(
+            &job.target.room,
+            &job.target.member,
+            job.source.items.is_some(),
+        )
+        .await;
+    let addr = match endpoint {
+        Ok(a) if job.target.addr.is_none_or(|expected| expected == a) => a,
+        other => {
+            if trigger == Trigger::Initial && db.claim_group(&job, false).await.map_err(error)? {
+                failed(db, &uid, "offline", notify).await?;
+            }
+            return Err(match other {
+                Ok(_) => "成员地址已变化，请重新选择文件并确认".into(),
+                Err(e) => e.to_string(),
+            });
+        }
+    };
+    let checked = CheckedOffer::inspect(&job.source.path).await;
+    let auto = trigger == Trigger::Online;
+    if !db.claim_group(&job, auto).await.map_err(error)? {
+        return Err("任务已取消、过期或正在处理".into());
+    }
+    let previous = job.previous().to_owned();
+    let checked = match checked {
+        Ok(v) if v.snapshot() == &job.source => v,
+        _ => {
+            failed(
+                db,
+                &uid,
+                if previous == "delivered" {
+                    "delivered"
+                } else {
+                    "changed"
+                },
+                notify,
+            )
+            .await?;
+            return Err("源文件或目录内容已变化，已停止补发，请重新选择".into());
+        }
+    };
+    job.target.addr = Some(addr);
+    if let Err(e) = checked.send_group(h, job.target).await {
+        let state = if matches!(e, utalk_core::Error::Closed) {
+            "failed"
+        } else if previous == "queued" {
+            "offline"
+        } else {
+            &previous
+        };
+        failed(db, &uid, state, notify).await?;
+        return Err(error(e));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Ready {
+    live: HashMap<String, (std::net::SocketAddrV4, String, bool, bool)>,
+    synced: HashSet<String>,
+    disk: std::sync::Arc<tokio::sync::Mutex<()>>,
+}
+impl Ready {
+    pub(super) fn observe(&mut self, app: &AppHandle, h: &Handle, n: &Notice) {
+        let mut card = None;
+        let mut member = None;
+        let mut room = None;
+        let mut trigger = Trigger::Online;
+        match n {
+            Notice::Message { message, .. } => {
+                let Some(t) = message
+                    .transfer
+                    .as_deref()
+                    .filter(|t| t.outgoing && t.group_share.as_ref().is_some_and(|s| s.durable))
+                else {
+                    return;
+                };
+                card = Some(t.uid.clone());
+                trigger = Trigger::Initial;
+            }
+            Notice::Offline { key, .. } => {
+                self.live.remove(key);
+                return;
+            }
+            Notice::Online { key, peer } => {
+                let Some(id) = peer.nwt_uid.clone().filter(|_| {
+                    peer.native_chat
+                        && peer.native_info.groups
+                        && !peer.changed
+                        && peer.fingerprint.is_none()
+                }) else {
+                    self.live.remove(key);
+                    return;
+                };
+                let route = (
+                    peer.addr,
+                    id.clone(),
+                    peer.native_file_port.is_some(),
+                    peer.native_info.folder_port.is_some(),
+                );
+                if self.live.insert(key.clone(), route.clone()).as_ref() == Some(&route)
+                    || !route.2 && !route.3
+                {
+                    return;
+                }
+                member = Some(id);
+            }
+            Notice::Room { seat } => {
+                if seat.state != rooms::State::Active
+                    || !seat.native.as_ref().is_some_and(|v| v.synced)
+                {
+                    self.synced.remove(&seat.room.id);
+                    return;
+                }
+                if !self.synced.insert(seat.room.id.clone()) {
+                    return;
+                }
+                room = Some(seat.room.id.clone());
+            }
+            _ => return,
+        }
+        let (app, handle, disk) = (app.clone(), h.clone(), self.disk.clone());
+        tauri::async_runtime::spawn(async move {
+            let _guard = disk.lock().await;
+            let db = app.state::<History>();
+            let emit = |notice| {
+                let _ = app.emit("utalk-event", &notice);
+            };
+            let jobs = match db
+                .group_jobs(trigger, card.as_deref(), None, member.as_deref())
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    emit(Notice::Warning { detail: error(e) });
+                    return;
+                }
+            };
+            for job in jobs {
+                if room.as_ref().is_some_and(|r| r != &job.target.room) {
+                    continue;
+                }
+                if let Err(e) = dispatch(&db, &handle, job, trigger, &emit).await
+                    && trigger == Trigger::Initial
+                {
+                    emit(Notice::Warning { detail: e });
+                }
+            }
+        });
+    }
+}
+#[tauri::command]
+pub(super) async fn retry_group_batch(
+    app: AppHandle,
+    db: State<'_, History>,
+    state: State<'_, Connection>,
+    uid: String,
+) -> Result<usize, String> {
+    let handle = node(&state).await?;
+    let mut sent = 0;
+    let mut last = String::from("暂无可以重试的成员");
+    let notify = |n| {
+        let _ = app.emit("utalk-event", &n);
+    };
+    for job in db
+        .group_jobs(Trigger::Batch, Some(&uid), None, None)
+        .await
+        .map_err(error)?
+    {
+        match dispatch(&db, &handle, job, Trigger::Batch, &notify).await {
+            Ok(()) => sent += 1,
+            Err(e) => last = e,
+        }
+    }
+    if sent == 0 { Err(last) } else { Ok(sent) }
+}
+
+#[tauri::command]
+pub(super) async fn cancel_group_job(
+    app: AppHandle,
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    uid: String,
+    recipient: String,
+) -> Result<(), String> {
+    let job = db
+        .group_jobs(Trigger::Batch, Some(&uid), Some(&recipient), None)
+        .await
+        .map_err(error)?
+        .pop()
+        .ok_or("当前任务无法取消")?;
+    if !db.claim_group(&job, false).await.map_err(error)? {
+        return Err("任务状态已变化".into());
+    }
+    // Revoke a surviving pull ticket too. Offline jobs have no active engine.
+    if let Ok(h) = node(&state).await {
+        let _ = h.cancel(recipient.clone()).await;
+    }
+    failed(&db, &recipient, "cancelled", &|n| {
+        let _ = app.emit("utalk-event", &n);
+    })
+    .await
+}

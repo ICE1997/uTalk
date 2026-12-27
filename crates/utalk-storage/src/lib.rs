@@ -21,6 +21,7 @@ mod chat;
 use chat::Extra;
 pub use chat::{Change, Hit, ReplyRef, Search};
 mod files;
+pub mod group_jobs;
 pub mod outbox;
 mod rooms;
 pub use files::{FileFilter, FileStatus};
@@ -58,6 +59,8 @@ pub enum Error {
     InvalidPending,
     #[error("还有待发送消息或附件，请在待发送中心处理或等待传输完成")]
     PendingTexts,
+    #[error("还有待发送的群附件，请先在群消息的成员回执中取消补发或等待传输完成")]
+    PendingGroup,
     #[error("消息不存在或已删除")]
     Missing,
     #[error("请先处理待确认消息和未结束的文件传输")]
@@ -208,6 +211,7 @@ impl History {
             .bind(utalk_core::rooms::new_id())
             .execute(&mut *tx)
             .await?;
+        group_jobs::recover(&mut tx).await?;
         sqlx::query("UPDATE message_context SET details=replace(details,'\"status\":\"pending\"','\"status\":\"failed\"') WHERE id IN (SELECT id FROM messages WHERE status='pending')").execute(&mut *tx).await?;
         if !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name='expires')",
@@ -440,7 +444,22 @@ impl History {
         // Keep the legacy SQLite direction/terminal-state constraint. The public
         // status is always derived from the per-recipient data for Classic text.
         let sent = native_sent(details.as_deref());
-        let status = mine.then_some(if sent { "sent" } else { "pending" }.to_owned());
+        let deferred = transfer
+            .as_ref()
+            .is_some_and(|t| t.group_share.as_ref().is_some_and(|g| g.durable))
+            && details
+                .as_ref()
+                .is_some_and(|d| d.deliveries.iter().all(|p| p.status == "offline"));
+        let status = mine.then_some(
+            if sent {
+                "sent"
+            } else if deferred {
+                "timeout"
+            } else {
+                "pending"
+            }
+            .to_owned(),
+        );
         let mut tx = self.0.begin().await?;
         sqlx::query(
             "INSERT INTO conversations(thread,peer_json) VALUES(?1,?2)
@@ -511,6 +530,9 @@ impl History {
                 .bind(serde_json::to_string(item)?)
                 .execute(&mut *tx)
                 .await?;
+            if mine && let Some(d) = details.as_deref() {
+                group_jobs::record(&mut tx, id, item, d).await?;
+            }
         }
         let quote = if let Some(q) = details.as_ref().and_then(|d| d.reply.as_ref()) {
             let target:Option<i64>=sqlx::query_scalar("SELECT id FROM message_details WHERE thread=? AND id<? AND json_extract(details,'$.id')=? AND json_extract(details,'$.author.id')=? AND recalled=0 AND substr(replace(replace(body,char(13),' '),char(10),' '),1,120)=?")

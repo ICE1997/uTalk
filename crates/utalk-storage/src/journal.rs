@@ -136,6 +136,9 @@ impl Journal {
                         .await?;
                     if let Some(d) = &message.details {
                         for (i, r) in d.deliveries.iter().enumerate() {
+                            if matches!(r.status.as_str(), "queued" | "offline") {
+                                continue;
+                            }
                             if let Some(uid) = &r.uid {
                                 self.uploads
                                     .insert(uid.clone(), (key.clone(), message.id, i));
@@ -354,6 +357,11 @@ impl Journal {
                 }
                 if let Some((key, row, index)) = self.uploads.get(&item.uid).cloned() {
                     let status = match item.stage {
+                        _ if item.interrupted
+                            && item.group_share.as_ref().is_some_and(|s| s.durable) =>
+                        {
+                            "interrupted"
+                        }
                         Stage::Completed => "delivered",
                         Stage::Cancelled => "cancelled",
                         Stage::Rejected => "rejected",

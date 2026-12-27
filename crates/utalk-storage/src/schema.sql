@@ -138,3 +138,22 @@ CREATE TABLE IF NOT EXISTS outbox_files (
     attempts INTEGER NOT NULL DEFAULT 0,
     recover INTEGER NOT NULL
 );
+
+-- Local-only send authorizations. Never exported or restored from archives.
+CREATE TABLE IF NOT EXISTS group_sources (
+    message_id INTEGER PRIMARY KEY REFERENCES attachments(message_id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    auto_until INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS group_jobs (
+    uid TEXT PRIMARY KEY NOT NULL,
+    message_id INTEGER NOT NULL REFERENCES group_sources(message_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    member TEXT NOT NULL,
+    addr TEXT,
+    state TEXT NOT NULL,
+    generation INTEGER NOT NULL DEFAULT 0,
+    individual INTEGER NOT NULL,
+    UNIQUE(message_id,member)
+);
+CREATE INDEX IF NOT EXISTS group_pending ON group_jobs(state,member);

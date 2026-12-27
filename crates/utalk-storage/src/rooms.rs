@@ -29,6 +29,40 @@ impl History {
             .bind(seat.key())
             .execute(&mut *tx)
             .await?;
+        if let Some(native) = &seat.native
+            && (native.synced || seat.state != utalk_core::rooms::State::Active)
+        {
+            let allowed: Vec<&str> = seat
+                .room
+                .members
+                .iter()
+                .filter(|m| {
+                    m.joined
+                        && seat.state == utalk_core::rooms::State::Active
+                        && seat.room.joined(&seat.me)
+                })
+                .map(|m| m.id.as_str())
+                .collect();
+            // Removal permanently revokes even a later invitation to the same ID.
+            let removed:Vec<(i64,i64,String)>=sqlx::query_as("DELETE FROM group_jobs WHERE message_id IN (SELECT id FROM messages WHERE thread=?) AND member NOT IN (SELECT value FROM json_each(?)) RETURNING message_id,position,state")
+                .bind(seat.key()).bind(serde_json::to_string(&allowed)?).fetch_all(&mut *tx).await?;
+            for (row, pos, state) in removed {
+                if matches!(
+                    state.as_str(),
+                    "queued" | "claimed" | "pending" | "offline" | "interrupted" | "failed"
+                ) {
+                    sqlx::query("UPDATE message_context SET details=json_set(details,?,'cancelled') WHERE id=?")
+                        .bind(format!("$.deliveries[{pos}].status")).bind(row).execute(&mut *tx).await?;
+                    if pos == 0 {
+                        sqlx::query("UPDATE attachments SET data=json_set(data,'$.stage','cancelled') WHERE message_id=? AND json_extract(data,'$.stage')='queued'")
+                            .bind(row).execute(&mut *tx).await?;
+                    }
+                    sqlx::query("UPDATE messages SET status='timeout' WHERE id=? AND status='pending' AND NOT EXISTS
+                        (SELECT 1 FROM group_jobs WHERE message_id=? AND state IN ('queued','pending','claimed'))")
+                        .bind(row).bind(row).execute(&mut *tx).await?;
+                }
+            }
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -41,7 +75,15 @@ impl History {
         status: &str,
         item: Option<&Transfer>,
     ) -> Result<Message> {
-        let mut msg = self.get_message(key, id).await?;
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let row =
+            sqlx::query("SELECT * FROM message_details WHERE thread=? AND id=? AND recalled=0")
+                .bind(key)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Error::Missing)?;
+        let mut msg = message(&row)?;
         let details = msg.details.as_mut().ok_or(Error::Missing)?;
         let delivery = details.deliveries.get_mut(index).ok_or(Error::Missing)?;
         delivery.status = status.into();
@@ -58,7 +100,10 @@ impl History {
                     elapsed_ms: t.elapsed_ms,
                     repeated: t.group_share.as_ref().is_some_and(|share| share.repeated),
                 });
-        let mut tx = self.0.begin().await?;
+        if let Some(uid) = &delivery.uid {
+            sqlx::query("UPDATE group_jobs SET state=?,individual=?,addr=coalesce(addr,?),generation=generation+1 WHERE uid=? AND message_id=?")
+                .bind(status).bind(delivery.individual).bind(item.map(|t|t.addr.to_string())).bind(uid).bind(id).execute(&mut *tx).await?;
+        }
         if let Some(t) = item
             && msg
                 .transfer
@@ -72,7 +117,11 @@ impl History {
                 .await?;
             msg.transfer = Some(Box::new(t.clone()));
         }
-        let state = if details.deliveries.iter().any(|d| d.status == "pending") {
+        let state = if details
+            .deliveries
+            .iter()
+            .any(|d| matches!(d.status.as_str(), "pending" | "queued"))
+        {
             "pending"
         } else if details.deliveries.iter().all(|d| d.status == "delivered") {
             "delivered"

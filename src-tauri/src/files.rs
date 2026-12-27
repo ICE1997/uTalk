@@ -377,6 +377,7 @@ pub(crate) async fn accept_file(
 }
 #[tauri::command]
 pub(crate) async fn retry_group_file(
+    app: AppHandle,
     state: State<'_, Connection>,
     db: State<'_, History>,
     uid: String,
@@ -390,7 +391,28 @@ pub(crate) async fn retry_group_file(
         return Err("原群消息已失效".into());
     }
     if t.outgoing {
-        t.uid = recipient.ok_or("请选择原收件人")?;
+        let recipient = recipient.ok_or("请选择原收件人")?;
+        if link.durable {
+            use tauri::Emitter;
+            use utalk_storage::group_jobs::Trigger;
+            let trigger = if to_direct.unwrap_or(false) {
+                Trigger::Direct
+            } else {
+                Trigger::Manual
+            };
+            let job = db
+                .group_jobs(trigger, Some(&uid), Some(&recipient), None)
+                .await
+                .map_err(error)?
+                .pop()
+                .ok_or("原任务已失效或正在处理，请核对群成员")?;
+            let h = node(&state).await?;
+            return crate::group_jobs::dispatch(&db, &h, job, trigger, &|n| {
+                let _ = app.emit("utalk-event", &n);
+            })
+            .await;
+        }
+        t.uid = recipient;
     } else if recipient.is_some() {
         return Err("接收任务不支持转发".into());
     }

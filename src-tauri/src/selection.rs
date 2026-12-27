@@ -206,21 +206,23 @@ impl Picked {
         }
         Ok(())
     }
-    pub(super) async fn send_to_members(
+    pub(super) async fn send_group(
         &self,
         handle: &utalk_core::Handle,
-        room: Option<&crate::rooms::Target>,
+        room: &crate::rooms::Target,
+        individual: bool,
+        automatic: bool,
     ) -> Result<(), String> {
-        let room = room.ok_or("请选择内网通原生群")?;
-        if self.folder.is_some() {
-            return Err("逐人发送仅支持普通文件".into());
+        self.check().await?;
+        let checked = utalk_core::CheckedOffer::inspect(&self.path)
+            .await
+            .map_err(|e| e.to_string())?;
+        if checked.folder() != self.folder.as_ref() {
+            return Err("所选附件已变化，请重新选择".into());
         }
         self.check().await?;
-        handle
-            .post_bundle(
-                room.clone().post(),
-                vec![utalk_core::rooms::Attachment::MemberFile(self.path.clone())],
-            )
+        checked
+            .plan_group(handle, room.clone().post(), individual, automatic)
             .await
             .map_err(|e| e.to_string())
     }

@@ -27,6 +27,8 @@ pub(crate) enum Part {
     },
     MemberFile {
         token: String,
+        #[serde(default)]
+        automatic: bool,
     },
     File {
         token: String,
@@ -64,7 +66,7 @@ fn validate(parts: &[Part], reply: Option<i64>) -> Result<Vec<String>, String> {
                 }
                 has_text = true;
             }
-            Part::File { token, .. } | Part::MemberFile { token } => tokens.push(token.clone()),
+            Part::File { token, .. } | Part::MemberFile { token, .. } => tokens.push(token.clone()),
             Part::Image { data } => {
                 images += 1;
                 total += data.len();
@@ -145,11 +147,20 @@ impl Composition {
                     },
                     Part::File { .. } | Part::MemberFile { .. } => {
                         let file = selected.front().expect("validated selection");
-                        let r = if let Part::File { picture, .. } = part {
-                            file.send(handle, &self.peer, self.room.as_ref(), *picture)
-                                .await
-                        } else {
-                            file.send_to_members(handle, self.room.as_ref()).await
+                        let r = match (part, &self.room) {
+                            (Part::MemberFile { automatic, .. }, Some(room)) => {
+                                file.send_group(handle, room, true, *automatic).await
+                            }
+                            (Part::File { picture: false, .. }, Some(room))
+                                if room.id.starts_with("nwt:") =>
+                            {
+                                file.send_group(handle, room, false, false).await
+                            }
+                            (Part::File { picture, .. }, _) => {
+                                file.send(handle, &self.peer, self.room.as_ref(), *picture)
+                                    .await
+                            }
+                            _ => Err("请选择原生群".into()),
                         };
                         if r.is_ok() {
                             selected.pop_front();
