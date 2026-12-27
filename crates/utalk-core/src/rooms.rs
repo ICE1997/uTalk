@@ -13,12 +13,9 @@ use uuid::Uuid;
 pub fn new_id() -> String {
     Uuid::new_v4().simple().to_string()
 }
+const INVALID_ROOM: Error = Error::Room("群信息已变更、权限不足或会话无效");
 fn check(ok: bool) -> Result<()> {
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::Room("群信息已变更、权限不足或会话无效"))
-    }
+    if ok { Ok(()) } else { Err(INVALID_ROOM) }
 }
 use utalk_domain::rooms::label;
 pub use utalk_domain::rooms::{
@@ -26,29 +23,12 @@ pub use utalk_domain::rooms::{
 };
 pub use utalk_domain::{Classic, Seat};
 
-trait RecipientSelection {
-    fn recipients(&self, selected: Option<&[String]>) -> Result<Vec<&Member>>;
-}
-impl RecipientSelection for Seat {
-    // Resolve the entire selection against the actor's current roster before
-    // sending anything. An invalid or empty selection never means "everyone".
-    fn recipients(&self, selected: Option<&[String]>) -> Result<Vec<&Member>> {
-        let mut members: Vec<_> = self
-            .room
-            .members
-            .iter()
-            .filter(|m| m.joined && m.id != self.me)
-            .collect();
-        if let Some(ids) = selected {
-            check(!ids.is_empty() && ids.len() <= members.len())?;
-            let mut pending: HashSet<_> = ids.iter().collect();
-            check(pending.len() == ids.len())?;
-            members.retain(|m| pending.remove(&m.id));
-            check(pending.is_empty())?;
-        }
-        Ok(members)
+impl From<utalk_domain::InvalidRecipients> for Error {
+    fn from(_: utalk_domain::InvalidRecipients) -> Self {
+        INVALID_ROOM
     }
 }
+
 #[derive(Default)]
 pub struct Book {
     pub me: String,

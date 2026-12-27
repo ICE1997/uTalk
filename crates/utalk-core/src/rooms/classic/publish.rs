@@ -4,8 +4,7 @@ use super::{classic_packet, current};
 use crate::nwt_codec::group;
 use crate::nwt_text::valid_text;
 use crate::rooms::{
-    Attachment, Delivery, Details, Inline, Member, Post, RecipientSelection, Room, Update, check,
-    new_id,
+    Attachment, Delivery, Details, Inline, Member, Post, Room, Update, check, new_id,
 };
 use crate::{Addr, Engine, Error, Result, Transfer};
 use serde_json::{Value, json};

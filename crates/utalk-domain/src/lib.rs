@@ -3,7 +3,7 @@ mod card;
 mod document;
 mod seat;
 pub use card::OwnCard;
-pub use seat::{Classic, Seat};
+pub use seat::{Classic, InvalidRecipients, Seat};
 pub const MAX_RELATIVE_PATH: usize = 299;
 mod message;
 mod peer;

@@ -114,7 +114,7 @@ impl Session {
                     self.name.clear();
                     self.department.clear();
                 }
-                self.info.update(info);
+                profile::update_profile(&mut self.info, info);
                 if let Some(name) = field(info, "NAME").map(str::trim).filter(|s| {
                     !s.is_empty() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
                 }) {

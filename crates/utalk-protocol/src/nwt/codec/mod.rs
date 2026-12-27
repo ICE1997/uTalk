@@ -177,7 +177,7 @@ pub use session::Session;
 
 use document::{content, file, rich_text};
 use folder::parse_folder;
-use profile::{ProfileUpdate, sanitize_company_id, status};
+use profile::{sanitize_company_id, status};
 
 #[cfg(feature = "test-fixtures")]
 pub use document::mixed_fixture;

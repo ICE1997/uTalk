@@ -71,30 +71,25 @@ pub(super) fn status(node: Node) -> Option<NativeStatus> {
     })
 }
 
-pub(super) trait ProfileUpdate {
-    fn update(&mut self, info: Node);
-}
-impl ProfileUpdate for NativeInfo {
-    fn update(&mut self, info: Node) {
-        if child(info, "STATUS").is_some() {
-            self.status = status(info);
+pub(super) fn update_profile(card: &mut NativeInfo, info: Node) {
+    if child(info, "STATUS").is_some() {
+        card.status = status(info);
+    }
+    if let Some(sign) = child(info, "SIGN") {
+        let value = sign.text().unwrap_or_default().trim();
+        if value.chars().count() <= 256 && !value.chars().any(char::is_control) {
+            card.signature = value.to_owned();
         }
-        if let Some(sign) = child(info, "SIGN") {
-            let value = sign.text().unwrap_or_default().trim();
-            if value.chars().count() <= 256 && !value.chars().any(char::is_control) {
-                self.signature = value.to_owned();
-            }
-        }
-        // Resolve the photo only on an explicit request, from the active
-        // peer's own file service. Never follow a path supplied by a card.
-        if let Some(face) = child(info, "USER_FACE") {
-            self.avatar = face.attribute("id").and_then(number).zip(
-                face.text()
-                    .filter(|s| s.len() == 32)
-                    .and_then(|s| hex::decode(s).ok()?.try_into().ok()),
-            );
-            self.custom_avatar = self.avatar.is_some();
-        }
+    }
+    // Resolve the photo only on an explicit request, from the active
+    // peer's own file service. Never follow a path supplied by a card.
+    if let Some(face) = child(info, "USER_FACE") {
+        card.avatar = face.attribute("id").and_then(number).zip(
+            face.text()
+                .filter(|s| s.len() == 32)
+                .and_then(|s| hex::decode(s).ok()?.try_into().ok()),
+        );
+        card.custom_avatar = card.avatar.is_some();
     }
 }
 

@@ -1,33 +1,33 @@
-//! Shared UDP state machine. One task owns the socket, sequence IDs and retries.
+//! Public API for the communication engine. The actor owns each live session.
+mod bandwidth;
 pub mod diagnostics;
 mod engine;
+mod folders;
+pub mod network;
+mod nwt;
+mod nwt_directory;
+mod nwt_folders;
+mod nwt_streams;
+mod nwt_text;
+mod resume;
+pub mod rooms;
+pub mod secure;
+mod streams;
+mod transfer;
+
+pub use bandwidth::TransferLimits;
+pub use engine::{device_nickname, start, start_native_only, start_with, start_with_files};
+pub use folders::Folder;
+pub use transfer::{
+    CheckedOffer, FileSnapshot, GroupPlan, GroupShare, GroupTarget, Stage, Transfer,
+};
+pub use utalk_domain::{Charset, Client, NativeInfo, NativeStatus, Peer, Quote};
+pub use utalk_protocol::encodable;
+
 use diagnostics::Signal;
 #[cfg(test)]
 use engine::start_classic_fixture;
 use engine::{Action, Direct, ExpectedIdentity, Receipts, Request, Services, TextRoute, launch};
-pub use engine::{device_nickname, start, start_native_only, start_with, start_with_files};
-mod bandwidth;
-pub use bandwidth::TransferLimits;
-mod folders;
-pub mod network;
-mod nwt_folders;
-mod resume;
-pub use folders::Folder;
-mod nwt;
-use utalk_protocol::nwt::codec as nwt_codec;
-mod nwt_directory;
-mod nwt_streams;
-mod nwt_text;
-pub mod rooms;
-pub mod secure;
-mod streams;
-pub fn publish_download(
-    tmp: tempfile::TempPath,
-    name: &str,
-) -> std::io::Result<std::path::PathBuf> {
-    streams::publish(tmp, name, transfer::Conflict::Rename)
-}
-mod transfer;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -45,11 +45,15 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, interval},
 };
-pub use transfer::{
-    CheckedOffer, FileSnapshot, GroupPlan, GroupShare, GroupTarget, Stage, Transfer,
-};
-use utalk_protocol::{Body, Codec, IpMsg, MAX_PACKET, Packet, Presence};
-pub use utalk_protocol::{Charset, Client, Quote, encodable};
+use utalk_domain::OwnCard;
+use utalk_protocol::{Body, Codec, IpMsg, MAX_PACKET, Packet, Presence, nwt::codec as nwt_codec};
+
+pub fn publish_download(
+    tmp: tempfile::TempPath,
+    name: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    streams::publish(tmp, name, transfer::Conflict::Rename)
+}
 
 type Addr = SocketAddrV4;
 pub const PORT: u16 = 2425;
@@ -87,7 +91,6 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-pub use utalk_domain::{NativeInfo, NativeStatus, Peer};
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
@@ -142,7 +145,6 @@ pub enum Event {
     },
 }
 
-use utalk_domain::OwnCard;
 #[derive(Clone)]
 pub struct Handle {
     nwt: Arc<AtomicBool>,

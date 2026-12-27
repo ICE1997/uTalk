@@ -1,4 +1,3 @@
-
 use super::*;
 #[test]
 fn classic_document_fixtures_and_control_boundaries() {
