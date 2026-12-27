@@ -1,0 +1,350 @@
+import { transferApi } from "@/api/transfers";
+import { messageApi } from "@/api/messages";
+import { outboxApi } from "@/api/outbox";
+import { X } from "lucide-react";
+import { states, localRoom, waitingForOwner } from "@/features/groups/rooms";
+import { useDrafts } from "@/stores/drafts";
+import { lazy, Suspense, useMemo, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { type Contact } from "@/types/session";
+import {
+  useSession,
+  canText,
+  canFiles,
+  peerInfo,
+  displayName,
+} from "@/stores/session";
+
+const Composer = lazy(() => import("./Attachments"));
+function ReplyImage({ uid }: { uid: string }) {
+  const [url, set] = useState("");
+  useEffect(() => {
+    let live = true;
+    set("");
+    void transferApi
+      .preview({ uid })
+      .then((v) => {
+        if (live) set(v);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [uid]);
+  return url ? (
+    <img className="size-8 rounded object-cover" alt="引用图片" src={url} />
+  ) : null;
+}
+
+// 切换会话会卸载编辑器。旧请求返回前，同一联系人不能重复提交。
+const submitting = new Set<string>();
+
+function useEncodingCheck(checkText: string) {
+  const [unsupported, setUnsupported] = useState("");
+  useEffect(() => {
+    if (!checkText) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void messageApi
+        .canEncode({ text: checkText, charset: "Gbk" })
+        .then((ok) => {
+          if (active) setUnsupported(ok ? "" : checkText);
+        })
+        .catch(() => {});
+    }, 130);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [checkText]);
+  return !!checkText && unsupported === checkText;
+}
+
+function OfflinePanel({
+  contact,
+  hasDraft,
+  relocated,
+  openPanel,
+}: {
+  contact: Contact;
+  hasDraft: boolean;
+  relocated?: Contact;
+  openPanel: () => void;
+}) {
+  const { connect, select } = useSession.getState();
+  const mode = useSession((s) => s.mode);
+  const busy = useSession((s) => s.busy);
+  const local = contact.seat
+    ? localRoom(contact.seat)
+    : contact.key === "local:echo";
+  return (
+    <div className="offline-panel">
+      <small>
+        {contact.seat
+          ? contact.seat.state === "active"
+            ? waitingForOwner(contact.seat) && mode === "lan"
+              ? "等待群主上线并同步成员名单"
+              : "当前连接不可用于此群聊"
+            : states[contact.seat.state]
+          : hasDraft
+            ? "联系人已离线，草稿已保留"
+            : mode
+              ? "联系人已离线"
+              : "正在查看本地聊天记录"}
+      </small>
+      {relocated && (
+        <Button
+          variant="outline"
+          size="sm"
+          title="设备标识相同，发送前请核对对方身份"
+          onClick={() => select(relocated.key)}
+        >
+          查看新地址 {relocated.addr.split(":")[0]}
+        </Button>
+      )}
+      {contact.seat && waitingForOwner(contact.seat) && mode === "lan" && (
+        <Button size="sm" onClick={openPanel}>
+          查看群成员
+        </Button>
+      )}
+      {contact.seat && contact.seat.state === "invited" && (
+        <Button size="sm" onClick={openPanel}>
+          查看邀请
+        </Button>
+      )}
+      {!mode && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => connect(local ? "local" : "lan")}
+        >
+          {local ? "本机测试" : "开始发现"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// 输入时只订阅当前会话草稿，消息时间线和标题不需要随按键重新渲染。
+export function ConversationComposer({
+  contact,
+  revision,
+  jump,
+  queuedCount,
+  canQueue,
+  hidden,
+  sending,
+  setSending,
+  openPanel,
+}: {
+  contact: Contact;
+  revision: number;
+  jump: () => void;
+  queuedCount: number;
+  canQueue: boolean;
+  hidden: boolean;
+  sending: boolean;
+  setSending: (value: boolean) => void;
+  openPanel: () => void;
+}) {
+  const { send, connect } = useSession.getState();
+  const draft = useDrafts((s) => s.entries[contact.key]);
+  const draftError = useDrafts((s) => s.error);
+  const update = useDrafts((s) => s.update);
+  const text = draft?.text || "";
+  const reply = draft?.reply;
+  const mode = useSession((s) => s.mode);
+  const busy = useSession((s) => s.busy);
+  const peers = useSession((s) =>
+    !contact.online && contact.nwt_uid && !contact.changed
+      ? s.peers
+      : undefined,
+  );
+  const relocated = useMemo(
+    () =>
+      peers &&
+      Object.values(peers).find(
+        (other) =>
+          other.online &&
+          !other.changed &&
+          other.nwt_uid === contact.nwt_uid &&
+          other.addr !== contact.addr,
+      ),
+    [peers, contact.nwt_uid, contact.addr],
+  );
+  const offline = !contact.online && canQueue && !contact.changed && !relocated;
+  const legacy =
+    contact.online && !contact.native_chat && contact.charset === "Gbk";
+  const checkText = legacy ? (reply?.excerpt || "") + text : "";
+  const incompatible = useEncodingCheck(checkText);
+  const tooLong =
+    (!contact.online || contact.native_chat || !!contact.seat?.native) &&
+    Array.from(text).length +
+      (reply ? Array.from(reply.excerpt).length + 3 : 0) >
+      4096;
+  const [automatic, setAutomatic] = useState(false);
+  useEffect(() => {
+    if (!text.trim() || draft?.parts || !contact.online) setAutomatic(false);
+  }, [text, draft?.parts, contact.online]);
+  useEffect(
+    () => setAutomatic(false),
+    [contact.key, contact.seat?.room.version],
+  );
+  const canSend =
+    !!(text.trim() || draft?.parts) &&
+    !incompatible &&
+    !tooLong &&
+    ((contact.online && canText(contact)) ||
+      (offline && !reply && !draft?.parts)) &&
+    !contact.changed &&
+    !sending &&
+    !busy;
+  async function submit() {
+    if (
+      !canSend ||
+      !draft ||
+      draft.parts ||
+      submitting.has(contact.key) ||
+      useDrafts.getState().entries[contact.key] !== draft ||
+      useSession.getState().selected !== contact.key
+    )
+      return;
+    submitting.add(contact.key);
+    setSending(true);
+    try {
+      if (offline) {
+        await outboxApi.enqueueText({
+          key: contact.key,
+          peer: peerInfo(contact),
+          text,
+          schedule: { id: null, manual: false, ttl: 0 },
+        });
+      } else if (
+        !(await send(contact.key, text, reply?.id, !!contact.seat && automatic))
+      )
+        return;
+      setAutomatic(false);
+      if (useDrafts.getState().entries[contact.key] === draft)
+        update(contact, "");
+      if (useSession.getState().selected === contact.key) jump();
+    } catch (error) {
+      useSession.setState({ error: String(error) });
+    } finally {
+      submitting.delete(contact.key);
+      setSending(false);
+    }
+  }
+
+  // 搜索或多选期间隐藏编辑器，保留本次的自动补发选择。
+  if (hidden) return null;
+  if (contact.changed)
+    return (
+      <div className="offline-panel" role="alert">
+        设备身份有变，已暂停收发。请先核对指纹。
+      </div>
+    );
+  if (contact.online && !canText(contact))
+    return (
+      <div className="offline-panel nwt-pending" role="status">
+        暂未建立原生文字连接。请检查 UDP 9012 后刷新联系人。
+      </div>
+    );
+  if (!contact.online && !offline)
+    return (
+      <OfflinePanel
+        contact={contact}
+        hasDraft={!!draft}
+        relocated={relocated}
+        openPanel={openPanel}
+      />
+    );
+  return (
+    <Suspense fallback={<footer>正在加载编辑器…</footer>}>
+      <Composer
+        key={
+          contact.key +
+          (!contact.online || !canFiles(contact) ? ":text" : ":full") +
+          ":" +
+          revision
+        }
+        contact={contact}
+        jump={jump}
+        submit={submit}
+        sending={sending}
+        canSend={canSend}
+        offlineFileSlots={
+          offline && contact.key !== "local:echo" ? 32 - queuedCount : undefined
+        }
+      >
+        {offline && (reply || draft?.parts || !mode) && (
+          <section className="flex flex-wrap gap-2 items-center px-1 pb-1 text-xs text-muted-foreground">
+            {reply ? (
+              <span>离线时请取消引用后发送</span>
+            ) : (
+              draft?.parts && <span>草稿附件需重新选择或等待对方上线</span>
+            )}
+            {!mode && (
+              <button
+                className="retry-message"
+                disabled={busy}
+                onClick={() =>
+                  connect(contact.key === "local:echo" ? "local" : "lan")
+                }
+              >
+                {contact.key === "local:echo" ? "本机测试" : "开始发现"}
+              </button>
+            )}
+          </section>
+        )}
+        {contact.seat && !draft?.parts && !!text.trim() && (
+          <label className="flex items-center gap-2 px-1 pb-1 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={automatic}
+              disabled={sending}
+              onChange={(e) => setAutomatic(e.target.checked)}
+            />
+            仅本条群文字 · 24 小时内自动补发
+          </label>
+        )}
+        {reply && (
+          <section className="reply-draft">
+            {reply.image && <ReplyImage uid={reply.image} />}
+            <p className="truncate">
+              <b>
+                回复 {reply.mine ? "我" : reply.name || displayName(contact)}
+              </b>
+              　{reply.excerpt}
+            </p>
+            <button
+              aria-label="取消引用"
+              onClick={() => update(contact, text, undefined, draft?.parts)}
+            >
+              <X className="size-4" />
+            </button>
+          </section>
+        )}
+        {reply && contact.online && !contact.replies && (
+          <p className="hint">引用将转为普通文字。</p>
+        )}
+        {tooLong && (
+          <p role="status" className="file-error">
+            {offline ? "离线文字" : "原生文字"}最多 4096 个字符
+            {reply ? "（含引用）" : ""}，请分条发送。
+          </p>
+        )}
+        {incompatible && (
+          <p role="status" className="file-error">
+            对方使用 GBK，含无法发送的字符。
+          </p>
+        )}
+        {draftError && (
+          <p role="status" className="file-error">
+            {draftError}
+          </p>
+        )}
+      </Composer>
+    </Suspense>
+  );
+}
