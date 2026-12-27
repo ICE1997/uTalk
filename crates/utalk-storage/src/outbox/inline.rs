@@ -29,19 +29,19 @@ pub(super) fn preview(
     parts: &[QueuedInline],
     quoted: bool,
     pasted: &mut usize,
-) -> Result<(String, i64)> {
+) -> Result<(String, i64, usize)> {
     if parts.is_empty() || parts.len() > 33 {
         return Err(Error::InvalidPending);
     }
     let mut body = String::new();
     let mut images = 0;
-    let mut has_text = false;
+    let mut text_chars = 0;
     for part in parts {
         match part {
             QueuedInline::Text(text) => {
                 validate_text(text)?;
                 body.push_str(text);
-                has_text = true;
+                text_chars += text.chars().count();
                 continue;
             }
             QueuedInline::Png(bytes) => {
@@ -60,10 +60,10 @@ pub(super) fn preview(
         body.push_str("[图片]");
         images += 1;
     }
-    if !(1..=16).contains(&images) || (quoted && !has_text) {
+    if !(1..=16).contains(&images) || (quoted && text_chars == 0) {
         return Err(Error::InvalidPending);
     }
-    Ok((body, images))
+    Ok((body, images, text_chars))
 }
 
 pub(super) async fn store(

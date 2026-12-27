@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{Error, History, Result};
 use sqlx::SqliteConnection;
-use utalk_domain::{FileSnapshot, Peer};
+use utalk_domain::{FileSnapshot, Peer, Quote};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -26,6 +26,7 @@ struct Preview {
     body: String,
     reply: Option<i64>,
     images: i64,
+    text_chars: usize,
 }
 
 fn prepare(entries: &[Entry]) -> Result<Vec<Preview>> {
@@ -35,22 +36,23 @@ fn prepare(entries: &[Entry]) -> Result<Vec<Preview>> {
     let mut previews = Vec::with_capacity(entries.len());
     let (mut segments, mut attachments, mut pasted) = (0, 0, 0);
     for entry in entries {
-        let (body, reply, images) = match entry {
+        let (body, reply, images, text_chars) = match entry {
             Entry::Text { text, reply } => {
                 validate_text(text)?;
                 segments += 1;
-                (text.clone(), *reply, 0)
+                (text.clone(), *reply, 0, text.chars().count())
             }
             Entry::Rich { parts, reply } => {
-                let (body, images) = inline::preview(parts, reply.is_some(), &mut pasted)?;
+                let (body, images, text_chars) =
+                    inline::preview(parts, reply.is_some(), &mut pasted)?;
                 segments += parts.len();
                 attachments += images;
-                (body, *reply, images)
+                (body, *reply, images, text_chars)
             }
             Entry::File(file) => {
                 segments += 1;
                 attachments += 1;
-                (snapshot_name(file)?.to_owned(), None, 0)
+                (snapshot_name(file)?.to_owned(), None, 0, 0)
             }
         };
         if segments > 65 || attachments > 32 {
@@ -60,9 +62,36 @@ fn prepare(entries: &[Entry]) -> Result<Vec<Preview>> {
             body,
             reply,
             images,
+            text_chars,
         });
     }
     Ok(previews)
+}
+
+/// 内网通把引用写到第一段文字前，整条图文共享字数上限。
+pub(super) async fn validate_native_body(
+    db: &mut SqliteConnection,
+    key: &str,
+    reply: Option<i64>,
+    text_chars: usize,
+) -> Result<()> {
+    let mut total = text_chars;
+    if let Some(id) = reply {
+        let original: String = sqlx::query_scalar(
+            "SELECT body FROM message_details WHERE thread=? AND id=? AND recalled=0",
+        )
+        .bind(key)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::Missing)?;
+        // Quote::plain 的前缀为 “> 摘要\n”，图片占位符只在列表中展示。
+        total += Quote::excerpt(&original).chars().count() + 3;
+    }
+    if total > 4096 {
+        return Err(Error::InvalidPending);
+    }
+    Ok(())
 }
 
 async fn valid_reply(db: &mut SqliteConnection, key: &str, reply: Option<i64>) -> Result<bool> {
@@ -119,8 +148,12 @@ impl History {
                 body,
                 reply,
                 images,
+                text_chars,
             } = preview;
-            if !valid_reply(&mut tx, key, reply).await? {
+            // 离线时 native_chat 可能为 false，按已验证的设备身份区分内网通与签名消息。
+            if peer.fingerprint.is_none() {
+                validate_native_body(&mut tx, key, reply, text_chars).await?;
+            } else if !valid_reply(&mut tx, key, reply).await? {
                 return Err(Error::Missing);
             }
             let identity = match entry {

@@ -253,6 +253,117 @@ async fn quoted_text_keeps_its_reference_and_cannot_fall_back_to_plain_text() ->
 }
 
 #[tokio::test]
+async fn native_quote_limit_applies_offline_and_failed_edits_leave_the_row_unchanged() -> Result<()>
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("quote-limit.sqlite")).await?;
+    let mut peer = classic();
+    let key = peer_key(&peer)?;
+    let original = db
+        .append(&key, &peer, 42, "原文".repeat(80), false, None)
+        .await?
+        .id;
+    peer.native_chat = false;
+    let quoted = |len| Entry::Text {
+        text: "🍎".repeat(len),
+        reply: Some(original),
+    };
+    // 长原文只取前 120 字，加上引用格式共 123 字。
+    let limit = 4096 - 123;
+    let id = db
+        .schedule_composition(&key, &peer, &[quoted(limit)])
+        .await?[0];
+    assert!(matches!(
+        db.schedule_composition(&key, &peer, &[quoted(limit + 1)])
+            .await,
+        Err(Error::InvalidPending)
+    ));
+    let edit = Schedule {
+        id: Some(id),
+        manual: true,
+        ttl: Some(3600),
+    };
+    assert!(matches!(
+        db.schedule_text(&key, &peer, &"改".repeat(limit + 1), edit)
+            .await,
+        Err(Error::InvalidPending)
+    ));
+    let rows = db.queued_texts(&key).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].body, "🍎".repeat(limit));
+    assert_eq!(rows[0].reply, Some(original));
+    assert_eq!(rows[0].state, "waiting");
+    assert_eq!(rows[0].expires, None);
+    db.schedule_text(&key, &peer, &"改".repeat(limit), edit)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_reply_keeps_its_full_body_limit() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("signed.sqlite")).await?;
+    let mut peer = classic();
+    peer.nwt_uid = None;
+    peer.native_chat = false;
+    peer.fingerprint = Some("b".repeat(64));
+    let key = peer_key(&peer)?;
+    let original = db
+        .append(&key, &peer, 42, "原文".into(), false, None)
+        .await?
+        .id;
+    let entry = Entry::Text {
+        text: "字".repeat(4096),
+        reply: Some(original),
+    };
+    let id = db.schedule_composition(&key, &peer, &[entry]).await?[0];
+    db.schedule_text(
+        &key,
+        &peer,
+        &"改".repeat(4096),
+        Schedule {
+            id: Some(id),
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_rich_limit_sums_text_and_one_short_quote_without_image_labels() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("rich-limit.sqlite")).await?;
+    let peer = classic();
+    let key = peer_key(&peer)?;
+    let original = db
+        .append(&key, &peer, 42, "🍎\r\n好".into(), false, None)
+        .await?
+        .id;
+    let rich = |reply, tail| Entry::Rich {
+        parts: vec![
+            png(),
+            QueuedInline::Text("前".repeat(2000)),
+            png(),
+            QueuedInline::Text("后".repeat(tail)),
+        ],
+        reply,
+    };
+    for (reply, tail) in [(Some(original), 2089), (None, 2096)] {
+        assert!(matches!(
+            db.schedule_composition(&key, &peer, &[rich(reply, tail), rich(reply, tail + 1)])
+                .await,
+            Err(Error::InvalidPending)
+        ));
+        assert_eq!(stored_images(&db).await?, 0);
+    }
+    db.schedule_composition(&key, &peer, &[rich(Some(original), 2089), rich(None, 2096)])
+        .await?;
+    assert_eq!(stored_images(&db).await?, 4);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_bad_tail_or_racing_batch_never_leaves_a_partial_prefix() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let db = History::open(&tmp.path().join("atomic.sqlite")).await?;
