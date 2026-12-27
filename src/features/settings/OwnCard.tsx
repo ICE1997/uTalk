@@ -1,5 +1,6 @@
+import { contactApi } from "@/api/contacts";
 import { create } from "zustand";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 
 export type Card = { avatar: string | null; signature: string; status: number };
 // Only saved changes should appear outside the profile editor.
@@ -7,7 +8,8 @@ export const useOwnCard = create<{ card?: Card; error?: string }>(() => ({}));
 
 export function loadPortrait() {
   if (!isTauri() || useOwnCard.getState().card) return;
-  void invoke<Card>("own_card")
+  void contactApi
+    .ownCard()
     .then((card) => {
       if (!useOwnCard.getState().card)
         useOwnCard.setState({ card, error: undefined });

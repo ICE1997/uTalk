@@ -1,5 +1,5 @@
+import { contactApi } from "@/api/contacts";
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { reloadHistory, useSession } from "@/stores/session";
 
@@ -23,7 +23,7 @@ export function Directory({
     pending(true);
     finish("");
     try {
-      const deleted = await invoke<number>("clear_nwt");
+      const deleted = await contactApi.clearDirectory();
       await reloadHistory();
       finish("已清除 " + deleted + " 条通讯录记录");
       setConfirm(false);

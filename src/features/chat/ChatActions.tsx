@@ -1,9 +1,10 @@
+import { transferApi } from "@/api/transfers";
+import { messageApi } from "@/api/messages";
 import { Select } from "@/components/ui/select";
 import { ForwardDialog } from "./ForwardDialog";
 import { usePersonal } from "@/stores/personal";
 import { useState, useRef, useEffect, type ReactNode } from "react";
 import { isImage } from "@/components/shared/ImagePreview";
-import { invoke } from "@tauri-apps/api/core";
 import {
   Pin,
   Bell,
@@ -225,7 +226,8 @@ export function ImagePolicy({
   const [error, setError] = useState("");
   useEffect(() => {
     let alive = true;
-    invoke<number>("image_policy", { key: thread, scope })
+    transferApi
+      .imagePolicy({ key: thread, scope })
       .then((n) => {
         if (alive) setValue(n);
       })
@@ -239,7 +241,7 @@ export function ImagePolicy({
   async function save() {
     setBusy(true);
     try {
-      await invoke("image_policy", { key: thread, scope, mib: value });
+      await transferApi.imagePolicy({ key: thread, scope, mib: value });
       close();
     } catch (e) {
       setError(String(e));
@@ -440,7 +442,7 @@ export function ConfirmAction({
     setError("");
     try {
       if (action === "recall") {
-        await invoke("recall_message", { key: person.key, id: items[0].id });
+        await messageApi.recall({ key: person.key, id: items[0].id });
         close();
         return;
       }
@@ -448,20 +450,17 @@ export function ConfirmAction({
         const from = start ? localDate(start) : 0,
           until = end ? localDate(end, true) : 8640000000000000;
         if (!(until > from)) throw Error("结束日期不能早于开始日期");
-        const output = await invoke<{ count: number; path: string } | null>(
-          "export_chat",
-          {
-            options: {
-              key: person.key,
-              name,
-              from,
-              until,
-              through,
-              html,
-              offset: -new Date().getTimezoneOffset(),
-            },
+        const output = await messageApi.exportChat({
+          options: {
+            key: person.key,
+            name,
+            from,
+            until,
+            through,
+            html,
+            offset: -new Date().getTimezoneOffset(),
           },
-        );
+        });
         if (output)
           setResult("已导出 " + output.count + " 条消息到 " + output.path);
         return;

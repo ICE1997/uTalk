@@ -1,6 +1,8 @@
+import { transferApi } from "@/api/transfers";
+import type { Filter } from "@/types/transfers";
 import { Select } from "@/components/ui/select";
 import { useState, useEffect, useRef, useMemo } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   Search,
   ArrowUpRight,
@@ -44,13 +46,6 @@ const statuses = {
   rejected: "已拒绝",
 };
 type Status = keyof typeof statuses;
-type Filter = {
-  key?: string;
-  status: Status;
-  query: string;
-  outgoing?: boolean;
-  images: boolean;
-};
 
 function Archive({ filter }: { filter: Filter }) {
   const peers = useSession((s) => s.peers);
@@ -76,7 +71,7 @@ function Archive({ filter }: { filter: Filter }) {
     setBusy(true);
     setError("");
     try {
-      const rows = await invoke<TransferRecord[]>("file_page", {
+      const rows = await transferApi.page({
         filter: { ...filter, before },
       });
       if (!end.current) {

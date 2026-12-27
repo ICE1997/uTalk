@@ -1,5 +1,5 @@
+import { outboxApi } from "@/api/outbox";
 import { useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { FileText, Folder, FolderUp, Paperclip, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -64,7 +64,7 @@ export function OfflineFiles({
     void run(async () => {
       if (slots <= files.length) throw Error("当前会话最多保留 32 项待发消息");
       if (!open) recipient.current = person;
-      const added = await invoke<Preview[]>("pick_pending", { folder });
+      const added = await outboxApi.pick({ folder });
       if (!added.length) return;
       if (files.length + added.length > slots)
         throw Error("当前会话最多保留 32 项，请减少选择");
@@ -86,7 +86,7 @@ export function OfflineFiles({
         current.nwt_uid !== before.nwt_uid
       )
         throw Error("联系人已变化，请重新选择附件");
-      await invoke("enqueue_files", {
+      await outboxApi.enqueueFiles({
         key: before.key,
         peer: peerInfo(before),
         tokens: files.map((f) => f.token),

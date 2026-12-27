@@ -1,6 +1,7 @@
+import { outboxApi } from "@/api/outbox";
+import { desktopEvents } from "@/api/events";
 import { useEffect, useMemo, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { isTauri } from "@tauri-apps/api/core";
 import { usePersonal } from "@/stores/personal";
 import { useShallow } from "zustand/react/shallow";
 import type { Contact, TransferRecord } from "@/types/session";
@@ -17,7 +18,7 @@ function useQueuedThreads(enabled: boolean) {
       if (!live) return;
       const token = ++generation;
       try {
-        const keys = await invoke<string[]>("queued_thread_keys");
+        const keys = await outboxApi.keys();
         if (!live || token !== generation) return;
         // SQLite returns sorted, unique keys. Editing an item or retrying
         // one member usually leaves the list of affected threads unchanged.
@@ -33,7 +34,7 @@ function useQueuedThreads(enabled: boolean) {
       }
     }
     let frame = 0;
-    const listener = listen("utalk-outbox", () => {
+    const listener = desktopEvents.outbox(() => {
       if (live && !frame)
         frame = requestAnimationFrame(() => {
           frame = 0;

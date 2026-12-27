@@ -1,5 +1,5 @@
+import { contactApi } from "@/api/contacts";
 import { memo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { UserRoundPen, Pin, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,7 +31,7 @@ function ProfilePhoto({ person }: { person: Contact }) {
     if (!device || state === "loading") return;
     setState("loading");
     try {
-      const image = await invoke<string>("native_avatar", {
+      const image = await contactApi.avatar({
         addr: person.addr,
         device,
       });

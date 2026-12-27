@@ -1,20 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { messageApi } from "@/api/messages";
+export type { Phrase, Mark } from "@/types/personal";
+import type { Mark, Phrase, Marker } from "@/types/personal";
 import { create } from "zustand";
 
-export type Phrase = { id: number; category: string; body: string };
-export type Mark = {
-  key: string;
-  id: number;
-  excerpt: string;
-  pinned: boolean;
-  due: number | null;
-  notified: boolean;
-  action?: string | null;
-};
-type Marker =
-  | { kind: "finish_action" }
-  | { kind: "pin"; pinned: boolean }
-  | { kind: "remind"; due: number | null };
 export const usePersonal = create<{
   marks: Mark[];
   phrases: Phrase[];
@@ -24,7 +12,7 @@ let sequence = 0;
 export async function refreshMarks() {
   const token = ++sequence;
   try {
-    const marks = await invoke<Mark[]>("message_marks");
+    const marks = await messageApi.marks();
     if (sequence === token) usePersonal.setState({ marks, error: "" });
   } catch (e) {
     if (sequence === token)
@@ -33,13 +21,13 @@ export async function refreshMarks() {
 }
 export async function mark(key: string, id: number, change: Marker) {
   try {
-    await invoke("mark_message", { key, id, change });
+    await messageApi.mark({ key, id, change });
   } finally {
     await refreshMarks();
   }
 }
 export async function refreshPhrases() {
-  usePersonal.setState({ phrases: await invoke<Phrase[]>("list_phrases") });
+  usePersonal.setState({ phrases: await messageApi.phrases() });
 }
 export function matching(phrases: Phrase[], query: string) {
   const q = query.trim().toLowerCase();

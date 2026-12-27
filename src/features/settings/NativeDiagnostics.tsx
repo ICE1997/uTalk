@@ -1,5 +1,7 @@
+import { networkApi } from "@/api/network";
+import type { Report } from "@/types/diagnostics";
 import { useEffect, useId, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { Download, CircleCheck, CircleAlert, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import "@/diagnostics.css";
@@ -35,40 +37,7 @@ const signals = {
   fileCancelled: "附件传输已取消",
   fileRejected: "文件邀请已拒绝",
 };
-type Native = {
-  nativeOnly?: boolean;
-  enabled: boolean;
-  secureOnly: boolean;
-  hasTargets: boolean;
-  discovery: boolean;
-  sessions: boolean;
-  files: boolean;
-  retrySeconds: number | null;
-  devices: number;
-  profiles: number;
-  chat: number;
-  filePeers: number;
-  folderPeers: number;
-  groupPeers: number;
-  tracing: boolean;
-  commands: {
-    code: number;
-    outgoing: boolean;
-    known: boolean;
-    count: number;
-  }[];
-  events: { signal: keyof typeof signals; agoSeconds: number; count: number }[];
-};
-type Report = {
-  state: "disconnected" | "local" | "waiting" | "lan";
-  native: Native | null;
-  recovery: {
-    wakes: number;
-    adapterChanges: number;
-    interruptions: number;
-    restored: number;
-  };
-};
+
 function summary({ state, native: n }: Report) {
   if (state === "waiting") return "正在等待网卡或端口恢复";
   if (state === "local") return "本机测试不启动内网通服务";
@@ -110,8 +79,8 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
     setChanging(true);
     setNotice("");
     try {
-      await invoke("trace_native", { enabled });
-      setReport(await invoke<Report>("network_diagnostics"));
+      await networkApi.trace({ enabled });
+      setReport(await networkApi.diagnostics());
     } catch (e) {
       setNotice("切换命令记录失败，" + String(e));
     } finally {
@@ -125,7 +94,7 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
     let timer: number | undefined;
     async function read() {
       try {
-        const response = await invoke<Report>("network_diagnostics");
+        const response = await networkApi.diagnostics();
         if (!cancelled) {
           setReport(response);
           setError("");
@@ -151,8 +120,7 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
     setNotice("");
     try {
       // The backend creates a fresh report. Do not pass the UI log or any names.
-      if (await invoke<boolean>("export_diagnostics"))
-        setNotice("脱敏报告已保存");
+      if (await networkApi.exportDiagnostics()) setNotice("脱敏报告已保存");
     } catch (e) {
       setNotice("保存失败，请重试。" + String(e));
     } finally {

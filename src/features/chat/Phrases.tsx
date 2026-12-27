@@ -1,5 +1,5 @@
+import { messageApi } from "@/api/messages";
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { MessagesSquare, Pencil, Trash2, Plus } from "lucide-react";
 import {
   Dialog,
@@ -93,8 +93,8 @@ function PhraseBook({
     if (!draft || busy) return;
     wait(true);
     try {
-      if (remove) await invoke("remove_phrase", { id: draft.id });
-      else await invoke("save_phrase", { ...draft, id: draft.id || null });
+      if (remove) await messageApi.removePhrase({ id: draft.id });
+      else await messageApi.savePhrase({ ...draft, id: draft.id || null });
       await refreshPhrases();
       filter("");
       search("");

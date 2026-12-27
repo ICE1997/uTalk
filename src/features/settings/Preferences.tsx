@@ -1,3 +1,4 @@
+import { settingsApi } from "@/api/settings";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { SettingsNavigation, SettingsPage } from "./SettingsPage";
 import type { NetworkPage } from "./NetworkPanel";
@@ -8,7 +9,7 @@ import {
   type Appearance,
 } from "@/stores/appearance";
 import { ProfileSettings, type ProfileDraft } from "./ProfileSettings";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
   PlugZap,
@@ -76,7 +77,8 @@ function DesktopOptions() {
   useEffect(() => {
     if (!isTauri()) return;
     let alive = true;
-    invoke<Settings>("desktop_settings")
+    settingsApi
+      .desktop()
       .then((data) => {
         if (alive) setSettings(data);
       })
@@ -92,9 +94,7 @@ function DesktopOptions() {
     setPending(true);
     setError("");
     try {
-      setSettings(
-        await invoke<Settings>("set_desktop_setting", { setting, enabled }),
-      );
+      setSettings(await settingsApi.saveDesktop({ setting, enabled }));
     } catch (e) {
       setError(String(e));
     } finally {

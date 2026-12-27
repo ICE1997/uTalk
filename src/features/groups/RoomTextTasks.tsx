@@ -1,6 +1,6 @@
+import { groupApi } from "@/api/groups";
+import { desktopEvents } from "@/api/events";
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { UsersRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -42,14 +42,13 @@ function RoomTextControls({
     if (!valid || busy || !confirm) return;
     lock(true);
     try {
-      const n = await invoke<number>(
-        confirm === "retry" ? "retry_room_text" : "cancel_room_text",
-        {
-          key,
-          id,
-          members: selected.map((t) => t.member),
-        },
-      );
+      const n = await (
+        confirm === "retry" ? groupApi.retryText : groupApi.cancelText
+      )({
+        key,
+        id,
+        members: selected.map((t) => t.member),
+      });
       show(
         (confirm === "retry" ? "已提交 " : "已取消 ") +
           n +
@@ -186,7 +185,7 @@ export function MessageRetries({ thread, id }: { thread: string; id: number }) {
     async function load() {
       const n = ++seq;
       try {
-        const rows = await invoke<RoomTask[]>("room_text_tasks", {
+        const rows = await groupApi.tasks({
           key: thread,
           id,
         });
@@ -198,7 +197,7 @@ export function MessageRetries({ thread, id }: { thread: string; id: number }) {
         if (live && n === seq) fail(String(e));
       }
     }
-    const sub = listen<string>("utalk-outbox", (e) => {
+    const sub = desktopEvents.outbox((e) => {
       if (e.payload === thread) void load();
     });
     void load();

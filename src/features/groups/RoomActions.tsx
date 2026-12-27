@@ -1,8 +1,9 @@
+import { transferApi } from "@/api/transfers";
+import { groupApi } from "@/api/groups";
 import { Select } from "@/components/ui/select";
 import { contactGroup as group } from "@/features/contacts/contactDirectory";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { MessageRetries } from "./RoomTextTasks";
-import { invoke } from "@tauri-apps/api/core";
 import {
   Megaphone,
   UsersRound,
@@ -159,7 +160,7 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
     setError("");
     setBusy(true);
     try {
-      const picked = await invoke<Picked[]>("choose_files");
+      const picked = await transferApi.choose();
       if (picked.length) setFiles(picked);
     } catch (e) {
       setError(String(e));
@@ -169,7 +170,12 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
   }
   async function submit() {
     setError("");
-    if (invalid || incompatible || duplicate || memberIds.some((id) => !id))
+    if (
+      invalid ||
+      incompatible ||
+      duplicate ||
+      !memberIds.every((id): id is string => !!id)
+    )
       return;
     if (!review) {
       setReview(true);
@@ -213,7 +219,7 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
           } else return;
           if (t.report) update();
         });
-        const reports = await invoke<Report[]>("send_batch", {
+        const reports = await groupApi.batch({
           peers: tracker.map((t) => peerInfo(t.p)),
           text,
           tokens: files.map((f) => f.token),
@@ -221,7 +227,7 @@ export function RoomForm({ batch, seat, scope, close, open }: FormProps) {
         reports.forEach((r, i) => (tracker[i].report = r));
         update();
       } else {
-        await invoke("edit_room", {
+        await groupApi.edit({
           edit: {
             action: "save",
             id,
@@ -637,7 +643,7 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
       if (kind === "mute")
         await manage(key, { action: "mute", value: !muted.includes(key) });
       else {
-        await invoke("edit_room", { edit: { action: kind, id: room.id } });
+        await groupApi.edit({ edit: { action: kind, id: room.id } });
         close();
       }
     } catch (e) {
@@ -885,7 +891,7 @@ export function DeliveryInfo({
     setOutcome("");
     setError("");
     try {
-      const n = await invoke<number>("retry_group_batch", {
+      const n = await transferApi.retryGroupBatch({
         uid: m.transfer.uid,
       });
       setOutcome(`已重新邀请 ${n} 人`);
@@ -900,7 +906,7 @@ export function DeliveryInfo({
     setSwitching(true);
     setError("");
     try {
-      await invoke("retry_group_file", {
+      await transferApi.retryGroupFile({
         uid: m.transfer.uid,
         recipient: retry.uid,
         toDirect: true,
@@ -1002,6 +1008,7 @@ export function DeliveryInfo({
           ) : (
             <div className="room-list">
               {list.map((d) => {
+                const recipientUid = d.uid;
                 const current = d.uid ? progress?.[d.uid] : undefined;
                 return (
                   <div key={d.member.id} className="room-row flex-wrap">
@@ -1086,7 +1093,7 @@ export function DeliveryInfo({
                       {current && d.status === "pending" && (
                         <TaskControls item={current} />
                       )}
-                      {d.uid &&
+                      {recipientUid &&
                         m.transfer?.group_share &&
                         (!m.transfer.folder || share?.durable) &&
                         ["failed", "interrupted"].includes(d.status) &&
@@ -1104,7 +1111,7 @@ export function DeliveryInfo({
                             单聊补发
                           </Button>
                         )}
-                      {d.uid &&
+                      {recipientUid &&
                         m.transfer?.group_share &&
                         (retryable(d.status) || d.status === "delivered") && (
                           <Button
@@ -1115,10 +1122,11 @@ export function DeliveryInfo({
                               setSwitching(true);
                               setError("");
                               setOutcome("");
-                              invoke("retry_group_file", {
-                                uid: m.transfer!.uid,
-                                recipient: d.uid,
-                              })
+                              transferApi
+                                .retryGroupFile({
+                                  uid: m.transfer!.uid,
+                                  recipient: recipientUid,
+                                })
                                 .catch((e) => setError(String(e)))
                                 .finally(() => setSwitching(false));
                             }}
@@ -1126,46 +1134,52 @@ export function DeliveryInfo({
                             {d.status === "delivered" ? "再发一次" : "重试"}
                           </Button>
                         )}
-                      {d.uid && share?.durable && retryable(d.status) && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={switching}
-                          onClick={() => {
-                            setError("");
-                            invoke("cancel_group_job", {
-                              uid: m.transfer!.uid,
-                              recipient: d.uid,
-                            }).catch((e) => setError(String(e)));
-                          }}
-                        >
-                          取消补发
-                        </Button>
-                      )}
-                      {d.uid &&
+                      {recipientUid &&
+                        share?.durable &&
+                        retryable(d.status) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={switching}
+                            onClick={() => {
+                              setError("");
+                              transferApi
+                                .cancelGroupJob({
+                                  uid: m.transfer!.uid,
+                                  recipient: recipientUid,
+                                })
+                                .catch((e) => setError(String(e)));
+                            }}
+                          >
+                            取消补发
+                          </Button>
+                        )}
+                      {recipientUid &&
                         d.status === "pending" &&
                         current?.stage === "transferring" && (
                           <Button
                             size="sm"
                             variant="outline"
                             onClick={() =>
-                              invoke("pause_file", {
-                                uid: d.uid,
-                                paused: !current.paused,
-                              }).catch((e) => setError(String(e)))
+                              transferApi
+                                .pause({
+                                  uid: recipientUid,
+                                  paused: !current.paused,
+                                })
+                                .catch((e) => setError(String(e)))
                             }
                           >
                             {current.paused ? "继续" : "暂停"}
                           </Button>
                         )}
-                      {d.uid && d.status === "pending" && (
+                      {recipientUid && d.status === "pending" && (
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() =>
-                            invoke("cancel_file", { uid: d.uid }).catch((e) =>
-                              setError(String(e)),
-                            )
+                            transferApi
+                              .cancel({ uid: recipientUid })
+                              .catch((e) => setError(String(e)))
                           }
                         >
                           取消

@@ -1,6 +1,6 @@
+import { outboxApi } from "@/api/outbox";
+import { desktopEvents } from "@/api/events";
 import { useState, useEffect, useCallback, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import {
   Clock3,
   Trash2,
@@ -52,14 +52,14 @@ export default function Outbox({
   const load = useCallback(async () => {
     const request = ++serial.current;
     try {
-      const rows = await invoke<Item[]>("queued_texts", { key });
+      const rows = await outboxApi.texts({ key });
       if (request === serial.current) setItems(rows);
     } catch (e) {
       if (request === serial.current) setError(String(e));
     }
   }, [key]);
   useEffect(() => {
-    const sub = listen<string>("utalk-outbox", (e) => {
+    const sub = desktopEvents.outbox((e) => {
       if (e.payload === key) void load();
     });
     void load();
@@ -83,17 +83,12 @@ export default function Outbox({
     setError("");
     setCancel([]);
   }
-  async function update(command: string, args: Record<string, unknown>) {
+  async function update(submit: () => Promise<unknown>, reset = true) {
     setError("");
     setBusy(true);
     try {
-      await invoke(command, { key, ...args });
-      if (
-        command === "enqueue_text" ||
-        args.id === editing ||
-        command === "cancel_pending_texts"
-      )
-        start();
+      await submit();
+      if (reset) start();
       setCancel([]);
     } catch (e) {
       setError(String(e));
@@ -194,10 +189,15 @@ export default function Outbox({
                         aria-label="立即发送"
                         title="立即发送"
                         onClick={() =>
-                          void update("submit_queued", {
-                            peer: peerInfo(person),
-                            id: item.id,
-                          })
+                          void update(
+                            () =>
+                              outboxApi.submit({
+                                key,
+                                peer: peerInfo(person),
+                                id: item.id,
+                              }),
+                            item.id === editing,
+                          )
                         }
                       >
                         <Send />
@@ -213,7 +213,10 @@ export default function Outbox({
                         : "移除记录"
                     }
                     onClick={() =>
-                      void update("cancel_queued", { id: item.id })
+                      void update(
+                        () => outboxApi.cancel({ key, id: item.id }),
+                        item.id === editing,
+                      )
                     }
                   >
                     <Trash2 />
@@ -235,7 +238,7 @@ export default function Outbox({
                 size="sm"
                 variant="destructive"
                 onClick={() =>
-                  void update("cancel_pending_texts", { ids: cancel })
+                  void update(() => outboxApi.cancelTexts({ key, ids: cancel }))
                 }
               >
                 确认取消
@@ -280,15 +283,18 @@ export default function Outbox({
                   busy || !body.trim() || Array.from(body).length > 4096
                 }
                 onClick={() =>
-                  void update("enqueue_text", {
-                    peer: peerInfo(person),
-                    text: body,
-                    schedule: {
-                      id: edited.id,
-                      manual: edited.state === "manual",
-                      ttl: null,
-                    },
-                  })
+                  void update(() =>
+                    outboxApi.enqueueText({
+                      key,
+                      peer: peerInfo(person),
+                      text: body,
+                      schedule: {
+                        id: edited.id,
+                        manual: edited.state === "manual",
+                        ttl: null,
+                      },
+                    }),
+                  )
                 }
               >
                 保存修改

@@ -1,5 +1,7 @@
+import { outboxApi } from "@/api/outbox";
+export type { Attachment, Item } from "@/types/outbox";
+import type { Attachment, Item } from "@/types/outbox";
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { Clock, FileText, Folder } from "lucide-react";
 import { formatSize } from "@/features/transfers/Transfers";
 import { Portrait } from "@/features/settings/OwnCard";
@@ -15,20 +17,7 @@ const statuses = {
   failed: "提交失败，已停止",
   unknown: "上次提交结果未知，请核对聊天记录",
 };
-export type Attachment = {
-  size: number;
-  items?: number | null;
-  attempts: number;
-};
-export type Item = {
-  key: string;
-  mcp?: boolean;
-  file?: Attachment | null;
-  id: number;
-  body: string;
-  state: keyof typeof statuses;
-  expires?: number | null;
-};
+
 export function ready(p: Contact | undefined, item: Item) {
   if (!p?.online || p.changed) return false;
   if (!item.file) return !!p.fingerprint || !!p.native_chat;
@@ -87,7 +76,7 @@ export function QueuedMessage({
   async function cancel() {
     setBusy(true);
     try {
-      await invoke("cancel_queued", { key: person.key, id: item.id });
+      await outboxApi.cancel({ key: person.key, id: item.id });
     } catch (error) {
       useSession.setState({ error: String(error) });
     } finally {

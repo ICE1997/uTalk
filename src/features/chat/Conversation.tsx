@@ -1,3 +1,6 @@
+import { transferApi } from "@/api/transfers";
+import { messageApi } from "@/api/messages";
+import { outboxApi } from "@/api/outbox";
 import { TranscriptCard } from "./TranscriptCard";
 import { HistoryDate } from "@/features/history/HistoryDate";
 import { parseTranscript } from "./transcript";
@@ -45,7 +48,6 @@ import {
   type Act,
   type Prompt,
 } from "./ChatActions";
-import { invoke } from "@tauri-apps/api/core";
 import {
   memo,
   lazy,
@@ -109,7 +111,8 @@ function ReplyImage({ uid }: { uid: string }) {
   useEffect(() => {
     let live = true;
     set("");
-    void invoke<string>("preview", { uid })
+    void transferApi
+      .preview({ uid })
       .then((v) => {
         if (live) set(v);
       })
@@ -483,7 +486,8 @@ export function Conversation({
     if (!checkText) return;
     let active = true;
     const timer = setTimeout(() => {
-      void invoke<boolean>("can_encode", { text: checkText, charset: "Gbk" })
+      void messageApi
+        .canEncode({ text: checkText, charset: "Gbk" })
         .then((ok) => {
           if (active) setUnsupported(ok ? "" : checkText);
         })
@@ -567,7 +571,8 @@ export function Conversation({
         return;
       }
       if (action === "unread") {
-        void invoke<number>("mark_unread", { key })
+        void messageApi
+          .unread({ key })
           .then((id) => {
             const state = useSession.getState();
             if (state.selected === key) state.select("");
@@ -605,7 +610,7 @@ export function Conversation({
         return;
       }
       if (action === "cancel") {
-        void invoke("cancel_file", { uid: items[0].transfer!.uid }).catch(fail);
+        void transferApi.cancel({ uid: items[0].transfer!.uid }).catch(fail);
         return;
       }
       if (action === "copy") {
@@ -797,7 +802,7 @@ export function Conversation({
     setSending(true);
     try {
       if (offline) {
-        await invoke("enqueue_text", {
+        await outboxApi.enqueueText({
           key: p.key,
           peer: peerInfo(p),
           text,

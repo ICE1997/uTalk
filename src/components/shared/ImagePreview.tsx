@@ -1,3 +1,4 @@
+import { transferApi } from "@/api/transfers";
 import {
   useCallback,
   useEffect,
@@ -5,7 +6,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import {
   ImageIcon,
   ChevronLeft,
@@ -158,14 +158,16 @@ function Picture({
     let live = true;
     const uid = item.uid;
     if (!initial)
-      void invoke<string>("preview", { uid })
+      void transferApi
+        .preview({ uid })
         .then((data) => {
           if (live) setUrl(data);
         })
         .catch((e) => {
           if (live) setError(String(e));
         });
-    void invoke<(Transfer | null)[]>("adjacent_images", { uid })
+    void transferApi
+      .adjacent({ uid })
       .then((pair) => {
         if (live) setSides(pair);
       })
@@ -186,7 +188,7 @@ function Picture({
     setNote("");
     try {
       if (save) {
-        const path = await invoke<string | null>("save_copy", {
+        const path = await transferApi.saveCopy({
           uid: item.uid,
         });
         if (path) setNote("已另存到 " + path);
@@ -441,7 +443,8 @@ export function ImagePreview({
         setUrl("");
         return;
       }
-      invoke<string>("preview", { uid: item.uid })
+      transferApi
+        .preview({ uid: item.uid })
         .then((data) => {
           if (n === request) setUrl(data);
         })

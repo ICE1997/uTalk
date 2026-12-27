@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { transferApi } from "@/api/transfers";
 import { create } from "zustand";
 const key = "utalk.stickers";
 function read() {
@@ -28,7 +28,7 @@ export const useStickers = create<{
 }));
 export async function favoriteImage(uid: string) {
   const img = new Image();
-  img.src = await invoke<string>("preview", { uid });
+  img.src = await transferApi.preview({ uid });
   await img.decode();
   const ratio = Math.min(1, 160 / Math.max(img.width, img.height));
   const canvas = document.createElement("canvas");

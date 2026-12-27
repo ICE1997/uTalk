@@ -1,6 +1,6 @@
+import { transferApi } from "@/api/transfers";
 import { Select } from "@/components/ui/select";
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import {
   FileText,
   FolderOpen,
@@ -93,7 +93,7 @@ function Retry({ item, thread }: { item: Transfer; thread: string }) {
   async function retry() {
     setBusy(true);
     try {
-      await invoke("retry_file", { key: thread, uid: item.uid });
+      await transferApi.retry({ key: thread, uid: item.uid });
       setOpen(false);
     } catch (e) {
       setError(String(e));
@@ -256,13 +256,33 @@ export function FileCard({
     setError("");
     setSaved("");
     try {
-      const path = await invoke<string | null>(cmd, {
-        uid: item.uid,
-        ...(cmd === "accept_file" ? { collision } : {}),
-        ...(cmd === "pause_file" ? { paused: !item.paused } : {}),
-        ...(saveAs ? { saveAs } : {}),
-      });
-      if (cmd === "save_copy" && path) setSaved(path);
+      const uid = item.uid;
+      switch (cmd) {
+        case "accept_file":
+          await transferApi.accept({
+            uid,
+            collision,
+            ...(saveAs ? { saveAs } : {}),
+          });
+          break;
+        case "pause_file":
+          await transferApi.pause({ uid, paused: !item.paused });
+          break;
+        case "cancel_file":
+          await transferApi.cancel({ uid });
+          break;
+        case "retry_group_file":
+          await transferApi.retryGroupFile({ uid });
+          break;
+        case "reveal":
+          await transferApi.reveal({ uid });
+          break;
+        case "save_copy": {
+          const savedPath = await transferApi.saveCopy({ uid });
+          if (savedPath) setSaved(savedPath);
+          break;
+        }
+      }
     } catch (e) {
       setError(String(e));
     } finally {

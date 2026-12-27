@@ -1,15 +1,11 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { settingsApi } from "@/api/settings";
+export type { SecurityInfo } from "@/types/security";
+import type { SecurityInfo } from "@/types/security";
+import { isTauri } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { Peer } from "@/types/session";
 import { peerInfo, startSession } from "./session";
 
-export type SecurityInfo = {
-  fingerprint: string;
-  policy: { trusted: Peer[]; blocked: Peer[] };
-  previews: boolean;
-  minutes: number;
-  days: number;
-};
 type State = { info?: SecurityInfo; locked: boolean | null; error: string };
 export const useSecurity = create<State>(() => ({
   locked: isTauri() ? null : false,
@@ -18,7 +14,7 @@ export const useSecurity = create<State>(() => ({
 let started = false;
 async function ready() {
   if (!started) {
-    const info = await invoke<SecurityInfo>("security_info");
+    const info = await settingsApi.security();
     useSecurity.setState({ info });
     started = true;
     startSession();
@@ -30,7 +26,7 @@ export async function checkLock(active = false, lock = false) {
   if (!isTauri()) return;
   try {
     const id = ++generation;
-    const locked = await invoke<boolean>("lock_status", { active, lock });
+    const locked = await settingsApi.lock({ active, lock });
     if (id !== generation) return;
     if (locked) {
       useSecurity.setState({ locked: true, error: "" });
@@ -40,7 +36,7 @@ export async function checkLock(active = false, lock = false) {
   }
 }
 export async function unlock(pin: string) {
-  await invoke("unlock", { pin });
+  await settingsApi.unlock({ pin });
   generation++;
   await ready();
 }
@@ -49,7 +45,7 @@ export async function deviceAction(
   p: Peer,
   confirm = "",
 ) {
-  const info = await invoke<SecurityInfo>("device_action", {
+  const info = await settingsApi.device({
     action,
     peer: peerInfo(p),
     confirm,

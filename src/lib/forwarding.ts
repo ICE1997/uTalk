@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { messageApi } from "@/api/messages";
+import { groupApi } from "@/api/groups";
 import type { Contact, Message } from "@/types/session";
 import { canFiles, canText, peerInfo, useSession } from "@/stores/session";
 import { target } from "@/features/groups/rooms";
@@ -91,7 +92,7 @@ export async function submit(key: string, job: Job) {
     throw Error("原消息已撤回或会话已切换");
   const room = target(p.seat);
   if (job.text === undefined)
-    return invoke("forward_file", {
+    return messageApi.forwardFile({
       key,
       id: job.ids[0],
       peer: peerInfo(p),
@@ -100,7 +101,7 @@ export async function submit(key: string, job: Job) {
   const source = { key, ids: job.ids };
   const text = job.text;
   if (room)
-    return invoke("post_room", {
+    return groupApi.post({
       room,
       text,
       mentions: [],
@@ -110,8 +111,8 @@ export async function submit(key: string, job: Job) {
   if (
     !p.native_chat &&
     p.charset === "Gbk" &&
-    !(await invoke<boolean>("can_encode", { text, charset: p.charset }))
+    !(await messageApi.canEncode({ text, charset: p.charset }))
   )
     throw Error("对方的 GBK 编码无法显示部分字符");
-  return invoke("send_message", { peer: peerInfo(p), text, source });
+  return messageApi.send({ peer: peerInfo(p), text, source });
 }

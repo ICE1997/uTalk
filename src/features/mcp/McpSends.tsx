@@ -1,26 +1,10 @@
+import { mcpApi } from "@/api/mcp";
+import { desktopEvents } from "@/api/events";
+import type { Send } from "@/types/mcp";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { isTauri } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { useSecurity } from "@/stores/privacy";
-
-type Send = {
-  send_id: string;
-  client: string;
-  name: string;
-  text: string;
-  status: string;
-  protocol: string;
-  created_at: number;
-  attachment?: { name: string } | null;
-  error?: string | null;
-  deliveries?: {
-    id: string;
-    name: string;
-    status: string;
-    retryable: boolean;
-  }[];
-};
 
 const labels: Record<string, string> = {
   sending: "发送中",
@@ -67,7 +51,7 @@ function SendRow({
     setBusy(true);
     report("");
     try {
-      await invoke("mcp_retry_send", { sendId: row.send_id, members: chosen });
+      await mcpApi.retry({ sendId: row.send_id, members: chosen });
       select([]);
     } catch (e) {
       report(String(e));
@@ -167,7 +151,7 @@ export default function McpSends() {
     if (!active.current || useSecurity.getState().locked !== false) return;
     const request = ++generation.current;
     try {
-      const items = await invoke<Send[]>("mcp_sends");
+      const items = await mcpApi.sends();
       if (
         request === generation.current &&
         useSecurity.getState().locked === false
@@ -182,7 +166,7 @@ export default function McpSends() {
   useEffect(() => {
     if (!isTauri()) return;
     active.current = true;
-    const listener = listen("mcp-sends", refresh);
+    const listener = desktopEvents.mcpSends(refresh);
     void listener.then(refresh).catch((e) => {
       if (active.current) report(String(e));
     });

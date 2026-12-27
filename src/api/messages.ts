@@ -1,0 +1,62 @@
+import { command, query } from "./transport";
+import type { Change, Message, Page, Peer, Thread } from "@/types/session";
+import type { Mark, Marker, Phrase } from "@/types/personal";
+type ThreadKey = { key: string };
+type MessageRef = ThreadKey & { id: number };
+type Day = {
+  first: number | null;
+  count: number;
+  previous: number | null;
+  next: number | null;
+};
+type Search = {
+  query: string;
+  before?: number;
+  starred: boolean;
+  files: boolean | null;
+};
+export type Origin = ThreadKey & { ids: number[] };
+export type RoomTarget = { id: string; version: number };
+export const messageApi = {
+  threads: query<Thread[]>("threads"),
+  muted: query<string[]>("muted_threads"),
+  around: command<MessageRef, Page>("around_message"),
+  history: command<ThreadKey & { query: string; before: number | null }, Page>(
+    "history",
+  ),
+  after: command<ThreadKey & { after: number }, Page>("history_after"),
+  day: command<ThreadKey & { start: number; end: number }, Day>("history_day"),
+  search: command<{ filter: Search }, { key: string; message: Message }[]>(
+    "search_messages",
+  ),
+  manage: command<ThreadKey & { change: Change }>("manage_messages"),
+  read: command<ThreadKey & { through: number }, number>("mark_read"),
+  unread: command<ThreadKey, number>("mark_unread"),
+  send: command<{ peer: Peer; text: string; source?: Origin }>("send_message"),
+  reply: command<MessageRef & { peer: Peer; text: string }>("reply_message"),
+  recall: command<MessageRef>("recall_message"),
+  forwardFile: command<MessageRef & { peer: Peer; room?: RoomTarget }>(
+    "forward_file",
+  ),
+  canEncode: command<{ text: string; charset: string }, boolean>("can_encode"),
+  exportChat: command<
+    {
+      options: ThreadKey & {
+        name: string;
+        from: number;
+        until: number;
+        through: number;
+        html: boolean;
+        offset: number;
+      };
+    },
+    { count: number; path: string } | null
+  >("export_chat"),
+  marks: query<Mark[]>("message_marks"),
+  mark: command<MessageRef & { change: Marker }>("mark_message"),
+  phrases: query<Phrase[]>("list_phrases"),
+  removePhrase: command<{ id: number }>("remove_phrase"),
+  savePhrase: command<{ id: number | null; category: string; body: string }>(
+    "save_phrase",
+  ),
+};

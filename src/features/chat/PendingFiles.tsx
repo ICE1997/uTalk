@@ -1,6 +1,7 @@
+import { outboxApi } from "@/api/outbox";
+import { desktopEvents } from "@/api/events";
 import { memo, useState, useEffect, useCallback, useRef, useMemo } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { isTauri } from "@tauri-apps/api/core";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { Clock3, Folder, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,7 +35,7 @@ export function usePendingFiles(f: Filter) {
   const load = useCallback(async () => {
     const id = ++serial.current;
     try {
-      const data = await invoke<Item[]>("queued_files");
+      const data = await outboxApi.files();
       if (serial.current === id) {
         set(data);
         report("");
@@ -51,7 +52,7 @@ export function usePendingFiles(f: Filter) {
     if (!enabled || !isTauri()) return;
     let live = true;
     let frame = 0;
-    const sub = listen("utalk-outbox", () => {
+    const sub = desktopEvents.outbox(() => {
       if (!live || frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
@@ -126,12 +127,12 @@ export const PendingFiles = memo(function PendingFiles({
         if (send) {
           const p = useSession.getState().peers[i.key];
           if (!p || !ready(p, i)) throw Error("联系人状态已变化，请重新确认");
-          await invoke("submit_queued", {
+          await outboxApi.submit({
             key: i.key,
             id: i.id,
             peer: peerInfo(p),
           });
-        } else await invoke("cancel_queued", { key: i.key, id: i.id });
+        } else await outboxApi.cancel({ key: i.key, id: i.id });
       }
     } catch (e) {
       report(String(e));

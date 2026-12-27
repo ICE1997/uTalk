@@ -1,6 +1,6 @@
+import { contactApi } from "@/api/contacts";
 import { Select } from "@/components/ui/select";
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { ArrowRight, Link2 } from "lucide-react";
 import {
   Dialog,
@@ -11,7 +11,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import type { Contact, Details } from "@/types/session";
+import type { Contact } from "@/types/session";
 import { displayName, useSession } from "@/stores/session";
 import { useAppearance } from "@/stores/appearance";
 import { useDrafts, relocateDraft } from "@/stores/drafts";
@@ -64,12 +64,6 @@ export function MoveHint({
   );
 }
 
-type Change = {
-  profile?: Details | null;
-  unread: number;
-  first_unread: number | null;
-  muted: boolean;
-};
 function MergeNotice({
   source,
   dest,
@@ -99,7 +93,7 @@ function MergeNotice({
     setBusy(true);
     setError("");
     try {
-      const result = await invoke<Change>("merge_native", {
+      const result = await contactApi.merge({
         request: {
           old: source.addr,
           current: dest.addr,

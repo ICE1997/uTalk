@@ -1,5 +1,5 @@
+import { messageApi } from "@/api/messages";
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,11 +46,12 @@ export function HistoryDate({ thread, at }: { thread: string; at?: number }) {
     );
     if (!Number.isFinite(end.getTime())) return;
     let active = true;
-    invoke<Day>("history_day", {
-      key: thread,
-      start: start.getTime(),
-      end: end.getTime(),
-    })
+    messageApi
+      .day({
+        key: thread,
+        start: start.getTime(),
+        end: end.getTime(),
+      })
       .then((result) => {
         if (active) show(result);
       })

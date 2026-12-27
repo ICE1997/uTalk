@@ -1,5 +1,5 @@
+import { transferApi } from "@/api/transfers";
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { ArrowUpToLine, Gauge } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,7 +26,7 @@ export function TaskControls({ item }: { item: Transfer }) {
     lock(true);
     report("");
     try {
-      await invoke("tune_transfer", {
+      await transferApi.tune({
         uid: item.uid,
         first,
         rate: first ? null : Number(value),

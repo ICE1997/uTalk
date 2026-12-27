@@ -1,6 +1,6 @@
+import { outboxApi } from "@/api/outbox";
+import { desktopEvents } from "@/api/events";
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import type { Item } from "@/features/chat/Outbox";
 import { ArrowUpRight, ArrowDownLeft, History, Clock3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -117,9 +117,7 @@ export function useQueuedItems(key?: string) {
     const load = async () => {
       if (!active) return;
       const id = ++serial;
-      const rows = await invoke<Item[]>("queued_texts", { key }).catch(
-        () => [],
-      );
+      const rows = await outboxApi.texts({ key }).catch(() => []);
       if (serial !== id) return;
       setItems(rows);
       window.clearTimeout(timer);
@@ -134,7 +132,7 @@ export function useQueuedItems(key?: string) {
           Math.max(1000, next * 1000 - Date.now() + 100),
         );
     };
-    const sub = listen<string>("utalk-outbox", (e) => {
+    const sub = desktopEvents.outbox((e) => {
       if (active && e.payload === key) void load();
     });
     void sub.then(load);

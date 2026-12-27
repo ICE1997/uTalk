@@ -1,6 +1,6 @@
+import { settingsApi } from "@/api/settings";
 import { Select } from "@/components/ui/select";
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import {
   ShieldCheck,
   LockKeyhole,
@@ -122,7 +122,7 @@ function Privacy({ info }: { info: SecurityInfo }) {
     wait(true);
     note("");
     try {
-      const updated = await invoke<SecurityInfo>("set_privacy", {
+      const updated = await settingsApi.privacy({
         minutes,
         days,
         previews,
@@ -291,11 +291,11 @@ function Backups({ info }: { info: SecurityInfo }) {
     ask(undefined);
     try {
       if (kind === "expire") {
-        const n = await invoke<number>("expire_history");
+        const n = await settingsApi.expireHistory();
         note("已清理 " + n + " 条过期记录");
         if (n) await reloadHistory();
       } else {
-        const path = await invoke<string | null>("history_archive", {
+        const path = await settingsApi.archive({
           restore: kind === "restore",
         });
         if (!path) return;

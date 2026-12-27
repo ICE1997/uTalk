@@ -1,5 +1,6 @@
+import { messageApi } from "@/api/messages";
 import { useEffect, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   Search,
   Star,
@@ -70,7 +71,7 @@ function Results({
     setBusy(true);
     setError("");
     try {
-      const rows = await invoke<Hit[]>("search_messages", {
+      const rows = await messageApi.search({
         filter: {
           query,
           before,

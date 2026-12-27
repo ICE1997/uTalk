@@ -1,9 +1,10 @@
+import { transferApi } from "@/api/transfers";
+import type { Limits } from "@/types/transfers";
 import { Select } from "@/components/ui/select";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { classicMemberId } from "@/features/groups/rooms";
 import { wasInterrupted } from "@/lib/recovery";
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import {
   Gauge,
   Download,
@@ -35,7 +36,6 @@ import {
 
 import { formatSize } from "./Transfers";
 
-type Limits = { parallel: number; uploadKib: number; downloadKib: number };
 const defaults: Limits = { parallel: 3, uploadKib: 0, downloadKib: 0 };
 
 function LimitsForm({ close }: { close: () => void }) {
@@ -44,7 +44,8 @@ function LimitsForm({ close }: { close: () => void }) {
   const [error, report] = useState("");
   useEffect(() => {
     let live = true;
-    void invoke<Limits>("transfer_limits")
+    void transferApi
+      .limits()
       .then((l) => {
         if (live) set(l);
       })
@@ -71,7 +72,7 @@ function LimitsForm({ close }: { close: () => void }) {
         lock(true);
         report("");
         try {
-          await invoke("transfer_limits", { limits: values });
+          await transferApi.setLimits({ limits: values });
           close();
         } catch (e) {
           report(String(e));
@@ -285,7 +286,7 @@ export function selectable(
 
 async function actOnMembers(op: Operation, uid: string, targets: Members) {
   if (op === "retry" || op === "recover") {
-    const sent = await invoke<number>("retry_group_batch", {
+    const sent = await transferApi.retryGroupBatch({
       uid,
       recipients: targets.map((d) => d.uid),
       interruptedOnly: op === "recover",
@@ -298,9 +299,9 @@ async function actOnMembers(op: Operation, uid: string, targets: Members) {
   for (const d of targets) {
     try {
       if (op === "cancel" && d.status !== "pending")
-        await invoke("cancel_group_job", { uid, recipient: d.uid });
-      else if (op === "cancel") await invoke("cancel_file", { uid: d.uid });
-      else await invoke("pause_file", { uid: d.uid, paused: op === "pause" });
+        await transferApi.cancelGroupJob({ uid, recipient: d.uid });
+      else if (op === "cancel") await transferApi.cancel({ uid: d.uid });
+      else await transferApi.pause({ uid: d.uid, paused: op === "pause" });
     } catch {
       failed.push(d.member.nick);
     }
@@ -310,14 +311,13 @@ async function actOnMembers(op: Operation, uid: string, targets: Members) {
 
 async function applyAction(op: Operation, { item, key }: TransferRecord) {
   const uid = item.uid;
-  if (op === "accept")
-    return invoke("accept_file", { uid, collision: "rename" });
-  if (op === "cancel") return invoke("cancel_file", { uid });
+  if (op === "accept") return transferApi.accept({ uid, collision: "rename" });
+  if (op === "cancel") return transferApi.cancel({ uid });
   if (op === "pause" || op === "continue")
-    return invoke("pause_file", { uid, paused: op === "pause" });
-  if (item.outgoing) return invoke("retry_file", { uid, key });
-  await invoke("retry_group_file", { uid });
-  return invoke("accept_file", { uid, collision: "rename" });
+    return transferApi.pause({ uid, paused: op === "pause" });
+  if (item.outgoing) return transferApi.retry({ uid, key });
+  await transferApi.retryGroupFile({ uid });
+  return transferApi.accept({ uid, collision: "rename" });
 }
 
 export function TransferBatch({

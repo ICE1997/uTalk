@@ -1,5 +1,5 @@
+import { desktopEvents } from "@/api/events";
 import { useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { Bell, Pin, PinOff, Check, X } from "lucide-react";
 import {
   Dialog,
@@ -151,8 +151,8 @@ export function Reminders({ onJump }: { onJump: () => void }) {
   useEffect(() => {
     let mounted = true;
     const listeners = [
-      listen("utalk-reminder", () => void refreshMarks()),
-      listen("utalk-open-reminders", () => {
+      desktopEvents.reminder(() => void refreshMarks()),
+      desktopEvents.openReminders(() => {
         if (
           mounted &&
           !document.querySelector('[role="dialog"]:not([data-closed])')

@@ -1,6 +1,8 @@
+import { mcpApi } from "@/api/mcp";
+import type { Client, Grant, Status } from "@/types/mcp";
 import { Select } from "@/components/ui/select";
 import { useEffect, useState, useMemo, type ReactNode } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
   Check,
@@ -36,61 +38,11 @@ import { future, useExpiryClock } from "./mcpDates";
 import McpSends from "./McpSends";
 import "@/mcp.css";
 
-type Client = {
-  id: string;
-  name: string;
-  keys: string[];
-  all_conversations?: boolean;
-  any_file?: boolean;
-  days: number;
-  connected: boolean;
-  can_draft: boolean;
-  can_group: boolean;
-  can_members: boolean;
-  can_attach: boolean;
-  tools?: string[] | null;
-  expires_at?: number | null;
-  action_keyword?: string | null;
-  roots: { id: string; path: string }[];
-  last_used: number | null;
-};
-type Status = {
-  enabled: boolean;
-  available: boolean;
-  warning?: string | null;
-  clients: Client[];
-  logs: {
-    at: number;
-    name: string;
-    tool: string;
-    count: number;
-    ok: boolean;
-    elapsed_ms?: number;
-    error?: string | null;
-  }[];
-  path: string;
-};
 type View =
   | { page: "main" }
   | { page: "edit"; client?: Client }
   | { page: "reset" | "revoke"; client: Client }
   | { page: "copy"; config: string; name: string };
-type Grant = {
-  id: string | null;
-  name: string;
-  days: number;
-  keys: string[];
-  allConversations: boolean;
-  anyFile: boolean;
-  canDraft: boolean;
-  canGroup: boolean;
-  canMembers: boolean;
-  canAttach: boolean;
-  tools: string[] | null;
-  expiresAt: number | null;
-  actionKeyword: string | null;
-  roots: string[];
-};
 
 // Format only on demand. Never surface JSON parse errors containing the token.
 function codexToml(config: string) {
@@ -284,7 +236,7 @@ function GrantEditor({
     pick(true);
     report("");
     try {
-      const path = await invoke<string | null>("mcp_pick_root");
+      const path = await mcpApi.pickRoot();
       if (!path) return;
       if (roots.some((p) => p.toLowerCase() === path.toLowerCase())) {
         report("该目录已添加。");
@@ -986,7 +938,8 @@ export default function McpPanel({
     if (!isTauri()) return;
     let alive = true;
     wait(true);
-    void invoke<Status>("mcp_status")
+    void mcpApi
+      .status()
       .then((s) => {
         if (alive) setStatus(s);
       })
@@ -1019,7 +972,7 @@ export default function McpPanel({
     }
   }
   async function refresh() {
-    setStatus(await invoke<Status>("mcp_status"));
+    setStatus(await mcpApi.status());
   }
   function copyConfig(codex: boolean) {
     if (view.page !== "copy") return;
@@ -1039,11 +992,10 @@ export default function McpPanel({
     });
   }
   async function commit(
-    cmd: "mcp_grant" | "mcp_reset",
-    args: Grant | { id: string },
+    request: Promise<{ config: string | null }>,
     name: string,
   ) {
-    const { config } = await invoke<{ config: string | null }>(cmd, args);
+    const { config } = await request;
     if (config) go({ page: "copy", name, config });
     else go(undefined, "授权已更新");
     await refresh();
@@ -1093,7 +1045,7 @@ export default function McpPanel({
           clients={status.clients}
           busy={busy}
           save={(grant) =>
-            void run(() => commit("mcp_grant", grant, grant.name))
+            void run(() => commit(mcpApi.grant(grant), grant.name))
           }
           cancel={() => go()}
         />
@@ -1137,12 +1089,11 @@ export default function McpPanel({
             void run(async () => {
               if (view.page === "reset")
                 await commit(
-                  "mcp_reset",
-                  { id: view.client.id },
+                  mcpApi.reset({ id: view.client.id }),
                   view.client.name,
                 );
               else {
-                await invoke("mcp_revoke", { id: view.client.id });
+                await mcpApi.revoke({ id: view.client.id });
                 go(undefined, "授权已撤销");
                 await refresh();
               }
@@ -1181,7 +1132,7 @@ export default function McpPanel({
               disabled={busy || (!status.available && !status.enabled)}
               onCheckedChange={(enabled) =>
                 void run(async () => {
-                  await invoke("mcp_toggle", { enabled });
+                  await mcpApi.toggle({ enabled });
                   await refresh();
                 })
               }
@@ -1315,10 +1266,9 @@ export default function McpPanel({
                 e.preventDefault();
                 if (!reference.trim()) return;
                 void run(async () => {
-                  const { key, id } = await invoke<{ key: string; id: number }>(
-                    "mcp_locate",
-                    { reference: reference.trim() },
-                  );
+                  const { key, id } = await mcpApi.locate({
+                    reference: reference.trim(),
+                  });
                   locate(key, id);
                 });
               }}

@@ -1,12 +1,15 @@
+import { messageApi } from "@/api/messages";
+import { networkApi } from "@/api/network";
+import { contactApi } from "@/api/contacts";
+import { settingsApi } from "@/api/settings";
+import { groupApi } from "@/api/groups";
+import { transferApi } from "@/api/transfers";
+import { desktopEvents } from "@/api/events";
 import type {
-  LinkStatus,
-  NetworkInfo,
-  Profile,
   Peer,
   Transfer,
   TransferRecord,
   Message,
-  Thread,
   Contact,
   Page,
   Notice,
@@ -30,8 +33,7 @@ import {
 } from "@/features/groups/rooms";
 import { useDrafts } from "./drafts";
 import { create } from "zustand";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { isTauri } from "@tauri-apps/api/core";
 
 const nativeStatuses = {
   available: "在线",
@@ -92,7 +94,9 @@ export const inProgress = (item: Transfer) =>
   item.stage === "transferring";
 export function groupRecipients(r: TransferRecord) {
   return r.item.outgoing && r.key.startsWith("room:")
-    ? (r.details?.deliveries.filter((d) => d.uid) ?? [])
+    ? (r.details?.deliveries.filter(
+        (d): d is typeof d & { uid: string } => !!d.uid,
+      ) ?? [])
     : [];
 }
 export function activeRecord(r: TransferRecord) {
@@ -203,7 +207,7 @@ export const useSession = create<Session>((set, get) => ({
     const token = ++request;
     set({ loading: true, error: "" });
     try {
-      const page = await invoke<Page>("around_message", { key, id });
+      const page = await messageApi.around({ key, id });
       if (token === request)
         set((s) => ({
           selected: key,
@@ -218,7 +222,7 @@ export const useSession = create<Session>((set, get) => ({
     }
   },
   async manage(key, change) {
-    await invoke("manage_messages", { key, change });
+    await messageApi.manage({ key, change });
     if (change.action === "delete" || change.action === "clear")
       void refreshMarks();
     if (change.action === "mute") {
@@ -272,7 +276,7 @@ export const useSession = create<Session>((set, get) => ({
     }
     const through =
       change.action === "delete" ? Math.max(...change.ids) : change.through;
-    const rows = await invoke<Thread[]>("threads");
+    const rows = await messageApi.threads();
     const row = rows.find((t) => t.key === key);
     set((s) => {
       const current = s.peers[key];
@@ -315,18 +319,18 @@ export const useSession = create<Session>((set, get) => ({
   nwt: false,
   profiles: false,
   async inspect() {
-    const network = await invoke<NetworkInfo>("network_info");
+    const network = await networkApi.info();
     set({ network, profiles: network.status.profiles });
   },
   async configure(prefs) {
-    const network = await invoke<NetworkInfo>("configure_network", { prefs });
+    const network = await networkApi.configure({ prefs });
     set({ network, ...network.status });
   },
   async edit(key, details) {
     const current = get().peers[key];
     if (!current) throw Error("联系人已下线");
     const peer = peerInfo(current);
-    const saved = await invoke<Profile | null>("save_profile", {
+    const saved = await contactApi.saveProfile({
       profile: { key, peer, ...details },
     });
     set((s) => ({
@@ -354,7 +358,7 @@ export const useSession = create<Session>((set, get) => ({
   transfers: [],
   directory: "下载 / uTalk",
   async setDirectory(action) {
-    const directory = await invoke<string>("download_directory", { action });
+    const directory = await settingsApi.directory({ action });
     set({ directory });
   },
   log: [],
@@ -393,7 +397,7 @@ export const useSession = create<Session>((set, get) => ({
       ...(!older ? { page: emptyPage, anchor: 0 } : {}),
     });
     try {
-      const data = await invoke<Page>("history", { key, query, before });
+      const data = await messageApi.history({ key, query, before });
       if (request !== token || get().selected !== key) return;
       // Live notices can arrive while SQLite is serving a page.
       set((s) => ({
@@ -414,7 +418,7 @@ export const useSession = create<Session>((set, get) => ({
     const token = ++request;
     set({ loading: true });
     try {
-      const data = await invoke<Page>("history_after", { key, after });
+      const data = await messageApi.after({ key, after });
       if (request !== token || get().selected !== key) return;
       set((s) => ({
         loading: false,
@@ -429,7 +433,7 @@ export const useSession = create<Session>((set, get) => ({
   },
   async read(key, through) {
     try {
-      const changed = await invoke<number>("mark_read", { key, through });
+      const changed = await messageApi.read({ key, through });
       if (!changed) return;
       set((s) => {
         const p = s.peers[key];
@@ -469,7 +473,7 @@ export const useSession = create<Session>((set, get) => ({
         loading: false,
         tab: "contacts",
       });
-      const status = await invoke<LinkStatus>("connect", {
+      const status = await networkApi.connect({
         local: mode === "local",
         nick: get().customNick ?? get().deviceNick,
       });
@@ -491,7 +495,7 @@ export const useSession = create<Session>((set, get) => ({
     if (get().busy) return;
     set({ busy: true });
     try {
-      await invoke("disconnect");
+      await networkApi.disconnect();
       const peers = await loadPeers();
       set((s) => ({
         ...offline(s),
@@ -508,7 +512,7 @@ export const useSession = create<Session>((set, get) => ({
     if (get().busy) return;
     set({ busy: true, error: "" });
     try {
-      const status = await invoke<LinkStatus>("refresh");
+      const status = await networkApi.refresh();
       set((s) => ({
         ...status,
         log: addLog(s.log, status.waiting || "已发送上线通知"),
@@ -527,7 +531,7 @@ export const useSession = create<Session>((set, get) => ({
       if (p.seat) {
         const seat = p.seat;
         const mentions = mentionsFor(seat, text);
-        await invoke("post_room", {
+        await groupApi.post({
           room: target(seat),
           text,
           reply,
@@ -535,14 +539,14 @@ export const useSession = create<Session>((set, get) => ({
           ...(automatic ? { automatic: true } : {}),
         });
       } else if (reply)
-        await invoke("reply_message", {
+        await messageApi.reply({
           key,
           peer: peerInfo(p),
           id: reply,
           text,
         });
       else
-        await invoke("send_message", {
+        await messageApi.send({
           peer: peerInfo(p),
           text,
         });
@@ -822,10 +826,10 @@ function mergeDirectory(
 }
 async function loadPeers() {
   const [threads, profiles, directory, rooms] = await Promise.all([
-    invoke<Thread[]>("threads"),
-    invoke<Profile[]>("contact_profiles"),
-    invoke<DirectoryEntry[]>("nwt_contacts"),
-    invoke<Seat[]>("room_list").catch(() => [] as Seat[]),
+    messageApi.threads(),
+    contactApi.profiles(),
+    contactApi.directory(),
+    groupApi.rooms().catch(() => [] as Seat[]),
   ]);
   const peers: Record<string, Contact> = {};
   for (const [key, d] of Object.entries(useDrafts.getState().entries)) {
@@ -870,8 +874,8 @@ async function loadPeers() {
 export async function reloadHistory() {
   const [peers, transfers, muted] = await Promise.all([
     loadPeers(),
-    invoke<TransferRecord[]>("recent_transfers"),
-    invoke<string[]>("muted_threads"),
+    transferApi.recent(),
+    messageApi.muted(),
   ]);
   request++;
   useSession.setState((s) => ({
@@ -885,16 +889,16 @@ export async function reloadHistory() {
 
 async function initialize() {
   // A manual WebView reload invalidates its previous event subscription.
-  await invoke("disconnect");
+  await networkApi.disconnect();
   const [peers, transfers, network, muted, deviceNick] = await Promise.all([
     loadPeers(),
-    invoke<TransferRecord[]>("recent_transfers"),
-    invoke<NetworkInfo>("network_info", { initialize: true }).catch((e) => {
+    transferApi.recent(),
+    networkApi.initialize({ initialize: true }).catch((e) => {
       useSession.setState({ error: String(e) });
       return undefined;
     }),
-    invoke<string[]>("muted_threads").catch(() => []),
-    invoke<string>("device_nickname").catch(() => "uTalk"),
+    messageApi.muted().catch(() => []),
+    networkApi.nickname().catch(() => "uTalk"),
   ]);
   useSession.setState({
     deviceNick,
@@ -905,10 +909,8 @@ async function initialize() {
     tab: preferredTab(peers),
   });
   const [stop, stopLink, stopUnread] = await Promise.all([
-    listen<Notice>("utalk-event", (e) =>
-      useSession.getState().accept(e.payload),
-    ),
-    listen<LinkStatus>("utalk-link", ({ payload }) => {
+    desktopEvents.notice((e) => useSession.getState().accept(e.payload)),
+    desktopEvents.link(({ payload }) => {
       if (useSession.getState().mode !== "lan") return;
       useSession.setState((s) => ({
         ...payload,
@@ -924,7 +926,7 @@ async function initialize() {
         log: addLog(s.log, payload.waiting || "正在监听 " + payload.bound),
       }));
     }),
-    listen("utalk-unread", () => {
+    desktopEvents.unread(() => {
       const state = useSession.getState();
       const target = Object.values(state.peers)
         .filter((p) => p.unread > 0)

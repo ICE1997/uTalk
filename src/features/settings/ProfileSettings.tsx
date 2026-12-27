@@ -1,5 +1,6 @@
+import { contactApi } from "@/api/contacts";
 import { useEffect, useState, type FormEvent } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { Camera, Monitor, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -90,7 +91,7 @@ export function ProfileSettings({
         completed.push("部门");
       }
       if (cardChanged) {
-        const updated = await invoke<Card>("own_card", {
+        const updated = await contactApi.saveCard({
           card: { avatar, signature, status },
         });
         useOwnCard.setState({ card: updated });

@@ -1,15 +1,8 @@
+export type { Choice } from "@/types/transfers";
+import type { Choice } from "@/types/transfers";
 import { create } from "zustand";
 import type { Contact, Peer } from "@/types/session";
 
-export type Choice = {
-  kind: "file";
-  token: string;
-  name: string;
-  size: number;
-  items?: number | null;
-  picture?: boolean;
-  url?: string;
-};
 export type Media =
   Choice | { kind: "image"; name: string; url: string; size: number };
 export type Block = Media | { kind: "text"; text: string };

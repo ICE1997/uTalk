@@ -1,3 +1,5 @@
+import { transferApi } from "@/api/transfers";
+import { desktopEvents } from "@/api/events";
 import {
   useState,
   useEffect,
@@ -5,8 +7,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   ChevronDown,
   FileText,
@@ -110,7 +111,7 @@ function wire(
     if (part.kind === "image")
       return { kind: part.kind, data: part.url.split(",")[1] };
     if (individually && !part.picture)
-      return { kind: "memberFile", token: part.token, automatic };
+      return { kind: "memberFile" as const, token: part.token, automatic };
     return { kind: part.kind, token: part.token, picture: !!part.picture };
   });
 }
@@ -209,7 +210,7 @@ export default function Composer({
   }
   function choose(dropToken?: string, folder = false) {
     return prepare(async () => {
-      const picked = await invoke<Choice[]>("choose_files", {
+      const picked = await transferApi.chooseFiles({
         dropToken,
         folder,
       });
@@ -222,7 +223,7 @@ export default function Composer({
         f.kind = "file";
         if (canPicture(f) && f.size <= remaining) {
           try {
-            f.url = await invoke<string>("preview_selection", {
+            f.url = await transferApi.previewSelection({
               token: f.token,
             });
             remaining -= f.size;
@@ -276,7 +277,7 @@ export default function Composer({
   useEffect(() => {
     if ((textOnly && !folders) || !isTauri()) return;
     let alive = true;
-    const stop = listen<DragInfo>("utalk-drag", ({ payload }) => {
+    const stop = desktopEvents.drag(({ payload }) => {
       if (alive) drag(payload);
     });
     return () => {
@@ -286,7 +287,7 @@ export default function Composer({
   }, [textOnly, folders]);
   async function screenshot() {
     try {
-      await invoke("screen_clip");
+      await transferApi.clip();
       setSnipping(true);
       editor.current?.focus();
     } catch (e) {
@@ -346,23 +347,20 @@ export default function Composer({
     lock(true);
     report("");
     try {
-      const result = await invoke<{ submitted: number; error?: string }>(
-        "send_composition",
-        {
-          draft: {
-            peer: peerInfo(contact),
-            key,
-            room: target(contact.seat),
-            parts: wire(
-              confirm,
-              contact,
-              !!memberOption && individually,
-              automatic,
-            ),
-            reply: draft?.reply?.id,
-          },
+      const result = await transferApi.sendComposition({
+        draft: {
+          peer: peerInfo(contact),
+          key,
+          room: target(contact.seat),
+          parts: wire(
+            confirm,
+            contact,
+            !!memberOption && individually,
+            automatic,
+          ),
+          reply: draft?.reply?.id,
         },
-      );
+      });
       if (result.submitted > 0) {
         if (
           memberOption &&
