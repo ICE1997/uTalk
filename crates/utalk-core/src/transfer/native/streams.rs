@@ -1,0 +1,195 @@
+//! Admit TCP streams against a live offer before starting file I/O.
+use super::Native;
+use crate::{
+    Addr, Engine, Error, Result, Stage, nwt_codec as codec, nwt_streams as tcp, resume,
+    transfer::{Job, Pool},
+};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    time::Duration,
+};
+use tokio::{fs::File, net::TcpStream, sync::oneshot};
+
+impl Pool {
+    pub(crate) fn native_header(&mut self, stream: TcpStream, ip: Ipv4Addr, avatar: bool) {
+        if avatar
+            || self.active.values().any(|a| {
+                a.native.is_some()
+                    && (a.source.is_some() || a.waiting_folder.is_some())
+                    && *a.item.addr.ip() == ip
+            })
+        {
+            self.jobs
+                .spawn(async move { Job::NativeHeader(tcp::incoming(stream).await) });
+        }
+    }
+}
+impl Engine {
+    pub(in crate::transfer) fn accept_native(
+        &mut self,
+        uid: String,
+        dir: PathBuf,
+        name: Option<String>,
+        n: Native,
+        image_limit: Option<u64>,
+    ) -> Result<()> {
+        let a = &self.pool.active[&uid];
+        let addr = a.item.addr;
+        let (service, port) = self.transfer_endpoint(&a.item, &n.device)?;
+        if port != n.port {
+            return Err(Error::Inactive);
+        }
+        let ticket = if let Some(id) = &n.share {
+            service.file(
+                *addr.ip(),
+                &n.device,
+                None,
+                codec::share::request(a.item.packet, id, None),
+            )?;
+            Some(oneshot::channel())
+        } else {
+            if n.digest.is_none() {
+                service.file(
+                    *addr.ip(),
+                    &n.device,
+                    None,
+                    codec::operation(a.item.packet, true, 2),
+                )?
+            }
+            None
+        };
+        let a = self.pool.active.get_mut(&uid).unwrap();
+        let reply = ticket.map(|(tx, rx)| {
+            a.waiting_share = Some(tx);
+            rx
+        });
+        a.save_as = name;
+        // A rejected automatic request must not cap a later manual download.
+        a.count.image_limit = image_limit;
+        let size = a.item.file.size;
+        let count = if n.digest.is_none() {
+            a.count.with_source(resume::Source::Classic(format!(
+                "{}/{}/{}\0{}",
+                self.room_files
+                    .get(&uid)
+                    .map(|(room, _)| room.as_str())
+                    .unwrap_or("file"),
+                addr.ip(),
+                n.device,
+                a.item.file.name
+            )))
+        } else {
+            a.count.clone()
+        };
+        let bind = *self.cfg.bind.ip();
+        let tcp_addr = Addr::new(*addr.ip(), port);
+        let cached = self
+            .pool
+            .image_cache
+            .iter()
+            .find(|(device, hash, path)| {
+                device == &n.device
+                    && Some(*hash) == n.digest
+                    && path.parent() == Some(dir.as_path())
+            })
+            .map(|(_, _, p)| p.clone());
+        self.enqueue(uid.clone(), async move {
+            if let (Some(path), Some(limit)) = (cached, count.image_limit)
+                && let Ok(meta) = tokio::fs::symlink_metadata(&path).await
+                && meta.is_file()
+                && meta.len() <= limit
+                && let Ok(mut file) = File::open(&path).await
+                && let Ok(hash) = tcp::image_digest(&mut file, meta.len()).await
+                && Some(hash) == n.digest
+            {
+                return Job::CachedImage(uid, path, meta.len());
+            }
+            Job::NativeDownload(
+                uid,
+                async {
+                    let fid = match reply {
+                        Some(rx) => tokio::time::timeout(Duration::from_secs(30), rx)
+                            .await?
+                            .map_err(io::Error::other)?,
+                        None => n.fid,
+                    };
+                    tcp::download(bind, tcp_addr, &dir, fid, size, n.digest, count).await
+                }
+                .await,
+            )
+        });
+        Ok(())
+    }
+
+    pub(in crate::transfer) async fn serve_native(&mut self, stream: TcpStream, fid: u64) {
+        if fid == 0 {
+            return;
+        }
+        let Ok(SocketAddr::V4(remote)) = stream.peer_addr() else {
+            return;
+        };
+        if let Some((id, _, bytes)) = &self.card.image
+            && *id == fid
+            && self
+                .peers
+                .values()
+                .any(|(p, _)| p.native_chat && !p.changed && p.addr.ip() == remote.ip())
+        {
+            let bytes = bytes.clone();
+            self.pool.jobs.spawn(async move {
+                let _ = tcp::send_avatar(stream, fid, &bytes).await;
+                Job::Avatar
+            });
+            return;
+        }
+        let Some(a) = self.pool.active.values().find(|a| {
+            a.item.outgoing
+                && !a.item.folder
+                && a.item.stage == Stage::Waiting
+                && a.item.addr.ip() == remote.ip()
+                && a.native.as_ref().is_some_and(|n| n.fid == fid)
+        }) else {
+            return;
+        };
+        let n = a.native.as_ref().unwrap();
+        if !matches!(self.transfer_endpoint(&a.item,&n.device),Ok((_,port)) if port==n.port) {
+            return;
+        }
+        let uid = a.item.uid.clone();
+        let a = self.pool.active.get_mut(&uid).unwrap();
+        let source = if a.item.group_share.is_some() {
+            let Some(file) = a.source.as_ref() else {
+                return;
+            };
+            match file.try_clone().await {
+                Ok(f) => f,
+                Err(e) => return self.end(&uid, Stage::Failed, Some(e.to_string())),
+            }
+        } else {
+            let Some(file) = a.source.take() else {
+                return;
+            };
+            file
+        };
+        let size = a.item.file.size;
+        let modified = a.item.file.modified;
+        let count = a.count.clone();
+        let expected = a.snapshot.clone();
+        self.enqueue(uid.clone(), async move {
+            let mut source = source;
+            if let Some(snapshot) = expected
+                && let Err(e) = snapshot.validate_file(&mut source).await
+            {
+                return Job::Done(uid, Err(e));
+            }
+            Job::Done(
+                uid,
+                tcp::upload(stream, source, fid, size, modified, count)
+                    .await
+                    .map(|_| None),
+            )
+        });
+    }
+}
