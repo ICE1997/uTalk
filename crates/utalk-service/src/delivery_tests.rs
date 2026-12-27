@@ -1,4 +1,5 @@
 //! Isolated engine + SQLite tests for the same driver used by the desktop.
+mod native;
 use crate::{
     Delivery, Events as DeliveryEvents,
     outbox::{check_recipient, prepare_choices, selected},
