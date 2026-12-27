@@ -305,6 +305,7 @@ mod tests {
             "group_share":{"room":seat.room.id,"member":others[0].id,"post":post,"durable":true,"auto_until":4102444800_i64}
         }))?;
         t.group_share.as_mut().unwrap().plan = Some(Box::new(GroupPlan {
+            tree: None,
             snapshot: source.clone(),
             addresses: others
                 .iter()
@@ -347,6 +348,14 @@ mod tests {
             panic!()
         };
         let row = message.id;
+        let page = |status| FileFilter {
+            status,
+            key: Some(key.clone()),
+            ..Default::default()
+        };
+        let active = db.file_page(page(FileStatus::Active)).await?;
+        assert_eq!(active[0].details.as_ref().unwrap().deliveries.len(), 8);
+        assert_eq!(db.file_page(page(FileStatus::Offline)).await?.len(), 1);
         let archive = db.backup().await?;
         assert!(matches!(
             db.restore(&archive).await,
@@ -398,6 +407,21 @@ mod tests {
         drop(journal);
         drop(db);
         let db = History::open(&path).await?;
+        // Recipient zero succeeded. The remaining recipients still determine
+        // which recovery filters must include this one local card.
+        assert!(db.file_page(page(FileStatus::Completed)).await?.is_empty());
+        assert!(db.file_page(page(FileStatus::Active)).await?.is_empty());
+        for status in [
+            FileStatus::Interrupted,
+            FileStatus::Rejected,
+            FileStatus::Failed,
+            FileStatus::Cancelled,
+            FileStatus::Offline,
+        ] {
+            let rows = db.file_page(page(status)).await?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, row);
+        }
         let states = |jobs: Vec<Job>| jobs.into_iter().map(|j| j.target.uid).collect::<Vec<_>>();
         assert_eq!(
             states(
@@ -466,6 +490,15 @@ mod tests {
         assert!(db.claim_group(&expired, false).await?);
         db.group_failure(&uid(4), "cancelled").await?;
         db.restore(&archive).await?;
+        for status in [
+            FileStatus::Active,
+            FileStatus::Waiting,
+            FileStatus::Offline,
+            FileStatus::Interrupted,
+        ] {
+            assert!(db.file_page(page(status)).await?.is_empty());
+        }
+        assert_eq!(db.file_page(page(FileStatus::Cancelled)).await?.len(), 1);
         assert!(
             db.group_jobs(Trigger::Online, None, None, None)
                 .await?

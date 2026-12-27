@@ -122,6 +122,14 @@ impl History {
         }
         // A backup contains only the historical receipt. No archive can
         // authorize opening local paths or silently scheduling new sends.
+        // A group can have an already completed primary transfer and other
+        // pending recipients. None of those invitations survive a restore.
+        sqlx::query("UPDATE message_context SET details=json_set(details,'$.deliveries',(
+             SELECT json_group_array(json(CASE WHEN json_extract(d.value,'$.status')
+                IN ('queued','pending','offline','interrupted') THEN json_set(d.value,'$.status','cancelled')
+                ELSE d.value END)) FROM json_each(message_context.details,'$.deliveries') d))
+             WHERE id IN (SELECT message_id FROM attachments WHERE json_extract(data,'$.group_share.durable')=1)")
+            .execute(&mut *tx).await?;
         sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending' AND id IN
             (SELECT message_id FROM attachments WHERE json_extract(data,'$.group_share.durable')=1)")
             .execute(&mut *tx).await?;

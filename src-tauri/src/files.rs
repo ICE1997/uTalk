@@ -407,7 +407,7 @@ pub(crate) async fn retry_group_file(
                 .pop()
                 .ok_or("原任务已失效或正在处理，请核对群成员")?;
             let h = node(&state).await?;
-            return crate::group_jobs::dispatch(&db, &h, job, trigger, &|n| {
+            return crate::group_jobs::dispatch(&db, &h, job, &mut None, trigger, &|n| {
                 let _ = app.emit("utalk-event", &n);
             })
             .await;
@@ -422,6 +422,20 @@ pub(crate) async fn retry_group_file(
     } else {
         handle.retry_group(t).await.map_err(error)
     }
+}
+
+#[tauri::command]
+pub(crate) async fn tune_transfer(
+    state: State<'_, Connection>,
+    uid: String,
+    rate: Option<u32>,
+    first: bool,
+) -> Result<(), String> {
+    node(&state)
+        .await?
+        .tune_transfer(uid, rate, first)
+        .await
+        .map_err(error)
 }
 
 #[tauri::command]

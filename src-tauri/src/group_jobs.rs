@@ -3,7 +3,7 @@
 use crate::{Connection, node};
 use std::collections::{HashMap, HashSet};
 use tauri::{AppHandle, Emitter, Manager, State};
-use utalk_core::{CheckedOffer, Handle, rooms};
+use utalk_core::{CheckedOffer, FileSnapshot, GroupPlan, Handle, rooms};
 use utalk_storage::{
     History,
     group_jobs::{Job, Trigger},
@@ -26,10 +26,15 @@ async fn failed(
     Ok(())
 }
 
+// Cache negative results too. A replaced multi-GB source should be hashed
+// just once before all affected recipients are marked for re-selection.
+type Validation = Result<GroupPlan, FileSnapshot>;
+
 pub(super) async fn dispatch(
     db: &History,
     h: &Handle,
     mut job: Job,
+    prepared: &mut Option<Validation>,
     trigger: Trigger,
     notify: &impl Fn(Notice),
 ) -> Result<(), String> {
@@ -59,14 +64,28 @@ pub(super) async fn dispatch(
             });
         }
     };
-    let checked = CheckedOffer::inspect(&job.source.path).await;
+    // A pass is scoped to this journal event or explicit retry. Never
+    // carry a verified source across a subsequent user action or reconnect.
+    if prepared.as_ref().is_none_or(|result| match result {
+        Ok(plan) => plan.snapshot != job.source,
+        Err(changed) => changed != &job.source,
+    }) {
+        *prepared = Some(
+            CheckedOffer::inspect(&job.source.path)
+                .await
+                .ok()
+                .filter(|offer| offer.snapshot() == &job.source)
+                .map(GroupPlan::verified)
+                .ok_or_else(|| job.source.clone()),
+        );
+    }
     let auto = trigger == Trigger::Online;
     if !db.claim_group(&job, auto).await.map_err(error)? {
         return Err("任务已取消、过期或正在处理".into());
     }
     let previous = job.previous().to_owned();
-    let checked = match checked {
-        Ok(v) if v.snapshot() == &job.source => v,
+    let checked = match prepared {
+        Some(Ok(v)) => v,
         _ => {
             failed(
                 db,
@@ -83,7 +102,7 @@ pub(super) async fn dispatch(
         }
     };
     job.target.addr = Some(addr);
-    if let Err(e) = checked.send_group(h, job.target).await {
+    if let Err(e) = checked.invite(h, job.target).await {
         let state = if matches!(e, utalk_core::Error::Closed) {
             "failed"
         } else if previous == "queued" {
@@ -106,6 +125,7 @@ pub(super) struct Ready {
 impl Ready {
     pub(super) fn observe(&mut self, app: &AppHandle, h: &Handle, n: &Notice) {
         let mut card = None;
+        let mut prepared = None;
         let mut member = None;
         let mut room = None;
         let mut trigger = Trigger::Online;
@@ -118,6 +138,12 @@ impl Ready {
                 else {
                     return;
                 };
+                prepared = t
+                    .group_share
+                    .as_ref()
+                    .and_then(|link| link.plan.as_deref())
+                    .cloned()
+                    .map(Ok);
                 card = Some(t.uid.clone());
                 trigger = Trigger::Initial;
             }
@@ -183,7 +209,7 @@ impl Ready {
                 if room.as_ref().is_some_and(|r| r != &job.target.room) {
                     continue;
                 }
-                if let Err(e) = dispatch(&db, &handle, job, trigger, &emit).await
+                if let Err(e) = dispatch(&db, &handle, job, &mut prepared, trigger, &emit).await
                     && trigger == Trigger::Initial
                 {
                     emit(Notice::Warning { detail: e });
@@ -198,9 +224,12 @@ pub(super) async fn retry_group_batch(
     db: State<'_, History>,
     state: State<'_, Connection>,
     uid: String,
+    recipients: Option<Vec<String>>,
+    interrupted_only: Option<bool>,
 ) -> Result<usize, String> {
     let handle = node(&state).await?;
     let mut sent = 0;
+    let mut prepared = None;
     let mut last = String::from("暂无可以重试的成员");
     let notify = |n| {
         let _ = app.emit("utalk-event", &n);
@@ -210,7 +239,14 @@ pub(super) async fn retry_group_batch(
         .await
         .map_err(error)?
     {
-        match dispatch(&db, &handle, job, Trigger::Batch, &notify).await {
+        if recipients
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&job.target.uid))
+            || (interrupted_only.unwrap_or(false) && job.previous() != "interrupted")
+        {
+            continue;
+        }
+        match dispatch(&db, &handle, job, &mut prepared, Trigger::Batch, &notify).await {
             Ok(()) => sent += 1,
             Err(e) => last = e,
         }

@@ -90,16 +90,32 @@ impl History {
         if let Some(link) = item.and_then(|t| t.group_share.as_deref()) {
             delivery.individual = link.ticket.is_none();
         }
-        // Only keep counters here. Tickets, source paths and peer addresses stay
-        // out of per-recipient delivery metadata.
-        delivery.summary =
-            item.filter(|t| t.elapsed_ms > 0)
-                .map(|t| utalk_core::rooms::TransferSummary {
-                    done: t.done,
-                    resumed: t.resumed,
-                    elapsed_ms: t.elapsed_ms,
-                    repeated: t.group_share.as_ref().is_some_and(|share| share.repeated),
-                });
+        // Store a local reason without copying raw OS paths or protocol data.
+        let reason = match status {
+            "interrupted" => Some("连接中断，等待重新邀请"),
+            "failed" if item.is_some_and(|t| t.stage == utalk_core::Stage::Expired) => {
+                Some("对方未在有效期内接收")
+            }
+            "failed"
+                if item
+                    .and_then(|t| t.detail.as_deref())
+                    .is_some_and(|s| s.contains("已变化") || s.contains("已更改")) =>
+            {
+                Some("发送源已变化，请重新选择")
+            }
+            "failed" if item.is_none() => Some("上次发送结果未知，请先核对"),
+            "failed" => Some("传输失败，请检查连接与源文件"),
+            _ => None,
+        };
+        delivery.summary = item
+            .filter(|t| t.elapsed_ms > 0 || reason.is_some())
+            .map(|t| utalk_core::rooms::TransferSummary {
+                reason: reason.map(str::to_owned),
+                done: t.done,
+                resumed: t.resumed,
+                elapsed_ms: t.elapsed_ms,
+                repeated: t.group_share.as_ref().is_some_and(|share| share.repeated),
+            });
         if let Some(uid) = &delivery.uid {
             sqlx::query("UPDATE group_jobs SET state=?,individual=?,addr=coalesce(addr,?),generation=generation+1 WHERE uid=? AND message_id=?")
                 .bind(status).bind(delivery.individual).bind(item.map(|t|t.addr.to_string())).bind(uid).bind(id).execute(&mut *tx).await?;

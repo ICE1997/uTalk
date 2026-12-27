@@ -18,6 +18,9 @@ pub struct FileFilter {
 pub enum FileStatus {
     #[default]
     All,
+    Active,
+    Waiting,
+    Offline,
     Completed,
     Failed,
     Cancelled,
@@ -93,6 +96,9 @@ impl History {
         // contains many files sent in the same millisecond.
         let status = match filter.status {
             FileStatus::All => "",
+            FileStatus::Active => "active",
+            FileStatus::Waiting => "waiting",
+            FileStatus::Offline => "offline",
             FileStatus::Completed => "completed",
             FileStatus::Failed => "failed",
             FileStatus::Interrupted => "interrupted",
@@ -100,14 +106,29 @@ impl History {
             FileStatus::Rejected => "rejected",
         };
         let sql=format!(
-            "SELECT id,thread,sent_at,data FROM attachments JOIN messages ON message_id=id
-             WHERE id < ?1 AND (?2 IS NULL OR thread=?2)
+            "SELECT m.id,thread,sent_at,data,x.details FROM attachments a JOIN messages m ON message_id=m.id
+             LEFT JOIN message_context x ON x.id=m.id AND m.status IS NOT NULL
+             WHERE m.id < ?1 AND (?2 IS NULL OR thread=?2)
              AND (?3='' OR instr(lower(json_extract(data,'$.file.name')),lower(?3))>0)
              AND (?4 IS NULL OR (status IS NOT NULL)=?4)
              AND (?5=0 OR {IMAGE_SQL})
-             AND (?6='' OR (?6='interrupted' AND
-                    (json_extract(data,'$.interrupted')=1 OR
-                     (json_extract(data,'$.stage')='failed' AND json_extract(data,'$.retained')>0))) OR json_extract(data,'$.stage')=?6 OR (?6='failed' AND json_extract(data,'$.stage')='expired'))
+             AND (?6='' OR CASE WHEN json_array_length(x.details,'$.deliveries')>0 THEN
+                 CASE WHEN ?6='completed' THEN NOT EXISTS (
+                     SELECT 1 FROM json_each(x.details,'$.deliveries') d
+                     WHERE json_extract(d.value,'$.status') NOT IN ('delivered','sent'))
+                 ELSE EXISTS (
+                     SELECT 1 FROM json_each(x.details,'$.deliveries') d
+                     WHERE json_extract(d.value,'$.status')=?6
+                       OR (?6='failed' AND json_extract(d.value,'$.status')='changed')
+                       OR (?6='active' AND json_extract(d.value,'$.status') IN ('queued','pending'))
+                       OR (?6='waiting' AND json_extract(d.value,'$.status')='pending'))
+                 END
+             ELSE
+                 (?6='active' AND json_extract(data,'$.stage') IN ('queued','waiting','transferring'))
+                 OR (?6='interrupted' AND (json_extract(data,'$.interrupted')=1 OR
+                     (json_extract(data,'$.stage')='failed' AND json_extract(data,'$.retained')>0)))
+                 OR json_extract(data,'$.stage')=?6 OR (?6='failed' AND json_extract(data,'$.stage')='expired')
+             END)
              ORDER BY message_id DESC LIMIT 100"
         );
         let rows = sqlx::query(&sql)
@@ -122,6 +143,10 @@ impl History {
         rows.iter()
             .map(|r| {
                 Ok(TransferRecord {
+                    details: r
+                        .try_get::<Option<&str>, _>("details")?
+                        .map(serde_json::from_str)
+                        .transpose()?,
                     id: r.try_get("id")?,
                     key: r.try_get("thread")?,
                     at: r.try_get("sent_at")?,

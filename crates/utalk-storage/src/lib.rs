@@ -87,6 +87,8 @@ pub struct Message {
 
 #[derive(Debug, Serialize)]
 pub struct TransferRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<utalk_core::rooms::Details>,
     pub id: i64,
     pub key: String,
     pub at: i64,
@@ -607,7 +609,27 @@ impl History {
         Ok(())
     }
     pub async fn recent_transfers(&self) -> Result<Vec<TransferRecord>> {
-        self.file_page(FileFilter::default()).await
+        let mut rows = self.file_page(FileFilter::default()).await?;
+        // A long-running transfer can be older than the latest page.
+        if rows.len() == 100 {
+            let mut before = rows.last().map(|r| r.id);
+            loop {
+                let active = self
+                    .file_page(FileFilter {
+                        before,
+                        status: FileStatus::Active,
+                        ..Default::default()
+                    })
+                    .await?;
+                let more = active.len() == 100;
+                before = active.last().map(|r| r.id);
+                rows.extend(active);
+                if !more {
+                    break;
+                }
+            }
+        }
+        Ok(rows)
     }
     pub async fn transfer(&self, uid: &str) -> Result<Transfer> {
         let row = sqlx::query("SELECT data FROM attachments WHERE uid=?")

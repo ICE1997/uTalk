@@ -585,6 +585,7 @@ fn main() {
             files::own_card,
             files::image_policy,
             files::pause_file,
+            files::tune_transfer,
             files::cancel_file,
             files::recent_transfers,
             files::preview,
