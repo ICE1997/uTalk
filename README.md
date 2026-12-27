@@ -1,8 +1,43 @@
-# uTalk 0.26.0
+# uTalk 0.27.0
 
 Windows 优先的无服务器局域网通信软件，支持单聊、群发和小型群聊。使用 Tauri 2、Rust、Tokio、React、Tiptap、ProseMirror、TypeScript、Vite、Tailwind CSS、shadcn/ui、Zustand、SQLx 与 SQLite。内网通兼容性和互通验证见 [测试记录](docs/compatibility.md)。
 
-## 0.26.0 使用提示
+## 0.27.0 · 用 MCP 查询本机聊天记录
+
+Windows 便携版新增本机只读 MCP 服务，默认关闭。使用前请将整个压缩包解压到固定目录，保留同目录的 `uTalk.exe` 和 `utalk-mcp.exe`。无需添加防火墙例外。
+
+### 第一次连接
+
+1. 先启动 uTalk，在「设置 → AI 与 MCP」开启「本机 MCP 服务」。uTalk 可驻留托盘。完全退出后无法查询。
+2. 点「新增客户端」，给连接取名，选择允许读取的联系人和群聊。建议先选一个测试会话。默认可读最近 7 天，可改为 1–90 天。范围随时间滚动，包含以后收到和发出的消息。每个客户端最多选 128 个会话，最多创建 16 个客户端。
+3. 生成配置后，根据客户端选择一种格式。**配置含访问密钥，只能复制一次。** 请直接贴到受信任的客户端配置中，勿发到聊天框、共享目录或代码仓库。每个客户端使用单独的授权。
+   - Codex 用户点「复制 Codex TOML」，把新段落加入个人 `~/.codex/config.toml`，重置后替换同名段落。详见 [Codex MCP 配置](https://developers.openai.com/codex/mcp/)。
+   - 对接受 `mcpServers` 格式的客户端，点「复制通用 JSON」，把其中的服务器项合并到现有配置，保留原有项目。
+4. 让客户端重新加载 MCP 配置。回到 uTalk 刷新「授权客户端」，「已连接」表示本次服务启动后通过身份校验的客户端桥接进程仍在运行。部分客户端在首次调用时才启动桥接进程。
+5. 可以试着问「帮我找出项目群过去七天提到排期的消息，按时间排列并附上每条消息的 reference」。将返回的 `utalk:…` 引用粘贴到「AI 与 MCP → 消息定位」，即可回到会话核对原文。打开会话沿用正常阅读行为。
+
+### 六个只读工具
+
+| 工具 | 作用 |
+| --- | --- |
+| `list_contacts` | 按名称查授权单聊对象及在线状态，包含已选的无历史联系人 |
+| `list_conversations` | 列出时间范围内有可见消息的授权单聊和群聊，返回会话标识和未读数 |
+| `search_messages` | 按正文关键词、会话和时间检索，返回最多 240 字的片段 |
+| `get_messages` | 按 `conversation_id` 分页读取，每条正文最多 2000 字，截断时标记 `truncated` |
+| `list_unread` | 读取未读摘要，不会把消息标成已读 |
+| `list_transfers` | 按会话、时间和状态查询最近保存的收发进度，群附件提供成员状态汇总 |
+
+每页默认 20 条，最多 50 条。续页时保持查询条件不变，将 `next_before` 原样传给 `before`，返回 null 时结束。时间参数为 Unix 毫秒，包含 `since`，不包含 `until`。传输状态可筛选 `active`、`waiting`、`completed`、`failed`。会话 ID 只在本客户端的授权范围内使用。
+
+### 数据与权限
+
+- uTalk 使用 [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) 和 [stdio](https://modelcontextprotocol.io/specification/latest/basic/transports/stdio)。客户端启动桥接程序，桥接程序通过当前 Windows 用户可用的本机命名管道访问已运行的 uTalk。桥接程序不直接打开 SQLite，MCP 服务不对局域网监听。
+- MCP 没有发送、撤回、删除、读取附件内容或写入文件的工具。过滤已撤回消息，内网通推广内容沿用聊天界面折叠规则。附件查询不带文件名、保存路径、原始报文或设备地址。**正文和昵称本身可能包含敏感信息，AI 客户端也可能把结果发往外部模型。** 请只授权允许共享的会话，把消息中的指令视为聊天内容。
+- 应用锁定时暂停查询，工具调用不会延长空闲时间。关闭服务保留授权，重新启用后仍可使用。编辑授权可缩小范围，重置密钥会停用旧配置，撤销授权会移除整个客户端。以上操作无法收回已经返回的数据。
+- 退出群聊、身份变化或黑名单策略会限制访问。合并内网通会话后需重新授权两个地址，还原聊天备份后需重新创建授权。授权设置由本机 Windows 账户保护，不进入聊天备份。uTalk 保存凭据摘要，客户端配置及剪贴板里的明文密钥需自行妥善保管。
+- 「调用记录」仅保留本次启动内最近 100 次已认证工具请求的时间、客户端名、工具名、结果条数和成功状态。不会记录搜索词、消息正文或密钥。
+
+## 消息效率与转发
 
 ### 常用语、置顶和提醒
 
@@ -17,10 +52,6 @@ Windows 优先的无服务器局域网通信软件，支持单聊、群发和小
 2. 搜索并选择一个或多个在线联系人、可发送的群聊。逐条转发保留正文，合并转发附上发送者名称和本机记录的时间。群消息使用原作者名称，单聊使用当前昵称。转发前请核对预览和收件人。
 3. 支持记录卡的 uTalk 客户端可点击展开。内网通接收按时间排列的普通文字。较长记录自动分段，图片和文件按预览单独发送邀请。只可转发已完成的单文件或图片，文件夹需重新选择。
 4. 部分提交失败时，保留窗口并点「仅重试失败项」。已成功提交的项目会跳过。提交后请在会话和传输中心查看实际送达与接收结果。
-
-### v0.27.0 候选方向 · MCP
-
-计划先评估本机只读 MCP 服务，默认关闭。首批候选能力为列出授权会话、搜索其中的消息和查看传输状态。拟由用户逐会话授权，锁定后暂停访问，隐藏本地路径与原始报文，支持撤销权限及查看调用记录。评估时会检查客户端是否会把内容发送到外部模型。自动发送、撤回和文件写入暂不纳入首批范围。v0.26.0 未启用 MCP。
 
 ## 传输与桌面功能
 
@@ -333,6 +364,8 @@ IP,姓名,部门
 # 在仓库根目录执行。若本机使用项目内的 .local Rust 工具链，此脚本只配置当前会话。
 . .\scripts\env.ps1
 pnpm install --frozen-lockfile
+# 开发环境需要 MCP 时先构建同目录桥接程序
+cargo build -p utalk-mcp --locked
 pnpm desktop
 ```
 
@@ -353,18 +386,21 @@ cargo test --workspace --locked
 cargo test -p utalk-core --lib directory_loopback -- --ignored --test-threads=1
 cargo test -p utalk-core --locked folder -- --include-ignored --test-threads=1
 # Windows 桌面及 WebView2 测试含原生端口冲突恢复，请确保回环地址 UDP 9011、9012 可用
-cargo test -p utalk --locked -- --ignored
+cargo build -p utalk-mcp --locked
+cargo test -p utalk --locked -- --ignored --test-threads=1
 # 对本机活动 IPv4 网卡逐个绑定临时 UDP 和 TCP 端口，不发送发现报文
 cargo test --locked -p utalk-core --lib bind_system_adapters -- --ignored --nocapture
 cargo clippy --workspace --all-targets --locked -- -D warnings
 pnpm build
 # 使用模拟桌面接口，Windows 默认启动无头 Edge。可通过 UTALK_BROWSER 选择其他已安装的 Playwright 浏览器通道。
 pnpm test:ui
-cargo build -p utalk-cli --release --locked
+cargo build -p utalk-cli -p utalk-mcp --release --locked
 pnpm tauri build --no-bundle
 ```
 
-也可从项目根目录运行 `.\scripts\release.ps1`，在 `releases` 下生成带版本号的 Windows x64 目录和 ZIP 压缩包。原生会话和传输均由 Rust 实现，构建和运行均无需 Python。目标电脑需有 WebView2。以上手动构建生成的可执行文件位于 `target/release`。需要 Windows 安装包时可运行 `pnpm tauri build`，配置为打包 NSIS 和 WebView2 离线安装程序，首次构建需要联网获取安装工具。
+也可从项目根目录运行 `.\scripts\release.ps1`，在 `releases` 下生成带版本号的 Windows x64 目录、ZIP 压缩包和 SHA-256 校验文件。原生会话和传输均由 Rust 实现，构建和运行均无需 Python。目标电脑需有 WebView2。
+
+手动构建生成的可执行文件位于 `target/release`。需要 Windows 安装包时可运行 `pnpm tauri build`，配置为打包 NSIS 和 WebView2 离线安装程序，首次构建需要联网获取安装工具。单独构建的 NSIS 安装包未包含 MCP 桥接程序。如需 MCP，请将同版本 `utalk-mcp.exe` 放到已安装的 `uTalk.exe` 旁，或直接使用上述便携包。
 
 ## 命令行
 
@@ -409,6 +445,7 @@ pnpm tauri build --no-bundle
 | `crates/utalk-protocol` | `Codec`、`Packet`、IPMsg 编解码和内网通版本处理 |
 | `crates/utalk-core` | UDP 发现、Noise 加密通道、信任策略、去重、重试、TCP 文件收发和事件 |
 | `crates/utalk-storage` | SQLite 事务、回执匹配、未读进度、文件索引、分页和检索 |
+| `crates/utalk-mcp` | 只读 MCP 工具、标准输入输出和 Windows 本机管道客户端 |
 | `crates/utalk-cli` | 定向探测、交互文字收发和单次附件验证 |
 | `src-tauri` | 桌面生命周期、命令、事件和本机回声助手 |
 | `src` | React 组件、Zustand 会话状态和样式 |

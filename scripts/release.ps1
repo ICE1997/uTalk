@@ -9,14 +9,17 @@ try {
     $folder = "releases\uTalk-$version-windows-x64"
     pnpm tauri build --target $target --no-bundle
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
-    cargo build --locked --release --target $target -p utalk-cli
-    if ($LASTEXITCODE) { throw 'CLI build failed' }
+    cargo build --locked --release --target $target -p utalk-cli -p utalk-mcp
+    if ($LASTEXITCODE) { throw 'CLI or MCP build failed' }
     New-Item -ItemType Directory -Force -Path "$folder\docs" | Out-Null
     Copy-Item -LiteralPath "target\$target\release\utalk.exe" -Destination "$folder\uTalk.exe"
-    Copy-Item -LiteralPath "target\$target\release\utalk-cli.exe", "README.md" -Destination $folder
+    Copy-Item -LiteralPath "target\$target\release\utalk-cli.exe", "target\$target\release\utalk-mcp.exe", "README.md" -Destination $folder
     Copy-Item -LiteralPath "docs\compatibility.md" -Destination "$folder\docs"
-    Compress-Archive -LiteralPath "$folder\uTalk.exe","$folder\utalk-cli.exe","$folder\README.md","$folder\docs" -DestinationPath "$folder.zip" -Force
-    Get-FileHash -LiteralPath "$folder.zip" -Algorithm SHA256
+    Compress-Archive -LiteralPath "$folder\uTalk.exe","$folder\utalk-cli.exe","$folder\utalk-mcp.exe","$folder\README.md","$folder\docs" -DestinationPath "$folder.zip" -Force
+    $checksum = Get-FileHash -LiteralPath "$folder.zip" -Algorithm SHA256
+    "$($checksum.Hash.ToLowerInvariant())  $(Split-Path -Leaf $checksum.Path)" |
+        Set-Content -Encoding ascii -LiteralPath "$folder.zip.sha256"
+    $checksum
 } finally {
     Pop-Location
 }
