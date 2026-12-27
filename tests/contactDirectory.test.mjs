@@ -6,7 +6,7 @@ import {
   contactGroup,
   directoryContacts,
   groupPath,
-} from "../src/contactDirectory.ts";
+} from "../src/features/contacts/contactDirectory.ts";
 
 test("深层部门只展开三级，保留原完整路径与上级筛选", () => {
   const person = { group: " 总部 / 研发 // 平台 / 客户端 " };

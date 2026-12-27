@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { groupMessages } from "../src/messageTimeline.ts";
+import { groupMessages } from "../src/features/chat/messageTimeline.ts";
 import {
   mergeMessages,
   updateMessages,
   updateTransfer,
-} from "../src/messageUpdates.ts";
+} from "../src/features/chat/messageUpdates.ts";
 
 const midnight = new Date(2025, 0, 2).getTime();
 const message = (id, at = midnight + id * 1000) => ({

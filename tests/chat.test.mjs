@@ -2657,7 +2657,7 @@ test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映�
   const { page, edit } = await screen(t);
   await edit.fill("输入中的草稿");
   await page.evaluate(async () => {
-    const { useSession } = await import("/src/session.ts");
+    const { useSession } = await import("/src/stores/session.ts");
     const messages = Array.from({ length: 600 }, (_, i) => ({
       id: 1000 + i,
       text: "历史记录 " + i,
@@ -2680,7 +2680,7 @@ test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映�
   const card = page.locator('.line[data-id="1601"]');
   await card.getByText("发送中 0%").waitFor();
   const invalidations = await page.evaluate(async () => {
-    const { useSession } = await import("/src/session.ts");
+    const { useSession } = await import("/src/stores/session.ts");
     const counts = { list: 0, history: 0 };
     const stop = useSession.subscribe((next, old) => {
       if (next.page !== old.page) counts.history++;
@@ -5096,7 +5096,7 @@ test("合并转发按字节分段，保留换行与 Unicode，伪造格式按普
   const { page } = await screen(t);
   const result = await page.evaluate(async () => {
     const { pages, parseTranscript, heading } =
-      await import("/src/transcript.ts");
+      await import("/src/features/chat/transcript.ts");
     const body = "群🙂<b>第一行</b>\n│ 下一行 & ".repeat(285);
     const pagesOut = pages([
       { author: "李工", time: "2026-12-26 01:02:03", body },
