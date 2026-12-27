@@ -1,6 +1,14 @@
-# uTalk 1.2.0
+# uTalk 1.3.0
 
 Windows 优先的无服务器局域网通信软件，支持单聊、群发和小型群聊。使用 Tauri 2、Rust、Tokio、React、Tiptap、ProseMirror、TypeScript、Vite、Tailwind CSS、shadcn/ui、Zustand、SQLx 与 SQLite。内网通兼容性和互通验证见 [测试记录](docs/compatibility.md)。
+
+## 1.3.0 · 在线设备与群附件性能优化
+
+- 收到在线公告时，先按设备标识和指纹定位候选联系人，再核对当前会话。大量设备同时刷新时，减少重复遍历。
+- 经典版群聊中，同一次发送的同路径图片只计算一次摘要。群文件按成员单独记录进度和续传位置，手动重试会重新准备文件。
+- 桌面端和 MCP 共用发送和重试逻辑。撤回仍从桌面端操作，已有授权范围保持不变。本次升级沿用原有数据库结构和通信格式。
+
+见[本机验证记录](docs/compatibility.md)和 [Rust 架构说明](docs/architecture.md)。
 
 ## 1.2.0 · 离线单聊与 MCP 快捷授权
 
@@ -462,7 +470,10 @@ pnpm desktop
 ```powershell
 . .\scripts\env.ps1
 cargo fmt --all -- --check
+.\scripts\check-architecture.ps1
 cargo test --workspace --locked
+# 可选。用 Windows x64 发布构建对比在线设备查询与经典版群图片准备开销
+.\scripts\test-performance.ps1 -Runs 5
 # Windows 本机回环，反复重建两端会话、收发文字和文件并采样测试进程的内存和句柄。可指定 5 至 28800 秒
 .\scripts\test-stability.ps1 -Seconds 60
 # 仅运行原生编解码、传输和消息历史回归
@@ -533,11 +544,11 @@ pnpm tauri build --no-bundle
 
 | 路径 | 职责 |
 | --- | --- |
-| `crates/utalk-domain` | 联系人、群成员、消息、文档标识、传输状态与共享校验 |
+| `crates/utalk-domain` | 联系人、群成员、消息、领域事件、文件清单与传输计划 |
 | `crates/utalk-protocol` | IPMsg、内网通原生报文、uTalk 群消息信封和兼容样本 |
 | `crates/utalk-core` | UDP 发现、Noise 加密通道、信任策略、去重、重试、TCP 文件收发和事件 |
 | `crates/utalk-storage` | SQLite 事务、回执匹配、未读进度、文件索引、分页和检索 |
-| `crates/utalk-service` | 单聊投递、引用转发、离线补发、群成员重试和会话调度 |
+| `crates/utalk-service` | 文本和附件发送、引用转发、撤回、离线补发、群成员重试和会话调度 |
 | `crates/utalk-mcp` | MCP 查询、发送和待办工具、标准输入输出和 Windows 本机管道客户端 |
 | `crates/utalk-cli` | 定向探测、交互文字收发和单次附件验证 |
 | `src-tauri` | 桌面生命周期、命令、事件和本机回声助手 |
