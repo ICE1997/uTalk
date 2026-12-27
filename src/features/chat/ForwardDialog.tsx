@@ -21,10 +21,11 @@ import {
   eligible,
   unchanged,
   plan,
-  submit,
+  submitSelection,
   type Job,
   type Failure,
 } from "@/lib/forwarding";
+import { destination, safeCandidates } from "@/lib/recipientDelivery";
 
 export function ForwardDialog({
   person,
@@ -64,14 +65,18 @@ export function ForwardDialog({
     [entries, merged],
   );
   const files = ordered.filter((m) => m.transfer).length;
-  const stale = to.some((p) => !unchanged(p, peers[p.key], files > 0));
   const match = useContactSearch(query);
   const candidates = useMemo(
     () =>
-      Object.values(peers).filter(
+      safeCandidates(Object.values(peers)).filter(
         (p) => p.key !== person.key && eligible(p, files > 0),
       ),
     [peers, person.key, files],
+  );
+  const stale = to.some(
+    (p) =>
+      !candidates.includes(peers[p.key]) ||
+      !unchanged(p, peers[p.key], files > 0),
   );
   const options = useMemo(() => match(candidates), [match, candidates]);
   const total = to.length * (merged ? chunks.length + files : ordered.length);
@@ -82,16 +87,10 @@ export function ForwardDialog({
       : plan(to, ordered, chunks);
     wait(true);
     progress(0);
-    const failed: Failure[] = [];
-    for (const [i, job] of jobs.entries()) {
-      if (!alive.current) return;
-      try {
-        await submit(person.key, job);
-      } catch (e) {
-        failed.push({ job, reason: String(e) });
-      }
-      progress(i + 1);
-    }
+    const failed = await submitSelection(person.key, jobs, (count) =>
+      progress((n) => n + count),
+    );
+    if (!alive.current) return;
     wait(false);
     if (!failed.length && !report) {
       close();
@@ -177,7 +176,7 @@ export function ForwardDialog({
                 return (
                   <button
                     key={p.key}
-                    disabled={busy}
+                    disabled={busy || (!selected && to.length >= 32)}
                     aria-pressed={selected}
                     onClick={() =>
                       choose((v) =>
@@ -195,6 +194,7 @@ export function ForwardDialog({
                     <span className="truncate">{displayName(p)}</span>
                     <small>
                       {p.seat ? groupType(p.seat) : p.addr.split(":")[0]}
+                      {destination(p, files > 0)?.wait && " · 待发"}
                       {merged
                         ? cardSupported(p)
                           ? " · 记录卡"
@@ -206,7 +206,7 @@ export function ForwardDialog({
                 );
               })}
               {!options.length && (
-                <p className="hint">暂无匹配的在线联系人或已加入的群聊</p>
+                <p className="hint">暂无匹配的联系人或已加入的群聊</p>
               )}
             </div>
             {to.length > 0 && (
@@ -221,7 +221,11 @@ export function ForwardDialog({
                       choose((v) => v.filter((t) => t.key !== p.key))
                     }
                   >
-                    {displayName(p)} ×
+                    {displayName(p)}
+                    {peers[p.key] &&
+                      destination(peers[p.key], files > 0)?.wait &&
+                      " · 待发"}{" "}
+                    ×
                   </button>
                 ))}
               </div>

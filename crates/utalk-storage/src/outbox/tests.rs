@@ -152,6 +152,33 @@ async fn mcp_text_requires_its_own_claim_and_cannot_be_edited_into_a_desktop_sen
 }
 
 #[tokio::test]
+async fn broker_can_only_claim_the_first_eligible_item_for_its_device() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("shared.db")).await?;
+    let mut p = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
+    p.nwt_uid = Some("a".repeat(32));
+    p.native_chat = true;
+    let key = journal::peer_key(&p)?;
+    let folder = crate::snapshot(tmp.path().join("folder"), 4, Some(1));
+    let blocked = db
+        .schedule_files(&key, &p, &[folder], Schedule::default())
+        .await?[0];
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let first = db.queue_mcp_text(&key, &p, "same", &a, 3600).await?;
+    let second = db.queue_mcp_text(&key, &p, "same", &b, 3600).await?;
+    assert!(db.claim_mcp_text(&key, &p, &a).await?.is_none());
+    db.cancel_text(&key, blocked).await?;
+    assert!(db.claim_mcp_text(&key, &p, &b).await?.is_none());
+    assert_eq!(db.claim_mcp_text(&key, &p, &a).await?.unwrap().0, first);
+    db.finish_queued(first, TextSubmission::Unknown).await?;
+    assert_eq!(db.claim_mcp_text(&key, &p, &b).await?.unwrap().0, second);
+    db.finish_queued(second, TextSubmission::Accepted).await?;
+    assert!(!db.has_pending(&key).await?);
+    assert_eq!(db.queued_texts(&key).await?[0].state, "unknown");
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_desktop_intent_survives_a_restart_and_expired_mcp_rows_never_dispatch() -> Result<()>
 {
     let tmp = tempfile::tempdir().unwrap();
@@ -172,7 +199,6 @@ async fn only_desktop_intent_survives_a_restart_and_expired_mcp_rows_never_dispa
             .await
             .is_err()
     );
-    db.enqueue_text(key, &p, "desktop").await?;
     let id = db.queue_mcp_text(key, &p, "cancelled", &first, 60).await?;
     db.cancel_text(key, id).await?;
     assert!(db.mcp_waiting().await?.is_empty());
@@ -184,14 +210,15 @@ async fn only_desktop_intent_survives_a_restart_and_expired_mcp_rows_never_dispa
     assert!(db.claim_mcp_text(key, &p, &first).await?.is_none());
     db.queue_mcp_text(key, &p, "ambiguous", &second, 60).await?;
     assert!(db.claim_mcp_text(key, &p, &second).await?.is_some());
+    db.enqueue_text(key, &p, "desktop").await?;
     db.queue_mcp_text(key, &p, "waiting", &third, 60).await?;
     db.close().await;
 
     let db = History::open(&path).await?;
     let rows = db.queued_texts(key).await?;
     assert_eq!(rows.len(), 2);
-    assert!(rows[1].mcp);
-    assert_eq!(rows[1].state, "unknown");
+    assert!(rows[0].mcp);
+    assert_eq!(rows[0].state, "unknown");
     assert!(db.mcp_waiting().await?.is_empty());
     p.addr.set_port(65124);
     assert_eq!(db.claim_text(key, &p).await?.unwrap().1, "desktop");

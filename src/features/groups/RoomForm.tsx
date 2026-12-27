@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import type { Contact } from "@/types/session";
 import { canFiles } from "@/stores/session";
+import { destination } from "@/lib/recipientDelivery";
 import type { Seat } from "@/types/rooms";
 import { waitingForOwner } from "./rooms";
 import { formatSize } from "@/features/transfers/Transfers";
@@ -59,13 +60,21 @@ export function RoomForm({
   const [name, setName] = useState(seat?.room.name || "");
   const [text, setText] = useState(seat?.room.announcement || "");
   const [files, setFiles] = useState<PickedFile[]>([]);
+  const [asPictures, setPictures] = useState(false);
+  const pictures = files.filter(
+    (f) =>
+      !f.items &&
+      f.size <= 16 * 1024 * 1024 &&
+      /\.(png|jpe?g|webp)$/i.test(f.name),
+  );
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { send, results } = useBatchDelivery();
   const id = creating && native ? "nwt:" + token : token;
   const textOnlyWithFiles =
-    files.length > 0 && chosen.some((x) => x.p && !canFiles(x.p));
+    files.length > 0 &&
+    chosen.some((x) => x.p && !canFiles(x.p) && !destination(x.p, true));
 
   const blockedFiles =
     !!scope &&
@@ -77,7 +86,7 @@ export function RoomForm({
     incompatible ||
     duplicate ||
     textOnlyWithFiles ||
-    !mode ||
+    (!mode && (!batch || !!scope)) ||
     (!ids.length && !base) ||
     blockedFiles ||
     emptyContent;
@@ -87,7 +96,10 @@ export function RoomForm({
     setBusy(true);
     try {
       const picked = await transferApi.choose();
-      if (picked.length) setFiles(picked);
+      if (picked.length) {
+        setFiles(picked);
+        setPictures(false);
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -106,7 +118,13 @@ export function RoomForm({
       if (batch) {
         const selected = chosen.map(({ p }) => p);
         if (selected.every((p): p is Contact => !!p))
-          await send(selected, text, files);
+          await send(
+            selected,
+            text,
+            files,
+            asPictures ? pictures.map((f) => f.token) : [],
+            !!scope,
+          );
       } else {
         await groupApi.edit({
           edit: {
@@ -136,12 +154,10 @@ export function RoomForm({
         : "创建群聊";
 
   function description() {
-    if (results.length)
-      return "送达以对方回执为准。文件需对方接收，关窗后可在单聊中查看。";
+    if (results.length) return "最新进度和待发任务可在对应单聊查看。";
     if (scope)
       return "确认后分别发送到单聊。要在群里共享附件，请使用群聊输入框下方的文件按钮。";
-    if (batch)
-      return "分别发送到单聊，收件人看不到其他人。支持内网通和旧版 uTalk。";
+    if (batch) return "分别发送到单聊，收件人互不可见。";
     if (native) return "内网通互通群 · 使用内网通原生协议，群消息未加密。";
     if (creating && allowClassic && !review)
       return "可同时邀请 uTalk 和内网通联系人，含群主最多 32 人。";
@@ -188,6 +204,7 @@ export function RoomForm({
             <RoomRecipients
               selection={selection}
               review={review}
+              files={!!files.length}
               setError={setError}
             />
             {review ? (
@@ -197,6 +214,7 @@ export function RoomForm({
                 {files.map((f) => (
                   <small key={f.token}>
                     {f.name} · {formatSize(f.size)}
+                    {asPictures && pictures.includes(f) && " · 图片"}
                   </small>
                 ))}
               </div>
@@ -226,6 +244,16 @@ export function RoomForm({
                       <FilePlus2 />
                       选择群发文件
                     </Button>
+                    {!scope && pictures.length > 0 && (
+                      <label className="flex items-center gap-1 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={asPictures}
+                          onChange={(e) => setPictures(e.target.checked)}
+                        />
+                        作为图片发送（{pictures.length}）
+                      </label>
+                    )}
                     {files.map((f) => (
                       <button
                         key={f.token}

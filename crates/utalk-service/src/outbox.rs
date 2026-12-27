@@ -244,6 +244,10 @@ pub(crate) async fn run(ctx: Arc<Context>, key: String, batch: Batch) {
             Ok(None) => return,
             Err(e) => return ctx.warn(e),
         };
+        if next == Next::Mcp {
+            ctx.events.wake_mcp();
+            return;
+        }
         // A missing channel or an unsubmitted claim stays at the head. Only a
         // subsequent route change, cancellation or commit should wake it.
         if previous == Some(id) || !ready(&peer, next) {
@@ -261,6 +265,7 @@ pub(crate) async fn run(ctx: Arc<Context>, key: String, batch: Batch) {
 fn ready(peer: &Peer, next: Next) -> bool {
     let text = peer.native_chat || peer.fingerprint.is_some();
     match next {
+        Next::Mcp => false,
         Next::Text => text,
         Next::Rich { images } => text && (!images || available(peer, false)),
         Next::File { folder, .. } => available(peer, folder),
@@ -300,7 +305,7 @@ async fn submit(
             .claim_waiting_text(key, &peer, id)
             .await?
             .map(|(_, text)| Entry::Text { text, reply: None }),
-        Some(Next::File { .. }) => None,
+        Some(Next::Mcp | Next::File { .. }) => None,
         Some(Next::Rich { .. }) => ctx.db.claim_content(key, &peer, id, mode).await?,
         None => match ctx.db.claim_content(key, &peer, id, mode).await? {
             Some(entry) => Some(entry),

@@ -345,6 +345,93 @@ async fn live_text_joins_the_backlog_but_forwarding_and_other_peers_do_not() {
 }
 
 #[tokio::test]
+async fn desktop_retry_and_broker_respect_a_folder_waiting_for_its_channel() {
+    use crate::attachments::retry;
+    use utalk_storage::outbox::TextSubmission;
+
+    struct Wake(std::sync::Arc<AtomicBool>);
+    impl DeliveryEvents for Wake {
+        fn policy(&self) -> Policy {
+            Policy::default()
+        }
+        fn notice(&self, n: Notice) {
+            Local.notice(n)
+        }
+        fn changed(&self, _: &str) {}
+        fn wake_mcp(&self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = History::open(&tmp.path().join("mixed.db")).await.unwrap();
+        let folder = tmp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("retry.bin");
+        fs::write(&file, b"synthetic").unwrap();
+        let (receiver, _) = launch(Config::local("收件人".into()), Identity::generate().unwrap()).await;
+        let (handle, mut events, mut peer) = connect(&receiver).await;
+        let key = peer_key(&peer).unwrap();
+        let mut journal = Journal::new(db.clone(), None);
+        journal.push(Event::Online { peer:peer.clone() }).await.unwrap();
+        let uid = handle.offer_for(&peer, file, false).await.unwrap();
+        handle.cancel(uid.clone()).await.unwrap();
+        loop {
+            let event = events.recv().await.unwrap();
+            let cancelled = matches!(&event, Event::Transfer { item } if item.uid == uid && item.stage == Stage::Cancelled);
+            journal.push(event).await.unwrap();
+            if cancelled { break; }
+        }
+
+        let signal = std::sync::Arc::new(AtomicBool::new(false));
+        let delivery = Delivery::start(db.clone(), handle.clone(), String::new(), Default::default(), Wake(signal.clone()));
+        let choices = prepare_choices(vec![folder]).await.unwrap();
+        let first = db.schedule_files(&key, &peer, &choices, Schedule::default()).await.unwrap()[0];
+        let send_id = "e".repeat(32);
+        let mcp = db.queue_mcp_text(&key, &peer, "broker", &send_id, 900).await.unwrap();
+        peer.folders = false;
+        online(&delivery, &key, &peer);
+        online(&delivery, &key, &peer);
+        delivery.idle().await;
+        assert!(!signal.load(Ordering::SeqCst));
+        assert!(db.claim_mcp_text(&key, &peer, &send_id).await.unwrap().is_none());
+        assert!(matches!(retry(&db, &handle, &key, &uid, None).await, Err(crate::Error::Invalid(_))));
+
+        db.cancel_text(&key, first).await.unwrap();
+        delivery.text_committed(&key);
+        delivery.idle().await;
+        assert!(signal.load(Ordering::SeqCst));
+        delivery.send_direct(&key, &peer, "after".into(), None, true).await.unwrap();
+        delivery.idle().await;
+        assert_eq!(db.queued_texts(&key).await.unwrap().len(), 2);
+        assert!(matches!(retry(&db, &handle, &key, &uid, None).await, Err(crate::Error::Invalid(_))));
+        assert_eq!(mcp, db.claim_mcp_text(&key, &peer, &send_id).await.unwrap().unwrap().0);
+        db.finish_queued(mcp, TextSubmission::Accepted).await.unwrap();
+        delivery.text_committed(&key);
+        delivery.text_committed(&key);
+        delivery.idle().await;
+        assert!(db.queued_texts(&key).await.unwrap().is_empty());
+        retry(&db, &handle, &key, &uid, None).await.unwrap();
+        let mut sent = vec![];
+        loop {
+            match events.recv().await.unwrap() {
+                Event::Outgoing { text,.. } => sent.push(text),
+                Event::Transfer { item } if item.stage==Stage::Waiting => {
+                    assert_ne!(item.uid,uid);
+                    break;
+                }
+                _=>{}
+            }
+        }
+        assert_eq!(sent,["after"]);
+        delivery.shutdown().await;
+        handle.stop().await.unwrap();
+        receiver.stop().await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn post_commit_drains_preceding_automatic_offers_once_but_skips_manual() {
     tokio::time::timeout(Duration::from_secs(12), async {
         let tmp = tempfile::tempdir().unwrap();

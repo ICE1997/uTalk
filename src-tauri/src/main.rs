@@ -117,6 +117,7 @@ fn main() {
             rooms::post_room,
             rooms::recall_message,
             rooms::send_batch,
+            rooms::forward_direct,
             chat::reply_message,
             chat::search_messages,
             chat::around_message,

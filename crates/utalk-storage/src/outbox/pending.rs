@@ -6,8 +6,15 @@ use utalk_domain::Peer;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Text,
-    Rich { images: bool },
-    File { folder: bool, attempts: i64 },
+    /// Only the live grant owner may claim this row. Desktop dispatch stops here.
+    Mcp,
+    Rich {
+        images: bool,
+    },
+    File {
+        folder: bool,
+        attempts: i64,
+    },
 }
 
 impl History {
@@ -16,8 +23,7 @@ impl History {
     pub async fn expire_window(&self, since: i64, through: i64) -> Result<Vec<String>> {
         let keys = sqlx::query_scalar(
             "SELECT DISTINCT thread FROM outbox
-             WHERE expires>? AND expires<=? AND state IN ('waiting','manual','failed','expired')
-               AND identity NOT GLOB 'mcp:*'",
+             WHERE expires>? AND expires<=? AND state IN ('waiting','manual','failed','expired')",
         )
         .bind(since)
         .bind(through)
@@ -26,7 +32,7 @@ impl History {
         if !keys.is_empty() {
             sqlx::query(
                 "UPDATE outbox SET state='expired' WHERE expires>? AND expires<=?
-                 AND state IN ('waiting','manual','failed') AND identity NOT GLOB 'mcp:*'",
+                 AND state IN ('waiting','manual','failed')",
             )
             .bind(since)
             .bind(through)
@@ -36,11 +42,11 @@ impl History {
         Ok(keys)
     }
 
-    /// 在线编辑器也要排在已有桌面任务之后。等待下次重连的旧邀请不阻塞新消息。
+    /// 桌面和 MCP 的首次交接共用队列。等待下次重连的旧邀请不阻塞新消息。
     pub async fn has_pending(&self, key: &str) -> Result<bool> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM outbox o LEFT JOIN outbox_files f USING(id)
-             WHERE thread=? AND state='waiting' AND identity NOT GLOB 'mcp:*'
+             WHERE thread=? AND state='waiting'
                AND (expires IS NULL OR expires>unixepoch()) AND coalesce(f.attempts,0)=0)",
         )
         .bind(key)
@@ -59,11 +65,12 @@ impl History {
             return Ok(None);
         };
         let (files, folders) = include_retries;
-        let row = sqlx::query_as::<_, (i64, Option<i64>, Option<i64>, bool)>(
-            "SELECT o.id,c.images,f.attempts,json_extract(f.snapshot,'$.items') IS NOT NULL
+        let row = sqlx::query_as::<_, (i64, Option<i64>, Option<i64>, bool, bool)>(
+            "SELECT o.id,c.images,f.attempts,json_extract(f.snapshot,'$.items') IS NOT NULL,
+                    o.identity='mcp:'||?2
              FROM outbox o LEFT JOIN outbox_files f USING(id) LEFT JOIN outbox_content c USING(id)
              WHERE thread=?1 AND state='waiting' AND (expires IS NULL OR expires>unixepoch())
-               AND identity IN (?2,'content:'||?2,'file:'||?2)
+               AND identity IN (?2,'content:'||?2,'file:'||?2,'mcp:'||?2)
                AND (coalesce(f.attempts,0)=0 OR
                     CASE WHEN json_extract(f.snapshot,'$.items') IS NULL THEN ?3 ELSE ?4 END)
              ORDER BY o.id LIMIT 1",
@@ -74,8 +81,10 @@ impl History {
         .bind(folders)
         .fetch_optional(&self.0)
         .await?;
-        Ok(row.map(|(id, images, attempts, folder)| {
-            let next = if let Some(attempts) = attempts {
+        Ok(row.map(|(id, images, attempts, folder, mcp)| {
+            let next = if mcp {
+                Next::Mcp
+            } else if let Some(attempts) = attempts {
                 Next::File { folder, attempts }
             } else if let Some(images) = images {
                 Next::Rich { images: images > 0 }
@@ -92,7 +101,7 @@ mod tests {
     use crate::{History, Result};
 
     #[tokio::test]
-    async fn deadline_wakes_each_affected_desktop_thread_even_after_a_list_refresh() -> Result<()> {
+    async fn deadline_wakes_desktop_and_broker_threads_even_after_a_list_refresh() -> Result<()> {
         let tmp = tempfile::tempdir().unwrap();
         let db = History::open(&tmp.path().join("expiry.db")).await?;
         sqlx::query(
@@ -104,13 +113,13 @@ mod tests {
         .await?;
         let mut keys = db.expire_window(40, 41).await?;
         keys.sort();
-        assert_eq!(keys, ["d", "p"]);
+        assert_eq!(keys, ["d", "m", "p"]);
         assert!(db.expire_window(41, 42).await?.is_empty());
         let waiting: Vec<String> =
             sqlx::query_scalar("SELECT thread FROM outbox WHERE state='waiting'")
                 .fetch_all(&db.0)
                 .await?;
-        assert_eq!(waiting, ["m"]);
+        assert!(waiting.is_empty());
         Ok(())
     }
 }

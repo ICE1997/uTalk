@@ -36,11 +36,11 @@ test("全局、群发和建群按同一组拼音、备注、分组和 IP 组合�
   await names.getByText("小林").waitFor();
   assert.deepEqual(await names.allTextContents(), ["小林"]);
   await dialog.getByLabel("按分组选择").selectOption({ label: "研发" });
-  await dialog.getByText("暂无匹配的在线联系人").waitFor();
+  await dialog.getByText("暂无匹配的收件人").waitFor();
   await field.fill("cs pc-b");
   await names.getByText("陈松").waitFor();
   await page.evaluate(() => window.peerOffline("b"));
-  await dialog.getByText("暂无匹配的在线联系人").waitFor();
+  await dialog.getByText("暂无匹配的收件人").waitFor();
   await page.evaluate(() => window.peerOnline("b"));
   await page.keyboard.press("Escape");
   await click("创建群聊");
@@ -93,7 +93,7 @@ test("大部门里检索完整名单，中文输入法完成组词后按最终�
   assert.equal(await result.count(), 1);
 });
 
-test("转发按拼音匹配在线好友和可用群，排除当前会话、离线好友和消息正文", async (t) => {
+test("转发支持拼音，排除当前会话、无稳定身份的离线设备和消息正文", async (t) => {
   const { page, menu, entry } = await screen(t);
   await page.evaluate(() => window.groupTransfer());
   await menu(4);
@@ -148,7 +148,16 @@ test("仅发现的内网通设备不开放发送，收到有效名片才允许�
   await list.getByText(/离线 · 192.0.2.13/).waitFor();
   await click("群聊");
   await click("群发消息");
-  assert.equal(await page.getByRole("dialog").getByText("李川").count(), 0);
+  const recipient = page
+    .getByRole("dialog")
+    .locator(".room-row")
+    .filter({ hasText: "李川" });
+  await recipient.getByText("离线").waitFor();
+  await recipient.click();
+  await page.getByLabel("群发文字").fill("离线名片");
+  await click("下一步");
+  await click("确认群发");
+  await page.getByText("已加入待发 1 项").waitFor();
 });
 
 test("换址核对后合并历史和文字草稿，取消不会迁移", async (t) => {

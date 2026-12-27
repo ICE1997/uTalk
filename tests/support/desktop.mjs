@@ -1123,51 +1123,66 @@ export function desktop() {
             return [picks.folder];
           return [window.pickImage ? picks.image : picks.picked];
         case "send_batch":
-          return args.peers.map((p, i) => {
-            const key = Object.keys(peers).find(
-              (k) => peers[k].addr === p.addr,
-            );
-            const id = 50 + window.batchEvents.length * 2;
-            const batch_item = "text-" + id;
-            const m = { ...msg(id, text, true), status: "pending" };
-            const f = {
-              ...doc,
-              uid: "batch" + id,
-              outgoing: true,
-              stage: "waiting",
-            };
-            const submitted = [];
-            const failures = [];
-            if (text.trim()) {
-              submitted.push(batch_item);
-              announce({ type: "message", key, message: m });
-            }
-            if (window.batchFileError) failures.push(window.batchFileError);
-            else if (args.tokens.length) {
-              submitted.push(f.uid);
-              announce({
-                type: "message",
-                key,
-                message: {
-                  ...msg(id + 1, "[文件] 排期.xlsx", true),
-                  transfer: f,
-                },
-              });
-            }
-            const events = {
-              receipt: (delivered = true) =>
-                announce({ type: "receipt", key, id, batch_item, delivered }),
-              file: (stage) =>
-                announce({ type: "transfer", key, item: { ...f, stage } }),
-            };
-            window.batchEvents.push(events);
-            if (!window.holdBatch) {
-              if (submitted.includes(batch_item)) events.receipt();
-              if (submitted.includes(f.uid))
-                events.file(i ? "completed" : "rejected");
-            }
-            return { submitted, failures };
-          });
+          return Promise.all(
+            args.peers.map(async (p, i) => {
+              const route = args.options.routes[i];
+              if (route?.wait) {
+                const parts = [
+                  ...(text.trim() ? [{ kind: "text", text }] : []),
+                  ...args.tokens.map((token) => ({
+                    kind: "file",
+                    token,
+                    picture: args.options.pictures.includes(token),
+                  })),
+                ];
+                await queueComposition({ key: route.key, peer: p, parts });
+                return { submitted: [], failures: [], queued: parts.length };
+              }
+              const key = Object.keys(peers).find(
+                (k) => peers[k].addr === p.addr,
+              );
+              const id = 50 + window.batchEvents.length * 2;
+              const batch_item = "text-" + id;
+              const m = { ...msg(id, text, true), status: "pending" };
+              const f = {
+                ...doc,
+                uid: "batch" + id,
+                outgoing: true,
+                stage: "waiting",
+              };
+              const submitted = [];
+              const failures = [];
+              if (text.trim()) {
+                submitted.push(batch_item);
+                announce({ type: "message", key, message: m });
+              }
+              if (window.batchFileError) failures.push(window.batchFileError);
+              else if (args.tokens.length) {
+                submitted.push(f.uid);
+                announce({
+                  type: "message",
+                  key,
+                  message: {
+                    ...msg(id + 1, "[文件] 排期.xlsx", true),
+                    transfer: f,
+                  },
+                });
+              }
+              const events = {
+                receipt: (delivered = true) =>
+                  announce({ type: "receipt", key, id, batch_item, delivered }),
+                file: (stage) =>
+                  announce({ type: "transfer", key, item: { ...f, stage } }),
+              };
+              window.batchEvents.push(events);
+              if (!window.holdBatch) {
+                if (submitted.includes(batch_item)) events.receipt();
+                if (submitted.includes(f.uid))
+                  events.file(i ? "completed" : "rejected");
+              }
+              return { submitted, failures, queued: 0 };
+            }),
+          );
         case "nwt_contacts":
           return structuredClone(directory);
         case "clear_nwt":
@@ -1315,6 +1330,23 @@ export function desktop() {
             announce({ type: "receipt", key, id: 91, delivered: true });
           }
           return;
+        }
+        case "forward_direct": {
+          const { source, items, peer, target } = args.plan;
+          if (target.wait) {
+            const parts = items.map((i) => {
+              if (i.text != null) return { kind: "text", text: i.text };
+              const original = messages[source].find((m) => m.id === i.ids[0]);
+              if (!original?.transfer) throw Error("原文件不可用");
+              return {
+                kind: "file",
+                token: "picked",
+                picture: original.transfer.file.image,
+              };
+            });
+            await queueComposition({ key: target.key, peer, parts });
+          }
+          return { queued: target.wait, errors: items.map(() => null) };
         }
         case "forward_file":
           if (window.failForward && args.room) {

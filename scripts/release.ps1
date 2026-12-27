@@ -1,25 +1,112 @@
-# Portable Windows x64 executables. Run after pnpm install --frozen-lockfile.
+# Run in PowerShell 7 after pnpm install --frozen-lockfile.
+# -Installer also builds NSIS with a bundled WebView2 runtime.
+# -Installer -RequireWebView2 targets machines that already have the runtime.
+[CmdletBinding()]
+param([switch]$Installer, [switch]$RequireWebView2)
+
 $ErrorActionPreference = 'Stop'
+if ($RequireWebView2 -and !$Installer) { throw '-RequireWebView2 requires -Installer' }
+
+function Get-UtalkFileInfo([string]$Path, [string]$Name) {
+    $file = Get-Item -LiteralPath $Path
+    [ordered]@{
+        name = $Name
+        bytes = $file.Length
+        sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+}
+
+function Write-UtalkChecksum([string]$Path) {
+    $info = Get-UtalkFileInfo $Path (Split-Path -Leaf $Path)
+    "$($info.sha256)  $($info.name)" | Set-Content -Encoding ascii -LiteralPath "$Path.sha256"
+    Write-Host "$($info.name)  $($info.sha256)"
+    return $info
+}
+
+function Write-UtalkManifest([string]$Path, $Manifest) {
+    $Manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath $Path
+}
+
+function Compress-UtalkPortable([string]$Folder, [string[]]$Names) {
+    # Use an explicit allowlist even if an earlier build left unrelated files in docs/.
+    $stream = [IO.File]::Create("$Folder.zip")
+    try {
+        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($name in $Names) {
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $archive, (Join-Path $Folder $name), $name
+                ) | Out-Null
+            }
+        } finally { $archive.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     . "$PSScriptRoot\env.ps1"
     $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric release version' }
+    $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+    $metadata = cargo metadata --locked --no-deps --format-version 1
+    if ($LASTEXITCODE) { throw 'Cannot read Cargo metadata' }
+    $packages = ($metadata | ConvertFrom-Json).packages
+    if ($config.version -ne $version -or $config.app.windows[0].title -ne "uTalk $version" -or
+        ($packages | Where-Object version -ne $version)) {
+        throw 'Desktop, Rust workspace and frontend versions differ'
+    }
+    $commit = git rev-parse --verify HEAD
+    if ($LASTEXITCODE) { throw 'Cannot read the source revision' }
+    $changes = git status --porcelain
+    if ($LASTEXITCODE) { throw 'Cannot read the worktree status' }
     $target = 'x86_64-pc-windows-msvc'
-    $folder = "releases\uTalk-$version-windows-x64"
+    $source = [ordered]@{ version = $version; commit = $commit; dirty = [bool]$changes; target = $target }
+    $build = "target/$target/release"
+    $folder = Join-Path (Get-Location) "releases/uTalk-$version-windows-x64"
     pnpm tauri build --target $target --no-bundle
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
     cargo build --locked --release --target $target -p utalk-cli -p utalk-mcp
     if ($LASTEXITCODE) { throw 'CLI or MCP build failed' }
-    New-Item -ItemType Directory -Force -Path "$folder\docs" | Out-Null
-    Copy-Item -LiteralPath "target\$target\release\utalk.exe" -Destination "$folder\uTalk.exe"
-    Copy-Item -LiteralPath "target\$target\release\utalk-cli.exe", "target\$target\release\utalk-mcp.exe", "README.md" -Destination $folder
-    Copy-Item -LiteralPath "docs\compatibility.md", "docs\architecture.md" -Destination "$folder\docs"
-    Compress-Archive -LiteralPath "$folder\uTalk.exe","$folder\utalk-cli.exe","$folder\utalk-mcp.exe","$folder\README.md","$folder\docs" -DestinationPath "$folder.zip" -Force
-    $checksum = Get-FileHash -LiteralPath "$folder.zip" -Algorithm SHA256
-    "$($checksum.Hash.ToLowerInvariant())  $(Split-Path -Leaf $checksum.Path)" |
-        Set-Content -Encoding ascii -LiteralPath "$folder.zip.sha256"
-    $checksum
+
+    New-Item -ItemType Directory -Force -Path "$folder/docs" | Out-Null
+    $names = @('uTalk.exe','utalk-cli.exe','utalk-mcp.exe','README.md','docs/compatibility.md','docs/architecture.md')
+    $files = foreach ($name in $names) {
+        $path = if ($name.EndsWith('.exe')) { "$build/$name" } else { $name }
+        Copy-Item -LiteralPath $path -Destination "$folder/$name"
+        Get-UtalkFileInfo "$folder/$name" $name
+    }
+    Write-UtalkManifest "$folder/build-info.json" ($source + @{ package = 'portable'; files = $files })
+    Compress-UtalkPortable $folder ($names + 'build-info.json')
+    $artifacts = @(Write-UtalkChecksum "$folder.zip")
+    if ($Installer) {
+        # The bundler patches the desktop executable in place. Package the portable copy first.
+        $mode = if ($RequireWebView2) { 'skip' } else { 'offlineInstaller' }
+        $bridge = Get-UtalkFileInfo "$build/utalk-mcp.exe" 'utalk-mcp.exe'
+        $installerInfo = $source + @{ package = 'nsis'; webviewInstallMode = $mode; bridge = $bridge }
+        Write-UtalkManifest "$build/installer-info.json" $installerInfo
+        $overlay = @{
+            bundle = @{
+                resources = @{
+                    "../$build/utalk-mcp.exe" = 'utalk-mcp.exe'
+                    "../$build/installer-info.json" = 'build-info.json'
+                }
+                windows = @{ webviewInstallMode = @{ type = $mode } }
+            }
+        }
+        $overlayPath = Join-Path (Get-Location) "$build/installer-overlay.json"
+        Write-UtalkManifest $overlayPath $overlay
+        pnpm tauri bundle --target $target --ci --bundles nsis --config $overlayPath
+        if ($LASTEXITCODE) { throw 'NSIS packaging failed' }
+        $script = Get-Content -LiteralPath "$build/nsis/x64/installer.nsi" -Raw
+        foreach ($resource in 'utalk-mcp.exe','build-info.json') {
+            if (!$script.Contains("/oname=$resource")) { throw "Missing installer resource: $resource" }
+        }
+        $suffix = if ($RequireWebView2) { 'setup-requires-webview2' } else { 'setup' }
+        $setup = "$folder-$suffix.exe"
+        Copy-Item -LiteralPath "$build/bundle/nsis/uTalk_$($version)_x64-setup.exe" -Destination $setup
+        $artifacts += Write-UtalkChecksum $setup
+    }
+    Write-UtalkManifest "$folder.release.json" ($source + @{ artifacts = $artifacts })
 } finally {
     Pop-Location
 }

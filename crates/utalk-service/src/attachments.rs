@@ -4,9 +4,9 @@ use crate::{
     Error, Result,
     compose::RoomTarget,
     outgoing::{Audience, Content, Share},
-    routing::DirectText,
 };
-use serde::Serialize;
+mod dispatch;
+pub use dispatch::{Broadcast, Destination, Dispatch, ForwardPlan, ForwardReport, Report};
 use std::{
     net::SocketAddrV4,
     path::{Path, PathBuf},
@@ -174,90 +174,6 @@ impl Selection<'_> {
     }
 }
 
-#[derive(Serialize, Default)]
-pub struct Report {
-    /// One local text ID or transfer UID per successful handoff, in selection order.
-    pub submitted: Vec<String>,
-    pub failures: Vec<String>,
-}
-
-impl Report {
-    fn record(&mut self, result: Result<String>) {
-        match result {
-            Ok(uid) => self.submitted.push(uid),
-            Err(e) => self.failures.push(e.to_string()),
-        }
-    }
-}
-
-pub struct Broadcast {
-    peers: Vec<Peer>,
-    text: String,
-}
-impl Broadcast {
-    /// Validate the entire list before consuming the desktop selection.
-    pub fn new(peers: Vec<Peer>, text: String, has_files: bool) -> Result<Self> {
-        if has_files
-            && peers
-                .iter()
-                .any(|p| p.discovery_only && p.native_file_port.is_none())
-        {
-            return Err(Error::Invalid(
-                "所选联系人中有人未提供文件传输，请移除文件或仅选择可传文件的联系人",
-            ));
-        }
-        if peers.is_empty()
-            || peers.len() > 32
-            || (!has_files && text.trim().is_empty())
-            || peers
-                .iter()
-                .enumerate()
-                .any(|(i, p)| p.addr.port() == 0 || peers[..i].iter().any(|a| a.addr == p.addr))
-        {
-            return Err(Error::Invalid(
-                "请选择 1 至 32 位不同的在线联系人并填写发送内容",
-            ));
-        }
-        Ok(Self { peers, text })
-    }
-
-    pub async fn submit(
-        self,
-        db: &History,
-        handle: &Handle,
-        files: &[Selection<'_>],
-    ) -> Vec<Report> {
-        let mut reports = Vec::with_capacity(self.peers.len());
-        let has_text = !self.text.trim().is_empty();
-        for peer in self.peers {
-            let h = handle.expecting(peer.fingerprint.clone());
-            let mut report = Report::default();
-            let _turn = match online_turn(db, &peer).await {
-                Ok(turn) => turn,
-                Err(e) => {
-                    report.failures = vec![e.to_string(); files.len() + usize::from(has_text)];
-                    reports.push(report);
-                    continue;
-                }
-            };
-            if has_text {
-                report.record(
-                    DirectText::batch(&peer, self.text.clone(), &h)
-                        .await
-                        .map_err(Error::from),
-                );
-            }
-            for file in files {
-                report.record(file.send_direct(&h, &peer, false).await);
-            }
-            reports.push(report);
-        }
-        reports
-    }
-}
-
-// A broadcast or forward is authorized for online delivery only. Reserve
-// just one destination at a time and never overtake its pending first offer.
 async fn online_turn(db: &History, peer: &Peer) -> Result<tokio::sync::OwnedMutexGuard<()>> {
     let key = utalk_storage::journal::peer_key(peer)?;
     crate::outbox::immediate_turn(db, &key).await

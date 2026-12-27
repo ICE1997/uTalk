@@ -200,6 +200,105 @@ async fn offline_direct_send_survives_repeated_requests_and_dispatches_once() {
 }
 
 #[tokio::test]
+async fn online_direct_broker_waits_for_desktop_folder_and_keeps_grant_ownership() {
+    let mut f = Offline::new().await;
+    f.online(f.peer.clone()).await;
+    let folder = f._dir.path().join("blocked");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("one.txt");
+    std::fs::write(&path, "synthetic").unwrap();
+    let files = utalk_service::outbox::prepare_choices(vec![folder])
+        .await
+        .unwrap();
+    let db = &f.bridge.store.db;
+    let folder_id = db
+        .schedule_files(&f.key, &f.peer, &files, Default::default())
+        .await
+        .unwrap()[0];
+    let queued = f.send("after_folder").await;
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(f.send("after_folder").await, queued);
+    // An online-only attachment cannot switch to a desktop-owned task.
+    let attempt = call(
+        &f.bridge,
+        &f.token,
+        "send_attachment",
+        json!({"conversation_id": f.scope, "path":path, "kind":"file", "request_id":"attachment"}),
+    )
+    .await;
+    assert_eq!(attempt.unwrap_err(), PENDING);
+    f.online(f.peer.clone()).await;
+    let rows = db.queued_texts(&f.key).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, folder_id);
+    assert!(rows[1].mcp && rows[1].state == "waiting");
+    db.cancel_text(&f.key, folder_id).await.unwrap();
+    f.bridge.store.flush_offline().await;
+    f.bridge.store.flush_offline().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match f.events.recv().await.unwrap() {
+                Event::Incoming { text, .. } => {
+                    assert_eq!(text, "after_folder");
+                    break;
+                }
+                Event::Transfer { .. } => panic!("attachment skipped the queue"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn queued_classic_text_survives_discovery_without_a_native_text_channel() {
+    let mut f = Offline::new().await;
+    let mut peer = f.peer.clone();
+    peer.client = utalk_core::Client::Nwt;
+    peer.fingerprint = None;
+    peer.nwt_uid = Some("a".repeat(32));
+    peer.nwt_thread = true;
+    peer.native_chat = true;
+    f.key = utalk_storage::journal::peer_key(&peer).unwrap();
+    let grant = f.bridge.store.authenticate(&f.token).unwrap().0;
+    f.scope = grant.scope_for(&f.key).unwrap().id;
+    f.online(peer.clone()).await;
+    let db = &f.bridge.store.db;
+    db.enqueue_text(&f.key, &peer, "first").await.unwrap();
+    let waiting = f.send("native").await;
+    assert_eq!(waiting["status"], "queued");
+    peer.native_chat = false;
+    f.online(peer).await;
+    assert_eq!(f.status(&waiting).await, "queued");
+    let rows = db.queued_texts(&f.key).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].mcp);
+    for row in rows.iter().rev() {
+        db.cancel_text(&f.key, row.id).await.unwrap();
+    }
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn revoke_during_an_online_backlog_never_leaves_a_sendable_desktop_copy() {
+    let f = Offline::new().await;
+    f.online(f.peer.clone()).await;
+    let db = &f.bridge.store.db;
+    db.enqueue_text(&f.key, &f.peer, "first").await.unwrap();
+    assert_eq!(f.send("revoked").await["status"], "queued");
+    let client = f.bridge.store.authenticate(&f.token).unwrap().0;
+    f.bridge.revoke(&client.id).unwrap();
+    f.bridge.store.flush_offline().await;
+    let remaining = db.queued_texts(&f.key).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].body, "first");
+    db.cancel_text(&f.key, remaining[0].id).await.unwrap();
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn cancelled_or_revoked_offline_text_cannot_reach_a_reused_endpoint() {
     let f = Offline::new().await;
     let b = &f.bridge;

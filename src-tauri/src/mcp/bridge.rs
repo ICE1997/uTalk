@@ -175,6 +175,10 @@ impl Bridge {
         self.store.observe(notice);
     }
 
+    pub(crate) fn wake_outbox(&self) {
+        self.store.draft_signal.notify_one();
+    }
+
     #[cfg(test)]
     pub(crate) fn online_peer(&self, key: &str) -> Option<Peer> {
         self.store.live.lock().unwrap().online.get(key).cloned()

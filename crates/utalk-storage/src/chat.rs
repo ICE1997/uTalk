@@ -117,7 +117,14 @@ impl History {
     }
 
     pub async fn change(&self, key: &str, change: Change) -> Result<()> {
+        self.change_with_destinations(key, change).await.map(drop)
+    }
+
+    /// Resolve affected recipients in the deletion transaction, before
+    /// message IDs lose their thread association. Return only after commit.
+    pub async fn change_with_destinations(&self, key: &str, change: Change) -> Result<Vec<String>> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let mut destinations = vec![];
         if matches!(change, Change::Hide { .. } | Change::Clear { .. })
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM outbox WHERE thread=? AND (state='sending' OR (state IN ('waiting','manual') AND (expires IS NULL OR expires>unixepoch()))))"
@@ -176,6 +183,16 @@ impl History {
                 if blocked {
                     return Err(Error::Active);
                 }
+                destinations = sqlx::query_scalar(&format!(
+                    "SELECT DISTINCT o.thread FROM outbox_forwards f JOIN outbox o ON o.id=f.id
+                     WHERE f.source IN (SELECT id FROM messages WHERE {predicate})
+                       AND o.state IN ('waiting','manual','failed')"
+                ))
+                .bind(key)
+                .bind(through)
+                .bind(&ids)
+                .fetch_all(&mut *tx)
+                .await?;
                 sqlx::query(&format!("DELETE FROM messages WHERE {predicate}"))
                     .bind(key)
                     .bind(through)
@@ -185,7 +202,18 @@ impl History {
             }
         }
         tx.commit().await?;
-        Ok(())
+        Ok(destinations)
+    }
+
+    /// A recall keeps the original local ID and can span several segments.
+    pub async fn recalled_destinations(&self, ids: &[i64]) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT o.thread FROM outbox_forwards f JOIN outbox o ON o.id=f.id
+             WHERE f.source IN (SELECT value FROM json_each(?)) AND o.state='changed'",
+        )
+        .bind(serde_json::to_string(ids)?)
+        .fetch_all(&self.0)
+        .await?)
     }
 
     pub async fn export_page(

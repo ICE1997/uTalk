@@ -42,7 +42,7 @@ impl Bridge {
         &self,
         key: &str,
         change: utalk_storage::Change,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         use utalk_storage::Change;
         let (through, ids) = match &change {
             Change::Clear { through } => (*through, vec![]),
@@ -51,19 +51,20 @@ impl Bridge {
                 return self
                     .store
                     .db
-                    .change(key, change)
+                    .change_with_destinations(key, change)
                     .await
                     .map_err(|e| e.to_string());
             }
         };
         let _guard = self.store.changes.lock().await;
-        self.store
+        let destinations = self
+            .store
             .db
-            .change(key, change)
+            .change_with_destinations(key, change)
             .await
             .map_err(|e| e.to_string())?;
         self.discard_sources(|scope, id| scope == key && (id <= through || ids.contains(&id)));
-        Ok(())
+        Ok(destinations)
     }
 
     pub(crate) fn discard_sources(&self, removed: impl Fn(&str, i64) -> bool) {

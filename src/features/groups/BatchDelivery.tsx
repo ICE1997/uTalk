@@ -10,6 +10,7 @@ import {
   inProgress,
 } from "@/stores/session";
 import type { PickedFile } from "@/types/transfers";
+import { destination } from "@/lib/recipientDelivery";
 
 type Report = Awaited<ReturnType<typeof groupApi.batch>>[number];
 type Tracker = {
@@ -53,6 +54,8 @@ export function useBatchDelivery() {
     recipients: Contact[],
     text: string,
     files: PickedFile[],
+    pictures: string[],
+    onlineOnly: boolean,
   ) {
     stop.current?.();
     // 命令返回前只按联系人暂存去重的终态，不保留其他单聊的正文或文件信息。
@@ -86,6 +89,12 @@ export function useBatchDelivery() {
         peers: recipients.map((contact) => peerInfo(contact)),
         text,
         tokens: files.map((f) => f.token),
+        options: {
+          routes: recipients.map((p) =>
+            onlineOnly ? null : destination(p, !!files.length),
+          ),
+          pictures,
+        },
       });
       if (stop.current !== unsubscribe) return;
       // 服务按收件人顺序返回实际提交成功的项目 ID。失败项目没有待收回执。
@@ -125,9 +134,16 @@ function BatchResult({ contact, delivered, failed, report }: Tracker) {
         {report.failures[0] && <em>{report.failures[0]}</em>}
       </div>
       <span>
-        已送达 {delivered} / {report.submitted.length + report.failures.length}
+        {report.queued ? (
+          <>已加入待发 {report.queued} 项</>
+        ) : (
+          <>
+            已送达 {delivered} /{" "}
+            {report.submitted.length + report.failures.length}
+          </>
+        )}
         {failed > 0 && <em>失败或未确认 {failed}</em>}
-        {!online && <em>已离线</em>}
+        {!online && !report.queued && <em>已离线</em>}
       </span>
     </div>
   );

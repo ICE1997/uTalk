@@ -49,6 +49,7 @@ mod tests;
 const TTL: Duration = Duration::from_secs(15 * 60);
 const INVALID: &str = "发送记录不存在、已处理或已失效";
 const RECIPIENT: &str = "仅支持已授权的在线 uTalk 安全单聊和内网通原生单聊，请核实接收人";
+const PENDING: &str = "此会话还有待发消息，引用和附件请稍后再发";
 const SOURCE: &str = "原消息已变化、不可引用或超出授权范围";
 pub(super) const TOOLS: [&str; 10] = [
     "create_action",
@@ -227,11 +228,10 @@ impl Store {
             id: &id,
             armed: selection.is_none(),
         };
-        let deferred = selection.is_none() && self.live.lock().unwrap().find_draft(&id)?.deferred;
-        let result = if deferred {
-            self.enqueue_offline(&id, epoch, version).await
-        } else if req.tool == "create_action" {
+        let result = if req.tool == "create_action" {
             self.accept_action(&id, epoch, version).await
+        } else if selection.is_none() {
+            self.submit_new(&id, epoch, version).await
         } else {
             self.submit(&id, selection, epoch, version).await
         };
@@ -245,7 +245,14 @@ impl Store {
             guard.armed = false;
             if matches!(
                 e.as_str(),
-                DENIED | SOURCE | ROOM_CHANGED | INVALID | RECIPIENT | BAD_QUERY | PERMISSION
+                DENIED
+                    | SOURCE
+                    | ROOM_CHANGED
+                    | INVALID
+                    | RECIPIENT
+                    | BAD_QUERY
+                    | PERMISSION
+                    | PENDING
             ) {
                 return Err(e);
             }

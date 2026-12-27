@@ -27,26 +27,73 @@ test("合并转发到联系人和原生群，按原顺序预览，仅重试失�
       ["post_room", "send_message", "forward_file"].includes(c.cmd),
     ),
   );
+  const direct = calls.filter((c) => !c.args.room);
+  const group = calls.filter((c) => c.args.room);
   assert.deepEqual(
-    calls.map((c) => c.cmd),
-    [
-      "send_message",
-      "forward_file",
-      "post_room",
-      "forward_file",
-      "forward_file",
-    ],
+    direct.map((c) => c.cmd),
+    ["send_message", "forward_file"],
   );
-  assert.deepEqual(calls[3].args, calls[4].args);
-  assert.match(calls[3].args.room.id, /^nwt:/);
-  const text = calls[0].args.text;
-  assert.equal(text, calls[2].args.text);
+  assert.deepEqual(
+    group.map((c) => c.cmd),
+    ["post_room", "forward_file", "forward_file"],
+  );
+  assert.deepEqual(group[1].args, group[2].args);
+  assert.match(group[1].args.room.id, /^nwt:/);
+  const text = direct[0].args.text;
+  assert.equal(text, group[0].args.text);
   assert.match(
     text,
     /^【聊天记录 · 1\/1】\nDESKTOP-UT01　\d{4}-.*\n│ 可以，我把排期发给你。\n林清　.*\n│ \[文件\] 排期.xlsx\n林清　.*\n│ 周五可以发第一版吗？$/u,
   );
   assert.ok(!text.includes("D:/"));
   await click("完成");
+});
+
+test("合并转发给已离线的内网通联系人，同一收件人的记录和附件一起入队", async (t) => {
+  const { page, click, menu, entry } = await screen(t);
+  await page.evaluate(() => {
+    window.presence("ready");
+    window.presence("gone");
+  });
+  await menu(4);
+  await entry("多选");
+  await page.locator('.line[data-id="3"]').click();
+  await page.keyboard.press("Control+Shift+f");
+  await click("合并转发");
+  const rows = page.locator(".recipient-list");
+  await rows
+    .locator("button")
+    .filter({ hasText: "李川" })
+    .filter({ hasText: "待发" })
+    .click();
+  await rows.getByText("陈松").click();
+  await click("确认转发");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  const { direct, legacy, queue } = await page.evaluate(() => ({
+    direct: window.calls.filter((c) => c.cmd === "forward_direct"),
+    legacy: window.calls.filter((c) =>
+      ["send_message", "forward_file"].includes(c.cmd),
+    ),
+    queue: window.outbox,
+  }));
+  assert.equal(direct.length, 1);
+  const { plan } = direct[0].args;
+  assert.equal(plan.target.wait, true);
+  assert.equal(plan.source, "a");
+  assert.deepEqual(
+    plan.items.map((x) => x.ids),
+    [[3, 4], [3]],
+  );
+  assert.match(plan.items[0].text, /周五可以发第一版吗/);
+  assert.ok(!JSON.stringify(plan).includes("D:/"));
+  assert.deepEqual(
+    legacy.map((x) => x.cmd),
+    ["send_message", "forward_file"],
+  );
+  assert.equal(queue.length, 2);
+  assert.ok(
+    queue.every((x) => x.key === plan.target.key && x.state === "waiting"),
+  );
 });
 
 test("逐条转发可选择群聊，合并卡片可展开且转发不触发提及", async (t) => {

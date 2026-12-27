@@ -1,12 +1,12 @@
-use crate::{Connection, node};
-use tauri::State;
+use crate::{Connection, node, outbox, security::Vault};
+use tauri::{AppHandle, Manager, State};
 use utalk_core::{
     Peer,
     rooms::{Edit, Seat},
 };
 pub(crate) use utalk_service::compose::RoomTarget as Target;
 use utalk_service::{
-    attachments::{Broadcast, Report},
+    attachments::{Broadcast, Destination, Dispatch, ForwardPlan, ForwardReport, Report},
     outgoing::{Audience, Content},
     recall,
 };
@@ -71,18 +71,30 @@ pub async fn recall_message(
     recall::recall(&db, &h, &key, id).await.map_err(err)
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct BatchOptions {
+    pub routes: Vec<Option<Destination>>,
+    pub pictures: Vec<String>,
+}
+
 #[tauri::command]
-pub async fn send_batch(
+pub(crate) async fn send_batch(
+    app: AppHandle,
     db: State<'_, History>,
     state: State<'_, Connection>,
     peers: Vec<Peer>,
     text: String,
     tokens: Vec<String>,
+    options: BatchOptions,
 ) -> Result<Vec<Report>, String> {
+    let BatchOptions { routes, pictures } = options;
+    if routes.len() != peers.len() {
+        return Err("收件人已变化，请重新选择".into());
+    }
     let batch = Broadcast::new(peers, text, !tokens.is_empty()).map_err(err)?;
     let (handle, files) = {
         let mut slot = state.lock().await;
-        let handle = slot.session.as_ref().ok_or("已断开连接")?.node.clone();
+        let handle = slot.session.as_ref().map(|s| s.node.clone());
         let files = if tokens.is_empty() {
             vec![]
         } else {
@@ -90,8 +102,55 @@ pub async fn send_batch(
         };
         (handle, files)
     };
+    let images: Vec<_> = tokens.iter().map(|t| pictures.contains(t)).collect();
+    for (file, image) in files.iter().zip(&images) {
+        if *image && let Err(e) = file.picture_path().await {
+            crate::selection::remember(&mut state.lock().await.picked, &files);
+            return Err(e);
+        }
+    }
+    let batch = batch.with_pictures(images);
     let sources: Vec<_> = files.iter().map(crate::selection::Picked::source).collect();
-    Ok(batch.submit(&db, &handle, &sources).await)
+    let vault = app.state::<Vault>();
+    let dispatch = Dispatch {
+        db: &db,
+        handle: handle.as_ref(),
+        authorize: &|key, peer| authorize(&vault, key, peer),
+    };
+    let reports = batch.deliver(&dispatch, &sources, &routes).await;
+    for (target, report) in routes.iter().zip(&reports) {
+        if let Some(target) = target
+            && report.queued > 0
+        {
+            outbox::queue_changed(&app, &target.key).await;
+        }
+    }
+    Ok(reports)
+}
+
+fn authorize(vault: &Vault, key: &str, peer: &Peer) -> utalk_service::Result<()> {
+    utalk_service::outbox::check_recipient(&vault.policy(), &vault.bot.fingerprint(), key, peer)
+}
+
+#[tauri::command]
+pub async fn forward_direct(
+    app: AppHandle,
+    db: State<'_, History>,
+    state: State<'_, Connection>,
+    plan: ForwardPlan,
+) -> Result<ForwardReport, String> {
+    let handle = state.lock().await.session.as_ref().map(|s| s.node.clone());
+    let vault = app.state::<Vault>();
+    let dispatch = Dispatch {
+        db: &db,
+        handle: handle.as_ref(),
+        authorize: &|key, peer| authorize(&vault, key, peer),
+    };
+    let result = plan.deliver(&dispatch).await.map_err(err)?;
+    if result.queued {
+        outbox::queue_changed(&app, &plan.target.key).await;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

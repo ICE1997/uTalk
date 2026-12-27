@@ -4,6 +4,7 @@ import { useSession, canText, canFiles } from "@/stores/session";
 import type { Seat } from "@/types/rooms";
 import { classicMemberId, joined, utalkNodes } from "./rooms";
 import { useShallow } from "zustand/react/shallow";
+import { directCandidate, safeCandidates } from "@/lib/recipientDelivery";
 
 // 通讯录只在 peers 变化时重新筛选，传输进度、历史分页等通知可复用上次结果。
 function selectContacts<T>(project: (peers: Session["peers"]) => T) {
@@ -80,13 +81,16 @@ export function useRoomRecipients({ batch, base, scope }: RecipientSource) {
       selectContacts((peers) =>
         scope
           ? fileMembers(peers, scope)
-          : live(peers).filter((p) => {
-              if (batch) return true;
-              if (base) return base.native ? !!classicMemberId(p) : !!p.node;
-              return (
-                (!only && !!p.node) || (allowClassic && !!classicMemberId(p))
-              );
-            }),
+          : batch
+            ? safeCandidates(Object.values(peers)).filter((p) =>
+                directCandidate(p, false),
+              )
+            : live(peers).filter((p) => {
+                if (base) return base.native ? !!classicMemberId(p) : !!p.node;
+                return (
+                  (!only && !!p.node) || (allowClassic && !!classicMemberId(p))
+                );
+              }),
       ),
     [scope, batch, base, only, allowClassic],
   );

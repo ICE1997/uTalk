@@ -1,5 +1,8 @@
 //! MCP 请求必须携带原 send_id，桌面自动投递路径不能代为认领。
-use super::recipient::{ready_text_target, text_target};
+use super::{
+    Next,
+    recipient::{ready_text_target, text_target},
+};
 use crate::{Error, History, Result};
 use utalk_domain::Peer;
 
@@ -73,12 +76,19 @@ impl History {
         let Some(target) = ready_text_target(key, peer)? else {
             return Ok(None);
         };
+        // The caller holds the same conversation turn as desktop dispatch.
+        // Pin the exact row we inspected so a concurrent cancellation cannot
+        // advance this claim to a different send, even for identical bodies.
+        let Some((id, Next::Mcp)) = self.next_pending(key, peer, (false, false)).await? else {
+            return Ok(None);
+        };
         Ok(sqlx::query_as(
             "UPDATE outbox SET state='sending'
-             WHERE id=(SELECT id FROM outbox_mcp WHERE send_id=?)
+             WHERE id=? AND id=(SELECT id FROM outbox_mcp WHERE send_id=?)
                AND identity=? AND thread=? AND state='waiting' AND expires>unixepoch()
              RETURNING id,body",
         )
+        .bind(id)
         .bind(send_id)
         .bind(format!("mcp:{target}"))
         .bind(key)

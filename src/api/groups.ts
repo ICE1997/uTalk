@@ -30,8 +30,16 @@ export const groupApi = {
     source?: Origin;
   }>("post_room"),
   batch: command<
-    { peers: Peer[]; text: string; tokens: string[] },
-    { submitted: string[]; failures: string[] }[]
+    {
+      peers: Peer[];
+      text: string;
+      tokens: string[];
+      options: {
+        routes: ({ key: string; wait: boolean } | null)[];
+        pictures: string[];
+      };
+    },
+    { submitted: string[]; failures: string[]; queued: number }[]
   >("send_batch"),
   tasks: command<RoomMessage, RoomTask[]>("room_text_tasks"),
   retryText: command<Recipients, number>("retry_room_text"),

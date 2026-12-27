@@ -1,7 +1,7 @@
 //! An offline text belongs to both an outbox row and the originating MCP grant.
 //! Only the broker may claim it, using the same identity check as desktop text.
 //! Dropping either the grant or the local row cancels the intent.
-use super::{Status, recipient};
+use super::{PENDING, Status, recipient};
 use crate::{
     mcp::{DENIED, Live, Store, now},
     security::Vault,
@@ -9,6 +9,7 @@ use crate::{
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tauri::{Emitter, Manager};
 use utalk_core::Peer;
+use utalk_service::outbox::sequence;
 
 pub(super) const TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -21,6 +22,42 @@ fn echo_matches(l: &Live, key: &str, peer: &Peer) -> bool {
 }
 
 impl Store {
+    /// Serialize local handoff, not remote delivery. A grant-bound queued
+    /// text is never converted to a desktop row, even for the same device.
+    pub(super) async fn submit_new(
+        self: &Arc<Self>,
+        id: &str,
+        epoch: u64,
+        version: u64,
+    ) -> Result<(), String> {
+        let (key, deferred, text) = {
+            let mut live = self.live.lock().unwrap();
+            let draft = live.find_draft(id)?;
+            (
+                draft.scope.key.clone(),
+                draft.deferred,
+                draft.tool == "send_message",
+            )
+        };
+        if key.starts_with("room:") {
+            return self.submit(id, None, epoch, version).await;
+        }
+        let _turn = sequence(&key).await;
+        if deferred
+            || self
+                .db
+                .has_pending(&key)
+                .await
+                .map_err(|_| crate::mcp::STORAGE)?
+        {
+            if !text {
+                return Err(PENDING.into());
+            }
+            return self.enqueue_offline(id, epoch, version).await;
+        }
+        self.submit(id, None, epoch, version).await
+    }
+
     fn notify_outbox(&self, key: &str) {
         let app = self.live.lock().unwrap().desktop.upgrade();
         if let Some(app) = app {
@@ -29,12 +66,15 @@ impl Store {
         self.draft_signal.notify_one();
     }
 
-    pub(super) async fn enqueue_offline(
-        &self,
-        id: &str,
-        epoch: u64,
-        version: u64,
-    ) -> Result<(), String> {
+    async fn advance_queue(&self, key: &str) {
+        self.draft_signal.notify_one();
+        let app = self.live.lock().unwrap().desktop.upgrade();
+        if let Some(app) = app {
+            crate::outbox::queue_changed(&app, key).await;
+        }
+    }
+
+    async fn enqueue_offline(&self, id: &str, epoch: u64, version: u64) -> Result<(), String> {
         let d = {
             let mut l = self.live.lock().unwrap();
             let d = l.find_draft(id)?.clone();
@@ -47,6 +87,7 @@ impl Store {
             {
                 return Err(DENIED.into());
             }
+            l.find_draft(id)?.deferred = true;
             l.has_queued_texts = true;
             d
         };
@@ -64,7 +105,11 @@ impl Store {
                 && record.status == Status::Preparing
             {
                 record.status = Status::Queued;
-                record.record("等待对方上线");
+                record.record(if d.deferred {
+                    "等待对方上线"
+                } else {
+                    "等待前面的消息提交"
+                });
                 true
             } else {
                 false
@@ -121,6 +166,13 @@ impl Store {
                         None
                     } else if !l.online.contains_key(&key) || l.handle.is_none() {
                         continue;
+                    } else if let Some(p) = l.online.get(&key)
+                        && !p.native_chat && p.fingerprint.is_none() && p.nwt_uid.is_some()
+                        && !p.changed && !policy.blocked(p) && !policy.changed(p)
+                    {
+                        // Native discovery may arrive before the text channel.
+                        // Keep the original identity and wait for its next notice.
+                        continue;
                     } else {
                         recipient(&l, &policy, &scope)
                             .ok()
@@ -142,9 +194,10 @@ impl Store {
                         }
                     }
                 });
-                self.notify_outbox(&key);
+                self.advance_queue(&key).await;
                 continue;
             };
+            let turn = sequence(&key).await;
             let Ok(Some((row, text))) = self.db.claim_mcp_text(&key, &p, &id).await else {
                 continue;
             };
@@ -179,7 +232,8 @@ impl Store {
                 .db
                 .finish_queued(row, utalk_storage::outbox::TextSubmission::Accepted)
                 .await;
-            self.notify_outbox(&key);
+            drop(turn);
+            self.advance_queue(&key).await;
         }
         let mut l = self.live.lock().unwrap();
         for d in &mut l.drafts {

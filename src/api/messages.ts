@@ -34,6 +34,17 @@ export const messageApi = {
   send: command<{ peer: Peer; text: string; source?: Origin }>("send_message"),
   reply: command<MessageRef & { peer: Peer; text: string }>("reply_message"),
   recall: command<MessageRef>("recall_message"),
+  forwardDirect: command<
+    {
+      plan: {
+        source: string;
+        peer: Peer;
+        target: { key: string; wait: boolean };
+        items: { ids: number[]; text?: string }[];
+      };
+    },
+    { queued: boolean; errors: (string | null)[] }
+  >("forward_direct"),
   forwardFile: command<MessageRef & { peer: Peer; room?: RoomTarget }>(
     "forward_file",
   ),

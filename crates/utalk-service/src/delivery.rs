@@ -18,6 +18,8 @@ pub trait Events: Send + Sync + 'static {
     }
     fn notice(&self, notice: Notice);
     fn changed(&self, key: &str);
+    /// The next row is grant-bound. A desktop worker cannot submit it.
+    fn wake_mcp(&self) {}
 }
 
 pub(crate) struct Context {
@@ -150,6 +152,34 @@ impl Delivery {
     pub fn files_committed(&self, key: &str, ids: &[i64]) {
         if !ids.is_empty() {
             self.text_committed(key);
+        }
+    }
+
+    /// The storage triggers have already invalidated forwards of these
+    /// messages. Their destinations may now have an entirely different head.
+    pub async fn wake_recalled_forwards(&self, notice: &Notice) {
+        let messages = match notice {
+            Notice::Revised { message, .. } => std::slice::from_ref(message),
+            Notice::Revisions { messages, .. } => messages,
+            _ => return,
+        };
+        let ids: Vec<_> = messages
+            .iter()
+            .filter(|m| m.recalled)
+            .map(|m| m.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let ctx = &self.0.context;
+        match ctx.db.recalled_destinations(&ids).await {
+            Ok(keys) => {
+                for key in keys {
+                    self.text_committed(&key);
+                    ctx.events.changed(&key);
+                }
+            }
+            Err(error) => ctx.warn(error),
         }
     }
 

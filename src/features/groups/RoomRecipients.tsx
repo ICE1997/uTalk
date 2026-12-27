@@ -7,13 +7,20 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { displayName, displayEndpoint } from "@/stores/session";
 import type { useRoomRecipients } from "./roomContacts";
+import { destination } from "@/lib/recipientDelivery";
 
 type Props = {
   selection: ReturnType<typeof useRoomRecipients>;
   review: boolean;
   setError: (error: string) => void;
+  files?: boolean;
 };
-export function RoomRecipients({ selection, review, setError }: Props) {
+export function RoomRecipients({
+  selection,
+  review,
+  setError,
+  files = false,
+}: Props) {
   const {
     recipients,
     keyOf,
@@ -102,17 +109,25 @@ export function RoomRecipients({ selection, review, setError }: Props) {
                       {group(p)} · {displayEndpoint(p)}
                     </small>
                   </div>
-                  <small>{p.node ? "uTalk" : p.client}</small>
+                  <small>
+                    {batch && destination(p, files)?.wait
+                      ? p.online
+                        ? "待发"
+                        : "离线"
+                      : p.node
+                        ? "uTalk"
+                        : p.client}
+                  </small>
                   <span className="pick-dot">{selected && <Check />}</span>
                 </button>
               );
             })}
             {!options.length && (
               <p className="room-empty">
-                {!mode
+                {!mode && !batch
                   ? "请先开始发现或连接本机测试"
                   : batch
-                    ? "暂无匹配的在线联系人"
+                    ? "暂无匹配的收件人"
                     : native
                       ? "暂无支持原生群聊的在线设备"
                       : "暂无匹配的在线群聊联系人"}
@@ -134,6 +149,7 @@ export function RoomRecipients({ selection, review, setError }: Props) {
           >
             {p ? displayName(p) : m?.nick || "已离线"}
             {review && p ? " · " + p.addr.split(":")[0] : !review && <X />}
+            {batch && p && destination(p, files)?.wait && " · 待发"}
           </button>
         ))}
       </div>

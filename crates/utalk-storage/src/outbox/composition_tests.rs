@@ -48,6 +48,79 @@ async fn stored_images(db: &History) -> Result<i64> {
 }
 
 #[tokio::test]
+async fn source_changes_wake_exactly_the_dependent_destinations() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("source-changes.sqlite")).await?;
+    let a = classic();
+    let mut b = classic();
+    b.addr.set_port(2426);
+    let (first, second) = (peer_key(&a)?, peer_key(&b)?);
+    let mut ids = vec![];
+    for packet in 1..=5 {
+        ids.push(
+            db.append("room:local", &a, packet, "source".into(), false, None)
+                .await?
+                .id,
+        );
+    }
+    let destinations = [
+        (&a, &first, vec![ids[0], ids[1], ids[2]]),
+        (&b, &second, vec![ids[3], ids[4]]),
+    ];
+    for (peer, key, sources) in destinations {
+        let links: Vec<_> = sources.iter().map(|id| vec![*id]).collect();
+        db.schedule_forward(
+            key,
+            peer,
+            &vec![text(None); links.len()],
+            "room:local",
+            &links,
+        )
+        .await?;
+    }
+    let deletion = Change::Delete {
+        ids: vec![ids[0], ids[1]],
+    };
+    assert_eq!(
+        db.change_with_destinations("room:local", deletion).await?,
+        [first.as_str()]
+    );
+    assert!(
+        db.change_with_destinations("elsewhere", Change::Clear { through: ids[4] })
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        db.change_with_destinations("room:local", Change::Clear { through: ids[2] })
+            .await?,
+        [first.as_str()]
+    );
+    assert!(!db.has_pending(&first).await?);
+    assert!(db.has_pending(&second).await?);
+    assert!(db.recalled_destinations(&ids[3..]).await?.is_empty());
+    for id in &ids[3..] {
+        sqlx::query("INSERT OR IGNORE INTO message_context(id) VALUES(?)")
+            .bind(id)
+            .execute(&db.0)
+            .await?;
+        sqlx::query("UPDATE message_context SET recalled=1 WHERE id=?")
+            .bind(id)
+            .execute(&db.0)
+            .await?;
+    }
+    assert_eq!(
+        db.recalled_destinations(&ids[3..4]).await?,
+        [second.as_str()]
+    );
+    assert_eq!(
+        db.recalled_destinations(&ids[3..]).await?,
+        [second.as_str()]
+    );
+    assert!(!db.has_pending(&second).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn forwarding_links_are_atomic_and_invalidate_only_affected_rows() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("forward.sqlite");
@@ -574,7 +647,10 @@ async fn automatic_selection_respects_manual_edits_identity_mcp_and_retry_channe
     assert!(db.claim_content(&key, &peer, mcp, Manual).await?.is_none());
     assert!(db.claim_waiting_text(&key, &peer, mcp).await?.is_none());
     assert!(db.has_pending(&key).await?);
-    assert_eq!(db.next_pending(&key, &peer, (false, false)).await?, Some((mcp, Next::Mcp)));
+    assert_eq!(
+        db.next_pending(&key, &peer, (false, false)).await?,
+        Some((mcp, Next::Mcp))
+    );
     assert!(db.cancel_mcp_text(&"b".repeat(32)).await?);
     let file = snapshot(tmp.path().join("ordinary"), 4, None);
     let folder = snapshot(tmp.path().join("folder"), 7, Some(3));

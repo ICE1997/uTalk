@@ -30,6 +30,7 @@ pub(super) async fn write_events(
         if let Some(bridge) = app.try_state::<mcp::Bridge>() {
             bridge.observe(&notice);
         }
+        delivery.wake_recalled_forwards(&notice).await;
         if let Notice::Revisions { key, messages } = notice {
             if !key.starts_with("room:") && messages.iter().any(|m| m.recalled) {
                 delivery.text_committed(&key);

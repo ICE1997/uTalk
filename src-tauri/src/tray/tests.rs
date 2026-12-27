@@ -283,11 +283,16 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
         .remove(0)
         .peer;
     let report = crate::rooms::send_batch(
+        app.clone(),
         app.state(),
         app.state(),
         vec![peer.clone()],
         "群发测试".into(),
         vec![],
+        crate::rooms::BatchOptions {
+            routes: vec![None],
+            pictures: vec![],
+        },
     )
     .await?;
     if report[0].submitted.len() != 1 {

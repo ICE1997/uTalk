@@ -6,9 +6,10 @@ publish.workspace = true
 
 [features]
 default = ["history"]
-history = ["dep:utalk-storage", "dep:serde", "dep:thiserror", "dep:uuid"]
+history = ["dep:futures-util", "dep:utalk-storage", "dep:serde", "dep:thiserror", "dep:uuid"]
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 utalk-core.workspace = true
 utalk-domain.workspace = true
 utalk-storage = { workspace = true, optional = true }

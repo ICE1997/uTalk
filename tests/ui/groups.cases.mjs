@@ -56,6 +56,45 @@ test("创建群聊、隔离旧端、提及、引用、回执、撤回和更名",
   await page.locator(".conversation h2").getByText("设计小组").waitFor();
 });
 
+test("群发混选在线和离线收件人，图片和文字可在原单聊独立取消", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    window.peerOffline("a");
+    window.pickImage = true;
+  });
+  await click("群聊");
+  await click("群发消息");
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .locator(".room-row")
+    .filter({ hasText: "林清" })
+    .filter({ hasText: "离线" })
+    .click();
+  await dialog.locator(".room-row").filter({ hasText: "陈松" }).click();
+  await dialog.getByLabel("群发文字").fill("附件稍后查看");
+  await click("选择群发文件");
+  await dialog.getByLabel(/作为图片发送/).check();
+  await click("下一步");
+  await dialog.getByText(/林清.*待发/).waitFor();
+  await click("确认群发");
+  await dialog.getByText("已加入待发 2 项").waitFor();
+  await dialog.getByText(/已送达 2 \/ 2/).waitFor();
+  const args = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "send_batch").args,
+  );
+  assert.deepEqual(args.options.routes, [{ key: "a", wait: true }, null]);
+  assert.deepEqual(args.options.pictures, ["photo-token"]);
+  await click("完成");
+  await click("会话");
+  await page.getByText("林清", { exact: true }).first().click();
+  const queued = page.locator(".queued-line");
+  await queued.getByText("附件稍后查看").waitFor();
+  assert.equal(await queued.count(), 2);
+  await queued.first().getByRole("button", { name: "取消待发消息" }).click();
+  await queued.getByText("附件稍后查看").waitFor({ state: "detached" });
+  assert.equal(await queued.count(), 1);
+});
+
 test("分组群发先确认，发送给内网通和 uTalk 的文件使用选择凭据", async (t) => {
   const { page, click, shot } = await screen(t);
   await click("群聊");

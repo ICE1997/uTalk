@@ -1,17 +1,23 @@
 import { messageApi } from "@/api/messages";
 import { groupApi } from "@/api/groups";
 import type { Contact, Message } from "@/types/session";
-import { canFiles, canText, peerInfo, useSession } from "@/stores/session";
+import { peerInfo, useSession } from "@/stores/session";
+import {
+  destination,
+  directCandidate,
+  safeCandidates,
+} from "./recipientDelivery";
 import { target } from "@/features/groups/rooms";
 import { heading } from "@/features/chat/transcript";
 
 export function eligible(p: Contact, files: boolean) {
   return (
-    p.online &&
     !p.changed &&
     (p.seat
-      ? p.seat.state === "active" && (!p.seat.native || p.seat.native.synced)
-      : canText(p) && (!files || canFiles(p)))
+      ? p.online &&
+        p.seat.state === "active" &&
+        (!p.seat.native || p.seat.native.synced)
+      : directCandidate(p, files))
   );
 }
 export const cardSupported = (p: Contact) =>
@@ -37,6 +43,15 @@ export function unchanged(
           .sort()
           .join(",")
     );
+  if (destination(p, files)) {
+    return (
+      !!destination(current, files) &&
+      p.key === current.key &&
+      (p.fingerprint
+        ? p.fingerprint === current.fingerprint
+        : p.nwt_uid === current.nwt_uid && p.addr === current.addr)
+    );
+  }
   return (
     !current.seat &&
     p.addr === current.addr &&
@@ -80,7 +95,7 @@ export function plan(
     return jobs;
   });
 }
-export async function submit(key: string, job: Job) {
+async function submit(key: string, job: Job) {
   const state = useSession.getState();
   const p = state.peers[job.peer.key];
   if (!state.mode || !unchanged(job.peer, p, job.text === undefined))
@@ -115,4 +130,69 @@ export async function submit(key: string, job: Job) {
   )
     throw Error("对方的 GBK 编码无法显示部分字符");
   return messageApi.send({ peer: peerInfo(p), text, source });
+}
+
+// A recipient's complete selection is submitted in order. Pending transcripts
+// and their attachments are inserted atomically, with no path from the WebView.
+export async function submitSelection(
+  key: string,
+  jobs: Job[],
+  progress: (count: number) => void,
+) {
+  const groups = new Map<string, Job[]>();
+  for (const job of jobs) {
+    const list = groups.get(job.peer.key) ?? [];
+    list.push(job);
+    groups.set(job.peer.key, list);
+  }
+  const allowed = new Set(
+    safeCandidates(Object.values(useSession.getState().peers)),
+  );
+  async function deliver(list: Job[]): Promise<Failure[]> {
+    const first = list[0];
+    const state = useSession.getState();
+    const p = state.peers[first.peer.key];
+    const files = list.some((job) => job.text === undefined);
+    if (
+      !allowed.has(p) ||
+      !unchanged(first.peer, p, files) ||
+      state.selected !== key
+    )
+      return list.map((job) => ({
+        job,
+        reason: "接收方或会话已变化，请重新核对",
+      }));
+    const to = destination(p, files);
+    if (to) {
+      try {
+        const result = await messageApi.forwardDirect({
+          plan: {
+            source: key,
+            peer: peerInfo(p),
+            target: to,
+            items: list.map(({ ids, text }) => ({ ids, text })),
+          },
+        });
+        return list.flatMap((job, i) => {
+          const reason = result.errors[i];
+          return reason ? [{ job, reason }] : [];
+        });
+      } catch (e) {
+        return list.map((job) => ({ job, reason: String(e) }));
+      } finally {
+        progress(list.length);
+      }
+    }
+    const failures: Failure[] = [];
+    for (const job of list) {
+      try {
+        await submit(key, job);
+      } catch (e) {
+        failures.push({ job, reason: String(e) });
+      }
+      progress(1);
+    }
+    return failures;
+  }
+  return (await Promise.all(Array.from(groups.values(), deliver))).flat();
 }

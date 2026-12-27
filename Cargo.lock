@@ -4884,6 +4884,7 @@ dependencies = [
 name = "utalk-service"
 version = "1.7.0"
 dependencies = [
+ "futures-util",
  "serde",
  "tempfile",
  "thiserror 2.0.24",

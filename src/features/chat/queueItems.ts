@@ -99,6 +99,7 @@ export function describe(person: Contact | undefined, item: Item) {
   if (item.state === "sending") return "发送中";
   if (item.state === "unknown") return "结果未知，请核对记录";
   if (item.state === "changed") {
+    if (item.forwarded) return "原消息或附件已失效，请重新转发";
     if (item.reply != null)
       return item.images
         ? "引用或图片已失效，请重新选择"

@@ -78,6 +78,12 @@ impl Events for Desktop {
     fn changed(&self, key: &str) {
         let _ = self.0.emit("utalk-outbox", key);
     }
+
+    fn wake_mcp(&self) {
+        if let Some(bridge) = self.0.try_state::<crate::mcp::Bridge>() {
+            bridge.wake_outbox();
+        }
+    }
 }
 
 pub(crate) fn start(app: &AppHandle, handle: &Handle, roster: Roster) -> Delivery {
