@@ -427,6 +427,7 @@ function desktop() {
     manual: [],
     autoConnect: false,
     nwt: true,
+    nativeOnly: false,
     department: "",
   };
   const calls = (window.calls = []);
@@ -1551,6 +1552,12 @@ test("原生单聊图文同一气泡，双击复制文字，从图片撤回整�
   assert.equal(await doc.count(), 0);
   assert.equal(await page.locator(".recalled").count(), 1);
 });
+const savedNetworkPrefs = (page) =>
+  page.evaluate(
+    () =>
+      window.calls.findLast((c) => c.cmd === "configure_network").args.prefs,
+  );
+
 test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可重试", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.reload({ waitUntil: "networkidle" });
@@ -1573,13 +1580,45 @@ test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可�
   await click("设置");
   await click("网络与连接");
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("通信网卡").waitFor();
+  const content = dialog.locator(".preferences-content");
+  const broadcast = dialog.getByRole("switch", { name: "广播发现" });
+  const startup = dialog.getByRole("switch", { name: "启动后自动上线" });
+  await broadcast.waitFor();
+  assert.ok(await broadcast.isChecked());
+  assert.equal(
+    await dialog.getByRole("group", { name: "网络选项" }).count(),
+    0,
+  );
+  assert.equal(
+    await dialog.getByRole("button", { name: "连接方式" }).count(),
+    0,
+  );
+  assert.doesNotMatch(await content.innerText(), /127\.0\.0\.1:2425/);
+  for (const name of ["定向地址", "高级设置", "网络诊断"])
+    await dialog.getByRole("button", { name, exact: true }).waitFor();
+  await startup.click();
+  await dialog.getByText("已保存", { exact: true }).waitFor();
+  assert.ok(await startup.isChecked());
+  assert.equal((await savedNetworkPrefs(page)).autoConnect, true);
   assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await shot("network-settings-small");
   await click("网络诊断");
-  await dialog.getByText("连接日志", { exact: true }).waitFor();
+  const log = dialog.getByText(/已发送上线通知/);
+  assert.ok(!(await log.isVisible()));
+  await dialog.getByText("连接日志", { exact: true }).click();
+  await log.waitFor();
+  assert.ok(
+    await content.evaluate((el) => {
+      el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+      return el.scrollTop > 0;
+    }),
+  );
+  await click("返回网络与连接");
+  await broadcast.waitFor();
+  assert.equal(await content.evaluate((el) => el.scrollTop), 0);
+  assert.ok(await startup.isChecked());
   await click("返回设置");
-  await dialog.getByRole("group", { name: "设置分类" }).waitFor();
+  await dialog.getByLabel("显示昵称").waitFor();
 });
 test("定向地址批量校验、重叠网卡和跨网段提示", async (t) => {
   const { page, click, shot } = await screen(t);
@@ -3293,25 +3332,35 @@ test("大部门按需展开，搜索仍可直接定位第 2048 人", async (t) =
   assert.equal(await page.getByLabel("输入消息").count(), 0);
 });
 
-test("添加联系人只需 IP，网络设置不再提供导入入口", async (t) => {
+test("添加联系人直达定向地址，返回保留未提交 IP，网络设置无导入入口", async (t) => {
   const { page, click } = await screen(t);
   const modal = page.getByRole("dialog");
   await click("添加联系人");
-  await modal.getByLabel("通过 IP 添加联系人").waitFor();
-  const tabs = modal.getByRole("group", { name: "网络选项" });
-  assert.deepEqual(await tabs.getByRole("button").allTextContents(), [
-    "连接方式",
-    "定向地址",
-    "网络诊断",
-  ]);
-  for (const name of ["定向地址", "连接方式"]) {
-    await click(name);
+  const input = modal.getByLabel("通过 IP 添加联系人");
+  await input.fill("192.0.2.97");
+  async function noImport() {
     assert.equal(
       await modal.locator('input[type="file"], textarea').count(),
       0,
     );
     assert.doesNotMatch(await modal.innerText(), /导入|选择文件/);
   }
+  await noImport();
+  await click("返回网络与连接");
+  await modal.getByRole("switch", { name: "广播发现" }).waitFor();
+  await noImport();
+  await click("定向地址");
+  assert.equal(await input.inputValue(), "192.0.2.97");
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "configure_network"),
+    ),
+    false,
+  );
+  await click("返回网络与连接");
+  await click("高级设置");
+  await modal.getByLabel("通信网卡").waitFor();
+  await noImport();
   await modal.getByText("本机内网通通讯录 · 1 人").waitFor();
   assert.ok(await modal.getByLabel("清除本机内网通通讯录").isDisabled());
   await page.keyboard.press("Escape");
@@ -3355,6 +3404,7 @@ test("旧版离线名片和部门仍可查看，仅断开后可确认清除", as
   await click("网络与连接");
   const modal = page.getByRole("dialog");
   await page.setViewportSize({ width: 390, height: 680 });
+  await click("高级设置");
   const clear = modal.getByRole("button", { name: "清除本机内网通通讯录" });
   await modal.getByText("本机内网通通讯录 · 1 人").waitFor();
   await modal.getByRole("button", { name: "开始发现" }).click();
@@ -3396,13 +3446,18 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
       .then((v) => v.join(",")),
     "1,1,1,1,0,1",
   );
+  assert.equal(
+    await diagnostic.getByRole("button", { name: "开始记录命令号" }).count(),
+    0,
+  );
+  await click("原生命令记录");
   await click("开始记录命令号");
   await diagnostic.getByText("接收 · 9876 · 未识别").waitFor();
   await click("停止并清空");
   await diagnostic
     .getByLabel("原生命令", { exact: true })
     .waitFor({ state: "detached" });
-  await diagnostic.locator("summary").click();
+  await diagnostic.locator(".diagnostic-events summary").click();
   await diagnostic.getByText("原生会话断开").waitFor();
   await shot("diagnostics");
   await page.evaluate(() => (window.cancelSave = true));
@@ -3421,7 +3476,9 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
   );
   assert.deepEqual(args, [{}, {}]);
   await page.evaluate(() => (window.portBusy = true));
+  await click("返回网络与连接");
   await click("定向地址");
+  await click("返回网络与连接");
   await click("网络诊断");
   await diagnostic.getByText(/约 8 秒后重试/).waitFor();
   await page.setViewportSize({ width: 760, height: 510 });
@@ -3679,22 +3736,32 @@ test("仅内网通原生模式显示实际服务端口，可建原生群且保�
   const { page, click, shot } = await screen(t);
   await click("设置");
   await click("网络与连接");
+  await click("高级设置");
   const modal = page.getByRole("dialog");
-  const toggle = modal.getByRole("switch", { name: "仅使用内网通原生协议" });
-  assert(await toggle.isDisabled());
+  await modal.getByLabel("通信网卡").waitFor();
+  const protocols = modal.getByRole("radiogroup", { name: "通信协议" });
+  const radio = (name) => protocols.getByRole("radio", { name, exact: true });
+  const modes = ["兼容模式", "仅内网通", "关闭内网通"];
+  assert.ok(await radio("兼容模式").isChecked());
+  for (const name of modes) assert.ok(await radio(name).isDisabled());
   await modal.getByRole("button", { name: "断开连接" }).click();
-  await toggle.click();
+  await modal.getByRole("button", { name: "开始发现" }).waitFor();
+  for (const name of modes) assert.ok(await radio(name).isEnabled());
+  await radio("仅内网通").click();
   await modal.getByText("已保存", { exact: true }).waitFor();
-  assert(
-    await modal.getByRole("switch", { name: "内网通设备发现" }).isDisabled(),
-  );
+  assert.ok(await radio("仅内网通").isChecked());
+  const { nwt, nativeOnly } = await savedNetworkPrefs(page);
+  assert.deepEqual([nwt, nativeOnly], [true, true]);
   await modal.getByText(/2425 已停用/).waitFor();
   await shot("native-mode");
   await modal.getByRole("button", { name: "开始发现" }).click();
   await modal.getByText("仅内网通原生", { exact: true }).waitFor();
+  for (const name of modes) assert.ok(await radio(name).isDisabled());
   await page.evaluate(() => window.presence("media"));
+  await click("返回网络与连接");
   await click("网络诊断");
   await modal.getByText(/不监听 UDP \/ TCP 2425/).waitFor();
+  await modal.getByText("连接日志", { exact: true }).click();
   await modal.getByText(/192\.0\.2\.13:9012.*原生图文与文件已连接/).waitFor();
   await shot("native-ports");
   await page.setViewportSize({ width: 390, height: 680 });
@@ -3787,13 +3854,15 @@ test("个人资料在线一次保存头像、签名、状态和部门，切换�
   await page.locator(".self-avatar img").waitFor();
   await shot("native-card");
   await click("网络与连接");
-  const discovery = modal.getByRole("switch", { name: "内网通设备发现" });
-  await discovery.waitFor();
-  assert.ok(await discovery.isDisabled());
+  await click("网络诊断");
   await modal
     .getByText(/127\.0\.0\.1:2425/)
     .first()
     .waitFor();
+  await click("返回网络与连接");
+  await click("高级设置");
+  const off = modal.getByRole("radio", { name: "关闭内网通", exact: true });
+  assert.ok(await off.isDisabled());
   for (const field of [department, signature, status, avatarInput]) {
     assert.equal(await field.count(), 0);
   }
@@ -3814,19 +3883,25 @@ test("个人资料在线一次保存头像、签名、状态和部门，切换�
   assert.equal(await page.evaluate(() => window.ownCard.avatar), null);
   assert.equal(await page.locator(".self-avatar img").count(), 0);
   await click("网络与连接");
-  assert.ok(await discovery.isDisabled());
+  await click("高级设置");
+  assert.ok(await off.isDisabled());
   await modal.getByRole("button", { name: "断开连接" }).click();
-  await discovery.click();
+  await off.click();
   await modal.getByText("已保存", { exact: true }).waitFor();
-  const prefs = await page.evaluate(
-    () =>
-      window.calls.filter((c) => c.cmd === "configure_network").at(-1).args
-        .prefs,
-  );
+  assert.ok(await off.isChecked());
+  const prefs = await savedNetworkPrefs(page);
   assert.equal(prefs.nwt, false);
+  assert.equal(prefs.nativeOnly, false);
   assert.equal(prefs.department, "总部/研发/平台");
   assert.equal(prefs.broadcast, true);
   await shot("network");
+  await modal.getByRole("radio", { name: "兼容模式", exact: true }).click();
+  await modal.getByText("已保存", { exact: true }).waitFor();
+  assert.deepEqual(await savedNetworkPrefs(page), {
+    ...prefs,
+    nwt: true,
+    nativeOnly: false,
+  });
 });
 
 test("个人资料只重试未保存的字段，切换分类保留输入和最新网络选项", async (t) => {
@@ -4088,7 +4163,7 @@ test("统一设置六个分类和 MCP 子页共用固定布局，窄屏下只滚
     ["个人资料", dialog.getByLabel("显示昵称")],
     ["外观与聊天", button("恢复默认外观")],
     ["桌面与文件", dialog.getByText("文件接收目录")],
-    ["网络与连接", dialog.getByLabel("通信网卡")],
+    ["网络与连接", dialog.getByRole("switch", { name: "广播发现" })],
     ["安全与隐私", button("隐私")],
     ["AI 与 MCP", button("新增客户端")],
   ];
@@ -4146,6 +4221,12 @@ test("统一设置六个分类和 MCP 子页共用固定布局，窄屏下只滚
     for (const [label, ready] of pages) {
       await menu.getByRole("button", { name: label }).click();
       await check(label, ready);
+      if (label === "网络与连接" && width === 1080)
+        assert.ok(
+          await content.evaluate(
+            (el) => el.scrollHeight <= el.clientHeight + 1,
+          ),
+        );
       if (label === "AI 与 MCP") {
         for (const action of ["新增客户端", "编辑授权"]) {
           await click(action);

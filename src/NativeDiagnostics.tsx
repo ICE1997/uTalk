@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Download, CircleCheck, CircleAlert, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -100,6 +100,8 @@ function ago(seconds: number) {
   return Math.floor(seconds / 3600) + " 小时前";
 }
 export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
+  const exportHint = useId();
+  const [showCommands, setShowCommands] = useState(false);
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -162,7 +164,12 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
   const tracking = report?.state === "lan" && n?.enabled && !n.secureOnly;
   const warning =
     report?.state === "waiting" ||
-    (tracking && (!n.discovery || !n.sessions || !n.hasTargets || !n.files));
+    (tracking &&
+      (n.retrySeconds !== null ||
+        !n.discovery ||
+        !n.sessions ||
+        !n.hasTargets ||
+        !n.files));
   const counts = [
     ["设备", n?.devices],
     ["名片", n?.profiles],
@@ -175,11 +182,12 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
   return (
     <section className="native-diagnostics" aria-label="内网通原生诊断">
       <div className="network-heading">
-        <strong>内网通原生连接</strong>
+        <strong>内网通连接</strong>
         <Button
           variant="ghost"
           size="sm"
           onClick={save}
+          aria-describedby={exportHint}
           disabled={exporting || !report}
         >
           <Download />
@@ -226,43 +234,7 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
           )}
         </div>
       )}
-      {!report && <p className="hint">{error || "正在读取原生服务状态…"}</p>}
-      {tracking && (
-        <div className="diagnostic-events">
-          <div className="network-heading">
-            <strong>原生命令记录</strong>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={changing}
-              onClick={() => trace(!n.tracing)}
-            >
-              {n.tracing ? "停止并清空" : "开始记录命令号"}
-            </Button>
-          </div>
-          <p className="hint">
-            {n.tracing
-              ? "最近 64 条，随脱敏报告导出。停止记录或重建连接后清空。"
-              : "默认关闭。仅记录收发方向、命令号、识别状态和次数，不保存正文。"}
-          </p>
-          {n.tracing &&
-            (n.commands.length ? (
-              <ol aria-label="原生命令">
-                {n.commands.map(({ outgoing, code, count, known }, i) => (
-                  <li key={i}>
-                    <span>
-                      {outgoing ? "发送" : "接收"} · {code}
-                      {known ? "" : " · 未识别"}
-                    </span>
-                    <small>× {count}</small>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="hint">等待新的原生命令…</p>
-            ))}
-        </div>
-      )}
+      {!report && <p className="hint">{error || "正在检查连接…"}</p>}
       {recovery &&
         !!(
           recovery.wakes ||
@@ -295,9 +267,59 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
           </ol>
         </details>
       )}
-      <p className="hint">
-        报告仅含版本、连接状态、计数和事件代码，不含
-        IP、姓名、设备标识、文件名或消息正文。
+      {tracking && (
+        <div className="diagnostic-events">
+          <div className="diagnostic-trace">
+            <button
+              type="button"
+              aria-expanded={showCommands}
+              aria-label="原生命令记录"
+              onClick={() => setShowCommands(!showCommands)}
+            >
+              <ChevronRight aria-hidden />
+              原生命令记录
+              {n.tracing && <small role="status">记录中</small>}
+            </button>
+            {(showCommands || n.tracing) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={changing}
+                onClick={() => trace(!n.tracing)}
+              >
+                {n.tracing ? "停止并清空" : "开始记录命令号"}
+              </Button>
+            )}
+          </div>
+          {showCommands && (
+            <p className="hint">
+              {n.tracing
+                ? "停止记录或重连后清空。"
+                : "仅记录方向、命令号、识别状态和次数，不含正文。"}
+            </p>
+          )}
+          {showCommands &&
+            n.tracing &&
+            (n.commands.length ? (
+              <ol aria-label="原生命令">
+                {n.commands.map(({ outgoing, code, count, known }, i) => (
+                  <li key={i}>
+                    <span>
+                      {outgoing ? "发送" : "接收"} · {code}
+                      {known ? "" : " · 未识别"}
+                    </span>
+                    <small>× {count}</small>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="hint">等待新的原生命令…</p>
+            ))}
+        </div>
+      )}
+      <p className="hint" id={exportHint}>
+        {n?.tracing && "报告包含最近 64 条命令记录。"}
+        报告不含 IP、姓名、设备标识、文件名或消息正文。
       </p>
       {notice && (
         <p role="status" className="diagnostic-notice">

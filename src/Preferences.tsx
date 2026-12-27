@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { SettingsNavigation, SettingsPage } from "./SettingsPage";
+import type { NetworkPage } from "./NetworkPanel";
 import { useAppearance, defaults, themes, type Appearance } from "./appearance";
 import { ProfileSettings, type ProfileDraft } from "./ProfileSettings";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -291,10 +292,14 @@ export function Preferences({
 }) {
   const [draft, setDraft] = useState<ProfileDraft>({});
   const [page, show] = useState<Category>(addContact ? "network" : "profile");
+  const [networkPage, openNetwork] = useState<NetworkPage>(
+    addContact ? "addresses" : "network",
+  );
   const [home, setHome] = useState<Category>("profile");
   const [pending, setPending] = useState(false);
 
   function choose(category: Category) {
+    if (category === "network") openNetwork("network");
     if (
       category === "profile" ||
       category === "appearance" ||
@@ -352,10 +357,7 @@ export function Preferences({
             <DownloadFolder />
           </SettingsPage>
         ) : page === "network" ? (
-          <NetworkPanel
-            initial={addContact ? "addresses" : "network"}
-            back={back}
-          />
+          <NetworkPanel page={networkPage} open={openNetwork} back={back} />
         ) : page === "security" ? (
           <Security back={back} />
         ) : (

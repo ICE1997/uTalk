@@ -1,100 +1,330 @@
-import { Select } from "./components/ui/select";
 import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
+  Activity,
   Cable,
+  ChevronRight,
+  ContactRound,
   Monitor,
-  Network,
-  Plus,
+  Power,
   Radio,
   RefreshCw,
-  Trash2,
+  SlidersHorizontal,
   WifiOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Select } from "./components/ui/select";
 import { SettingsPage } from "./SettingsPage";
-import { Input } from "@/components/ui/input";
-import {
-  useSession,
-  displayName,
-  canText,
-  discoveryLabel,
-  type NetworkPrefs,
-  type Adapter,
-} from "./session";
-
+import { useSession, canText, type NetworkPrefs } from "./session";
 import { NativeDiagnostics } from "./NativeDiagnostics";
+import { NetworkAddresses } from "./NetworkAddresses";
 import { Directory } from "./Directory";
+import "./network.css";
 
-const tabs = {
-  network: "连接方式",
+const titles = {
+  network: "网络与连接",
   addresses: "定向地址",
+  advanced: "高级设置",
   logs: "网络诊断",
 };
-type NetworkTab = keyof typeof tabs;
-type NetworkEntry = "network" | "addresses";
+export type NetworkPage = keyof typeof titles;
+export type NetworkControls = {
+  disabled: boolean;
+  save: (patch: Partial<NetworkPrefs>, message?: string) => Promise<boolean>;
+};
+const protocols = [
+  {
+    label: "兼容模式",
+    description: "可连接 uTalk、内网通和飞鸽。",
+    nativeOnly: false,
+    nwt: true,
+  },
+  {
+    label: "仅内网通",
+    description:
+      "使用内网通原生协议，消息未加密。停用飞鸽互通、uTalk 加密聊天和 uTalk 群。",
+    nativeOnly: true,
+    nwt: true,
+  },
+  {
+    label: "关闭内网通",
+    description: "停用内网通原生协议，保留 uTalk 和飞鸽互通。",
+    nativeOnly: false,
+    nwt: false,
+  },
+];
 
-function validIp(ip: string) {
-  const parts = ip.split(".");
+function ConnectionStatus({
+  advanced,
+  disabled,
+}: {
+  advanced: boolean;
+  disabled: boolean;
+}) {
+  const { mode, waiting, network, peers, connect, disconnect } = useSession();
+  const local = mode === "local";
+  const prefs = network?.prefs;
+  const nativeOnly = !local && !!prefs?.nativeOnly;
+  const Icon = waiting ? WifiOff : local ? Monitor : mode ? Radio : Cable;
+  const status = waiting
+    ? "等待重连"
+    : local
+      ? "本机测试"
+      : mode
+        ? nativeOnly
+          ? "仅内网通原生"
+          : "局域网已连接"
+        : "未连接";
+  const count = Object.values(peers).filter((p) => p.online && !p.seat).length;
+  function detail() {
+    if (waiting) return waiting + "，每 5 秒自动重试";
+    if (advanced && mode === "lan") return "断开后可切换网卡和协议";
+    if (local) return "仅连接本机回声助手";
+    if (!mode)
+      return prefs?.broadcast === false
+        ? "仅向定向地址发送上线通知"
+        : "上线后自动发现局域网设备";
+    return count ? "已发现 " + count + " 台设备" : "尚未发现设备";
+  }
   return (
-    parts.length === 4 &&
-    parts.every((s) => /^(0|[1-9]\d{0,2})$/.test(s) && Number(s) <= 255) &&
-    ![0, 127].includes(Number(parts[0])) &&
-    Number(parts[0]) < 224
+    <section
+      className="link-summary"
+      data-waiting={!!waiting}
+      data-idle={!mode}
+    >
+      <Icon aria-hidden />
+      <div className="min-w-0 flex-1">
+        <strong>{status}</strong>
+        <p>{detail()}</p>
+      </div>
+      <Button
+        size="sm"
+        variant={mode ? "outline" : "default"}
+        disabled={disabled}
+        onClick={() => (mode ? disconnect() : connect("lan"))}
+      >
+        {mode ? "断开连接" : "开始发现"}
+      </Button>
+    </section>
   );
 }
 
-function addressError(
-  values: string[],
-  prefs: NetworkPrefs,
-  adapters: Adapter[],
-) {
-  if (!values.length || !values.every(validIp))
-    return "请输入有效的对端 IPv4 地址";
-  if (values.some((v) => adapters.some((a) => a.ip === v)))
-    return "不能添加本机地址";
-  if (values.some((v) => prefs.manual.includes(v))) return "这个地址已添加";
-  if (new Set(values).size !== values.length) return "输入中有重复地址";
-  if (prefs.manual.length + values.length > 32) return "最多保存 32 个定向地址";
+function NetworkHome({
+  disabled,
+  save,
+  open,
+}: { open: (page: NetworkPage) => void } & NetworkControls) {
+  const prefs = useSession((s) => s.network?.prefs);
+  const count = prefs?.manual.length ?? 0;
+  const pages = [
+    [
+      "addresses",
+      ContactRound,
+      count ? count + " 个地址" : "通过 IP 添加联系人",
+    ],
+    ["advanced", SlidersHorizontal, "网卡与协议"],
+    ["logs", Activity, "连接状态与日志"],
+  ] as const;
+  return (
+    <div className="network-home">
+      <div className="preference">
+        <Power aria-hidden />
+        <div>
+          <label htmlFor="auto-connect">启动后自动上线</label>
+          <p>仅在可信网络开启</p>
+        </div>
+        <Switch.Root
+          className="setting-switch"
+          aria-label="启动后自动上线"
+          id="auto-connect"
+          checked={prefs?.autoConnect ?? false}
+          disabled={disabled}
+          onCheckedChange={(v) => void save({ autoConnect: v })}
+        >
+          <Switch.Thumb />
+        </Switch.Root>
+      </div>
+      <div className="preference">
+        <Radio aria-hidden />
+        <div>
+          <label htmlFor="broadcast">广播发现</label>
+          <p>
+            {prefs?.broadcast === false
+              ? "仅向定向地址发送上线通知"
+              : count
+                ? "关闭后仅向定向地址发送上线通知"
+                : "关闭前请先添加定向地址"}
+          </p>
+        </div>
+        <Switch.Root
+          className="setting-switch"
+          aria-label="广播发现"
+          id="broadcast"
+          checked={prefs?.broadcast ?? true}
+          disabled={disabled}
+          onCheckedChange={(v) => void save({ broadcast: v })}
+        >
+          <Switch.Thumb />
+        </Switch.Root>
+      </div>
+      <div className="network-links">
+        {pages.map(([page, Icon, hint]) => (
+          <button
+            key={page}
+            type="button"
+            aria-label={titles[page]}
+            onClick={() => open(page)}
+          >
+            <Icon aria-hidden />
+            <span>{titles[page]}</span>
+            <small>{hint}</small>
+            <ChevronRight aria-hidden />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
-// Show subnet matches, not a guessed OS route (VPN route metrics may differ).
-function subnetHint(addr: string, adapters: Adapter[], selected: string) {
-  const numeric = (ip: string) =>
-    ip.split(".").reduce((n, v) => n * 256 + Number(v), 0);
-  const matches = adapters
-    .filter(
-      (a) =>
-        a.prefix > 0 &&
-        a.prefix <= 32 &&
-        (numeric(a.ip) ^ numeric(addr)) >>> (32 - a.prefix) === 0,
-    )
-    .sort((a, b) => b.prefix - a.prefix);
-  if (selected && !adapters.some((a) => a.id === selected))
-    return "已选网卡暂不可用";
-  const match = selected ? matches.find((a) => a.id === selected) : matches[0];
-  if (!match)
-    return matches.length
-      ? "目标匹配其他网卡，请检查所选网卡"
-      : "跨网段，请确认双向可达";
-  const overlap = !selected && matches.some((a) => a.id !== match.id);
+function RefreshAdapters({
+  loading,
+  reload,
+  disabled,
+}: {
+  loading: boolean;
+  reload: () => void;
+  disabled: boolean;
+}) {
   return (
-    (overlap ? "多网卡匹配，最长前缀 " : "同网段 ") +
-    match.name +
-    " /" +
-    match.prefix
+    <Button variant="ghost" size="sm" disabled={disabled} onClick={reload}>
+      <RefreshCw className={loading ? "animate-spin" : ""} /> 刷新网卡
+    </Button>
+  );
+}
+
+function ProtocolOptions({ disabled, save }: NetworkControls) {
+  const prefs = useSession((s) => s.network?.prefs);
+  return (
+    <fieldset
+      className="network-protocols"
+      disabled={disabled}
+      role="radiogroup"
+      aria-label="通信协议"
+    >
+      <legend>通信协议</legend>
+      {protocols.map(({ label, description, nwt, nativeOnly }) => {
+        const checked =
+          !!prefs?.nativeOnly === nativeOnly && (prefs?.nwt !== false) === nwt;
+        return (
+          <label key={label}>
+            <input
+              type="radio"
+              name="protocol"
+              aria-label={label}
+              aria-describedby={"protocol-" + label}
+              checked={checked}
+              onChange={() => void save({ nativeOnly, nwt })}
+            />
+            <span>
+              {label}
+              <small id={"protocol-" + label}>
+                {description}
+                {nativeOnly && checked && " 2425 已停用。"}
+              </small>
+            </span>
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+function NetworkLogs({
+  refreshing,
+  refreshButton,
+}: {
+  refreshing: boolean;
+  refreshButton: React.ReactNode;
+}) {
+  const { peers, mode, bound, waiting, tcp, network, log } = useSession();
+  const adapters = network?.interfaces ?? [];
+  const discovered = Object.values(peers).filter((p) => p.online && !p.seat);
+  const online = discovered.filter(canText);
+  const nwt = online.filter((p) => p.client === "内网通").length;
+  const nativeOnly = mode === "lan" && network?.prefs.nativeOnly;
+  return (
+    <div className="network-body">
+      <NativeDiagnostics
+        key={String(mode) + bound + waiting}
+        refreshing={refreshing}
+      />
+      <div className="network-heading">
+        <strong>本机 IPv4</strong>
+        {refreshButton}
+      </div>
+      {bound && (
+        <p className="hint">
+          UDP {bound} ·{" "}
+          {nativeOnly ? "仅内网通原生" : tcp ? "TCP 文件可用" : "仅文字"}
+        </p>
+      )}
+      {adapters.map((a) => (
+        <div className="network-row" key={a.id + a.ip}>
+          <Cable aria-hidden />
+          <span className="truncate" title={a.name}>
+            {a.name}
+          </span>
+          {a.ip === bound.split(":")[0] && <small>监听中</small>}
+          <code>
+            {a.ip}/{a.prefix}
+          </code>
+        </div>
+      ))}
+      {!adapters.length && (
+        <p className="hint">
+          {refreshing ? "正在读取网卡…" : "没有可用的局域网网卡"}
+        </p>
+      )}
+
+      <details className="network-log">
+        <summary>
+          <ChevronRight aria-hidden />
+          连接日志
+        </summary>
+        <p className="protocol-note">
+          在线 {discovered.length}　可聊天 {online.length}（内网通 {nwt}
+          ，IPMsg {online.length - nwt}）　仅名片{" "}
+          {discovered.filter((p) => !canText(p) && p.native_profile).length}
+          　仅发现{" "}
+          {
+            discovered.filter((p) => p.discovery_only && !p.native_profile)
+              .length
+          }
+        </p>
+
+        <p className="hint">仅本机显示，不随报告导出。</p>
+        <div className="log">
+          {log.length ? (
+            log.map((line, i) => <p key={i}>{line}</p>)
+          ) : (
+            <p className="network-blank">暂无网络事件</p>
+          )}
+        </div>
+      </details>
+    </div>
   );
 }
 
 export function NetworkPanel({
-  initial,
+  page,
+  open,
   back,
 }: {
-  initial: NetworkEntry;
-  back?: () => void;
+  page: NetworkPage;
+  open: (value: NetworkPage) => void;
+  back: () => void;
 }) {
-  const [tab, setTab] = useState<NetworkTab>(initial);
   const [ip, setIp] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -107,23 +337,21 @@ export function NetworkPanel({
     mode,
     bound,
     waiting,
-    tcp,
-    peers,
-    log,
     busy,
-    connect,
-    disconnect,
-    refresh,
     error: sessionError,
   } = useSession();
   const disabled = pending || busy || loading || !network;
   const prefs = network?.prefs;
   const adapters = network?.interfaces ?? [];
-  const discovered = Object.values(peers).filter((p) => p.online && !p.seat);
-  const online = discovered.filter(canText);
-  const nwt = online.filter((p) => p.client === "内网通").length;
-  const local = mode === "local";
-  const nativeOnly = !local && !!prefs?.nativeOnly;
+  const home = page === "network";
+  const advanced = page === "advanced";
+  function feedback(message: string, failed = false) {
+    setNotice(failed ? "" : message);
+    setError(failed ? message : "");
+  }
+  useEffect(() => {
+    feedback("");
+  }, [page]);
   useEffect(() => {
     if (!isTauri()) return;
     let active = true;
@@ -139,7 +367,7 @@ export function NetworkPanel({
     };
   }, [inspect, bound, waiting]);
   async function save(patch: Partial<NetworkPrefs>, message = "已保存") {
-    if (!prefs || disabled) return;
+    if (!prefs || disabled) return false;
     setPending(true);
     setError("");
     setNotice("");
@@ -149,32 +377,12 @@ export function NetworkPanel({
       return true;
     } catch (e) {
       setError(String(e));
+      return false;
     } finally {
       setPending(false);
     }
   }
-  async function add() {
-    if (!prefs) return;
-    const values = ip
-      .trim()
-      .split(/[\s,，、;；]+/u)
-      .filter(Boolean);
-    const issue = addressError(values, prefs, adapters);
-    if (issue) {
-      setError(issue);
-      setNotice("");
-      return;
-    }
-    if (
-      await save(
-        { manual: [...prefs.manual, ...values] },
-        mode === "lan"
-          ? "已添加，连接可用时将定向发现"
-          : "已保存，连接局域网后生效",
-      )
-    )
-      setIp("");
-  }
+
   async function reload() {
     setLoading(true);
     setError("");
@@ -187,384 +395,91 @@ export function NetworkPanel({
       setLoading(false);
     }
   }
-  const Icon = waiting ? WifiOff : local ? Monitor : mode ? Radio : Cable;
+
+  const refreshButton = (
+    <RefreshAdapters
+      loading={loading}
+      disabled={!isTauri() || pending || busy || loading}
+      reload={reload}
+    />
+  );
+  const issue =
+    error || (home || advanced || page === "addresses" ? sessionError : "");
   return (
     <SettingsPage
-      title="网络与连接"
-      back={back}
+      title={titles[page]}
+      back={home ? back : () => open("network")}
+      backLabel={home ? "返回设置" : "返回网络与连接"}
       busy={pending}
       className="network-dialog"
+      actions={
+        notice &&
+        !issue && (
+          <span role="status" className="truncate text-xs text-primary">
+            {notice}
+          </span>
+        )
+      }
     >
-      <section className="link-summary" data-waiting={!!waiting}>
-        <Icon aria-hidden />
-        <div className="min-w-0 flex-1">
-          <strong>
-            {waiting
-              ? "等待重连"
-              : local
-                ? "本机测试"
-                : mode
-                  ? nativeOnly
-                    ? "仅内网通原生"
-                    : "局域网已连接"
-                  : "未连接"}
-          </strong>
-          <p>
-            {waiting
-              ? "每 5 秒自动重试"
-              : nativeOnly
-                ? "UDP 9011 / 9012 · 2425 已停用"
-                : mode
-                  ? "UDP " + bound + " · " + (tcp ? "TCP 文件可用" : "仅文字")
-                  : prefs?.broadcast === false
-                    ? "仅定向发现 · UDP 2425"
-                    : "广播发现 · UDP 2425"}
-          </p>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={disabled}
-          onClick={() => (mode ? disconnect() : connect("lan"))}
-        >
-          {mode ? "断开连接" : "开始发现"}
-        </Button>
-      </section>
-      {waiting && <p className="text-destructive">{waiting}</p>}
-      <div className="network-nav" role="group" aria-label="网络选项">
-        {(Object.keys(tabs) as NetworkTab[]).map((id) => (
-          <button
-            disabled={pending}
-            key={id}
-            aria-pressed={tab === id}
-            onClick={() => {
-              setTab(id);
-              setNotice("");
-              setError("");
-            }}
-          >
-            {tabs[id]}
-          </button>
-        ))}
-      </div>
-      <div className="network-body">
-        {tab === "network" && (
-          <>
-            <div className="network-heading">
-              <label htmlFor="adapter">通信网卡</label>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={reload}
-                disabled={!isTauri() || pending || loading}
-              >
-                <RefreshCw className={loading ? "animate-spin" : ""} /> 刷新网卡
-              </Button>
-            </div>
-            <Select
-              id="adapter"
-              disabled={disabled || mode === "lan"}
-              value={prefs?.adapter ?? ""}
-              onChange={(e) => void save({ adapter: e.target.value })}
-            >
-              <option value="">自动（所有网卡）</option>
-              {prefs?.adapter &&
-                !adapters.some((i) => i.id === prefs.adapter) && (
-                  <option value={prefs.adapter}>已选网卡暂不可用</option>
-                )}
-              {adapters
-                .filter(
-                  (a, i) => adapters.findIndex((v) => v.id === a.id) === i,
-                )
-                .map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name} · {a.ip}
-                  </option>
-                ))}
-            </Select>
-            {mode === "lan" && (
-              <p className="hint">断开后可切换网卡和内网通模式。</p>
-            )}
-            <div className="preference">
-              <Radio aria-hidden />
-              <div>
-                <label htmlFor="broadcast">广播发现</label>
-                <p>关闭后仅向定向地址发送上线通知。</p>
-              </div>
-              <Switch.Root
-                className="setting-switch"
-                aria-label="广播发现"
-                id="broadcast"
-                checked={prefs?.broadcast ?? true}
-                disabled={disabled}
-                onCheckedChange={(v) => void save({ broadcast: v })}
-              >
-                <Switch.Thumb />
-              </Switch.Root>
-            </div>
-            <div className="preference">
-              <Network aria-hidden />
-              <div>
-                <label htmlFor="auto-connect">启动后自动上线</label>
-                <p>仅在可信网络开启。</p>
-              </div>
-              <Switch.Root
-                className="setting-switch"
-                aria-label="启动后自动上线"
-                id="auto-connect"
-                checked={prefs?.autoConnect ?? false}
-                disabled={disabled}
-                onCheckedChange={(v) => void save({ autoConnect: v })}
-              >
-                <Switch.Thumb />
-              </Switch.Root>
-            </div>
-            <div className="preference">
-              <Radio aria-hidden />
-              <div>
-                <label htmlFor="nwt">内网通设备发现</label>
-                <p>使用 UDP 9011、9012，无需飞鸽或飞秋互通。</p>
-              </div>
-              <Switch.Root
-                className="setting-switch"
-                aria-label="内网通设备发现"
-                id="nwt"
-                checked={prefs?.nwt ?? true}
-                disabled={disabled || mode === "lan" || !!prefs?.nativeOnly}
-                onCheckedChange={(v) => void save({ nwt: v })}
-              >
-                <Switch.Thumb />
-              </Switch.Root>
-            </div>
-            <div className="preference">
-              <Cable aria-hidden />
-              <div>
-                <label htmlFor="native-only">仅使用内网通原生协议</label>
-                <p id="native-only-note">
-                  不占用 2425 端口。停用飞鸽互通、uTalk 加密聊天和 uTalk
-                  群。原生消息未加密。
-                </p>
-              </div>
-              <Switch.Root
-                className="setting-switch"
-                aria-label="仅使用内网通原生协议"
-                aria-describedby="native-only-note"
-                id="native-only"
-                checked={prefs?.nativeOnly ?? false}
-                disabled={disabled || mode === "lan"}
-                onCheckedChange={(v) =>
-                  void save({ nativeOnly: v, nwt: v || prefs?.nwt !== false })
-                }
-              >
-                <Switch.Thumb />
-              </Switch.Root>
-            </div>
-            <Directory
-              disabled={disabled}
-              pending={setPending}
-              finish={(message, failed) => {
-                setError(failed ? message : "");
-                setNotice(failed ? "" : message);
-              }}
-            />
-          </>
-        )}
-        {tab === "addresses" && (
-          <>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void add();
-              }}
-            >
-              <label htmlFor="manual-ip">通过 IP 添加联系人</label>
-              <div className="flex gap-2 mt-2">
-                <Input
-                  id="manual-ip"
-                  value={ip}
-                  onChange={(e) => {
-                    setIp(e.target.value);
-                    setError("");
-                    setNotice("");
-                  }}
-                  placeholder="例如 192.168.1.25"
-                  maxLength={640}
-                  onPaste={(e) => {
-                    const value = e.clipboardData.getData("text/plain");
-                    if (!/[\r\n]/.test(value)) return;
-                    e.preventDefault();
-                    const input = e.currentTarget;
-                    setIp(
-                      ip.slice(0, input.selectionStart ?? 0) +
-                        value.replace(/[\r\n]+/g, " ") +
-                        ip.slice(input.selectionEnd ?? ip.length),
-                    );
-                    setError("");
-                    setNotice("");
-                  }}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <Button type="submit" disabled={disabled || !ip.trim()}>
-                  <Plus />
-                  添加
-                </Button>
-              </div>
-            </form>
-            <p className="hint">
-              多个地址用空格、逗号或换行分隔。跨网段需双向可达。
-            </p>
-            <div className="network-heading mt-4">
-              <strong>已保存地址 · {prefs?.manual.length ?? 0}/32</strong>
-              {mode === "lan" && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={disabled}
-                  onClick={refresh}
-                >
-                  <RefreshCw />
-                  重新发现
-                </Button>
-              )}
-            </div>
-            {!prefs?.manual.length && (
-              <p className="network-blank">暂无定向地址</p>
-            )}
-            {prefs?.manual.map((addr) => {
-              const peer = discovered.find((p) => p.addr === addr + ":2425");
-              const old =
-                !peer &&
-                Object.values(peers).find(
-                  (p) =>
-                    !p.seat &&
-                    !p.online &&
-                    p.addr === addr + ":2425" &&
-                    p.nwt_uid,
-                );
-              const moved =
-                old && discovered.find((p) => p.nwt_uid === old.nwt_uid);
-              const hint = moved
-                ? "该设备现在位于 " + moved.addr.split(":")[0]
-                : subnetHint(addr, adapters, prefs.adapter);
-              return (
-                <div className="network-row" key={addr}>
-                  <i
-                    data-active={!!peer && canText(peer)}
-                    data-pending={!!peer && !canText(peer)}
-                  />
-                  <span className="min-w-0">
-                    {addr}
-                    <small className="block truncate" title={hint}>
-                      {hint}
-                    </small>
-                  </span>
-                  <small className="truncate">
-                    {peer
-                      ? peer.native_chat
-                        ? displayName(peer) + " · " + discoveryLabel(peer)
-                        : peer.discovery_only
-                          ? peer.native_profile
-                            ? displayName(peer) + " · 仅名片"
-                            : "仅发现 · 等待原生名片"
-                          : displayName(peer)
-                      : mode === "lan" && !waiting
-                        ? "未收到回应"
-                        : "未连接"}
-                  </small>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={"移除 " + addr}
-                    disabled={disabled}
-                    onClick={() =>
-                      void save(
-                        { manual: prefs.manual.filter((v) => v !== addr) },
-                        "已移除定向地址",
-                      )
-                    }
-                  >
-                    <Trash2 />
-                  </Button>
-                </div>
-              );
-            })}
-          </>
-        )}
-        {tab === "logs" && (
-          <>
-            <NativeDiagnostics
-              key={String(mode) + bound + waiting}
-              refreshing={loading || pending || busy}
-            />
-            <div className="network-heading">
-              <strong>本机 IPv4</strong>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!isTauri() || pending || loading}
-                onClick={reload}
-              >
-                <RefreshCw className={loading ? "animate-spin" : ""} />
-                刷新网卡
-              </Button>
-            </div>
-            {adapters.map((a) => (
-              <div className="network-row" key={a.id + a.ip}>
-                <Cable aria-hidden />
-                <span className="truncate" title={a.name}>
-                  {a.name}
-                </span>
-                {a.ip === bound.split(":")[0] && <small>监听中</small>}
-                <code>
-                  {a.ip}/{a.prefix}
-                </code>
-              </div>
-            ))}
-            {!adapters.length && (
-              <p className="hint">
-                {loading ? "正在读取网卡…" : "没有可用的局域网网卡"}
-              </p>
-            )}
-            <p className="protocol-note">
-              在线 {discovered.length}　可聊天 {online.length}（内网通 {nwt}
-              ，IPMsg {online.length - nwt}）　仅名片{" "}
-              {discovered.filter((p) => !canText(p) && p.native_profile).length}
-              　仅发现{" "}
-              {
-                discovered.filter((p) => p.discovery_only && !p.native_profile)
-                  .length
-              }
-            </p>
-            <div className="network-heading">
-              <strong>连接日志</strong>
-              <small>仅本机显示 · 不随报告导出</small>
-            </div>
-            <div className="log">
-              {log.length ? (
-                log.map((line, i) => <p key={i}>{line}</p>)
-              ) : (
-                <p className="network-blank">暂无网络事件</p>
-              )}
-            </div>
-          </>
-        )}
-      </div>
-      {(error || sessionError) && (
-        <p role="alert" className="text-destructive wrap-anywhere">
-          {error || sessionError}
+      {(home || advanced) && (
+        <ConnectionStatus advanced={advanced} disabled={disabled} />
+      )}
+      {issue && (
+        <p className="text-destructive wrap-anywhere" role="alert">
+          {issue}
         </p>
       )}
-      {!isTauri() ? (
-        <p className="hint">请在 Windows 桌面端管理网络设置。</p>
-      ) : (
-        notice &&
-        !error && (
-          <p role="status" className="text-primary">
-            {notice}
-          </p>
-        )
+      {home && <NetworkHome disabled={disabled} save={save} open={open} />}
+      {advanced && (
+        <section className="network-body network-advanced">
+          <div className="network-heading">
+            <label htmlFor="adapter">通信网卡</label>
+            {refreshButton}
+          </div>
+          <Select
+            id="adapter"
+            disabled={disabled || mode === "lan"}
+            value={prefs?.adapter ?? ""}
+            onChange={(e) => void save({ adapter: e.target.value })}
+          >
+            <option value="">自动（所有网卡）</option>
+            {prefs?.adapter &&
+              !adapters.some((i) => i.id === prefs.adapter) && (
+                <option value={prefs.adapter}>已选网卡暂不可用</option>
+              )}
+            {adapters
+              .filter((a, i) => adapters.findIndex((v) => v.id === a.id) === i)
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} · {a.ip}
+                </option>
+              ))}
+          </Select>
+
+          <ProtocolOptions disabled={disabled || mode === "lan"} save={save} />
+          <Directory
+            disabled={disabled}
+            pending={setPending}
+            finish={feedback}
+          />
+        </section>
       )}
+      {page === "addresses" && (
+        <NetworkAddresses
+          disabled={disabled}
+          save={save}
+          ip={ip}
+          setIp={setIp}
+          feedback={feedback}
+        />
+      )}
+      {page === "logs" && (
+        <NetworkLogs
+          refreshing={loading || pending || busy}
+          refreshButton={refreshButton}
+        />
+      )}
+      {!isTauri() && <p className="hint">请在 Windows 桌面端管理网络设置。</p>}
     </SettingsPage>
   );
 }

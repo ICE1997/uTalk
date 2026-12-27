@@ -89,12 +89,6 @@ i[data-pending="true"] {
   font-size: 0.9rem;
   background: var(--warn-bg);
 }
-@media (max-width: 420px) {
-  .network-nav button {
-    font-size: 0.77rem;
-    padding-inline: 0;
-  }
-}
 
 .device-summary {
   display: grid;
