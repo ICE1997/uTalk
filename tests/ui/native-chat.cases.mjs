@@ -64,8 +64,8 @@ test("内网通图片默认自动接收，可按会话和设备调整或关闭",
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await click("会话设置");
-  await page.getByRole("menuitem", { name: "图片自动接收" }).click();
+  await click("联系人资料");
+  await click("图片自动接收");
   const select = page.getByLabel("单张图片上限");
   assert.equal(await select.inputValue(), "8");
   await select.selectOption("0");
@@ -77,8 +77,8 @@ test("内网通图片默认自动接收，可按会话和设备调整或关闭",
   );
   assert.equal(args.mib, 0);
   assert.equal(args.scope, "a".repeat(32));
-  await click("会话设置");
-  await page.getByRole("menuitem", { name: "图片自动接收" }).click();
+  await click("联系人资料");
+  await click("图片自动接收");
   await page.waitForFunction(
     () =>
       document.querySelector('select[aria-label="单张图片上限"]')?.value ===
@@ -90,7 +90,11 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   const { page, click, shot, edit } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByText(/内网通 · 192.0.2.13:9012 · UTF-8/).waitFor();
+  await page
+    .locator('[title="192.0.2.13:9012 · UTF-8"]', {
+      hasText: "内网通 · 192.0.2.13",
+    })
+    .waitFor();
   await click("选择文件");
   await click("发送");
   await click("确认发送");
@@ -223,7 +227,11 @@ test("原生聊天无需互通即可发送中文、换行和表情，通道未�
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("chat"));
   await list.getByText("李川").click();
-  await page.getByText(/内网通 · 原生文字 · 192.0.2.13:9012 · UTF-8/).waitFor();
+  await page
+    .locator('[title="192.0.2.13:9012 · UTF-8"]', {
+      hasText: "内网通 · 原生文字 · 192.0.2.13",
+    })
+    .waitFor();
   await page.getByRole("button", { name: "选择文件", exact: true }).waitFor();
   await page.getByRole("button", { name: "截图", exact: true }).waitFor();
   await page.evaluate(() =>

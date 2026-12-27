@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 
 test("托盘未读通知不打断草稿，清空输入后可定位未读会话", async (t) => {
-  const { page, edit } = await screen(t);
+  const { page, edit, listMenu } = await screen(t);
   await edit.fill("编辑中的消息");
   await page.evaluate(() => {
     window.receiveNwt("未读提醒");
@@ -20,7 +20,7 @@ test("托盘未读通知不打断草稿，清空输入后可定位未读会话",
 });
 
 test("断开连接期间发起的定位迟到时不能重新选中旧会话", async (t) => {
-  const { page } = await screen(t);
+  const { page, listMenu } = await screen(t);
   const result = await page.evaluate(async () => {
     const { useSession } = await import("/src/stores/session.ts");
     const { networkApi } = await import("/src/api/network.ts");
@@ -52,7 +52,7 @@ test("断开连接期间发起的定位迟到时不能重新选中旧会话", as
 });
 
 test("会话增强：姓名拼音、首字母、设备和部门联合搜索，群聊也可查找", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   const search = page.getByLabel("搜索联系人或 IP");
   const list = page.getByLabel("联系人列表");
   await search.fill("LQ 设计 PC-A");
@@ -78,7 +78,7 @@ test("会话增强：姓名拼音、首字母、设备和部门联合搜索，�
 });
 
 test("会话增强：未读和提及筛选，待处理随单聊和群聊待发送事件更新", async (t) => {
-  const { page, click, shot, edit } = await screen(t);
+  const { page, click, shot, edit, listMenu } = await screen(t);
   await page.evaluate(() => {
     const key = window.groupMention();
     window.receiveNwt("1");
@@ -87,14 +87,17 @@ test("会话增强：未读和提及筛选，待处理随单聊和群聊待发�
   });
   await click("会话");
   const recent = page.getByLabel("最近会话");
+  await listMenu();
   await click("只看未读");
   assert.deepEqual(await recent.locator("strong").allTextContents(), [
     "绘图小组",
     "陈松",
   ]);
+  await listMenu();
   await click("只看 @ 我");
   await recent.getByText("[有人 @ 我]").waitFor();
   assert.equal(await recent.locator(".person").count(), 1);
+  await listMenu();
   await click("只看待处理");
   await recent.getByText("[待发送]").nth(1).waitFor();
   await shot("chat-filter");
@@ -132,18 +135,23 @@ test("会话增强：未读和提及筛选，待处理随单聊和群聊待发�
   await page.setViewportSize({ width: 390, height: 680 });
   await click("返回主页");
   await click("会话");
-  await click("全部会话");
-  await recent.getByText("林清", { exact: true }).waitFor();
+  await listMenu();
   assert.ok(
     await page
-      .getByLabel("筛选会话")
-      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      .getByLabel("列表选项")
+      .evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.getBoundingClientRect().right <= innerWidth,
+      ),
   );
+  await click("全部会话");
+  await recent.getByText("林清", { exact: true }).waitFor();
   await shot("chat-filter-narrow");
 });
 
 test("会话增强：1800 条会话按可视区域渲染，支持键盘跳转和全量检索", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await page.evaluate(() => localStorage.setItem("test-many-threads", "1"));
   await page.reload({ waitUntil: "networkidle" });
   await click("会话");
@@ -163,7 +171,7 @@ test("会话增强：1800 条会话按可视区域渲染，支持键盘跳转和
 });
 
 test("会话增强：多部门共用滚动窗口，按部门和设备检索未渲染的联系人", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => {
     const people = Array.from({ length: 1024 }, (_, i) => ({
       key: "dept-" + i,
@@ -192,13 +200,19 @@ test("会话增强：多部门共用滚动窗口，按部门和设备检索未�
 });
 
 test("手动标记未读、首条未读定位和全部已读", async (t) => {
-  const { page, click, entry, shot } = await screen(t);
-  await click("会话设置");
-  await entry("标记未读");
+  const { page, click, entry, shot, listMenu } = await screen(t);
   await click("会话");
+  await page
+    .getByLabel("最近会话")
+    .getByText("林清", { exact: true })
+    .click({ button: "right" });
+  await click("标记未读");
   const all = page.getByRole("button", { name: "全部标为已读" });
+  await listMenu();
   await click("全部标为已读");
+  await listMenu();
   assert.equal(await all.isDisabled(), true);
+  await page.keyboard.press("Escape");
   await page.evaluate(() => {
     window.receiveNwt("1");
     window.receiveNwt("2");
@@ -210,7 +224,7 @@ test("手动标记未读、首条未读定位和全部已读", async (t) => {
 });
 
 test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   const divider = page.getByRole("separator", { name: "调整列表宽度" });
   const box = await divider.boundingBox();
   await page.mouse.move(box.x + 4, 280);

@@ -312,7 +312,7 @@ export function Preferences({
   const back = () => show(home);
   return (
     <SettingsNavigation.Provider value={setPending}>
-      <div className="preferences-menu">
+      <div className="preferences-menu" data-tauri-drag-region>
         <DialogTitle className="sr-only">设置</DialogTitle>
         <DialogDescription className="sr-only">
           个人资料、外观、桌面、网络、安全和 MCP

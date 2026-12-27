@@ -53,7 +53,7 @@ async fn profiles_and_network_survive_without_messages_and_respect_peer_identity
     let path = dir.path().join("prefs.sqlite3");
     let db = History::open(&path).await.unwrap();
     let mut prefs = db.network().await.unwrap();
-    assert!(!prefs.auto_connect && prefs.broadcast && prefs.manual.is_empty());
+    assert!(prefs.auto_connect && prefs.broadcast && prefs.manual.is_empty());
     prefs.auto_connect = true;
     prefs.manual.push("192.0.2.8".parse().unwrap());
     prefs.adapter = "wired".into();

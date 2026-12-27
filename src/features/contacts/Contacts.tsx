@@ -1,7 +1,7 @@
 import { Select } from "@/components/ui/select";
 import { usePinnedRows } from "@/components/shared/PaneControls";
 import { useAppearance } from "@/stores/appearance";
-import { GroupButtons } from "@/features/groups/RoomActions";
+import { RoomForm } from "@/features/groups/RoomActions";
 import { ContactSummary } from "./ContactSummary";
 import { useDrafts, type Draft } from "@/stores/drafts";
 import {
@@ -28,17 +28,20 @@ import {
 } from "./contactDirectory";
 import "@/contactList.css";
 import {
+  Check,
   CheckCheck,
   Clock3,
+  Mail,
+  Megaphone,
+  Plus,
   RefreshCw,
-  Search,
   UserRoundPlus,
-  Star,
+  X,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { mod } from "@/lib/platform";
+import { markUnread } from "@/features/chat/useMessageActions";
 import type { ReactNode } from "react";
 import type { Contact } from "@/types/session";
 import { displayName, useSession } from "@/stores/session";
@@ -112,6 +115,13 @@ export function Contacts({
   const [favorite, setFavorite] = useState(false);
   const [presence, setPresence] = useState<"全部" | "在线" | "离线">("全部");
   const [category, setCategory] = useState("");
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    /** Set when a row was right-clicked: that conversation's actions. */
+    key?: string;
+  } | null>(null);
+  const [roomAction, setRoomAction] = useState<"batch" | "create" | null>(null);
   const { mode, busy, peers, tab, selected, refresh } = useSession(
     useShallow((s) => ({
       mode: s.mode,
@@ -244,7 +254,19 @@ export function Contacts({
         className="person"
         {...pinProps(p.key)}
         data-selected={selected === p.key}
-        onClick={() => onSelect(p.key)}
+        onContextMenu={(e) => {
+          if (!recent) return;
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY, key: p.key });
+        }}
+        onClick={(e) => {
+          onSelect(p.key);
+          // Mouse clicks move on to the composer; keyboard users stay here.
+          if (e.detail > 0)
+            requestAnimationFrame(() =>
+              dispatchEvent(new Event("utalk:compose")),
+            );
+        }}
       >
         <ContactSummary
           person={p}
@@ -258,12 +280,35 @@ export function Contacts({
       </button>
     );
   }
+  const pick = (run: () => unknown) => () => {
+    setMenu(null);
+    void run();
+  };
+  // Filters live in the tab menu; a chip shows the one in force.
+  const activeFilter = recent
+    ? filter === "全部"
+      ? ""
+      : filters.find(([label]) => label === filter)![1]
+    : grouped
+      ? [
+          presence === "全部" ? "" : presence,
+          favorite ? "收藏" : "",
+          selectedGroup,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "";
+  function clearFilters() {
+    setFilter("全部");
+    setPresence("全部");
+    setFavorite(false);
+    setCategory("");
+  }
   return (
-    <aside data-open={open} data-list={tab}>
+    <aside data-open={open} data-list={tab} data-tauri-drag-region>
       {profile}
       <div className="side-search">
         <label className="searchbox">
-          <Search />
           <Input
             type="search"
             value={query}
@@ -281,118 +326,176 @@ export function Contacts({
             {mod}K
           </button>
         </label>
-        {rooms ? (
-          <GroupButtons open={onSelect} />
-        ) : recent ? (
-          <div className="flex gap-1">
-            <Button
-              size="icon"
-              variant="outline"
-              title="全部标为已读"
-              aria-label="全部标为已读"
-              disabled={!entries.some((t) => t.last && t.unread)}
-              onClick={async () => {
-                const snapshot = Object.values(peers).filter(
-                  (t) => t.unread && t.last,
-                );
-                for (const t of snapshot)
-                  await useSession.getState().read(t.key, t.last!.id);
-              }}
-            >
-              <CheckCheck />
-            </Button>
-          </div>
-        ) : (
-          <div className="flex gap-2">
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="添加联系人"
-              title="通过 IP 添加联系人"
-              onClick={onAdd}
-            >
-              <UserRoundPlus />
-            </Button>
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="刷新联系人"
-              title={mode ? "刷新联系人" : "开始发现"}
-              disabled={busy}
-              onClick={refresh}
-            >
-              <RefreshCw className={busy ? "animate-spin" : ""} />
-            </Button>
-          </div>
-        )}
       </div>
-      {tabs}
-      {recent && (
+      {/* Right-click the tabs for this list's filters and actions. */}
+      <div
+        className="side-tabs-wrap"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY });
+        }}
+      >
+        {tabs}
+      </div>
+      {menu && (
         <div
+          className="list-menu"
           role="group"
-          className="presence-filter conversation-filter"
-          aria-label="筛选会话"
+          aria-label="列表选项"
+          style={{
+            left: Math.max(8, Math.min(menu.x, innerWidth - 248)),
+            top: Math.max(8, Math.min(menu.y, innerHeight - 320)),
+          }}
+          ref={(el) => el?.querySelector<HTMLElement>("button")?.focus()}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setMenu(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setMenu(null);
+          }}
+          // WebKit does not focus a clicked button; keep focus inside.
+          onMouseDown={(e) => {
+            if (!(e.target instanceof HTMLSelectElement)) e.preventDefault();
+          }}
         >
-          {filters.map(([label, aria]) => (
+          {menu.key ? (
             <button
-              key={label}
-              aria-label={aria}
-              aria-pressed={filter === label}
-              title={
-                label === "待处理"
-                  ? "草稿、待办、提醒、待发送消息、群邀请和待处理传输"
-                  : aria
-              }
-              onClick={() => setFilter(label === filter ? "全部" : label)}
+              disabled={!peers[menu.key]?.last}
+              onClick={pick(() =>
+                markUnread(menu.key!).catch((e) =>
+                  useSession.setState({ error: String(e) }),
+                ),
+              )}
             >
-              {label}
+              <Mail />
+              标记未读
             </button>
-          ))}
+          ) : rooms ? (
+            <>
+              <button onClick={pick(() => setRoomAction("create"))}>
+                <UserRoundPlus />
+                创建群聊
+              </button>
+              <button onClick={pick(() => setRoomAction("batch"))}>
+                <Megaphone />
+                群发消息
+              </button>
+            </>
+          ) : recent ? (
+            <>
+              <div role="group" aria-label="筛选会话">
+                {filters.map(([label, aria]) => (
+                  <button
+                    key={label}
+                    aria-label={aria}
+                    aria-pressed={filter === label}
+                    onClick={pick(() => setFilter(label))}
+                  >
+                    <Check aria-hidden />
+                    {aria}
+                  </button>
+                ))}
+              </div>
+              <hr />
+              <button
+                disabled={!entries.some((t) => t.last && t.unread)}
+                onClick={pick(async () => {
+                  const snapshot = Object.values(peers).filter(
+                    (t) => t.unread && t.last,
+                  );
+                  for (const t of snapshot)
+                    await useSession.getState().read(t.key, t.last!.id);
+                })}
+              >
+                <CheckCheck />
+                全部标为已读
+              </button>
+            </>
+          ) : (
+            <>
+              <div role="group" aria-label="按在线状态筛选">
+                {(["全部", "在线", "离线"] as const).map((label, i) => (
+                  <button
+                    key={label}
+                    aria-pressed={presence === label}
+                    onClick={pick(() => setPresence(label))}
+                  >
+                    <Check aria-hidden />
+                    {label}
+                    <span>
+                      {
+                        [candidates.length, active, candidates.length - active][
+                          i
+                        ]
+                      }
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <button
+                aria-pressed={favorite}
+                aria-label="只看收藏"
+                onClick={pick(() => setFavorite((v) => !v))}
+              >
+                <Check aria-hidden />
+                只看收藏
+              </button>
+              {showCategory && (
+                <CategorySelect
+                  groups={groups}
+                  value={selectedGroup}
+                  onChange={(v) => {
+                    setCategory(v);
+                    setMenu(null);
+                  }}
+                />
+              )}
+              <hr />
+              <button aria-label="添加联系人" onClick={pick(onAdd)}>
+                <UserRoundPlus />
+                通过 IP 添加
+              </button>
+              <button
+                aria-label="刷新联系人"
+                disabled={busy}
+                onClick={pick(refresh)}
+              >
+                <RefreshCw />
+                {mode ? "刷新联系人" : "开始发现"}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {roomAction && (
+        <RoomForm
+          batch={roomAction === "batch"}
+          close={() => setRoomAction(null)}
+          open={onSelect}
+        />
+      )}
+      {rooms && (
+        <button
+          className="new-room"
+          aria-label="创建群聊"
+          onClick={() => setRoomAction("create")}
+        >
+          <Plus aria-hidden />
+          新建群聊
+        </button>
+      )}
+      {activeFilter && (
+        <div className="filter-chip">
+          <span>{activeFilter}</span>
+          <button aria-label="清除筛选" onClick={clearFilters}>
+            <X />
+          </button>
         </div>
       )}
       {warning && (
         <p className="pending-warning" role="alert">
           部分待发送记录暂时不可用
         </p>
-      )}
-      {showCategory && (
-        <div className="category-filter">
-          <CategorySelect
-            groups={groups}
-            value={selectedGroup}
-            onChange={setCategory}
-          />
-          <Button
-            size="icon"
-            variant="outline"
-            aria-pressed={favorite}
-            aria-label="只看收藏"
-            title="只看收藏"
-            onClick={() => setFavorite((v) => !v)}
-          >
-            <Star />
-          </Button>
-        </div>
-      )}
-      {grouped && (
-        <div
-          className="presence-filter"
-          role="group"
-          aria-label="按在线状态筛选"
-        >
-          {(["全部", "在线", "离线"] as const).map((label, i) => (
-            <button
-              key={label}
-              aria-pressed={presence === label}
-              onClick={() => setPresence(label)}
-            >
-              {label}
-              <span>
-                {[candidates.length, active, candidates.length - active][i]}
-              </span>
-            </button>
-          ))}
-        </div>
       )}
       <section
         ref={setViewport}

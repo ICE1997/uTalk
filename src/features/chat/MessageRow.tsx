@@ -301,8 +301,9 @@ export const MessageRow = memo(function MessageRow({
         title={new Date(message.at).toLocaleString()}
       >
         {message.starred && <Star className="gold" aria-label="已收藏" />}
-        {(!grouped || message.status || message.starred) &&
-          messageTime.format(message.at)}
+        {(!grouped || message.status || message.starred) && (
+          <time>{messageTime.format(message.at)}</time>
+        )}
         {message.original_text && !message.recalled && selected === null && (
           <button
             type="button"

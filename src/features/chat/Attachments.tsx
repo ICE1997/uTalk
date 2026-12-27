@@ -62,7 +62,7 @@ export default function Composer({
   );
   const [settings, settingsOpen] = useState(false);
   return (
-    <ComposerFrame>
+    <ComposerFrame focus={() => editor.current?.focus()}>
       {hover && (
         <div className="file-drop">
           <Files />

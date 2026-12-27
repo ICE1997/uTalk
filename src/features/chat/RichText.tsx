@@ -1,6 +1,7 @@
 import { usePersonal, matching } from "@/stores/personal";
 import {
   useRef,
+  useEffect,
   useLayoutEffect,
   useImperativeHandle,
   useState,
@@ -319,6 +320,12 @@ export default function RichText(props: Props) {
     }),
     [],
   );
+  // A chat opened with the mouse takes the caret straight away.
+  useEffect(() => {
+    const take = () => editor.current?.view.focus();
+    addEventListener("utalk:compose", take);
+    return () => removeEventListener("utalk:compose", take);
+  }, []);
   useLayoutEffect(() => {
     const updateOptions = (e: Editor) =>
       show(candidates(e, latest.current.seat));

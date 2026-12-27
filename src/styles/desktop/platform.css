@@ -1,0 +1,84 @@
+/* Platform chrome (design: 平台差异). */
+:root {
+  --chrome-top: 16px;
+  --titlebar: 0px;
+}
+/* macOS: transparent title bar, traffic lights over the sidebar. */
+:root[data-platform="mac"] {
+  --chrome-top: 44px;
+}
+:root[data-platform="mac"] [data-slot="dialog-content"] {
+  border-radius: 12px;
+}
+:root[data-platform="mac"] .settings-dialog[data-slot="dialog-content"] {
+  border-radius: 0;
+}
+
+/* Windows: a 32px title bar drawn by the page. */
+:root[data-titlebar] {
+  --titlebar: 32px;
+}
+:root[data-titlebar] .layout {
+  height: calc(100dvh - var(--titlebar));
+}
+:root[data-titlebar] .preferences-dialog.settings-dialog[data-slot] {
+  top: var(--titlebar);
+}
+:root[data-platform="win"] [data-slot="dialog-content"]:not(.settings-dialog) {
+  border-radius: 8px;
+}
+.titlebar {
+  position: relative;
+  z-index: 70;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  background: linear-gradient(
+    to right,
+    var(--rail) clamp(224px, var(--list-width), 100vw - 460px),
+    var(--color-background) 0
+  );
+  user-select: none;
+}
+.titlebar-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+.titlebar-name i {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--color-primary);
+}
+.titlebar-caps {
+  margin-left: auto;
+  display: flex;
+}
+.titlebar-caps button {
+  width: 46px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-foreground);
+  background: transparent;
+  cursor: default;
+}
+.titlebar-caps button:hover {
+  background: var(--surface-hover);
+}
+.titlebar-caps button.close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+.titlebar-caps svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}

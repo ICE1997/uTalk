@@ -4,7 +4,7 @@ import { screen } from "../support/screen.mjs";
 import cases from "../fixtures/file-status.json" with { type: "json" };
 
 test("群成员和单聊文件与 SQLite 分页使用同一套分类样本", async (t) => {
-  const { page } = await screen(t);
+  const { page, listMenu } = await screen(t);
   const statuses = await page.evaluate(async (rows) => {
     const { transferStatus } =
       await import("/src/features/transfers/transferStatus.ts");
@@ -44,7 +44,7 @@ test("群成员和单聊文件与 SQLite 分页使用同一套分类样本", asy
 });
 
 test("文件角标只计进行中卡片，收到图片回执、撤回和重新加载后同步更新", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   const badge = page.locator('[aria-label="文件传输"] .nav-count');
   await page.evaluate(() => {
     window.photo = {
@@ -83,6 +83,7 @@ test("文件角标只计进行中卡片，收到图片回执、撤回和重新�
     await reloadHistory();
   });
   await click("会话");
+  await listMenu();
   await click("只看待处理");
   await page.getByLabel("最近会话").getByText("[待接收]").waitFor();
   assert.equal(await badge.count(), 0);
@@ -93,8 +94,9 @@ test("文件角标只计进行中卡片，收到图片回执、撤回和重新�
 });
 
 test("托管旧中断不提示异常，同名独立失败仍能在会话与文件页查到", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await click("会话");
+  await listMenu();
   await click("只看待处理");
   const recent = page.getByLabel("最近会话");
   await page.evaluate(() => {
@@ -137,9 +139,10 @@ test("托管旧中断不提示异常，同名独立失败仍能在会话与文�
 });
 
 test("群文件按整张卡片计数，自动重邀过期后无需新事件即可提示处理", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.clock.install();
   await click("会话");
+  await listMenu();
   await click("只看待处理");
   const badge = page.locator('[aria-label="文件传输"] .nav-count');
   const recent = page.getByLabel("最近会话");
@@ -175,7 +178,7 @@ test("群文件按整张卡片计数，自动重邀过期后无需新事件即�
 });
 
 test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映最新状态", async (t) => {
-  const { page, edit } = await screen(t);
+  const { page, edit, listMenu } = await screen(t);
   await edit.fill("输入中的草稿");
   await page.evaluate(async () => {
     const { useSession } = await import("/src/stores/session.ts");
@@ -239,7 +242,7 @@ test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映�
 });
 
 test("传输中心调速、批量操作和恢复确认，不再提供断点管理", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await page.evaluate(() => {
     const tasks = [
       "transferring",
@@ -376,7 +379,7 @@ test("传输中心调速、批量操作和恢复确认，不再提供断点管�
 });
 
 test("传输中心逐人筛选、恢复、限速、优先传输和离线附件", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.groupTransfer();
     window.mockTransfer({
@@ -517,7 +520,7 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
 });
 
 test("文件传输四类区分收发、托管中断和已送达图片，筛选同步更新计数", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.tasks = [
       ["等对方接收", "waiting"],
@@ -609,7 +612,7 @@ test("文件传输四类区分收发、托管中断和已送达图片，筛选�
 });
 
 test("文件传输只对选中的任务生效，状态变化清除勾选，已暂停和排队隐藏速度", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 760, height: 510 });
   await page.evaluate(() => {

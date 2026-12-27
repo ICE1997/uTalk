@@ -14,13 +14,15 @@
 .list-pane > aside {
   background: var(--rail);
   border: 0;
+  /* Room above the profile for the macOS traffic lights; also a drag area. */
+  padding-top: var(--chrome-top);
 }
 
 .self-card {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: var(--chrome-top, 16px) 16px 12px;
+  padding: 0 16px 12px;
   text-align: left;
   min-width: 0;
   background: transparent;
@@ -86,7 +88,7 @@
   min-width: 0;
   height: 36px;
   margin: 0;
-  padding: 0 6px 0 12px;
+  padding: 0 8px 0 12px;
   gap: 8px;
   border: 0;
   border-radius: 10px;
@@ -248,28 +250,128 @@
   }
 }
 
-/* Filters the design leaves out keep its chip look, under the tabs. */
-.list-pane aside > .category-filter,
-.list-pane aside > .presence-filter,
-.list-pane aside > .pending-warning {
-  margin: 0 16px 8px;
+/* The tab menu (right-click): this list's filters and actions. */
+.list-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 188px;
+  max-width: 240px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--raised);
+  box-shadow: var(--lift);
 }
-.list-pane aside > .presence-filter {
-  background: transparent;
-  padding: 0;
-  gap: 4px;
+.list-menu [role="group"] {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
-.list-pane aside > .presence-filter button {
-  height: 28px;
+.list-menu button {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
   border-radius: 8px;
+  font-size: 13px;
+  color: var(--color-foreground);
+  background: transparent;
+  text-align: left;
+}
+.list-menu button:enabled:hover,
+.list-menu button:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
+}
+.list-menu button:disabled {
+  color: var(--hint);
+}
+.list-menu button svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--color-muted-foreground);
+}
+.list-menu button[aria-pressed] svg {
+  visibility: hidden;
+  color: var(--accent-ink);
+}
+.list-menu button[aria-pressed="true"] svg {
+  visibility: visible;
+}
+.list-menu button span {
+  margin-left: auto;
   font-size: 12px;
+  color: var(--hint);
+}
+.list-menu select {
+  margin: 4px 6px;
+  height: 32px;
+  min-width: 0;
+  max-width: calc(100% - 12px);
+}
+.list-menu hr {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+}
+
+/* Design: a dashed entry above the group list. */
+.new-room {
+  margin: 4px 16px 4px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px dashed var(--color-input);
+  border-radius: 10px;
+  font-size: 13px;
   color: var(--color-muted-foreground);
   background: transparent;
-  box-shadow: none;
 }
-.list-pane aside > .presence-filter button[aria-pressed="true"] {
-  background: var(--surface-hover);
+.new-room:hover {
   color: var(--color-foreground);
+  border-color: var(--hint);
+}
+.new-room svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* State, not chrome: shown only while a filter is in force. */
+.filter-chip {
+  margin: 0 16px 6px;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 4px 0 10px;
+  border-radius: 13px;
+  background: var(--tint);
+  color: var(--accent-ink);
+  font-size: 12px;
+}
+.filter-chip button {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: inherit;
+  background: transparent;
+}
+.filter-chip button:hover {
+  background: color-mix(in srgb, var(--color-primary) 20%, transparent);
+}
+.filter-chip svg {
+  width: 12px;
+  height: 12px;
 }
 
 .welcome-settings {
@@ -283,4 +385,50 @@
     right: 12px;
     color: var(--color-muted-foreground);
   }
+}
+
+/* Design: list rows and quiet section labels. */
+.list-pane .department-heading,
+.list-pane .contact-section[data-depth="0"] > .department-heading {
+  padding: 12px 10px 4px;
+  font-size: 12px;
+  color: var(--hint);
+}
+.list-pane .department-heading strong {
+  font-weight: 400;
+}
+.list-pane .department-heading:enabled:hover {
+  background: none;
+  color: var(--color-foreground);
+}
+.list-pane .department-heading span {
+  font-size: 11px;
+}
+.list-pane section {
+  padding: 4px 8px;
+  gap: 2px;
+}
+.list-pane .person {
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+}
+.list-pane .person .avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  font-size: 15px;
+}
+.list-pane .person strong {
+  font-weight: 500;
+}
+.list-pane .person small {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+.list-pane .person[data-selected="true"] {
+  background: var(--surface-selected);
+}
+.list-pane .person:not([data-selected="true"]):hover {
+  background: var(--surface-hover);
 }

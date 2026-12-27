@@ -55,6 +55,9 @@ export async function screen(t, scale = 1) {
     page.getByRole("button", { name, exact: true }).click();
   const entry = (name) =>
     page.getByRole("menuitem", { name, exact: true }).click();
+  // Filters and list actions sit in the tab menu (right-click).
+  const listMenu = () =>
+    page.locator(".side-tabs-wrap").click({ button: "right" });
   const menu = async (id) =>
     page.locator('.line[data-id="' + id + '"]').click({ button: "right" });
   const shot = async (name) => {
@@ -75,6 +78,7 @@ export async function screen(t, scale = 1) {
     click,
     entry,
     menu,
+    listMenu,
     open,
     shot,
     edit: page.getByLabel("输入消息"),

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 
 test("全局、群发和建群按同一组拼音、备注、分组和 IP 组合查找，保留收件资格", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(async () => {
     const { useSession } = await import("/src/stores/session.ts");
     const { peers } = useSession.getState();
@@ -29,6 +29,7 @@ test("全局、群发和建群按同一组拼音、备注、分组和 IP 组合�
   await dialog.getByText("未找到匹配的内容").waitFor();
   await page.keyboard.press("Escape");
   await click("群聊");
+  await listMenu();
   await click("群发消息");
   const field = dialog.getByLabel("搜索可选联系人");
   const names = dialog.locator(".room-row strong");
@@ -54,7 +55,7 @@ test("全局、群发和建群按同一组拼音、备注、分组和 IP 组合�
 });
 
 test("大部门里检索完整名单，中文输入法完成组词后按最终文字查找", async (t) => {
-  const { page } = await screen(t);
+  const { page, listMenu } = await screen(t);
   await page.evaluate(async () => {
     const { useSession } = await import("/src/stores/session.ts");
     const peers = { ...useSession.getState().peers };
@@ -96,7 +97,7 @@ test("大部门里检索完整名单，中文输入法完成组词后按最终�
 });
 
 test("转发支持拼音，排除当前会话、无稳定身份的离线设备和消息正文", async (t) => {
-  const { page, menu, entry } = await screen(t);
+  const { page, menu, entry, listMenu } = await screen(t);
   await page.evaluate(() => window.groupTransfer());
   await menu(4);
   await entry("转发");
@@ -115,7 +116,7 @@ test("转发支持拼音，排除当前会话、无稳定身份的离线设备�
 });
 
 test("仅发现的内网通设备不开放发送，收到有效名片才允许待发，互通后合并联系人并按上级部门筛选", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("device"));
   await list.getByText("192.0.2.13", { exact: true }).click();
@@ -143,12 +144,14 @@ test("仅发现的内网通设备不开放发送，收到有效名片才允许�
   assert.equal(await list.locator(".person").count(), 3);
   await list.locator(".department-heading").filter({ hasText: "总部" }).click();
   assert.equal(await list.getByText("李川").count(), 0);
+  await listMenu();
   await page.getByLabel("按分组筛选").selectOption({ label: "总部/研发" });
   await list.getByText("李川").waitFor();
   assert.equal(await list.locator(".person").count(), 1);
   await page.evaluate(() => window.presence("gone"));
   await list.getByText(/离线 · 192.0.2.13/).waitFor();
   await click("群聊");
+  await listMenu();
   await click("群发消息");
   const recipient = page
     .getByRole("dialog")
@@ -163,7 +166,7 @@ test("仅发现的内网通设备不开放发送，收到有效名片才允许�
 });
 
 test("换址核对后合并历史和文字草稿，取消不会迁移", async (t) => {
-  const { page, click, edit, shot } = await screen(t);
+  const { page, click, edit, shot, listMenu } = await screen(t);
   await page.evaluate(() => window.newAddress(true));
   await page.getByLabel("联系人列表").getByText("赵凡").click();
   await edit.fill("只保留在本机的草稿");
@@ -203,7 +206,7 @@ test("换址核对后合并历史和文字草稿，取消不会迁移", async (t
 });
 
 test("原生签名、状态、按需头像和本地备注相互独立", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   const list = page.getByLabel("联系人列表");
   const modal = page.getByRole("dialog");
   const profile = {
@@ -216,7 +219,7 @@ test("原生签名、状态、按需头像和本地备注相互独立", async (t
   await list.getByText("李川").click();
   await click("联系人资料");
   await modal.getByText(profile.signature).waitFor();
-  await modal.getByText("部门 · 总部/研发/平台").waitFor();
+  await modal.getByText("总部/研发/平台", { exact: true }).waitFor();
   assert.equal(
     await page.evaluate(
       () => window.calls.filter((c) => c.cmd === "native_avatar").length,
@@ -271,7 +274,7 @@ test("原生签名、状态、按需头像和本地备注相互独立", async (t
 });
 
 test("同地址更换设备后保留离线名片，原设备换地址后按设备标识合并", async (t) => {
-  const { page, shot } = await screen(t);
+  const { page, shot, listMenu } = await screen(t);
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("native"));
   await list.getByText("李川").waitFor();
@@ -289,13 +292,14 @@ test("同地址更换设备后保留离线名片，原设备换地址后按设�
   await list.getByText("李川").click();
   await page.setViewportSize({ width: 880, height: 600 });
   await shot("native-small");
+  await listMenu();
   await page.getByLabel("按分组筛选").selectOption({ label: "总部/财务" });
   await list.getByText("王丹").waitFor();
   assert.equal(await list.locator(".person").count(), 1);
 });
 
 test("部门树逐级折叠、在线筛选和离线时间，原地址备注不重复计数", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   const list = page.getByLabel("联系人列表");
   const bar = page.getByLabel("按在线状态筛选");
   await page.evaluate(() => window.presence("ready"));
@@ -329,11 +333,14 @@ test("部门树逐级折叠、在线筛选和离线时间，原地址备注不�
   await page.setViewportSize({ width: 1080, height: 860 });
   await list.getByText("旧地址备注").scrollIntoViewIfNeeded();
   await shot("tree");
+  await listMenu();
   await bar.getByRole("button", { name: /离线/ }).click();
   assert.equal(await list.locator(".person").count(), 1);
   await list.getByText("旧地址备注").waitFor();
+  await listMenu();
   await bar.getByRole("button", { name: /在线/ }).click();
   assert.equal(await list.getByText("旧地址备注").count(), 0);
+  await listMenu();
   await bar.getByRole("button", { name: /全部/ }).click();
   await page.evaluate(() => window.presence("moved"));
   await list.getByText("李川").waitFor();
@@ -348,7 +355,7 @@ test("部门树逐级折叠、在线筛选和离线时间，原地址备注不�
 });
 
 test("大部门按需展开，搜索仍可直接定位第 2048 人", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => {
     localStorage.setItem(
       "test-roster",
@@ -385,7 +392,7 @@ test("大部门按需展开，搜索仍可直接定位第 2048 人", async (t) =
 });
 
 test("旧版离线名片和部门仍可查看，仅断开后可确认清除", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => {
     localStorage.setItem(
       "test-roster",
@@ -444,11 +451,12 @@ test("旧版离线名片和部门仍可查看，仅断开后可确认清除", as
 });
 
 test("窄窗口的长部门名不盖住箭头，展开后可换行查看", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("native"));
   await page.setViewportSize({ width: 390, height: 600 });
   await click("返回主页");
   await click("联系人");
+  await listMenu();
   const filter = page.getByLabel("按分组筛选");
   await filter.waitFor();
   const custom = await filter.evaluate((el) => {

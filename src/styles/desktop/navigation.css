@@ -64,25 +64,6 @@ aside header button[data-slot] svg,
   height: 1.26rem;
 }
 
-aside[data-list="recent"] section {
-  padding: 0.82rem 0;
-  gap: 0;
-}
-aside[data-list="recent"] .person:not(.profile) {
-  border-radius: 0;
-  position: relative;
-  padding: var(--row-spacing) 0.92rem var(--row-spacing) 1.08rem;
-}
-aside[data-list="recent"] section .person::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  left: 4.55rem;
-  right: 0;
-  height: 1px;
-  background: var(--color-border);
-  opacity: 0.6;
-}
 .person[data-pin-index] {
   touch-action: pan-x;
   user-select: none;
@@ -97,11 +78,11 @@ aside[data-list="recent"] section .person::after {
   background: var(--surface-selected);
 }
 .person strong {
-  font-size: 1rem;
+  font-size: 14px;
 }
 .person small,
 .person-heading time {
-  font-size: 0.84rem;
+  font-size: 12px;
 }
 .person-heading strong:has(~ .pin-icon) {
   margin-right: 0;

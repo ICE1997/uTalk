@@ -131,7 +131,7 @@ export function DeviceBadge({ person: p }: { person: Contact }) {
         }}
       >
         <Icon />
-        {label}
+        <span>{label}</span>
       </button>
       <Dialog open={open} onOpenChange={set}>
         <DialogContent className="settings-dialog device-card">

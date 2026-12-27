@@ -66,7 +66,7 @@ export function ConversationHeader({
   const { searching, closeSearch, setSearching } = search;
   const { roster, setRoster, rosterButton, setPanel } = panels;
   return (
-    <header>
+    <header data-tauri-drag-region>
       <Button
         variant="ghost"
         size="icon"
@@ -76,18 +76,19 @@ export function ConversationHeader({
       >
         <ArrowLeft />
       </Button>
-      <span
-        className="avatar"
-        aria-hidden
-        data-tone={contact.seat ? "group" : avatarTone(displayName(contact))}
-      >
-        {contact.seat ? (
+      {contact.seat ? (
+        <span className="avatar" aria-hidden data-tone="group">
           <UsersRound className="size-5" />
-        ) : (
-          Array.from(displayName(contact))[0]
-        )}
-        <i data-active={contact.online && canText(contact)} />
-      </span>
+          <i data-active={contact.online} />
+        </span>
+      ) : (
+        <ContactEditor person={contact}>
+          <span className="avatar" data-tone={avatarTone(displayName(contact))}>
+            {Array.from(displayName(contact))[0]}
+            <i data-active={contact.online && canText(contact)} />
+          </span>
+        </ContactEditor>
+      )}
       <div className="min-w-0 flex-1">
         <h2 className="truncate" title={contact.nick}>
           {displayName(contact)}{" "}
@@ -102,7 +103,10 @@ export function ConversationHeader({
           <p
             className="truncate"
             title={
-              contact.seat ? groupType(contact.seat) : displayEndpoint(contact)
+              contact.seat
+                ? groupType(contact.seat)
+                : displayEndpoint(contact) +
+                  (canText(contact) ? " · " + charset(contact) : "")
             }
           >
             <i
@@ -116,8 +120,7 @@ export function ConversationHeader({
               " 位成员 · " +
               (contact.online
                 ? groupType(contact.seat)
-                : groupType(contact.seat) + " · " + groupStatus(contact.seat)) +
-              " · 群聊未端到端加密"
+                : groupType(contact.seat) + " · " + groupStatus(contact.seat))
             ) : (
               <>
                 {contact.online
@@ -130,8 +133,7 @@ export function ConversationHeader({
                 ·{" "}
                 {contact.key === "local:echo"
                   ? "本机测试"
-                  : displayEndpoint(contact)}
-                {canText(contact) && " · " + charset(contact)}
+                  : displayEndpoint(contact).split(":")[0]}
               </>
             )}
           </p>
@@ -163,18 +165,7 @@ export function ConversationHeader({
         >
           <UsersRound />
         </Button>
-      ) : (
-        <ContactEditor person={contact} />
-      )}
-      <Button
-        variant="ghost"
-        size="icon"
-        title="聊天文件"
-        aria-label="聊天文件"
-        onClick={() => onFiles()}
-      >
-        <FolderClosed />
-      </Button>
+      ) : null}
       <Button
         size="icon"
         variant="ghost"
@@ -183,6 +174,15 @@ export function ConversationHeader({
         onClick={() => (searching ? closeSearch() : setSearching(true))}
       >
         {searching ? <X /> : <Search />}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        title="聊天文件"
+        aria-label="聊天文件"
+        onClick={() => onFiles()}
+      >
+        <FolderClosed />
       </Button>
       <Button
         size="icon"
@@ -297,8 +297,9 @@ export function ConversationNotices({
       {menu && (
         <Popup
           nativeRoom={!!contact.seat?.native}
-          images={!!imageScope}
-          outbox={canQueue}
+          // 1:1 chats keep image rules on the contact card.
+          images={!!imageScope && !!contact.seat}
+          outbox={canQueue && queue.length > 0}
           at={menu}
           act={act}
           close={closeMenu}

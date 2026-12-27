@@ -1,3 +1,6 @@
+import { Titlebar } from "./Titlebar";
+import { isMac } from "@/lib/platform";
+import { isTauri } from "@tauri-apps/api/core";
 import { Reminders } from "@/features/history/Reminders";
 import { Portrait, loadPortrait } from "@/features/settings/OwnCard";
 import { lazy, Suspense, useState, useEffect, useRef } from "react";
@@ -158,6 +161,10 @@ function TransferBadge() {
   return count > 0 && <span className="nav-count">{count}</span>;
 }
 
+// Windows draws its own title bar; macOS keeps the system traffic lights.
+const frameless = !isMac && isTauri();
+if (frameless) document.documentElement.dataset.titlebar = "";
+
 export function App() {
   const [modal, setModal] = useState<
     "settings" | "addresses" | "transfers" | "search" | "stars" | null
@@ -217,180 +224,186 @@ export function App() {
   }
   const linked = useSession((s) => !!s.mode && !s.waiting);
   return (
-    <div
-      className="layout"
-      // Narrow windows show one pane: the chat, the connection state while
-      // offline, otherwise the list.
-      data-view={contact ? "chat" : linked ? "list" : "home"}
-    >
-      {drawer && (
-        <button
-          className="backdrop"
-          aria-label="收起联系人"
-          onClick={() => setDrawer(false)}
-        />
-      )}
-      <div className="list-pane">
-        <Contacts
-          key={tab + unreadJump}
-          open={drawer}
-          onSelect={choose}
-          onAdd={() => setModal("addresses")}
-          onSearch={() => setModal("search")}
-          profile={<SelfCard open={() => setModal("settings")} />}
-          tabs={
-            <nav aria-label="主菜单" className="side-tabs">
-              <button
-                aria-label="会话"
-                aria-pressed={tab === "recent"}
-                onClick={() => show("recent")}
-              >
-                会话
-                <UnreadBadge />
-              </button>
-              <button
-                aria-label="联系人"
-                aria-pressed={tab === "contacts"}
-                onClick={() => show("contacts")}
-              >
-                联系人
-              </button>
-              <button
-                aria-label="群聊"
-                aria-pressed={tab === "rooms"}
-                title="群聊与群发"
-                onClick={() => show("rooms")}
-              >
-                群聊
-                <InviteBadge />
-              </button>
-            </nav>
-          }
-          tools={
-            <div className="side-tools" role="toolbar" aria-label="工具">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="收藏夹"
-                title="收藏夹"
-                aria-pressed={modal === "stars"}
-                onClick={() => setModal("stars")}
-              >
-                <Star />
-              </Button>
-              <Reminders onJump={() => setDrawer(false)} />
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label="文件传输"
-                title="文件传输"
-                aria-pressed={modal === "transfers"}
-                onClick={() => showTransfers("")}
-              >
-                <ArrowDownUp />
-                <TransferBadge />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label="设置"
-                title="设置"
-                aria-pressed={settings}
-                onClick={() => setModal("settings")}
-              >
-                <Settings />
-              </Button>
-            </div>
-          }
-        />
-        <ListDivider />
-      </div>
-      <main>
-        {contact ? (
-          <Suspense
-            fallback={
-              <span
-                role="status"
-                className="m-auto text-sm text-muted-foreground"
-              >
-                正在打开会话…
-              </span>
-            }
-          >
-            <Conversation
-              key={contact.key + ":" + unreadJump}
-              contact={contact}
-              onBack={() => choose("")}
-              onFiles={(recovery) => showTransfers(contact.key, recovery)}
-              covered={!!modal || drawer}
-            />
-          </Suspense>
-        ) : (
-          <>
-            <h1>uTalk</h1>
-            <Welcome settings={() => setModal("settings")} />
-          </>
-        )}
-        {error && (
-          <div role="alert">
-            {error}
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label="关闭提示"
-              onClick={() => useSession.setState({ error: "" })}
-            >
-              <X />
-            </Button>
-          </div>
-        )}
-      </main>
-      <Dialog
-        open={!!modal}
-        onOpenChange={(v) => {
-          if (!v) setModal(null);
-        }}
-        onOpenChangeComplete={(v) => {
-          if (!v) setShown(null);
-        }}
+    <>
+      {frameless && <Titlebar />}
+      <div
+        className="layout"
+        // Narrow windows show one pane: the chat, the connection state while
+        // offline, otherwise the list.
+        data-view={contact ? "chat" : linked ? "list" : "home"}
       >
-        <DialogContent
-          finalFocus={view === "transfers" ? fileOpener : undefined}
-          // The search palette closes with Esc; the others carry ×.
-          showCloseButton={view !== "search" && !settings}
-          className={
-            library
-              ? "library-dialog"
-              : view === "transfers"
-                ? "transfer-dialog"
-                : settings
-                  ? "settings-dialog preferences-dialog"
-                  : ""
-          }
-        >
-          {library ? (
-            <Suspense fallback={<span role="status">正在加载记录…</span>}>
-              <Library
-                starred={view === "stars"}
-                open={(key, id) => {
-                  setModal(null);
-                  setDrawer(false);
-                  if (id) void useSession.getState().locate(key, id);
-                  else choose(key);
-                }}
+        {drawer && (
+          <button
+            className="backdrop"
+            aria-label="收起联系人"
+            onClick={() => setDrawer(false)}
+          />
+        )}
+        <div className="list-pane">
+          <Contacts
+            key={tab + unreadJump}
+            open={drawer}
+            onSelect={choose}
+            onAdd={() => setModal("addresses")}
+            onSearch={() => setModal("search")}
+            profile={<SelfCard open={() => setModal("settings")} />}
+            tabs={
+              <nav aria-label="主菜单" className="side-tabs">
+                <button
+                  aria-label="会话"
+                  aria-pressed={tab === "recent"}
+                  onClick={() => show("recent")}
+                >
+                  会话
+                  <UnreadBadge />
+                </button>
+                <button
+                  aria-label="联系人"
+                  aria-pressed={tab === "contacts"}
+                  onClick={() => show("contacts")}
+                >
+                  联系人
+                </button>
+                <button
+                  aria-label="群聊"
+                  aria-pressed={tab === "rooms"}
+                  title="群聊与群发"
+                  onClick={() => show("rooms")}
+                >
+                  群聊
+                  <InviteBadge />
+                </button>
+              </nav>
+            }
+            tools={
+              <div className="side-tools" role="toolbar" aria-label="工具">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="收藏夹"
+                  title="收藏夹"
+                  aria-pressed={modal === "stars"}
+                  onClick={() => setModal("stars")}
+                >
+                  <Star />
+                </Button>
+                <Reminders onJump={() => setDrawer(false)} />
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="文件传输"
+                  title="文件传输"
+                  aria-pressed={modal === "transfers"}
+                  onClick={() => showTransfers("")}
+                >
+                  <ArrowDownUp />
+                  <TransferBadge />
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="设置"
+                  title="设置"
+                  aria-pressed={settings}
+                  onClick={() => setModal("settings")}
+                >
+                  <Settings />
+                </Button>
+              </div>
+            }
+          />
+          <ListDivider />
+        </div>
+        <main>
+          {contact ? (
+            <Suspense
+              fallback={
+                <span
+                  role="status"
+                  className="m-auto text-sm text-muted-foreground"
+                >
+                  正在打开会话…
+                </span>
+              }
+            >
+              <Conversation
+                key={contact.key + ":" + unreadJump}
+                contact={contact}
+                onBack={() => choose("")}
+                onFiles={(recovery) => showTransfers(contact.key, recovery)}
+                covered={!!modal || drawer}
               />
             </Suspense>
-          ) : view === "transfers" ? (
-            <Suspense fallback={null}>
-              <Transfers thread={fileKey} recovery={recoveryOnly} />
-            </Suspense>
-          ) : settings ? (
-            <Suspense fallback={<span role="status">正在加载设置…</span>}>
-              <Preferences addContact={view === "addresses"} locate={locate} />
-            </Suspense>
-          ) : null}
-        </DialogContent>
-      </Dialog>
-    </div>
+          ) : (
+            <>
+              <h1>uTalk</h1>
+              <Welcome settings={() => setModal("settings")} />
+            </>
+          )}
+          {error && (
+            <div role="alert">
+              {error}
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="关闭提示"
+                onClick={() => useSession.setState({ error: "" })}
+              >
+                <X />
+              </Button>
+            </div>
+          )}
+        </main>
+        <Dialog
+          open={!!modal}
+          onOpenChange={(v) => {
+            if (!v) setModal(null);
+          }}
+          onOpenChangeComplete={(v) => {
+            if (!v) setShown(null);
+          }}
+        >
+          <DialogContent
+            finalFocus={view === "transfers" ? fileOpener : undefined}
+            // The search palette closes with Esc; the others carry ×.
+            showCloseButton={view !== "search" && !settings}
+            className={
+              library
+                ? "library-dialog"
+                : view === "transfers"
+                  ? "transfer-dialog"
+                  : settings
+                    ? "settings-dialog preferences-dialog"
+                    : ""
+            }
+          >
+            {library ? (
+              <Suspense fallback={<span role="status">正在加载记录…</span>}>
+                <Library
+                  starred={view === "stars"}
+                  open={(key, id) => {
+                    setModal(null);
+                    setDrawer(false);
+                    if (id) void useSession.getState().locate(key, id);
+                    else choose(key);
+                  }}
+                />
+              </Suspense>
+            ) : view === "transfers" ? (
+              <Suspense fallback={null}>
+                <Transfers thread={fileKey} recovery={recoveryOnly} />
+              </Suspense>
+            ) : settings ? (
+              <Suspense fallback={<span role="status">正在加载设置…</span>}>
+                <Preferences
+                  addContact={view === "addresses"}
+                  locate={locate}
+                />
+              </Suspense>
+            ) : null}
+          </DialogContent>
+        </Dialog>
+      </div>
+    </>
   );
 }

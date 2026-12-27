@@ -13,7 +13,7 @@ function reportError(error: unknown) {
 }
 
 // 先写入未读标记，再使用当前会话快照，避免异步返回时覆盖新消息。
-async function markUnread(key: string) {
+export async function markUnread(key: string) {
   const id = await messageApi.unread({ key });
   const state = useSession.getState();
   if (state.selected === key) state.select("");

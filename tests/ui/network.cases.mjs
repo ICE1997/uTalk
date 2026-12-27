@@ -4,7 +4,7 @@ import { screen } from "../support/screen.mjs";
 import { savedNetworkPrefs } from "../support/actions.mjs";
 
 test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可重试", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await page.reload({ waitUntil: "networkidle" });
   const welcome = page.locator(".welcome");
   await welcome.getByText("连接局域网").waitFor();
@@ -68,7 +68,7 @@ test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可�
 });
 
 test("定向地址批量校验、重叠网卡和跨网段提示", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await click("设置");
   await click("网络与连接");
   await click("定向地址");
@@ -105,8 +105,9 @@ test("定向地址批量校验、重叠网卡和跨网段提示", async (t) => {
 });
 
 test("添加联系人直达定向地址，返回保留未提交 IP，网络设置无导入入口", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   const modal = page.getByRole("dialog");
+  await listMenu();
   await click("添加联系人");
   const input = modal.getByLabel("通过 IP 添加联系人");
   await input.fill("192.0.2.97");
@@ -145,7 +146,7 @@ test("添加联系人直达定向地址，返回保留未提交 IP，网络设�
 });
 
 test("原生诊断显示能力与重试，导出请求不带本机日志或联系人", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await click("设置");
   await click("网络与连接");
   await click("网络诊断");
@@ -202,7 +203,7 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
 });
 
 test("启动后自动发现局域网，不停在连接页", async (t) => {
-  const { page } = await screen(t);
+  const { page, listMenu } = await screen(t);
   await page.evaluate(() => localStorage.setItem("test-autostart", "yes"));
   await page.reload({ waitUntil: "networkidle" });
   await page.locator(".welcome").getByText("局域网已连接").waitFor();

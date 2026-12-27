@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 
 test("创建群聊、隔离旧端、提及、引用、回执、撤回和更名", async (t) => {
-  const { page, click, entry, menu, shot, edit } = await screen(t);
+  const { page, click, entry, menu, shot, edit, listMenu } = await screen(t);
   await click("群聊");
   await click("创建群聊");
   const dialog = page.getByRole("dialog");
@@ -57,12 +57,13 @@ test("创建群聊、隔离旧端、提及、引用、回执、撤回和更名",
 });
 
 test("群发混选在线和离线收件人，图片和文字可在原单聊独立取消", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.peerOffline("a");
     window.pickImage = true;
   });
   await click("群聊");
+  await listMenu();
   await click("群发消息");
   const dialog = page.getByRole("dialog");
   await dialog
@@ -96,8 +97,9 @@ test("群发混选在线和离线收件人，图片和文字可在原单聊独�
 });
 
 test("分组群发先确认，发送给内网通和 uTalk 的文件使用选择凭据", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await click("群聊");
+  await listMenu();
   await click("群发消息");
   const dialog = page.getByRole("dialog");
   const filter = dialog.getByLabel("按分组选择");
@@ -137,11 +139,12 @@ test("分组群发先确认，发送给内网通和 uTalk 的文件使用选择�
 });
 
 test("群发按批次核对同文和同名附件，乱序、重复或失败不串单", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => (window.holdBatch = true));
   await click("群聊");
   const dialog = page.getByRole("dialog");
   async function submit() {
+    await listMenu();
     await click("群发消息");
     await dialog.getByText("林清").click();
     await dialog.getByLabel("群发文字").fill("进度");
@@ -193,7 +196,7 @@ test("群发按批次核对同文和同名附件，乱序、重复或失败不�
 });
 
 test("被邀请人确认加入和退出群聊", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => window.invite());
   await click("群聊");
   await page.getByText("绘图小组").click();
@@ -207,7 +210,7 @@ test("被邀请人确认加入和退出群聊", async (t) => {
 });
 
 test("小窗口可选择成员并取消创建，未发出邀请", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await page.setViewportSize({ width: 760, height: 510 });
   await click("群聊");
   await click("创建群聊");
@@ -227,7 +230,7 @@ test("小窗口可选择成员并取消创建，未发出邀请", async (t) => {
 });
 
 test("群文字按次开启自动补发，成员详情仅向勾选成员重试", async (t) => {
-  const { page, click, edit } = await screen(t);
+  const { page, click, edit, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.testOfflineText = true;
   });
@@ -274,12 +277,13 @@ test("群文字按次开启自动补发，成员详情仅向勾选成员重试",
 });
 
 test("从待处理会话进入原生群，停止未确认文字补发，不影响单聊和其他成员", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   const key = await page.evaluate(() => {
     window.outbox = [{ key: "a", id: 91, body: "单聊任务", state: "manual" }];
     return window.pendingGroup();
   });
   await click("会话");
+  await listMenu();
   await click("只看待处理");
   await page.getByLabel("最近会话").getByText("绘图小组").click();
   await click("已发送 0/2");

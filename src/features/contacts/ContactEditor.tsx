@@ -1,17 +1,23 @@
 import { contactApi } from "@/api/contacts";
-import { memo, useState } from "react";
+import { ImagePolicy } from "@/features/chat/ChatActions";
+import { memo, useState, type ReactNode } from "react";
 import { UserRoundPen, Pin, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { Contact, Details } from "@/types/session";
-import { displayEndpoint, nativeStatus, useSession } from "@/stores/session";
+import {
+  displayEndpoint,
+  displayName,
+  nativeStatus,
+  useSession,
+} from "@/stores/session";
+import { avatarTone } from "@/stores/appearance";
 import { categories, department, directoryContacts } from "./contactDirectory";
 
 const empty: Details = {
@@ -88,11 +94,19 @@ const CategorySuggestions = memo(function CategorySuggestions() {
   );
 });
 
-export function ContactEditor({ person }: { person: Contact }) {
+export function ContactEditor({
+  person,
+  children,
+}: {
+  person: Contact;
+  /** The trigger's face: the chat header passes the avatar. */
+  children?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState(empty);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [policy, setPolicy] = useState(false);
   const edit = useSession((s) => s.edit);
   const status = nativeStatus(person);
   const info = person.native_info;
@@ -117,75 +131,54 @@ export function ContactEditor({ person }: { person: Contact }) {
   }
   return (
     <>
-      <Button
-        size="icon"
-        variant="ghost"
+      <button
+        type="button"
+        className="contact-trigger"
         aria-label="联系人资料"
-        title="备注、分组和置顶"
+        title="联系人资料"
         onClick={() => {
           setValues(person.details ?? empty);
           setError("");
           setOpen(true);
         }}
       >
-        <UserRoundPen />
-      </Button>
+        {children ?? <UserRoundPen />}
+      </button>
       <Dialog
         open={open}
         onOpenChange={(value) => {
           if (!pending) setOpen(value);
         }}
       >
-        <DialogContent className="contact-editor side-sheet">
-          <DialogHeader>
-            <DialogTitle>联系人资料</DialogTitle>
-            <DialogDescription>备注和分组仅在本机显示。</DialogDescription>
-          </DialogHeader>
+        <DialogContent className="contact-editor">
+          <DialogTitle className="sr-only">联系人资料</DialogTitle>
+          <DialogDescription className="sr-only">
+            备注和分组仅在本机显示。
+          </DialogDescription>
+          {/* Design: 联系人详情 — a centered identity over one detail card. */}
           <div className="contact-identity">
-            {hasPhoto ? (
-              <ProfilePhoto key={person.key} person={person} />
-            ) : (
-              <span className="avatar">{Array.from(person.nick)[0]}</span>
+            <span
+              className="contact-face"
+              data-tone={avatarTone(displayName(person))}
+            >
+              {hasPhoto ? (
+                <ProfilePhoto key={person.key} person={person} />
+              ) : (
+                Array.from(person.nick)[0]
+              )}
+              <i data-active={person.online} />
+            </span>
+            <strong title={person.nick}>{person.nick}</strong>
+            {info?.signature && (
+              <p className="native-signature" title={info.signature}>
+                {info.signature}
+              </p>
             )}
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <strong className="truncate" title={person.nick}>
-                  {person.nick}
-                </strong>
-                {status && (
-                  <span
-                    className="native-presence"
-                    data-presence={info?.status}
-                  >
-                    {status}
-                  </span>
-                )}
-              </div>
-              <small className="block truncate" title={person.host}>
-                {person.host && person.host + " · "}
-                {person.key === "local:echo"
-                  ? "本机测试"
-                  : displayEndpoint(person)}
-              </small>
-              {!person.online && !!person.lastSeen && (
-                <small className="block">
-                  最近在线 ·{" "}
-                  {new Date(person.lastSeen).toLocaleString("zh-CN", {
-                    hour12: false,
-                  })}
-                </small>
-              )}
-              {department(person) && (
-                <small className="block break-all">
-                  部门 · {department(person)}
-                </small>
-              )}
-              {info?.signature && (
-                <p className="native-signature" title={info.signature}>
-                  {info.signature}
-                </p>
-              )}
-            </div>
+            {status && (
+              <span className="native-presence" data-presence={info?.status}>
+                {status}
+              </span>
+            )}
           </div>
           <form
             onSubmit={(e) => {
@@ -193,31 +186,88 @@ export function ContactEditor({ person }: { person: Contact }) {
               void save();
             }}
           >
-            <label htmlFor="alias">备注名</label>
-            <Input
-              id="alias"
-              placeholder={person.nick}
-              maxLength={32}
-              value={values.alias}
-              onChange={(e) => setValues({ ...values, alias: e.target.value })}
-            />
-            <label htmlFor="category">分组</label>
-            <Input
-              id="category"
-              list="categories"
-              placeholder="选择或输入分组名称"
-              maxLength={32}
-              value={values.category}
-              onChange={(e) =>
-                setValues({ ...values, category: e.target.value })
-              }
-            />
-            <CategorySuggestions />
-            <div className="flex gap-2 mt-2">
-              <Button
+            <dl className="contact-details">
+              {department(person) && (
+                <>
+                  <dt>部门</dt>
+                  <dd className="break-all">{department(person)}</dd>
+                </>
+              )}
+              {person.host && (
+                <>
+                  <dt>设备</dt>
+                  <dd className="truncate" title={person.host}>
+                    {person.host}
+                  </dd>
+                </>
+              )}
+              <dt>地址</dt>
+              <dd className="tabular-nums">
+                {person.key === "local:echo"
+                  ? "本机测试"
+                  : displayEndpoint(person)}
+              </dd>
+              {!person.online && !!person.lastSeen && (
+                <>
+                  <dt>最近在线</dt>
+                  <dd>
+                    {new Date(person.lastSeen).toLocaleString("zh-CN", {
+                      hour12: false,
+                    })}
+                  </dd>
+                </>
+              )}
+              {person.nwt_uid && (
+                <>
+                  <dt>图片</dt>
+                  <dd>
+                    <button
+                      type="button"
+                      className="contact-link"
+                      onClick={() => {
+                        setOpen(false);
+                        setPolicy(true);
+                      }}
+                    >
+                      图片自动接收
+                    </button>
+                  </dd>
+                </>
+              )}
+              <dt>
+                <label htmlFor="alias">备注名</label>
+              </dt>
+              <dd>
+                <Input
+                  id="alias"
+                  placeholder="添加备注"
+                  maxLength={32}
+                  value={values.alias}
+                  onChange={(e) =>
+                    setValues({ ...values, alias: e.target.value })
+                  }
+                />
+              </dd>
+              <dt>
+                <label htmlFor="category">分组</label>
+              </dt>
+              <dd>
+                <Input
+                  id="category"
+                  list="categories"
+                  placeholder="未分组"
+                  maxLength={32}
+                  value={values.category}
+                  onChange={(e) =>
+                    setValues({ ...values, category: e.target.value })
+                  }
+                />
+                <CategorySuggestions />
+              </dd>
+            </dl>
+            <div className="contact-toggles">
+              <button
                 type="button"
-                className="flex-1"
-                variant="outline"
                 aria-pressed={values.favorite}
                 onClick={() =>
                   setValues({ ...values, favorite: !values.favorite })
@@ -225,38 +275,34 @@ export function ContactEditor({ person }: { person: Contact }) {
               >
                 <Star />
                 收藏联系人
-              </Button>
-              <Button
+              </button>
+              <button
                 type="button"
-                className="flex-1"
-                variant="outline"
                 aria-pressed={values.pinned}
                 onClick={() => setValues({ ...values, pinned: !values.pinned })}
               >
                 <Pin />
                 置顶会话
-              </Button>
+              </button>
             </div>
             {error && (
               <p role="alert" className="text-destructive">
                 {error}
               </p>
             )}
-            <div className="flex justify-between mt-3">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => setValues(empty)}
-              >
-                重置
-              </Button>
-              <Button type="submit" disabled={pending}>
-                保存资料
-              </Button>
-            </div>
+            <Button type="submit" className="contact-save" disabled={pending}>
+              保存资料
+            </Button>
           </form>
         </DialogContent>
       </Dialog>
+      {policy && person.nwt_uid && (
+        <ImagePolicy
+          thread={person.key}
+          scope={person.nwt_uid}
+          close={() => setPolicy(false)}
+        />
+      )}
     </>
   );
 }

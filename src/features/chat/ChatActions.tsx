@@ -19,7 +19,6 @@ import {
   Trash2,
   FileDown,
   BellOff,
-  Mail,
   Clock3,
   EyeOff,
   X,
@@ -201,7 +200,6 @@ export function Popup({
         <>
           {images && entry("images", "图片自动接收", <ImageDown />)}
           {outbox && entry("outbox", "待发送消息", <Clock3 />)}
-          {entry("unread", "标记未读", <Mail />)}
           {entry("mute", muted ? "关闭免打扰" : "消息免打扰", <BellOff />)}
           {entry("export", "导出聊天记录", <FileDown />)}
           {entry("hide", "移除会话", <EyeOff />)}

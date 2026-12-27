@@ -12,7 +12,7 @@ async function offlineComposer(page) {
 }
 
 test("签名单聊切到离线保留完整引用正文，超限时阻止提交并保留草稿", async (t) => {
-  const { page, edit, menu, entry, click } = await screen(t);
+  const { page, edit, menu, entry, click, listMenu } = await screen(t);
   const send = page.getByRole("button", { name: "发送", exact: true });
   const full = "字".repeat(4095) + "🍎";
   await edit.fill(full + "末");
@@ -57,7 +57,7 @@ test("签名单聊切到离线保留完整引用正文，超限时阻止提交�
 });
 
 test("内网通原生回复仅扣一次格式和摘要字数，两处编辑器能处理当前页外的引用", async (t) => {
-  const { page, edit, menu, entry, click } = await screen(t);
+  const { page, edit, menu, entry, click, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.evaluate(() => window.receiveNative("🍎".repeat(130)));
@@ -97,7 +97,7 @@ test("内网通原生回复仅扣一次格式和摘要字数，两处编辑器�
 });
 
 test("过期记录可核对且不占用离线附件和会话待发名额", async (t) => {
-  const { page, click, entry } = await screen(t);
+  const { page, click, entry, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.peerOffline();
     window.outbox = Array.from({ length: 32 }, (_, n) => ({
@@ -125,7 +125,7 @@ test("过期记录可核对且不占用离线附件和会话待发名额", async
 });
 
 test("离线单聊直接回车入队，防连发，切换与重载后仍能取消", async (t) => {
-  const { page, click, edit, open } = await screen(t);
+  const { page, click, edit, open, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.pauseQueue = true;
     window.peerOffline();
@@ -186,7 +186,7 @@ test("离线单聊直接回车入队，防连发，切换与重载后仍能取�
 });
 
 test("离线内网通用原生身份排队，入队失败保留草稿，送出事件清除待发", async (t) => {
-  const { page, click, edit } = await screen(t);
+  const { page, click, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.evaluate(() => {
@@ -218,7 +218,7 @@ test("离线内网通用原生身份排队，入队失败保留草稿，送出�
 });
 
 test("离线引用随回复一起入队，无可信身份的联系人不能排队", async (t) => {
-  const { page, edit, menu, entry, click } = await screen(t);
+  const { page, edit, menu, entry, click, listMenu } = await screen(t);
   await edit.fill("保留引用");
   await menu(4);
   await entry("引用");
@@ -250,7 +250,7 @@ test("离线引用随回复一起入队，无可信身份的联系人不能排�
 });
 
 test("本机回声离线可直接发送文字和引用，MCP 待发只能取消", async (t) => {
-  const { page, edit, click, menu, entry } = await screen(t);
+  const { page, edit, click, menu, entry, listMenu } = await screen(t);
   await page.evaluate(() => window.echoOnline());
   await page.getByLabel("联系人列表").getByText("回声助手").click();
   await page.evaluate(() => window.peerOffline("local:echo"));
@@ -306,7 +306,7 @@ test("本机回声离线可直接发送文字和引用，MCP 待发只能取消"
 });
 
 test("只有名片但身份无效时，既不能直发也不能排队", async (t) => {
-  const { page, edit } = await screen(t);
+  const { page, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("native", undefined, "invalid"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.getByText(/暂未建立原生文字连接/).waitFor();
@@ -321,7 +321,7 @@ test("只有名片但身份无效时，既不能直发也不能排队", async (t
 });
 
 test("离线单聊待发列表仅管理已排队的内容，编辑保留自动发送", async (t) => {
-  const { page, click, shot, edit } = await screen(t);
+  const { page, click, shot, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.evaluate(() => window.presence("gone"));
@@ -355,7 +355,7 @@ test("离线单聊待发列表仅管理已排队的内容，编辑保留自动�
 });
 
 test("旧手动待发送文字保留有效期，可修改、手动提交和批量取消", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   const expires = Math.floor(Date.now() / 1000) + 3600;
   await page.evaluate((expires) => {
     window.outbox = [
@@ -397,7 +397,7 @@ test("旧手动待发送文字保留有效期，可修改、手动提交和批�
 });
 
 test("待处理会话保留失去联系人的旧任务，只能查看和取消该会话", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.outbox = [
       { key: "orphan", id: 1, body: "旧会话草案", state: "manual" },
@@ -409,6 +409,7 @@ test("待处理会话保留失去联系人的旧任务，只能查看和取消�
   await recent.getByText("[待发送]").waitFor();
   const missing = recent.getByText("原联系人不可用");
   assert.equal(await missing.count(), 0);
+  await listMenu();
   await click("只看待处理");
   await missing.click();
   const dialog = page.getByRole("dialog");
@@ -435,7 +436,7 @@ test("待处理会话保留失去联系人的旧任务，只能查看和取消�
 });
 
 test("离线文字和附件在同一输入框按顺序确认，按令牌排队并在原会话中取消", async (t) => {
-  const { page, click, shot, edit } = await screen(t);
+  const { page, click, shot, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.evaluate(() => window.presence("gone"));
@@ -525,7 +526,7 @@ test("离线文字和附件在同一输入框按顺序确认，按令牌排队�
 });
 
 test("离线附件可取消选择、排队失败后重试、直接从聊天取消，身份变化后不提交", async (t) => {
-  const { page, click } = await screen(t);
+  const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => window.peerOffline());
   await offlineComposer(page);
   await click("选择文件");
@@ -575,7 +576,7 @@ test("离线附件可取消选择、排队失败后重试、直接从聊天取�
 });
 
 test("旧手动待发附件按文件通道显示等待原因和立即发送", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.outbox = [
       {

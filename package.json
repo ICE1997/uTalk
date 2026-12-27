@@ -10,7 +10,7 @@
     "tauri": "tauri",
     "desktop": "tauri dev",
     "check:frontend": "node scripts/check-frontend.mjs && tsc --noEmit",
-    "test:ui": "node --test tests/*.test.mjs"
+    "test:ui": "node --test --test-concurrency=4 tests/*.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",

@@ -44,24 +44,6 @@
 .group-roster li svg {
   color: var(--color-primary);
 }
-.contact-editor.side-sheet[data-slot] {
-  position: fixed;
-  inset: 0 0 0 auto;
-  translate: none;
-  transform: none;
-  width: min(26rem, 100vw);
-  height: 100dvh;
-  max-height: none;
-  max-width: none;
-  align-content: start;
-  border-radius: 0;
-  box-shadow: -10px 0 42px #021b2817;
-  overflow: auto;
-  padding: 1.6rem;
-}
-.contact-editor.side-sheet .contact-identity {
-  padding: 1rem;
-}
 .emoji-categories {
   display: flex;
   flex-wrap: wrap;

@@ -80,7 +80,7 @@
 }
 .settings-dialog .preferences-heading {
   height: auto;
-  padding: var(--chrome-top, 44px) var(--page-inset) 28px;
+  padding: 44px var(--page-inset) 28px;
   border: 0;
   gap: 8px;
 }

@@ -191,3 +191,140 @@
 .palette-keys span:last-child {
   margin-left: auto;
 }
+
+/* Contact card (design: 联系人详情). */
+.contact-editor[data-slot] {
+  width: min(440px, calc(100% - 32px));
+  max-width: none;
+  padding: 28px 24px 24px;
+  gap: 24px;
+  overflow-y: auto;
+}
+.contact-editor .contact-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  background: none;
+  text-align: center;
+}
+.contact-face {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  margin-bottom: 12px;
+  border-radius: 26px;
+  display: grid;
+  place-items: center;
+  font-size: 34px;
+  font-weight: 600;
+}
+.contact-face img,
+.contact-face > :first-child:not(i) {
+  border-radius: inherit;
+}
+.contact-face i {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border-radius: 50%;
+  border: 3px solid var(--raised);
+  background: var(--offline);
+}
+.contact-face i[data-active="true"] {
+  background: var(--online);
+}
+.contact-editor .contact-identity strong {
+  font-size: 24px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contact-editor .native-signature {
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+.contact-editor form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.contact-details {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  padding: 4px 18px;
+  border-radius: 16px;
+  background: var(--rail);
+}
+.contact-details dt,
+.contact-details dd {
+  margin: 0;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--color-border) 70%, transparent);
+}
+.contact-details dt {
+  color: var(--hint);
+}
+.contact-details dt:nth-last-of-type(1),
+.contact-details dd:last-of-type {
+  border-bottom: 0;
+}
+.contact-details input {
+  height: 32px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+}
+.contact-details input:hover,
+.contact-details input:focus-visible {
+  background: var(--raised);
+}
+.contact-toggles {
+  display: flex;
+  gap: 10px;
+}
+.contact-toggles button {
+  flex: 1;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 12px;
+  background: var(--rail);
+  color: var(--color-foreground);
+}
+.contact-toggles button svg {
+  width: 16px;
+  height: 16px;
+}
+.contact-toggles button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent-ink);
+}
+.contact-editor .contact-save {
+  height: 44px;
+  border-radius: 12px;
+  font-weight: 600;
+}
+.contact-link {
+  color: var(--accent-ink);
+  background: none;
+  padding: 0;
+}
+.contact-link:hover {
+  text-decoration: underline;
+}
