@@ -1,14 +1,14 @@
 //! Desktop-authored deferred items. MCP owns its own authorization and claims.
-use crate::{Error, Result, delivery::Context, queue::Queue, routing::DirectText};
+use crate::{Error, Result, delivery::Context, queue::Queue};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
 };
 use tokio::sync::oneshot;
 use utalk_core::{CheckedOffer, FileSnapshot, Peer, secure::Policy};
 use utalk_storage::{
     journal::{ECHO_KEY, peer_key},
-    outbox::{AttachmentFailure, SubmissionMode, TextSubmission},
+    outbox::{AttachmentFailure, Entry, Next, SubmissionMode},
 };
 
 /// Serialize desktop submissions and queue dispatch for the same conversation.
@@ -112,10 +112,8 @@ fn same_recipient(a: &Peer, b: &Peer) -> bool {
 
 pub(crate) struct Batch {
     route: Arc<Route>,
-    text: bool,
     files: bool,
     folders: bool,
-    added: HashSet<i64>,
     manual: Vec<(i64, oneshot::Sender<Result<()>>)>,
 }
 
@@ -175,7 +173,6 @@ impl Routes {
         if text || files || folders {
             queue.push(key.to_owned(), |pending| {
                 let mut batch = Batch::coalesce(route, pending);
-                batch.text |= text;
                 batch.files |= files;
                 batch.folders |= folders;
                 batch
@@ -183,14 +180,9 @@ impl Routes {
         }
     }
 
-    pub fn wake(&self, queue: &Queue<String, Batch>, key: &str, text: bool, ids: &[i64]) {
+    pub fn wake(&self, queue: &Queue<String, Batch>, key: &str) {
         if let Some(route) = self.0.get(key) {
-            queue.push(key.to_owned(), |pending| {
-                let mut batch = Batch::coalesce(route, pending);
-                batch.text |= text;
-                batch.added.extend(ids);
-                batch
-            });
+            queue.push(key.to_owned(), |pending| Batch::coalesce(route, pending));
         }
     }
 }
@@ -201,117 +193,114 @@ impl Batch {
             .filter(|prev| Arc::ptr_eq(route, &prev.route))
             .unwrap_or_else(|| Self {
                 route: route.clone(),
-                text: false,
                 files: false,
                 folders: false,
-                added: HashSet::new(),
                 manual: Vec::new(),
             })
     }
 }
 
+mod content;
+
 pub(crate) async fn run(ctx: Arc<Context>, key: String, batch: Batch) {
     let route = &batch.route;
     for (id, reply) in batch.manual {
         if !reply.is_closed() {
-            let _ = reply.send(submit(&ctx, route, &key, id).await);
+            let _turn = tokio::select! {
+                _ = ctx.cancelled() => return,
+                turn = sequence(&key) => turn,
+            };
+            let _ = reply.send(manual(&ctx, route, &key, id).await);
         }
     }
-    if batch.text {
-        drain_text(&ctx, &key, route).await;
-    }
-    if !batch.files && !batch.folders && batch.added.is_empty() {
-        return;
-    }
-    let Ok(peer) = route.peer() else { return };
-    if ctx.authorize(&key, &peer).is_err() {
-        return;
-    }
-    let rows = match ctx.db.pending_files(&key, &peer, None).await {
-        Ok(v) => v,
-        Err(e) => return ctx.warn(e),
-    };
-    for (id, snapshot) in rows {
-        if ctx.stopping() {
-            break;
-        }
-        let folder = snapshot.items.is_some();
-        let new_channel = if folder { batch.folders } else { batch.files };
-        if !new_channel && !batch.added.contains(&id) {
-            continue;
-        }
-        let Ok(live) = route.peer() else { break };
-        if !available(&live, folder) {
-            continue;
-        }
-        let _ = dispatch(&ctx, &key, route, id, &snapshot, SubmissionMode::Automatic).await;
-        ctx.events.changed(&key);
-    }
-}
-
-async fn drain_text(ctx: &Context, key: &str, route: &Route) {
-    // Requeue at the back of the worker pool if more messages arrive while a
-    // turn is running. A single thread can hold at most 32 pending items.
+    // The 32-entry capacity also bounds each turn. An insertion carries its own
+    // wakeup. Scanning by ID avoids racing independent text and file drains.
+    let retries = (batch.files, batch.folders);
+    let mut previous = None;
     for _ in 0..32 {
-        let Ok(peer) = route.peer() else { break };
-        if (!peer.native_chat && peer.fingerprint.is_none()) || ctx.authorize(key, &peer).is_err() {
-            break;
+        let _turn = tokio::select! {
+            _ = ctx.cancelled() => return,
+            turn = sequence(&key) => turn,
+        };
+        let Ok(peer) = route.peer() else { return };
+        if ctx.authorize(&key, &peer).is_err() {
+            return;
         }
-        let (id, body) = match ctx.db.claim_text(key, &peer).await {
-            Ok(Some(msg)) => msg,
-            Ok(None) => break,
+        let (id, next) = match ctx.db.next_pending(&key, &peer, retries).await {
+            Ok(Some(next)) => next,
+            Ok(None) => return,
             Err(e) => return ctx.warn(e),
         };
-        // Shutdown or address replacement can race the SQLite transaction.
-        let result = if route.peer().is_err() || ctx.authorize(key, &peer).is_err() {
-            Err(utalk_core::Error::Offline)
-        } else {
-            DirectText::new(&peer, body, None).submit(&ctx.handle).await
-        };
-        let recorded = match result {
-            Err(utalk_core::Error::Offline | utalk_core::Error::Identity) => {
-                ctx.db.release_unsubmitted_text(id).await
-            }
-            Ok(_) => ctx.db.finish_queued(id, TextSubmission::Accepted).await,
-            Err(_) => ctx.db.finish_queued(id, TextSubmission::Failed).await,
-        };
-        ctx.events.changed(key);
-        if let Err(e) = recorded {
-            return ctx.warn(e);
+        // A missing channel or an unsubmitted claim stays at the head. Only a
+        // subsequent route change, cancellation or commit should wake it.
+        if previous == Some(id) || !ready(&peer, next) {
+            return;
         }
-        if result.is_err() {
-            break;
+        previous = Some(id);
+        let result = submit(&ctx, route, &key, id, SubmissionMode::Automatic, Some(next)).await;
+        ctx.events.changed(&key);
+        if let Err(Error::Storage(e)) = result {
+            return ctx.warn(e);
         }
     }
 }
 
-async fn submit(ctx: &Context, route: &Route, key: &str, id: i64) -> Result<()> {
+fn ready(peer: &Peer, next: Next) -> bool {
+    let text = peer.native_chat || peer.fingerprint.is_some();
+    match next {
+        Next::Text => text,
+        Next::Rich { images } => text && (!images || available(peer, false)),
+        Next::File { folder, .. } => available(peer, folder),
+    }
+}
+
+async fn manual(ctx: &Context, route: &Route, key: &str, id: i64) -> Result<()> {
+    let peer = route.peer()?;
+    ctx.authorize(key, &peer)?;
+    if let Some((first, _)) = ctx.db.next_pending(key, &peer, (false, false)).await?
+        && first < id
+    {
+        return Err(Error::Invalid("请先处理前面的待发消息"));
+    }
+    submit(ctx, route, key, id, SubmissionMode::Manual, None).await
+}
+
+async fn submit(
+    ctx: &Context,
+    route: &Route,
+    key: &str,
+    id: i64,
+    mode: SubmissionMode,
+    next: Option<Next>,
+) -> Result<()> {
     let peer = route.peer()?;
     ctx.authorize(key, &peer)?;
     if key != ECHO_KEY
+        && matches!(next, None | Some(Next::File { .. }))
         && let Some((_, snapshot)) = ctx.db.pending_files(key, &peer, Some(id)).await?.pop()
     {
-        return dispatch(ctx, key, route, id, &snapshot, SubmissionMode::Manual).await;
+        return dispatch(ctx, key, route, id, &snapshot, mode).await;
     }
-    let (_, body) = ctx
-        .db
-        .claim_scheduled(key, &peer, Some(id))
-        .await?
-        .ok_or(Error::Invalid("消息已过期、已提交或设备不匹配"))?;
-    let result = if route.peer().is_err() || ctx.authorize(key, &peer).is_err() {
-        Err(Error::Invalid("对方已离线或身份已变化"))
-    } else {
-        DirectText::new(&peer, body, None)
-            .submit(&ctx.handle)
-            .await
-            .map_err(Error::from)
-    };
-    let status = match result {
-        Ok(_) => TextSubmission::Accepted,
-        Err(_) => TextSubmission::Failed,
-    };
-    ctx.db.finish_queued(id, status).await?;
-    result
+    let entry = match next {
+        Some(Next::Text) => ctx
+            .db
+            .claim_waiting_text(key, &peer, id)
+            .await?
+            .map(|(_, text)| Entry::Text { text, reply: None }),
+        Some(Next::File { .. }) => None,
+        Some(Next::Rich { .. }) => ctx.db.claim_content(key, &peer, id, mode).await?,
+        None => match ctx.db.claim_content(key, &peer, id, mode).await? {
+            Some(entry) => Some(entry),
+            None => ctx
+                .db
+                .claim_scheduled(key, &peer, Some(id))
+                .await?
+                .map(|(_, text)| Entry::Text { text, reply: None }),
+        },
+    }
+    .ok_or(Error::ClaimLost)?;
+    ctx.events.changed(key);
+    content::send(ctx, route, key, id, mode, entry).await
 }
 
 async fn dispatch(

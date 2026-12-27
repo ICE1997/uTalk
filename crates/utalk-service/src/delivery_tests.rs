@@ -277,7 +277,68 @@ async fn presence_and_post_commit_flush_send_once_to_the_original_echo_identity(
 }
 
 #[tokio::test]
-async fn post_commit_offers_only_the_new_batch_once() {
+async fn live_text_joins_the_backlog_but_forwarding_and_other_peers_do_not() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = History::open(&tmp.path().join("order.db")).await.unwrap();
+        let (receiver, _) = launch(
+            Config::local("接收方".into()),
+            Identity::generate().unwrap(),
+        )
+        .await;
+        let (handle, mut events, peer) = connect(&receiver).await;
+        let key = peer_key(&peer).unwrap();
+        let delivery = Delivery::start(
+            db.clone(),
+            handle.clone(),
+            String::new(),
+            Default::default(),
+            Local,
+        );
+        db.enqueue_text(&key, &peer, "离线文字").await.unwrap();
+        assert!(
+            delivery
+                .send_direct(&key, &peer, "转发".into(), None, false)
+                .await
+                .is_err()
+        );
+        delivery
+            .send_direct(&key, &peer, "刚上线".into(), None, true)
+            .await
+            .unwrap();
+        let waiting = db.queued_texts(&key).await.unwrap();
+        assert_eq!(
+            waiting.iter().map(|v| v.body.as_str()).collect::<Vec<_>>(),
+            ["离线文字", "刚上线"]
+        );
+        let turn = crate::outbox::sequence(&key).await;
+        online(&delivery, &key, &peer);
+        let other = crate::outbox::sequence("another").await;
+        drop(other);
+        drop(turn);
+        delivery.idle().await;
+        delivery
+            .send_direct(&key, &peer, "在线".into(), None, true)
+            .await
+            .unwrap();
+        assert!(!db.has_pending(&key).await.unwrap());
+        let mut sent = vec![];
+        while sent.len() < 3 {
+            if let Event::Outgoing { text, .. } = events.recv().await.unwrap() {
+                sent.push(text);
+            }
+        }
+        assert_eq!(sent, ["离线文字", "刚上线", "在线"]);
+        delivery.shutdown().await;
+        handle.stop().await.unwrap();
+        receiver.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn post_commit_drains_preceding_automatic_offers_once_but_skips_manual() {
     tokio::time::timeout(Duration::from_secs(12), async {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("pending.bin");
@@ -326,7 +387,7 @@ async fn post_commit_offers_only_the_new_batch_once() {
             rows.iter()
                 .map(|row| row.state.as_str())
                 .collect::<Vec<_>>(),
-            ["waiting", "manual", "sending"]
+            ["sending", "manual", "sending"]
         );
         handle.stop().await.unwrap();
         receiver.stop().await.unwrap();

@@ -129,23 +129,54 @@ impl Delivery {
     }
 
     /// A presence event can win the race with the SQLite commit. Resolve the
-    /// live route AFTER insertion and restrict file wakeups to the new IDs.
+    /// live route AFTER insertion. Never re-invite interrupted files on a local wake.
     pub fn text_committed(&self, key: &str) {
         self.0
             .presence
             .lock()
             .unwrap()
             .direct
-            .wake(&self.0.direct, key, true, &[]);
+            .wake(&self.0.direct, key);
     }
 
     pub fn files_committed(&self, key: &str, ids: &[i64]) {
-        self.0
-            .presence
-            .lock()
-            .unwrap()
-            .direct
-            .wake(&self.0.direct, key, false, ids);
+        if !ids.is_empty() {
+            self.text_committed(key);
+        }
+    }
+
+    /// A live send arriving while an older document waits for its channel
+    /// joins the same queue. Never enqueue after handing a message to the engine.
+    pub async fn send_direct(
+        &self,
+        key: &str,
+        peer: &Peer,
+        text: String,
+        reply: Option<i64>,
+        allow_queue: bool,
+    ) -> Result<()> {
+        use crate::{compose::ReplyAccess, routing::DirectText};
+        use utalk_storage::outbox::Entry;
+        let _turn = outbox::sequence(key).await;
+        let ctx = &self.0.context;
+        ctx.authorize(key, peer)?;
+        if ctx.db.has_pending(key).await? {
+            if !allow_queue {
+                return Err(Error::Invalid("请先处理该会话的待发消息"));
+            }
+            ctx.db
+                .schedule_composition(key, peer, &[Entry::Text { text, reply }])
+                .await?;
+            ctx.events.changed(key);
+            self.text_committed(key);
+            return Ok(());
+        }
+        let quote = ReplyAccess::Local.reply(&ctx.db, key, reply).await?;
+        ctx.authorize(key, peer)?;
+        DirectText::new(peer, text, quote)
+            .submit(&ctx.handle)
+            .await?;
+        Ok(())
     }
 
     pub async fn submit(&self, key: &str, expected: &Peer, id: i64) -> Result<()> {
