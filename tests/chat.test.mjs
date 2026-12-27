@@ -977,13 +977,6 @@ function desktop() {
         case "transfer_limits":
           if (args?.limits) window.limits = args.limits;
           return window.limits ?? { parallel: 3, uploadKib: 0, downloadKib: 0 };
-        case "checkpoints":
-          return { directory: "D:/Files", entries: window.parts ?? [] };
-        case "clean_checkpoints":
-          window.parts = window.parts.filter(
-            (p) => !args.entries.some((e) => e.name === p.name),
-          );
-          return args.entries.length;
         case "file_page":
           return window.tasks ?? [];
         case "retry_file":
@@ -2527,14 +2520,9 @@ test("批量接收文件和文件夹，历史断点提示，跳过发送任务",
     ["pickup1", "pickup2"],
   );
 });
-test("传输中心调速、批量操作、恢复确认和断点清理", async (t) => {
+test("传输中心调速、批量操作和恢复确认，不再提供断点管理", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => {
-    window.parts = [1, 9].map((n) => ({
-      name: ".utalk-" + String(n).repeat(32) + "-" + "a".repeat(64) + ".part",
-      bytes: 65536,
-      modified: Date.now() - n * 86400000,
-    }));
     const tasks = [
       "transferring",
       "transferring",
@@ -2567,6 +2555,10 @@ test("传输中心调速、批量操作、恢复确认和断点清理", async (t
   await click("文件传输");
   const dialog = page.getByRole("dialog").first();
   await dialog.getByRole("button", { name: "进行中 (3)" }).waitFor();
+  assert.equal(
+    await dialog.getByRole("button", { name: /断点管理|临时文件/ }).count(),
+    0,
+  );
   await dialog.getByText(/平均 512 KB\/s · 完整传输/).waitFor();
   await dialog.getByRole("img", { name: "最近 45 秒实时传输速度" }).waitFor();
   await dialog.getByText("接收 512 KB/s").waitFor();
@@ -2584,6 +2576,10 @@ test("传输中心调速、批量操作、恢复确认和断点清理", async (t
   await dialog.getByText("会议资料3.bin").waitFor({ state: "hidden" });
   await click("传输设置");
   await page.getByLabel("最大并发任务").selectOption("4");
+  assert.equal(
+    await page.getByRole("button", { name: /断点管理|临时文件/ }).count(),
+    0,
+  );
   await page.getByLabel("下载限速").fill("8");
   await click("保存传输设置");
   await page.getByText(/限速请输入/).waitFor();
@@ -2648,14 +2644,6 @@ test("传输中心调速、批量操作、恢复确认和断点清理", async (t
     ),
     1,
   );
-  await click("断点管理");
-  await click("选中 7 天前的断点");
-  await shot("checkpoints");
-  await page.getByRole("button", { name: /清理所选（1/ }).click();
-  assert.equal(await page.evaluate(() => window.parts.length), 2);
-  await page.getByRole("button", { name: /确认清理（1/ }).click();
-  await page.getByText(/已清理 1 个断点/).waitFor();
-  assert.equal(await page.evaluate(() => window.parts.length), 1);
 });
 
 test("原生图片预览支持滚轮、拖拽和双击复位", async (t) => {
@@ -4038,6 +4026,10 @@ test("外观主题跟随系统、字号与密度重启后保留", async (t) => {
   await shot("theme");
   await click("桌面与文件");
   await dialog.getByText("文件接收目录").waitFor();
+  assert.equal(
+    await dialog.getByRole("button", { name: /断点管理|临时文件/ }).count(),
+    0,
+  );
   await shot("desktop");
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });

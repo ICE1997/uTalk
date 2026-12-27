@@ -614,8 +614,6 @@ fn main() {
             selection::preview_selection,
             files::file_page,
             files::transfer_limits,
-            files::checkpoints,
-            files::clean_checkpoints,
             files::retry_file,
             files::retry_group_file,
             group_jobs::retry_group_batch,

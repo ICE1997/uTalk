@@ -85,37 +85,6 @@ async fn download_root(app: &AppHandle, db: &History) -> Result<PathBuf, String>
         None => Ok(app.path().download_dir().map_err(error)?.join("uTalk")),
     }
 }
-#[derive(serde::Serialize)]
-pub(crate) struct Inventory {
-    directory: PathBuf,
-    entries: Vec<utalk_core::checkpoints::Checkpoint>,
-}
-#[tauri::command]
-pub(crate) async fn checkpoints(
-    app: AppHandle,
-    db: State<'_, History>,
-) -> Result<Inventory, String> {
-    let directory = download_root(&app, &db).await?;
-    let entries = utalk_core::checkpoints::list(&directory)
-        .await
-        .map_err(error)?;
-    Ok(Inventory { directory, entries })
-}
-#[tauri::command]
-pub(crate) async fn clean_checkpoints(
-    app: AppHandle,
-    db: State<'_, History>,
-    directory: PathBuf,
-    entries: Vec<utalk_core::checkpoints::Checkpoint>,
-) -> Result<usize, String> {
-    let root = download_root(&app, &db).await?;
-    if root != directory {
-        return Err("接收目录已变化，请刷新后重试".into());
-    }
-    utalk_core::checkpoints::remove(&root, &entries)
-        .await
-        .map_err(error)
-}
 
 #[tauri::command]
 pub(crate) async fn download_directory(

@@ -2,7 +2,6 @@
 pub mod diagnostics;
 use diagnostics::Signal;
 mod bandwidth;
-pub mod checkpoints;
 pub use bandwidth::TransferLimits;
 mod folders;
 pub mod network;

@@ -8,8 +8,6 @@ import {
   Clock3,
   Gauge,
   Download,
-  HardDrive,
-  Trash2,
   ListChecks,
   ListRestart,
   Pause,
@@ -42,8 +40,6 @@ import { formatSize } from "./Transfers";
 
 type Limits = { parallel: number; uploadKib: number; downloadKib: number };
 const defaults: Limits = { parallel: 3, uploadKib: 0, downloadKib: 0 };
-type Entry = { name: string; bytes: number; modified: number };
-type Inventory = { directory: string; entries: Entry[] };
 
 function LimitsForm({ close }: { close: () => void }) {
   const [values, set] = useState<Limits | null>(null);
@@ -156,163 +152,8 @@ function LimitsForm({ close }: { close: () => void }) {
   );
 }
 
-function Checkpoints() {
-  const [inventory, set] = useState<Inventory>();
-  const [picked, choose] = useState<string[]>([]);
-  const [confirm, ask] = useState(false);
-  const [busy, lock] = useState(false);
-  const [note, report] = useState("");
-  const [limit, show] = useState(50);
-  const [refresh, reload] = useState(0);
-  useEffect(() => {
-    let live = true;
-    void invoke<Inventory>("checkpoints")
-      .then((v) => {
-        if (live) set(v);
-      })
-      .catch((e) => {
-        if (live) report(String(e));
-      });
-    return () => {
-      live = false;
-    };
-  }, [refresh]);
-  const entries = inventory?.entries ?? [];
-  const marked = new Set(picked);
-  const selected = entries.filter((e) => marked.has(e.name));
-  const old = entries.filter(
-    (e) => e.modified > 0 && e.modified <= Date.now() - 7 * 86400000,
-  );
-  const size = (items: Entry[]) =>
-    formatSize(items.reduce((n, e) => n + e.bytes, 0));
-  async function clean() {
-    if (!inventory || busy) return;
-    lock(true);
-    try {
-      const n = await invoke<number>("clean_checkpoints", {
-        directory: inventory.directory,
-        entries: selected,
-      });
-      report(
-        "已清理 " +
-          n +
-          " 个断点" +
-          (n === selected.length ? "" : "，有变化的文件已跳过"),
-      );
-    } catch (e) {
-      report(String(e));
-    } finally {
-      lock(false);
-      ask(false);
-      choose([]);
-      set(undefined);
-      reload((v) => v + 1);
-    }
-  }
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>断点管理</DialogTitle>
-        <DialogDescription className="break-all">
-          {inventory?.directory ?? "读取当前接收目录…"}
-        </DialogDescription>
-      </DialogHeader>
-      {!!entries.length && (
-        <div className="flex items-center justify-between text-sm">
-          <strong>
-            {entries.length} 个断点 · {size(entries)}
-          </strong>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!old.length || busy || confirm}
-            onClick={() => choose(old.map((e) => e.name))}
-          >
-            选中 7 天前的断点
-          </Button>
-        </div>
-      )}
-      <div className="min-h-0 max-h-[36dvh] overflow-y-auto">
-        {inventory && !entries.length && (
-          <p className="p-4 text-center text-muted-foreground text-sm">
-            当前目录没有可管理的断点
-          </p>
-        )}
-        {entries.slice(0, limit).map((e) => (
-          <label
-            className="flex items-center gap-3 border-b py-2 text-sm"
-            key={e.name}
-          >
-            <input
-              type="checkbox"
-              disabled={busy || confirm}
-              checked={marked.has(e.name)}
-              onChange={(ev) =>
-                choose(
-                  ev.target.checked
-                    ? [...picked, e.name]
-                    : picked.filter((n) => n !== e.name),
-                )
-              }
-            />
-            <span className="flex-1 min-w-0 truncate" title={e.name}>
-              断点 {e.name.slice(7, 17)}
-              <small className="block text-muted-foreground">
-                {new Date(e.modified).toLocaleString("zh-CN")}
-              </small>
-            </span>
-            {formatSize(e.bytes)}
-          </label>
-        ))}
-        {entries.length > limit && (
-          <Button size="sm" variant="ghost" onClick={() => show(limit + 50)}>
-            加载更多断点
-          </Button>
-        )}
-      </div>
-      {note && (
-        <p role="status" className="text-sm break-all">
-          {note}
-        </p>
-      )}
-      {!!entries.length && (
-        <>
-          <p className="text-xs text-muted-foreground">
-            {confirm
-              ? "清理后无法使用这些断点续传。已保存的成品不受影响。"
-              : "时间较早的断点仍可能有效。只勾选不再需要的断点，接收中无法清理。"}
-            {entries.length === 10000 ? "本次仅显示 10000 条。" : ""}
-          </p>
-          <DialogFooter>
-            {confirm && (
-              <Button
-                disabled={busy}
-                variant="outline"
-                onClick={() => ask(false)}
-              >
-                返回
-              </Button>
-            )}
-            <Button
-              variant={confirm ? "destructive" : "outline"}
-              disabled={busy || !selected.length}
-              onClick={() => (confirm ? void clean() : ask(true))}
-            >
-              <Trash2 />
-              {confirm ? "确认清理" : "清理所选"}（{selected.length} ·{" "}
-              {size(selected)}）
-            </Button>
-          </DialogFooter>
-        </>
-      )}
-    </>
-  );
-}
-
 export function TransferTools() {
-  const [panel, open] = useState<"limits" | "checkpoints" | "outbox" | null>(
-    null,
-  );
+  const [panel, open] = useState<"limits" | "outbox" | null>(null);
   return (
     <>
       <div className="flex gap-1 flex-wrap">
@@ -324,24 +165,16 @@ export function TransferTools() {
           <Gauge />
           传输设置
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => open("checkpoints")}>
-          <HardDrive />
-          断点管理
-        </Button>
       </div>
       {panel === "outbox" && <Outbox close={() => open(null)} />}
       <Dialog
-        open={!!panel && panel !== "outbox"}
+        open={panel === "limits"}
         onOpenChange={(v) => {
           if (!v) open(null);
         }}
       >
         <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[94dvh] overflow-auto">
-          {panel === "limits" ? (
-            <LimitsForm close={() => open(null)} />
-          ) : (
-            <Checkpoints />
-          )}
+          <LimitsForm close={() => open(null)} />
         </DialogContent>
       </Dialog>
     </>
