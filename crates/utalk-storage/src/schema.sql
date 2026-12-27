@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS nwt_promotion (
     visible_chars INTEGER NOT NULL CHECK(visible_chars>0)
 );
 CREATE INDEX IF NOT EXISTS classic_documents ON message_context(device) WHERE device IS NOT NULL;
+-- The desktop resolves real member IDs when reading this small set. Do not
+-- index the text of a message or bind a restored database to an old identity.
+CREATE INDEX IF NOT EXISTS mentioned_posts ON message_context(id)
+    WHERE recalled=0 AND json_valid(details) AND json_array_length(details,'$.mentions')>0;
 -- Native direct documents use nwt:<32-char peer>:<32-char document>
 -- and optional per-segment suffixes. Other messages retain their integer ID.
 CREATE VIEW IF NOT EXISTS incoming_units AS
@@ -176,4 +180,14 @@ CREATE INDEX IF NOT EXISTS pending_reminders ON message_marks(due)
 CREATE TRIGGER IF NOT EXISTS unmark_recalled AFTER UPDATE OF recalled ON message_context
 WHEN NEW.recalled=1 BEGIN
     DELETE FROM message_marks WHERE id=NEW.id;
+END;
+CREATE TABLE IF NOT EXISTS message_actions (
+    id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, due INTEGER, notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS pending_actions ON message_actions(due)
+    WHERE due IS NOT NULL AND notified=0;
+CREATE TRIGGER IF NOT EXISTS remove_recalled_actions AFTER UPDATE OF recalled ON message_context
+WHEN NEW.recalled=1 BEGIN
+    DELETE FROM message_actions WHERE id=NEW.id;
 END;

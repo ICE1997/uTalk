@@ -43,12 +43,82 @@ CASE WHEN m.data IS NULL THEN 'text'
 
 const VISIBLE: &str = "
 FROM scope s JOIN message_details m ON m.thread=s.thread
-WHERE m.recalled=0 AND m.sent_at>=?3 AND m.sent_at<?4 AND (?5 IS NULL OR m.id<?5)";
+WHERE m.recalled=0 AND m.sent_at>=?3 AND m.sent_at<?4";
+
+// Keep the comparison on the indexed column even when the cursor is omitted.
+const UPPER: &str = "coalesce(?5-1,9223372036854775807)";
+
+// Select bounded row IDs per scope using message_order(thread,id). Only then
+// join the view that hides promotions and determines the kind of attachment.
+const RANGE: &str = "
+SELECT i.id FROM messages i LEFT JOIN message_context x ON x.id=i.id
+WHERE i.thread=s.thread AND i.sent_at>=?3 AND i.sent_at<?4 AND coalesce(x.recalled,0)=0";
+
+fn timeline(tool: &str) -> String {
+    let (ids, order) = match tool {
+        "get_conversation_context" => (
+            format!(
+                "SELECT id FROM ({RANGE} AND i.id<=?5 ORDER BY i.id DESC LIMIT ?7+1)
+                 UNION ALL SELECT id FROM ({RANGE} AND i.id>?5 ORDER BY i.id LIMIT ?7)"
+            ),
+            "ASC",
+        ),
+        "get_messages" => (
+            format!("{RANGE} AND i.id<={UPPER} ORDER BY i.id DESC LIMIT ?7"),
+            "DESC LIMIT ?7",
+        ),
+        _ => (
+            format!("{RANGE} AND i.id>?5 ORDER BY i.id LIMIT ?7"),
+            "ASC LIMIT ?7",
+        ),
+    };
+    format!(
+        "SELECT {COLUMNS},
+        CASE WHEN m.data IS NULL THEN substr(m.body,1,2000) END AS text,
+        m.data IS NULL AND length(m.body)>2000 AS truncated
+        FROM scope s CROSS JOIN message_details m ON m.id IN ({ids})
+        ORDER BY m.id {order}"
+    )
+}
+
+fn mentions() -> String {
+    // An @ in the visible text is not a mention. Use the roster's local ID.
+    // Legacy history can predate the roster table and uses installation.device.
+    format!(
+        "SELECT {COLUMNS},
+        CASE WHEN m.data IS NULL THEN substr(m.body,1,240) END AS text,
+        m.data IS NULL AND length(m.body)>240 AS truncated
+        FROM message_context x INDEXED BY mentioned_posts
+        CROSS JOIN message_details m ON m.id=x.id
+        JOIN scope s ON s.thread=m.thread
+        WHERE x.recalled=0 AND x.details IS NOT NULL AND json_valid(x.details)
+        AND json_array_length(x.details,'$.mentions')>0
+        AND m.thread GLOB 'room:*' AND m.status IS NULL AND m.sent_at>=?3 AND m.sent_at<?4
+        AND x.id<={UPPER}
+        AND EXISTS(SELECT 1 FROM json_each(x.details,'$.mentions') j
+            WHERE j.type='text' AND j.value=coalesce(
+                (SELECT json_extract(r.data,'$.me') FROM rooms r WHERE r.id=substr(m.thread,6)),
+                (SELECT device FROM installation WHERE singleton=1)))
+        ORDER BY x.id DESC LIMIT ?7"
+    )
+}
+
+fn actions() -> String {
+    format!(
+        "SELECT {COLUMNS}, a.title, a.due AS due_at,
+        CASE WHEN m.data IS NULL THEN substr(m.body,1,240) END AS text,
+        m.data IS NULL AND length(m.body)>240 AS truncated
+        FROM message_actions a CROSS JOIN message_details m ON m.id=a.id
+        JOIN scope s ON s.thread=m.thread
+        WHERE m.recalled=0 AND m.sent_at>=?3 AND m.sent_at<?4 AND a.id<={UPPER}
+        ORDER BY a.id DESC LIMIT ?7"
+    )
+}
 
 fn messages(tool: &str, indexed: bool) -> String {
     // The visible body excludes folded promotional suffixes. Attachment bodies
     // contain filenames, so omit them even when matching the search term.
-    let length = if tool == "get_messages" { 2000 } else { 240 };
+    let length = 240;
     let mut sql = format!(
         "SELECT {COLUMNS},
         CASE WHEN m.data IS NULL THEN substr(m.body,
@@ -57,7 +127,7 @@ fn messages(tool: &str, indexed: bool) -> String {
             {length})
         END AS text,
         m.data IS NULL AND length(m.body)>{length} AS truncated
-        {VISIBLE}"
+        {VISIBLE} AND m.id<={UPPER}"
     );
     if tool == "list_unread" {
         sql.push_str(
@@ -74,21 +144,55 @@ fn messages(tool: &str, indexed: bool) -> String {
     sql
 }
 
-fn transfers() -> String {
+fn transfers(exact: bool, filtered: bool) -> String {
+    let predicate = if exact {
+        "a.message_id=?5".to_owned()
+    } else {
+        format!("a.message_id<={UPPER}")
+    };
+    // Only unfiltered lists can be bounded before expanding group recipients.
+    let cap = if !exact && !filtered {
+        "ORDER BY a.message_id DESC LIMIT ?7"
+    } else {
+        ""
+    };
+    let extra = if exact {
+        ",
+        coalesce(json_extract(m.data,'$.paused'),0) AS paused,
+        coalesce(json_extract(m.data,'$.resumed'),0) AS resumed,
+        coalesce(json_extract(m.data,'$.bps'),0) AS bps"
+    } else {
+        ""
+    };
+    let fields = if exact {
+        ",stage,paused,interrupted,resumed,bps"
+    } else {
+        ""
+    };
     // A group card represents several recipients. The first attachment's stage
     // alone is insufficient and per-member addresses must never leave SQLite.
+    // Mirror Transfer::image_sent_without_download for direct sends. Group
+    // outcomes come from the per-member journal, including cached images.
     format!(",
     cards AS (
         SELECT {COLUMNS},
             CAST(json_extract(m.data,'$.file.size') AS INTEGER) AS size,
             CAST(json_extract(m.data,'$.done') AS INTEGER) AS done,
             json_extract(m.data,'$.stage') AS stage,
+            coalesce(json_extract(m.data,'$.image_acknowledged'),0) AS acknowledged,
+            coalesce(json_extract(m.data,'$.interrupted'),0) AS interrupted,
+            json_extract(m.data,'$.classic_document') IS NOT NULL AS classic,
             CASE WHEN m.status IS NOT NULL THEN json_extract(m.details,'$.deliveries') END AS deliveries
-        {VISIBLE} AND m.data IS NOT NULL
+            {extra}
+        FROM attachments a CROSS JOIN message_details m ON m.id=a.message_id
+        JOIN scope s ON s.thread=m.thread
+        WHERE {predicate} AND m.recalled=0 AND m.sent_at>=?3 AND m.sent_at<?4
+        {cap}
     ),
     totals AS (
         SELECT c.*, count(d.key) AS recipients,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status') IN ('delivered','sent')) AS completed,
+            count(*) FILTER(WHERE json_extract(d.value,'$.status')='delivered') AS completed,
+            count(*) FILTER(WHERE json_extract(d.value,'$.status')='sent') AS sent,
             count(*) FILTER(WHERE json_extract(d.value,'$.status')='queued') AS queued,
             count(*) FILTER(WHERE json_extract(d.value,'$.status')='pending') AS pending,
             count(*) FILTER(WHERE json_extract(d.value,'$.status') IN ('pending','offline')) AS waiting
@@ -98,20 +202,26 @@ fn transfers() -> String {
         SELECT *, CASE
             WHEN recipients>0 THEN CASE
                 WHEN recipients=completed THEN 'completed'
+                WHEN recipients=completed+sent THEN 'sent'
                 WHEN queued>0 THEN 'active'
                 WHEN waiting>0 THEN 'waiting'
                 ELSE 'failed' END
             WHEN stage IN ('queued','transferring') THEN 'active'
+            WHEN outgoing AND kind='image' AND done=0 AND (acknowledged OR classic)
+                AND (stage IN ('waiting','expired') OR (stage='cancelled' AND interrupted)) THEN 'sent'
+            WHEN outgoing AND kind='image' AND stage='completed' AND (size<=0 OR done<size) THEN 'failed'
             WHEN stage IN ('completed','waiting') THEN stage
             ELSE 'failed' END AS state
         FROM totals
     )
-    SELECT ordinal,id,sent_at,outgoing,author,kind,state,size,done,recipients,completed,queued,waiting,
-           recipients-completed-queued-waiting AS failed
+    SELECT ordinal,id,sent_at,outgoing,author,kind,state,size,done,acknowledged,
+           recipients,completed,sent,queued,waiting,
+           recipients-completed-sent-queued-waiting AS failed {fields}
     FROM summary
     WHERE ?6='' OR state=?6 OR (?6='waiting' AND waiting>0)
-        OR (?6='active' AND ((stage='waiting' AND recipients=0) OR pending>0))
-        OR (?6='failed' AND recipients>completed+queued+waiting)")
+        OR (?6='active' AND ((state='waiting' AND recipients=0) OR pending>0))
+        OR (?6='sent' AND sent>0)
+        OR (?6='failed' AND recipients>completed+sent+queued+waiting)")
 }
 
 fn project(row: &SqliteRow, tool: &str) -> Result<Value, sqlx::Error> {
@@ -139,12 +249,35 @@ fn project(row: &SqliteRow, tool: &str) -> Result<Value, sqlx::Error> {
     {
         item["author"] = json!(name);
     }
-    if tool == "list_transfers" {
+    if tool == "list_pending_actions" {
+        item["title"] = json!(row.try_get::<&str, _>("title")?);
+        item["due_at"] = json!(row.try_get::<Option<i64>, _>("due_at")?);
+    }
+    if matches!(tool, "list_transfers" | "get_transfer_status") {
         let recipients = row.try_get::<i64, _>("recipients")?;
         item["status"] = json!(row.try_get::<&str, _>("state")?);
         item["size"] = json!(row.try_get::<i64, _>("size")?);
+        let image = item["direction"] == "outgoing" && item["kind"] == "image";
+        if image {
+            item["download_confirmed"] = json!(item["status"] == "completed");
+        }
         if recipients == 0 {
             item["done"] = json!(row.try_get::<i64, _>("done")?);
+            if image {
+                item["image_acknowledged"] = json!(row.try_get::<bool, _>("acknowledged")?);
+            }
+            if tool == "get_transfer_status" {
+                let stage = row.try_get::<&str, _>("stage")?;
+                item["stage"] = json!(match stage {
+                    "queued" | "waiting" | "transferring" | "completed" | "cancelled"
+                    | "rejected" | "failed" | "expired" => stage,
+                    _ => "unknown",
+                });
+                item["paused"] = json!(row.try_get::<bool, _>("paused")?);
+                item["interrupted"] = json!(row.try_get::<bool, _>("interrupted")?);
+                item["resumed"] = json!(row.try_get::<i64, _>("resumed")?);
+                item["bps"] = json!(row.try_get::<i64, _>("bps")?);
+            }
         } else {
             item["recipients"] = json!({
                 "total":recipients,
@@ -153,6 +286,10 @@ fn project(row: &SqliteRow, tool: &str) -> Result<Value, sqlx::Error> {
                 "waiting":row.try_get::<i64,_>("waiting")?,
                 "failed":row.try_get::<i64,_>("failed")?,
             });
+            let sent = row.try_get::<i64, _>("sent")?;
+            if image || sent > 0 {
+                item["recipients"]["sent"] = json!(sent);
+            }
         }
     } else if let Some(body) = row.try_get::<Option<&str>, _>("text")? {
         item["text"] = json!(body);
@@ -162,7 +299,10 @@ fn project(row: &SqliteRow, tool: &str) -> Result<Value, sqlx::Error> {
 }
 
 fn decimal(value: &Value) -> Result<i64, &'static str> {
-    let s = value.as_str().ok_or(INVALID)?;
+    positive(value.as_str().ok_or(INVALID)?)
+}
+
+fn positive(s: &str) -> Result<i64, &'static str> {
     if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(INVALID);
     }
@@ -180,11 +320,23 @@ impl History {
         earliest: i64,
     ) -> Result<Value, String> {
         let params = args.as_object().ok_or(INVALID)?;
+        let context = tool == "get_conversation_context";
+        let lookup = tool == "get_transfer_status";
+        let incremental = tool == "get_new_messages";
+        let window = matches!(
+            tool,
+            "get_messages" | "search_messages" | "list_mentions" | "list_unread" | "list_transfers"
+        );
         for key in params.keys() {
             let allowed = match key.as_str() {
-                "before" | "limit" => true,
+                "before" => window || matches!(tool, "list_conversations" | "list_pending_actions"),
+                "limit" => !context && !lookup,
+                "after" => incremental,
+                "radius" => context,
+                "reference" => context || lookup,
                 "query" => matches!(tool, "list_conversations" | "search_messages"),
-                "since" | "until" | "conversation_id" => tool != "list_conversations",
+                "since" | "until" => window,
+                "conversation_id" => window || incremental || tool == "list_pending_actions",
                 "status" => tool == "list_transfers",
                 _ => false,
             };
@@ -200,12 +352,36 @@ impl History {
         let limit = number("limit", 20)?;
         let since = number("since", 0)?;
         let until = number("until", i64::MAX)?;
-        let before = params.get("before").map(decimal).transpose()?;
-        let ordinal = params.get("conversation_id").map(decimal).transpose()?;
+        let radius = number("radius", 5)?;
+        let (ordinal, cursor) = if context || lookup {
+            let (scope, id) = params
+                .get("reference")
+                .and_then(Value::as_str)
+                .and_then(|s| s.strip_prefix("utalk:"))
+                .and_then(|s| s.split_once(':'))
+                .ok_or(INVALID)?;
+            (Some(positive(scope)?), Some(positive(id)?))
+        } else {
+            let cursor = if incremental {
+                match params.get("after") {
+                    Some(v) if v == "latest" => None,
+                    None => Some(0),
+                    Some(v) if v == "0" => Some(0),
+                    Some(v) => Some(decimal(v)?),
+                }
+            } else {
+                params.get("before").map(decimal).transpose()?
+            };
+            (
+                params.get("conversation_id").map(decimal).transpose()?,
+                cursor,
+            )
+        };
         if ordinal.is_some_and(|n| n > keys.len() as i64) {
             return Err(UNAVAILABLE.into());
         }
         if !(1..=50).contains(&limit)
+            || !(1..=20).contains(&radius)
             || until <= since
             || (tool == "get_messages" && ordinal.is_none())
         {
@@ -223,309 +399,83 @@ impl History {
         let filter = if let Some(status) = params.get("status") {
             status
                 .as_str()
-                .filter(|v| matches!(*v, "active" | "waiting" | "completed" | "failed"))
+                .filter(|v| matches!(*v, "active" | "waiting" | "sent" | "completed" | "failed"))
                 .ok_or(INVALID)?
         } else {
             keyword
         };
         let indexed = tool == "search_messages" && self.indexed() && keyword.chars().count() >= 3;
+        let keys = serde_json::to_string(keys).map_err(|_| FAILED)?;
+        if incremental && cursor.is_none() {
+            // One statement, one snapshot. Never reveal the highest global ID
+            // or skip the first later message if this scope is currently empty.
+            let sql = format!(
+                "{SCOPE} SELECT coalesce(max(({RANGE} ORDER BY i.id DESC LIMIT 1)),0) FROM scope s"
+            );
+            let latest: i64 = sqlx::query_scalar(&sql)
+                .bind(keys)
+                .bind(ordinal)
+                .bind(since.max(earliest))
+                .bind(until)
+                .fetch_one(&self.0)
+                .await
+                .map_err(|_| FAILED)?;
+            return Ok(json!({"items":[],"next_after":latest.to_string(),"has_more":false}));
+        }
+        let descending = |sql: String| format!("{sql} ORDER BY id DESC LIMIT ?7");
         let body = match tool {
-            "list_conversations" => CONVERSATIONS.to_owned(),
-            "get_messages" | "search_messages" | "list_unread" => messages(tool, indexed),
-            "list_transfers" => transfers(),
+            "list_conversations" => descending(CONVERSATIONS.to_owned()),
+            "search_messages" | "list_unread" => descending(messages(tool, indexed)),
+            "list_transfers" | "get_transfer_status" => {
+                descending(transfers(lookup, !filter.is_empty()))
+            }
+            "list_mentions" => mentions(),
+            "list_pending_actions" => actions(),
+            "get_messages" | "get_new_messages" | "get_conversation_context" => timeline(tool),
             _ => return Err("未知查询工具".into()),
         };
-        let sql = format!("{SCOPE} {body} ORDER BY id DESC LIMIT ?7");
+        let sql = format!("{SCOPE} {body}");
         let mut query = sqlx::query(&sql)
-            .bind(serde_json::to_string(keys).map_err(|_| FAILED)?)
+            .bind(keys)
             .bind(ordinal)
             .bind(since.max(earliest))
             .bind(until)
-            .bind(before)
+            .bind(cursor)
             .bind(filter)
-            .bind(limit + 1);
+            .bind(if context { radius } else { limit + 1 });
         if indexed {
             query = query.bind(format!("\"{}\"", keyword.replace('"', "\"\"")));
         }
         let rows = query.fetch_all(&self.0).await.map_err(|_| FAILED)?;
-        let items = rows
+        let take = if context { radius * 2 + 1 } else { limit };
+        let mut items = rows
             .iter()
-            .take(limit as usize)
+            .take(take as usize)
             .map(|r| project(r, tool))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| FAILED)?;
+        if context || lookup {
+            let target = cursor.ok_or(INVALID)?.to_string();
+            let center = items
+                .iter_mut()
+                .find(|item| item["message_id"] == target)
+                .ok_or(UNAVAILABLE)?;
+            if context {
+                center["is_center"] = json!(true);
+            }
+            return Ok(json!({"items":items}));
+        }
+        if incremental {
+            let next = items
+                .last()
+                .map(|i| i["message_id"].clone())
+                .unwrap_or_else(|| json!(cursor.unwrap_or_default().to_string()));
+            return Ok(json!({"items":items,"next_after":next,"has_more":rows.len()>items.len()}));
+        }
         let next = (rows.len() > items.len()).then(|| &items[items.len() - 1]["message_id"]);
         Ok(json!({"items":items,"next_before":next}))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DIRECT: &str = "192.0.2.10:2425";
-    const ROOM: &str = "room:internal";
-    fn grants() -> Vec<String> {
-        vec![DIRECT.into(), ROOM.into()]
-    }
-
-    async fn db() -> (tempfile::TempDir, History) {
-        let dir = tempfile::tempdir().unwrap();
-        let db = History::open(&dir.path().join("temp.sqlite3"))
-            .await
-            .unwrap();
-        sqlx::raw_sql(r#"
-            INSERT INTO conversations(thread,peer_json,read_through) VALUES
-            ('192.0.2.10:2425','{"nick":"小李","host":"hidden"}',2),
-            ('room:internal','{"nick":"项目进度群"}',0),
-            ('other','{"nick":"范围外"}',0);
-            INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
-            (1,'192.0.2.10:2425','raw','项目进度早期',99,null),
-            (2,'192.0.2.10:2425','raw','项目进度a',100,null),
-            (3,'room:internal','raw','项目进度历史',50,null),
-            (4,'192.0.2.10:2425','raw','项目进度B隐藏广告',120,null),
-            (5,'room:internal','raw','项目进度C',150,'delivered'),
-            (6,'192.0.2.10:2425','raw','项目进度D',150,null),
-            (7,'room:internal','raw','项目进度撤回',160,null),
-            (8,'other','raw','项目进度未授权',165,null),
-            (9,'other','raw','项目进度未授权',166,null);
-            INSERT INTO nwt_promotion VALUES(4,5);
-            INSERT INTO message_context(id,device,details,recalled) VALUES
-            (4,'nwt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',null,0),
-            (5,'device','{"author":{"nick":"小张","id":"hidden"},"reply":{"excerpt":"隐藏引用"}}',0),
-            (6,'nwt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:t2',null,0),
-            (7,'hidden',null,1);
-        "#).execute(&db.0).await.unwrap();
-        (dir, db)
-    }
-    async fn query(db: &History, name: &str, args: Value) -> Value {
-        let page = db.mcp_query(&grants(), name, &args, 100).await.unwrap();
-        for secret in [
-            DIRECT,
-            ROOM,
-            "raw",
-            "hidden",
-            "隐藏",
-            "撤回",
-            "未授权",
-            "早期",
-            "历史",
-            "device",
-            "bbbbbb",
-            "机密",
-        ] {
-            assert!(!page.to_string().contains(secret), "{name} leaked {secret}");
-        }
-        page
-    }
-
-    #[tokio::test]
-    async fn conversations_filter_before_paging_and_never_mark_read() {
-        let (_dir, db) = db().await;
-        let first = query(&db, "list_conversations", json!({"limit":1})).await;
-        assert_eq!(
-            first,
-            json!({"items":[{"conversation_id":"1","message_id":"6","at":150,"unread":1}],"next_before":"6"})
-        );
-        let second = query(
-            &db,
-            "list_conversations",
-            json!({"limit":1,"before":first["next_before"]}),
-        )
-        .await;
-        assert_eq!(
-            second,
-            json!({"items":[{"conversation_id":"2","message_id":"5","at":150,"unread":0}],"next_before":null})
-        );
-        assert_eq!(
-            query(&db, "list_conversations", json!({"query":"群"})).await,
-            second
-        );
-
-        let unread = query(&db, "list_unread", json!({"limit":1})).await;
-        assert_eq!(unread["items"][0]["message_id"], "6");
-        let older = query(&db, "list_unread", json!({"before":unread["next_before"]})).await;
-        assert_eq!(
-            older,
-            json!({"items":[{"conversation_id":"1","message_id":"4","at":120,"direction":"incoming","kind":"text","text":"项目进度B","truncated":false}],"next_before":null})
-        );
-        let through: i64 =
-            sqlx::query_scalar("SELECT read_through FROM conversations WHERE thread=?")
-                .bind(DIRECT)
-                .fetch_one(&db.0)
-                .await
-                .unwrap();
-        assert_eq!(through, 2);
-    }
-
-    #[tokio::test]
-    async fn scoped_visible_text_and_literal_terms_only() {
-        let (_dir, db) = db().await;
-        let sample = query(
-            &db,
-            "get_messages",
-            json!({"conversation_id":"2","since":0}),
-        )
-        .await;
-        assert_eq!(
-            sample,
-            json!({"items":[{"conversation_id":"2","message_id":"5","at":150,"direction":"outgoing","kind":"text","text":"项目进度C","author":"小张","truncated":false}],"next_before":null})
-        );
-        assert_eq!(
-            query(
-                &db,
-                "search_messages",
-                json!({"query":"项目进度","conversation_id":"2"})
-            )
-            .await,
-            sample
-        );
-        for q in ["隐藏广告", "度撤回", "隐藏引用", "未授权", "\" OR *", "%_"] {
-            assert_eq!(
-                query(&db, "search_messages", json!({"query":q})).await["items"],
-                json!([])
-            );
-        }
-        let result = query(
-            &db,
-            "search_messages",
-            json!({"query":"进度","since":100,"until":150}),
-        )
-        .await;
-        assert_eq!(result["items"].as_array().unwrap().len(), 2);
-        assert_eq!(result["items"][1]["message_id"], "2");
-        let long = format!("{}abc引号\"末尾", "测🙂".repeat(1200));
-        sqlx::query("UPDATE messages SET body=? WHERE id=5")
-            .bind(&long)
-            .execute(&db.0)
-            .await
-            .unwrap();
-        for (tool, args, size) in [
-            ("search_messages", json!({"query":"ABC引号\"末尾"}), 240),
-            ("get_messages", json!({"conversation_id":"2"}), 2000),
-        ] {
-            let page = query(&db, tool, args).await;
-            let row = &page["items"][0];
-            assert_eq!(row["truncated"], true);
-            let body = row["text"].as_str().unwrap();
-            assert_eq!(body.chars().count(), size);
-            if tool == "search_messages" {
-                assert!(body.ends_with("abc引号\"末尾"))
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn cursor_preserves_large_ids_and_filters_before_the_limit() {
-        let (_dir, db) = db().await;
-        // More ungranted results than the largest possible page. Identical
-        // timestamps cannot be used as a cursor, and IDs exceed JS precision.
-        sqlx::raw_sql(
-            "WITH RECURSIVE batch(n) AS (
-            SELECT 1 UNION ALL SELECT n+1 FROM batch WHERE n<122
-        )
-        INSERT INTO messages(id,thread,packet,body,sent_at)
-        SELECT 9007199254740992+n,CASE WHEN n<=51 THEN 'room:internal' ELSE 'other' END,
-               'raw','项目排期',250 FROM batch;",
-        )
-        .execute(&db.0)
-        .await
-        .unwrap();
-        let first = query(&db, "search_messages", json!({"query":"排期"})).await;
-        assert_eq!(first["items"].as_array().unwrap().len(), 20);
-        assert_eq!(first["items"][0]["message_id"], "9007199254741043");
-        assert_eq!(first["next_before"], "9007199254741024");
-        let rest = query(
-            &db,
-            "search_messages",
-            json!({"query":"排期","limit":50,"before":first["next_before"]}),
-        )
-        .await;
-        assert_eq!(rest["items"].as_array().unwrap().len(), 31);
-        assert_eq!(rest["items"][0]["message_id"], "9007199254741023");
-        assert_eq!(rest["items"][30]["message_id"], "9007199254740993");
-        assert_eq!(rest["next_before"], Value::Null);
-    }
-
-    #[tokio::test]
-    async fn transfers_hide_local_paths_and_preserve_mixed_group_results() {
-        let (_dir, db) = db().await;
-        sqlx::raw_sql(r#"
-            INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
-            (10,'192.0.2.10:2425','raw','[图片] 机密.png',200,null),
-            (11,'room:internal','raw','[文件] 机密报告',220,'timeout');
-            INSERT INTO attachments VALUES
-            (10,'hidden1','{"file":{"name":"机密.png","size":200,"image":true},"stage":"waiting","done":1,"path":"D:/机密","addr":"192.0.2.10:2425"}'),
-            (11,'hidden2','{"file":{"name":"机密报告","size":160},"stage":"completed","done":160,"detail":"机密报告"}'),
-            (7,'hidden3','{"file":{"size":1},"stage":"completed","done":1}'),
-            (8,'hidden4','{"file":{"size":1},"stage":"completed","done":1}');
-            INSERT INTO message_context(id,details) VALUES(11,'{"author":{"nick":"192.0.2.10:2425"},"deliveries":[{"member":"hidden","status":"delivered"},{"member":"hidden","status":"failed"},{"member":"hidden","status":"pending"}]}');
-        "#).execute(&db.0).await.unwrap();
-        let page = query(&db, "list_transfers", json!({"status":"failed"})).await;
-        assert_eq!(page["items"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            page["items"][0]["recipients"],
-            json!({"total":3,"completed":1,"waiting":1,"queued":0,"failed":1})
-        );
-        assert_eq!(
-            query(&db, "list_transfers", json!({"status":"completed"})).await["items"],
-            json!([])
-        );
-        let direct = query(
-            &db,
-            "list_transfers",
-            json!({"status":"waiting","conversation_id":"1"}),
-        )
-        .await;
-        assert_eq!(
-            direct["items"],
-            json!([{"conversation_id":"1","message_id":"10","at":200,"direction":"incoming","kind":"image","status":"waiting","size":200,"done":1}])
-        );
-        assert_eq!(
-            query(&db, "list_transfers", json!({"status":"active","limit":1})).await["next_before"],
-            "11"
-        );
-        for name in ["list_unread", "get_messages"] {
-            let page = query(&db, name, json!({"conversation_id":"1","since":200})).await;
-            assert_eq!(page["items"][0]["kind"], "image");
-            assert!(page["items"][0].get("text").is_none());
-        }
-        assert_eq!(
-            query(&db, "search_messages", json!({"query":"机密报告"})).await["items"],
-            json!([])
-        );
-    }
-
-    #[tokio::test]
-    async fn invalid_scopes_and_arguments_cannot_broaden_queries() {
-        let (_dir, db) = db().await;
-        for tool in ["list_conversations", "list_transfers", "list_unread"] {
-            assert_eq!(
-                db.mcp_query(&[], tool, &json!({}), 0).await.unwrap(),
-                json!({"items":[],"next_before":null})
-            );
-        }
-        for (tool, args) in [
-            ("delete", json!({})),
-            ("list_unread", json!({"conversation_id":"3"})),
-            ("list_unread", json!({"conversation_id":0})),
-            ("list_unread", json!({"conversation_id":"01"})),
-            ("list_unread", json!({"before":"2' OR 1=1"})),
-            ("list_unread", json!({"limit":0})),
-            ("list_unread", json!({"limit":51})),
-            ("list_unread", json!({"limit":"5"})),
-            ("list_transfers", json!({"status":"unknown"})),
-            ("get_messages", json!({})),
-            ("get_messages", json!({"conversation_id":DIRECT})),
-            ("search_messages", json!({"query":" "})),
-            (
-                "search_messages",
-                json!({"query":"test","since":12,"until":11}),
-            ),
-            ("list_conversations", json!({"thread":"other"})),
-        ] {
-            let err = db.mcp_query(&grants(), tool, &args, 0).await.unwrap_err();
-            assert!(!err.contains(DIRECT));
-        }
-    }
-}
+mod tests;

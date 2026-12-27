@@ -16,10 +16,12 @@ pub struct Mark {
     pub pinned: bool,
     pub due: Option<i64>,
     pub notified: bool,
+    pub action: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Marker {
+    FinishAction,
     Pin { pinned: bool },
     Remind { due: Option<i64> },
 }
@@ -70,9 +72,13 @@ impl History {
     }
     pub async fn marks(&self) -> Result<Vec<Mark>> {
         sqlx::query(
-            "SELECT m.id,thread,substr(body,1,120) AS excerpt,pinned,due,notified
+            "SELECT m.id,thread,substr(body,1,120) AS excerpt,pinned,due,notified,NULL AS action
                      FROM message_marks r JOIN message_details m ON m.id=r.id
-                     WHERE recalled=0 ORDER BY due,m.id",
+                     WHERE recalled=0
+                     UNION ALL
+                     SELECT m.id,thread,substr(body,1,120),0,due,notified,title
+                     FROM message_actions r JOIN message_details m ON m.id=r.id
+                     WHERE recalled=0 ORDER BY due,1",
         )
         .fetch_all(&self.0)
         .await?
@@ -85,6 +91,7 @@ impl History {
                 pinned: r.try_get("pinned")?,
                 due: r.try_get("due")?,
                 notified: r.try_get("notified")?,
+                action: r.try_get("action")?,
             })
         })
         .collect()
@@ -102,6 +109,12 @@ impl History {
             return Err(Error::Missing);
         }
         match change {
+            Marker::FinishAction => {
+                sqlx::query("DELETE FROM message_actions WHERE id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             Marker::Pin { pinned } => {
                 if pinned {
                     sqlx::query("UPDATE message_marks SET pinned=0 WHERE pinned=1 AND id IN (SELECT id FROM messages WHERE thread=?)")
@@ -128,15 +141,69 @@ impl History {
         tx.commit().await?;
         Ok(())
     }
+    /// One local task per message. A second approval may not overwrite it or the user's reminder.
+    pub async fn add_action(
+        &self,
+        key: &str,
+        id: i64,
+        title: &str,
+        due: Option<i64>,
+    ) -> Result<()> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        if title.trim().is_empty()
+            || title.chars().count() > 200
+            || title.chars().any(char::is_control)
+            || due.is_some_and(|at| at <= now || at > 253402300799999)
+        {
+            return Err(Error::InvalidReminder);
+        }
+        let inserted = sqlx::query(
+            "INSERT OR IGNORE INTO message_actions(id,title,due)
+            SELECT id,?,? FROM message_details WHERE thread=? AND id=? AND recalled=0",
+        )
+        .bind(title.trim())
+        .bind(due)
+        .bind(key)
+        .bind(id)
+        .execute(&self.0)
+        .await?
+        .rows_affected();
+        if inserted == 0 {
+            return Err(Error::Missing);
+        }
+        Ok(())
+    }
+
     pub async fn take_due(&self, now: i64) -> Result<bool> {
-        Ok(
+        // Keep the idle tray timer read-only when neither type of mark is due.
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM message_marks WHERE notified=0 AND due<=?1)
+            OR EXISTS(SELECT 1 FROM message_actions WHERE notified=0 AND due<=?1)",
+        )
+        .bind(now)
+        .fetch_one(&self.0)
+        .await?
+        {
+            return Ok(false);
+        }
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let reminders =
             sqlx::query("UPDATE message_marks SET notified=1 WHERE notified=0 AND due<=?")
                 .bind(now)
-                .execute(&self.0)
+                .execute(&mut *tx)
                 .await?
-                .rows_affected()
-                > 0,
-        )
+                .rows_affected();
+        let actions =
+            sqlx::query("UPDATE message_actions SET notified=1 WHERE notified=0 AND due<=?")
+                .bind(now)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        tx.commit().await?;
+        Ok(reminders + actions > 0)
     }
 }
 
@@ -201,6 +268,9 @@ mod tests {
         assert!(db.take_due(at + 1).await.unwrap());
         db.set_mark("b", 3, remind(Some(at))).await.unwrap();
         db.set_mark("b", 3, remind(None)).await.unwrap();
+        db.add_action("a", 1, "回电", None).await.unwrap();
+        assert!(db.add_action("a", 1, "重复", None).await.is_err());
+        db.add_action("a", 2, "复核", Some(at)).await.unwrap();
         sqlx::raw_sql(
             "UPDATE message_context SET recalled=1 WHERE id=1; DELETE FROM messages WHERE id=2;",
         )
@@ -208,7 +278,15 @@ mod tests {
         .await
         .unwrap();
         assert!(db.set_mark("a", 1, pin()).await.is_err());
+        assert!(db.add_action("a", 1, "已撤回", None).await.is_err());
         let left = db.marks().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message_actions")
+                .fetch_one(&db.0)
+                .await
+                .unwrap(),
+            0
+        );
         assert_eq!(left.len(), 1);
         assert!(left[0].pinned && left[0].due.is_none());
     }
