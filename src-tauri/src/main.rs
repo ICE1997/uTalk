@@ -72,6 +72,7 @@ fn main() {
             }
             tauri::async_runtime::spawn(mcp::drafts::monitor(app.handle().clone()));
             tauri::async_runtime::spawn(personal::monitor(app.handle().clone()));
+            tauri::async_runtime::spawn(outbox::monitor(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(security::guard(tauri::generate_handler![

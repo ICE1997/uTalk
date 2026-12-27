@@ -31,6 +31,10 @@ pub(super) async fn write_events(
             bridge.observe(&notice);
         }
         if let Notice::Revisions { key, messages } = notice {
+            if !key.starts_with("room:") && messages.iter().any(|m| m.recalled) {
+                delivery.text_committed(&key);
+                let _ = app.emit("utalk-outbox", &key);
+            }
             for message in messages {
                 let _ = app.emit(
                     "utalk-event",

@@ -74,6 +74,11 @@ pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
             .execute(&mut *db)
             .await?;
     }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS outbox_deadlines ON outbox(expires) WHERE expires IS NOT NULL",
+    )
+    .execute(&mut *db)
+    .await?;
     // An MCP send's authorization lives only in the originating run.
     // Preserve desktop intent and never replay an ambiguous handoff.
     sqlx::query("DELETE FROM outbox WHERE state='waiting' AND id IN (SELECT id FROM outbox_mcp)")

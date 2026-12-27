@@ -116,6 +116,14 @@ impl Delivery {
         if let Notice::Room { seat } = notice {
             inner.context.events.changed(&seat.key());
         }
+        if let Notice::Revised { key, message } = notice
+            && message.recalled
+            && !key.starts_with("room:")
+            && !*inner.context.stop.borrow()
+        {
+            self.text_committed(key);
+            inner.context.events.changed(key);
+        }
         let mut current = inner.presence.lock().unwrap();
         let stopping = *inner.context.stop.borrow();
         if !stopping {

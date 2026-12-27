@@ -11,6 +11,31 @@ pub enum Next {
 }
 
 impl History {
+    /// A list refresh may already have marked the row expired. Include it in
+    /// this window so the dispatcher still re-evaluates the next waiting row.
+    pub async fn expire_window(&self, since: i64, through: i64) -> Result<Vec<String>> {
+        let keys = sqlx::query_scalar(
+            "SELECT DISTINCT thread FROM outbox
+             WHERE expires>? AND expires<=? AND state IN ('waiting','manual','failed','expired')
+               AND identity NOT GLOB 'mcp:*'",
+        )
+        .bind(since)
+        .bind(through)
+        .fetch_all(&self.0)
+        .await?;
+        if !keys.is_empty() {
+            sqlx::query(
+                "UPDATE outbox SET state='expired' WHERE expires>? AND expires<=?
+                 AND state IN ('waiting','manual','failed') AND identity NOT GLOB 'mcp:*'",
+            )
+            .bind(since)
+            .bind(through)
+            .execute(&self.0)
+            .await?;
+        }
+        Ok(keys)
+    }
+
     /// 在线编辑器也要排在已有桌面任务之后。等待下次重连的旧邀请不阻塞新消息。
     pub async fn has_pending(&self, key: &str) -> Result<bool> {
         Ok(sqlx::query_scalar(
@@ -59,5 +84,33 @@ impl History {
             };
             (id, next)
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{History, Result};
+
+    #[tokio::test]
+    async fn deadline_wakes_each_affected_desktop_thread_even_after_a_list_refresh() -> Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = History::open(&tmp.path().join("expiry.db")).await?;
+        sqlx::query(
+            "INSERT INTO outbox(thread,identity,body,state,expires) VALUES
+             ('d','secure:a','x','waiting',41),('d','secure:a','z','expired',41),
+             ('p','secure:b','y','expired',41),('m','mcp:x','a','waiting',41)",
+        )
+        .execute(&db.0)
+        .await?;
+        let mut keys = db.expire_window(40, 41).await?;
+        keys.sort();
+        assert_eq!(keys, ["d", "p"]);
+        assert!(db.expire_window(41, 42).await?.is_empty());
+        let waiting: Vec<String> =
+            sqlx::query_scalar("SELECT thread FROM outbox WHERE state='waiting'")
+                .fetch_all(&db.0)
+                .await?;
+        assert_eq!(waiting, ["m"]);
+        Ok(())
     }
 }

@@ -20,6 +20,32 @@ use uuid::Uuid;
 
 struct Desktop(AppHandle);
 
+/// Recheck only threads whose deadline crossed while the application was
+/// running. Use wall time so sleep/resume cannot leave later messages stuck.
+pub(crate) async fn monitor(app: AppHandle) {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64
+    };
+    let mut since = now().saturating_sub(1);
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let through = now();
+        if through > since {
+            let Ok(keys) = app.state::<History>().expire_window(since, through).await else {
+                continue;
+            };
+            for key in keys {
+                queue_changed(&app, &key).await;
+            }
+        }
+        since = through;
+    }
+}
+
 pub(crate) fn publish(app: &AppHandle, notice: Notice) {
     if let Some(mcp) = app.try_state::<crate::mcp::Bridge>() {
         mcp.observe(&notice);

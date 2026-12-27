@@ -101,7 +101,11 @@ pub async fn manage_messages(
     key: String,
     change: Change,
 ) -> Result<(), String> {
+    let removed = matches!(change, Change::Clear { .. } | Change::Delete { .. });
     bridge.change_messages(&key, change).await?;
+    if removed && !key.starts_with("room:") {
+        crate::outbox::queue_changed(&_app, &key).await;
+    }
     #[cfg(windows)]
     crate::tray::refresh(&_app, false).await;
     Ok(())
