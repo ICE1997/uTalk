@@ -1,6 +1,12 @@
-# uTalk 1.3.0
+# uTalk 1.4.0
 
 Windows 优先的无服务器局域网通信软件，支持单聊、群发和小型群聊。使用 Tauri 2、Rust、Tokio、React、Tiptap、ProseMirror、TypeScript、Vite、Tailwind CSS、shadcn/ui、Zustand、SQLx 与 SQLite。内网通兼容性和互通验证见 [测试记录](docs/compatibility.md)。
+
+## 1.4.0 · Rust 代码可读性专项重构
+
+群聊、文件传输、待发队列和 MCP 授权按职责拆分。群文件失败原因由传输任务直接报告，修改提示文案不会改变错误分类。升级沿用已有聊天记录、传输进度、授权配置和通信协议。
+
+维护时可从[模块索引](docs/architecture.md#按改动定位代码)进入对应流程。升级验证范围见[测试记录](docs/compatibility.md)。
 
 ## 1.3.0 · 在线设备与群附件性能优化
 

@@ -31,6 +31,26 @@ flowchart TD
 - `utalk-service` 的 `routing` 供桌面、MCP 发送路径和 CLI 共用。桌面开启 `history` 功能，使用 `compose` 和 `attachments` 解析引用、转发和文件来源，`outgoing` 选择群收件人，`recall` 和 `group_jobs` 协调撤回与重试。`utalk_service::Error` 保留失败原因，桌面命令和 MCP 分别转为对外错误。单独构建 CLI 时无需存储层。
 - `src-tauri` 负责窗口、托盘、系统文件选择、会话生命周期和本地授权。独立 `utalk-mcp` 进程通过管道请求桌面端执行操作，无法直接打开聊天数据库。
 
+## 按改动定位代码
+
+以下目录相对各 Rust 包的 `src/`。桌面端对应 `src-tauri/src/`。
+
+| 要改的行为 | 首先查看 | 需要保持的约束 |
+| --- | --- | --- |
+| 建群、编辑、成员同步 | 核心的 `rooms/edits.rs`、`roster.rs`、`incoming.rs` | 确认群主和名册版本，区分经典版和 uTalk 群 |
+| 群发图片或文件 | 核心的 `rooms/submission.rs`、`publish.rs`、`transfer/group_file.rs` | 使用 `prepare_image` 或 `prepare_file`。指定成员列表为空时必须拒绝，不能扩大到全群 |
+| 传输排队、暂停或取消 | 核心的 `transfer/invitation.rs`、`scheduler.rs`、`lifecycle.rs` | 邀请名额与 TCP 工作任务分开计算。双方都有文件待发时需要为上传保留空位 |
+| 传输完成或报错 | 核心的 `transfer/jobs.rs`、`failure.rs`、`completion.rs` | 先按任务 ID 验证尝试，再区分用户取消、连接中断和具体错误。错误文案只供展示 |
+| 群投递状态与成员移除 | 存储的 `rooms/status.rs`、`delivery.rs`、`roster.rs` | 成员回执与消息状态在同一事务更新。重连期间的临时空名册没有撤销权限 |
+| 离线发送与重试 | 服务的 `outbox.rs`、存储的 `outbox/` 和两层的 `group_jobs.rs` | 文字、附件、MCP 请求各自认领。相同收件人 UID 的迟到回执不能结算新一轮任务 |
+| MCP 客户端与授权 | 桌面的 `mcp/authorization.rs`、`registry.rs`、`bridge.rs` 和 `history.rs` | 先验证权限，随后在锁内更新授权和保存配置。目录身份变化时不能沿用原有标识 |
+
+### 内部类型和外部兼容
+
+- 桌面命令和旧配置仍使用原字段名。`can_send_direct` 读写已有的 `can_draft`，队首调度参数 `move_to_front` 由命令字段 `first` 提供。修改内部命名时应一起检查旧配置反序列化、状态输出和命令参数。
+- `TransferFailure` 只在当前传输事件中携带。经典版群文件的来源变更由 I/O 层的 `SourceChange` 标记，存储层据此生成安全摘要。旧记录缺少错误类型时仍展示已保存的内容，不通过匹配文字猜测原因。
+- `MemberStatus` 表示单个成员的投递状态，`GroupStatus` 负责汇总。某位成员仍在排队时整条消息保持等待。经典版可能已展示缓存图片而没有拉取文件，这类成员保留 `sent`。旧数据库主表写入兼容值，读取时再结合成员明细还原。
+
 ## 一条消息的路径
 
 1. 桌面命令、CLI 定向验证或桌面端的 MCP 处理器创建 `DirectText`。引用和转发按原会话查找，MCP 另行校验授权范围和有效期。
