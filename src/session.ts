@@ -123,6 +123,7 @@ export function peerInfo({
   };
 }
 export type Transfer = {
+  rate_kib?: number;
   addr?: string;
   group_share?: {
     ticket?: string | null;
@@ -161,6 +162,7 @@ export type Transfer = {
   detail: string | null;
 };
 export type TransferRecord = {
+  details?: PostDetails;
   id: number;
   key: string;
   item: Transfer;
@@ -170,6 +172,17 @@ export const inProgress = (item: Transfer) =>
   item.stage === "queued" ||
   item.stage === "waiting" ||
   item.stage === "transferring";
+export function groupRecipients(r: TransferRecord) {
+  return r.item.outgoing && r.key.startsWith("room:")
+    ? (r.details?.deliveries.filter((d) => d.uid) ?? [])
+    : [];
+}
+export function activeRecord(r: TransferRecord) {
+  const members = groupRecipients(r);
+  return members.length
+    ? members.some((d) => d.status === "pending" || d.status === "queued")
+    : inProgress(r.item);
+}
 export function directDocument(m: Message) {
   return !m.details && m.device?.startsWith("nwt:")
     ? m.device.split(":").slice(0, 3).join(":")
@@ -890,9 +903,15 @@ export const useSession = create<Session>((set, get) => ({
             : m.transfer
               ? {
                   transfers: [
-                    { id: m.id, key, item: m.transfer, at: m.at },
+                    {
+                      id: m.id,
+                      key,
+                      item: m.transfer,
+                      details: m.details,
+                      at: m.at,
+                    },
                     ...s.transfers.filter((t) => t.id !== m.id),
-                  ].filter((r, i) => i < 100 || inProgress(r.item)),
+                  ].filter((r, i) => i < 100 || activeRecord(r)),
                 }
               : {}),
         };
@@ -926,9 +945,15 @@ export const useSession = create<Session>((set, get) => ({
           ...(m.transfer
             ? {
                 transfers: [
-                  { id: m.id, key, item: m.transfer, at: m.at },
+                  {
+                    id: m.id,
+                    key,
+                    item: m.transfer,
+                    details: m.details,
+                    at: m.at,
+                  },
                   ...s.transfers,
-                ].filter((r, i) => i < 100 || inProgress(r.item)),
+                ].filter((r, i) => i < 100 || activeRecord(r)),
               }
             : {}),
           ...(active && !s.anchor && matches(m.text, s.query)

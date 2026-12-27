@@ -17,7 +17,8 @@ import {
 } from "@/components/ui/dialog";
 import {
   useSession,
-  inProgress,
+  activeRecord,
+  groupRecipients,
   displayName,
   displayEndpoint,
   type TransferRecord,
@@ -25,12 +26,16 @@ import {
 import { isImage } from "./ImagePreview";
 import { wasInterrupted } from "./recovery";
 import { Traffic } from "./TransferActivity";
-import { FileCard } from "./Transfers";
+import { FileCard, formatSize } from "./Transfers";
+import { DeliveryInfo } from "./RoomActions";
+import { usePendingFiles, PendingFiles } from "./PendingFiles";
 import { TransferBatch, TransferTools, selectable } from "./TransferTools";
 
 const statuses = {
   all: "全部",
   active: "进行中",
+  waiting: "等待接收",
+  offline: "等待上线",
   interrupted: "已中断",
   completed: "已完成",
   failed: "失败",
@@ -47,7 +52,8 @@ type Filter = {
 };
 
 function Archive({ filter }: { filter: Filter }) {
-  const { peers, transfers, lastRecall } = useSession();
+  const { peers, transfers, lastRecall, progressByMember } = useSession();
+  const queue = usePendingFiles(filter);
   // SQLite removes recalled cards, but a page fetched before the recall
   // may still be in flight. Keep tombstones only for this open archive.
   const revoked = useRef(new Set<number>());
@@ -95,73 +101,163 @@ function Archive({ filter }: { filter: Filter }) {
   for (const r of records) rows.set(r.item.uid, r);
   for (const r of transfers) rows.set(r.item.uid, r);
   const shown = [...rows.values()]
-    .filter(
-      ({ key, item: t }) =>
-        (!filter.key || filter.key === key) &&
-        (filter.outgoing === undefined || filter.outgoing === t.outgoing) &&
-        (!filter.images || isImage(t)) &&
-        t.file.name.toLowerCase().includes(filter.query.toLowerCase()) &&
-        (filter.status === "all" ||
-          (filter.status === "active"
-            ? inProgress(t)
-            : (filter.status === "interrupted" && wasInterrupted(t)) ||
-              t.stage === filter.status ||
-              (filter.status === "failed" && t.stage === "expired"))),
-    )
-    .sort((a, b) => b.id - a.id);
+    .filter((r) => {
+      const { item: t, key } = r;
+      if (
+        (filter.key && key !== filter.key) ||
+        (filter.outgoing !== undefined && filter.outgoing !== t.outgoing) ||
+        (filter.images && !isImage(t)) ||
+        !t.file.name.toLowerCase().includes(filter.query.toLowerCase())
+      )
+        return false;
+      if (filter.status === "all") return true;
+      if (filter.status === "active") return activeRecord(r);
+      const members = groupRecipients(r);
+      if (members.length) {
+        if (filter.status === "completed")
+          return members.every(
+            (d) => d.status === "delivered" || d.status === "sent",
+          );
+        if (filter.status === "waiting")
+          return members.some(
+            (d) =>
+              d.status === "pending" &&
+              (!progressByMember[d.uid!] ||
+                progressByMember[d.uid!].stage === "waiting"),
+          );
+        return members.some(
+          (d) =>
+            d.status === filter.status ||
+            (filter.status === "failed" && d.status === "changed"),
+        );
+      }
+      return (
+        (filter.status === "interrupted" && wasInterrupted(t)) ||
+        t.stage === filter.status ||
+        (filter.status === "failed" && t.stage === "expired")
+      );
+    })
+    .sort(
+      (a, b) =>
+        Number(activeRecord(b)) - Number(activeRecord(a)) || b.id - a.id,
+    );
   return (
     <div className="archive-content">
-      <TransferBatch rows={shown} picked={picked} choose={choose} />
+      <TransferBatch
+        scope={filter.status}
+        rows={shown}
+        picked={picked}
+        choose={choose}
+      />
       <div className="task-list">
-        {shown.map(({ item, key, at, id }) => (
-          <div key={item.uid}>
-            <div className="task-peer">
-              {picked !== null && (
-                <input
-                  type="checkbox"
-                  aria-label={"选择 " + item.file.name}
-                  checked={picked.includes(item.uid)}
-                  disabled={
-                    !selectable({ item, key, at, id }, peers) ||
-                    (!picked.includes(item.uid) && picked.length >= 128)
-                  }
-                  onChange={(e) =>
-                    choose(
-                      e.target.checked
-                        ? [...picked, item.uid]
-                        : picked.filter((uid) => uid !== item.uid),
-                    )
-                  }
-                />
-              )}
+        <PendingFiles queue={queue} />
+        {shown.map((r) => {
+          const { item, key, at } = r;
+          const members = groupRecipients(r);
+          const active = members.filter((d) =>
+            ["queued", "pending"].includes(d.status),
+          );
+          const waiting = members.filter((d) => d.status === "offline").length;
+          const failed = members.filter((d) =>
+            ["failed", "interrupted", "changed"].includes(d.status),
+          ).length;
+          const live = active
+            .map((d) => progressByMember[d.uid!])
+            .filter((t) => t?.stage === "transferring");
+          const speed = live.reduce(
+            (sum, t) => sum + (t.paused ? 0 : (t.bps ?? 0)),
+            0,
+          );
+          const done = members.reduce(
+            (sum, d) =>
+              sum +
+              (d.status === "delivered"
+                ? item.file.size
+                : d.status === "pending"
+                  ? (progressByMember[d.uid!]?.done ?? 0)
+                  : 0),
+            0,
+          );
+          return (
+            <div key={item.uid}>
+              <div className="task-peer">
+                {picked !== null && (
+                  <input
+                    type="checkbox"
+                    aria-label={"选择 " + item.file.name}
+                    checked={picked.includes(item.uid)}
+                    disabled={
+                      !selectable(r, peers, filter.status, progressByMember) ||
+                      (!picked.includes(item.uid) && picked.length >= 128)
+                    }
+                    onChange={(e) =>
+                      choose(
+                        e.target.checked
+                          ? [...picked, item.uid]
+                          : picked.filter((uid) => uid !== item.uid),
+                      )
+                    }
+                  />
+                )}
 
-              {item.outgoing ? <ArrowUpRight /> : <ArrowDownLeft />}
-              <span className="truncate">
-                {item.outgoing ? "发送给 " : "来自 "}
-                {peers[key] ? displayName(peers[key]) : "离线联系人"}
-              </span>
-              <time>
-                {new Date(at).toLocaleString("zh-CN", {
-                  month: "numeric",
-                  day: "numeric",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </time>
+                {item.outgoing ? <ArrowUpRight /> : <ArrowDownLeft />}
+                <span className="truncate">
+                  {item.outgoing ? "发送给 " : "来自 "}
+                  {peers[key] ? displayName(peers[key]) : "离线联系人"}
+                </span>
+                <time>
+                  {new Date(at).toLocaleString("zh-CN", {
+                    month: "numeric",
+                    day: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </time>
+              </div>
+              <FileCard compact thread={key} item={item} />
+              {members.length > 0 && (
+                <div className="group-task">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <DeliveryInfo m={{ transfer: item, details: r.details }} />
+                    {active.length > 0 && <span>{active.length} 人进行中</span>}
+                    {waiting > 0 && <span>{waiting} 人等待上线</span>}
+                    {failed > 0 && (
+                      <span className="text-destructive">
+                        {failed} 人需处理
+                      </span>
+                    )}
+                    {speed > 0 && (
+                      <span className="ml-auto tabular-nums">
+                        {formatSize(speed)}/s
+                      </span>
+                    )}
+                  </div>
+                  {item.file.size > 0 && (
+                    <progress
+                      aria-label={item.file.name + " 群发送进度"}
+                      max={item.file.size * members.length}
+                      value={done}
+                    />
+                  )}
+                </div>
+              )}
             </div>
-            <FileCard compact thread={key} item={item} />
-          </div>
-        ))}
-        {!shown.length && !busy && !error && (
-          <div className="empty-files">
-            <Inbox />
-            {filter.query
-              ? "没有匹配的文件"
-              : filter.status === "active"
-                ? "没有进行中的传输"
-                : "暂无文件传输记录"}
-          </div>
-        )}
+          );
+        })}
+        {!shown.length &&
+          !queue.items.length &&
+          !queue.error &&
+          !busy &&
+          !error && (
+            <div className="empty-files">
+              <Inbox />
+              {filter.query
+                ? "没有匹配的文件"
+                : filter.status === "active"
+                  ? "没有进行中的传输"
+                  : "暂无文件传输记录"}
+            </div>
+          )}
         {error && (
           <p className="file-error" role="alert">
             {error}
@@ -199,7 +295,7 @@ export default function Transfers({
   const count = useSession(
     (s) =>
       s.transfers.filter(
-        (r) => (!thread || r.key === thread) && inProgress(r.item),
+        (r) => (!thread || r.key === thread) && activeRecord(r),
       ).length,
   );
   const filter = useMemo<Filter>(
@@ -227,7 +323,7 @@ export default function Transfers({
             ? displayName(peer) +
               " · " +
               (peer.seat ? "群聊" : displayEndpoint(peer))
-            : "可批量控制任务，恢复前请确认联系人和接收目录。"}
+            : "单聊、群附件与离线待发 · 点击群文件的发送人数查看成员详情。"}
         </DialogDescription>
         {count > 0 && <Traffic thread={thread} key={thread} />}
       </DialogHeader>

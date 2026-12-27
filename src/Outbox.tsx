@@ -53,13 +53,13 @@ export type Item = {
   state: keyof typeof statuses;
   expires?: number | null;
 };
-function ready(p: Contact | undefined, item: Item) {
+export function ready(p: Contact | undefined, item: Item) {
   if (!p?.online || p.changed) return false;
   if (!item.file) return !!p.fingerprint || !!p.native_chat;
   if (item.file.items) return canFolders(p);
   return !!p.fingerprint || !!p.native_file_port;
 }
-function describe(p: Contact | undefined, item: Item) {
+export function describe(p: Contact | undefined, item: Item) {
   if (item.file && item.state === "sending")
     return "已提交 · 进度见文件传输中心";
   if (item.state !== "waiting" && item.state !== "manual")

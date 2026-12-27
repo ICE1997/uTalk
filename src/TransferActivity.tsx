@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { Item } from "./Outbox";
 import { ArrowUpRight, ArrowDownLeft, History, Clock3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useSession, type Contact } from "./session";
+import { useSession, groupRecipients, type Contact } from "./session";
 import { latestIssue } from "./recovery";
 import { formatSize } from "./Transfers";
 
@@ -13,8 +13,22 @@ function sample(thread: string) {
     down = 0,
     total = 0,
     waiting = 0;
-  for (const { item, key } of useSession.getState().transfers) {
+  const { transfers, progressByMember } = useSession.getState();
+  for (const r of transfers) {
+    const { item, key } = r;
     if (thread && thread !== key) continue;
+    const group = groupRecipients(r);
+    if (group.length) {
+      for (const d of group) {
+        if (d.status !== "pending" || !d.uid) continue;
+        const t = progressByMember[d.uid];
+        if (t?.stage === "transferring") {
+          total++;
+          if (!t.paused) up += t.bps ?? 0;
+        } else if (!t || t.stage === "waiting") waiting++;
+      }
+      continue;
+    }
     if (item.stage === "waiting" && !item.outgoing) waiting++;
     if (item.stage !== "transferring") continue;
     total++;

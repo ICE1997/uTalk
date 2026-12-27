@@ -18,6 +18,7 @@ export type Seat = {
 export type Delivery = {
   individual?: boolean;
   summary?: {
+    reason?: string;
     done: number;
     resumed: number;
     elapsed_ms: number;

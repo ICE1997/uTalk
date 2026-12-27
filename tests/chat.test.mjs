@@ -249,6 +249,69 @@ function desktop() {
     messages["room:" + id] = [];
     announce({ type: "room", seat });
   };
+  window.groupTransfer = () => {
+    window.invite(true);
+    const key = "room:" + seat.room.id;
+    const statuses = [
+      "delivered",
+      "offline",
+      "pending",
+      "interrupted",
+      "failed",
+      "rejected",
+    ];
+    const deliveries = statuses.map((status, i) => ({
+      status,
+      member: {
+        nick: ["小陈", "小周", "小林", "小赵", "小王", "小刘"][i],
+        joined: true,
+        id: "id" + i,
+      },
+      individual: true,
+      uid: "member" + i,
+    }));
+    seat = {
+      ...seat,
+      state: "active",
+      native: { synced: true },
+      room: { ...seat.room, members: [me, ...deliveries.map((d) => d.member)] },
+    };
+    announce({ type: "room", seat });
+    const item = {
+      uid: "member0",
+      file: { name: "项目资料.zip", size: 1048576 },
+      outgoing: true,
+      stage: "completed",
+      group_share: {
+        room: seat.room.id,
+        post: "g25",
+        member: "id0",
+        ticket: null,
+        durable: true,
+      },
+      done: 1048576,
+    };
+    announce({
+      type: "message",
+      key,
+      message: {
+        ...msg(247, "项目资料.zip", true),
+        details: details("g25", me, deliveries),
+        transfer: item,
+      },
+    });
+    announce({
+      type: "transfer",
+      key,
+      item: {
+        ...item,
+        uid: "member2",
+        stage: "transferring",
+        done: 262144,
+        bps: 131072,
+      },
+    });
+  };
   window.roomFile = (individual = false, failed = false) => {
     const key = "room:" + seat.room.id;
     const message = {
@@ -708,6 +771,7 @@ function desktop() {
           return 1;
         case "cancel_group_job":
         case "retry_group_file":
+        case "tune_transfer":
         case "pause_file":
         case "cancel_file":
         case "accept_file":
@@ -3374,4 +3438,133 @@ test("待发附件按文件通道显示等待原因和立即发送", async (t) =
     ),
     1,
   );
+});
+
+test("传输中心逐人筛选、恢复、限速、优先传输和离线附件", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await page.evaluate(() => {
+    window.groupTransfer();
+    window.mockTransfer({
+      id: 248,
+      item: {
+        uid: "priority",
+        stage: "queued",
+        file: { name: "待传报告.pdf", size: 524288 },
+        outgoing: true,
+        done: 0,
+      },
+    });
+    window.outbox = [
+      {
+        key: "a",
+        id: 78,
+        state: "waiting",
+        body: "离线资料",
+        file: { items: 4, size: 512, attempts: 0 },
+      },
+      { key: "a", id: 79, state: "waiting", body: "只在待发中心显示的文字" },
+    ];
+  });
+  await click("文件传输");
+  const dialog = page.getByRole("dialog").first();
+  await dialog.getByText("离线资料", { exact: true }).waitFor();
+  assert.equal(await dialog.getByText("只在待发中心显示的文字").count(), 0);
+  await dialog.getByText("1 人等待上线").waitFor();
+  await dialog.getByText("发送 128 KB/s").waitFor();
+  await shot("group-queue");
+  await click("优先传输");
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "tune_transfer").args,
+    ),
+    { uid: "priority", rate: null, first: true },
+  );
+  await click("已发送 1/6");
+  await page.getByText(/约剩 6 秒/).waitFor();
+  await page
+    .getByRole("dialog")
+    .last()
+    .getByRole("button", { name: "单项限速" })
+    .click();
+  const input = page.getByLabel("速度上限（KiB/s）");
+  await input.fill("8");
+  assert.ok(await page.getByRole("button", { name: "应用限速" }).isDisabled());
+  await input.fill("256");
+  await click("应用限速");
+  await input.waitFor({ state: "hidden" });
+  await page.waitForFunction(
+    () => document.activeElement?.title === "设置单项限速",
+  );
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "tune_transfer").at(-1).args,
+    ),
+    { uid: "member2", rate: 256, first: false },
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("delivery-button"),
+  );
+  await click("全部暂停");
+  await dialog.getByText("已处理 1 项", { exact: true }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls.filter((c) => c.cmd === "pause_file").map((c) => c.args.uid),
+    ),
+    ["member2"],
+  );
+  await click("已完成");
+  assert.equal(await dialog.getByText("项目资料.zip").count(), 0);
+  await click("等待上线");
+  await dialog.getByText("离线资料", { exact: true }).waitFor();
+  await click("取消等待任务");
+  await page.getByText("仅处理 小周").waitFor();
+  await click("确认取消任务");
+  await dialog.getByText("已处理 1 项", { exact: true }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls
+        .filter((c) => c.cmd === "cancel_group_job")
+        .map((c) => c.args),
+    ),
+    [{ uid: "member0", recipient: "member1" }],
+  );
+  await click("取消待发");
+  await click("确认移除");
+  await dialog
+    .getByText("离线资料", { exact: true })
+    .waitFor({ state: "hidden" });
+  await click("已中断");
+  await click("恢复中断任务（1）");
+  await page.getByText("仅处理 小赵").waitFor();
+  await click("确认恢复中断任务");
+  await dialog.getByText("已处理 1 项", { exact: true }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "retry_group_batch").args,
+    ),
+    { uid: "member0", recipients: ["member3"], interruptedOnly: true },
+  );
+  await click("失败");
+  await click("重试失败任务");
+  await page.getByText("仅处理 小王").waitFor();
+  await click("确认重试");
+  await dialog.getByText("已处理 1 项", { exact: true }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () =>
+        window.calls.filter((c) => c.cmd === "retry_group_batch").at(-1).args
+          .recipients,
+    ),
+    ["member4"],
+  );
+  await page.setViewportSize({ width: 760, height: 510 });
+  assert.ok(
+    await dialog.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth + 1 &&
+        el.scrollHeight <= el.clientHeight + 1,
+    ),
+  );
+  await shot("group-queue-small");
 });

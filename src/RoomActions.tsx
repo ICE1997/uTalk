@@ -48,7 +48,9 @@ import {
   type Seat,
   type Member,
 } from "./rooms";
-import { formatSize, metrics, reused } from "./Transfers";
+import { formatSize, metrics, reused, estimate } from "./Transfers";
+import { useDialogFocus } from "./useDialogFocus";
+import { TaskControls } from "./TaskControls";
 
 const live = (peers: Record<string, Contact>) =>
   Object.values(peers).filter(
@@ -837,11 +839,16 @@ const labels: Record<string, string> = {
   cancelled: "已取消",
   rejected: "已拒收",
 };
-export function DeliveryInfo({ m }: { m: Message }) {
+export function DeliveryInfo({
+  m,
+}: {
+  m: Pick<Message, "transfer" | "details">;
+}) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const progress = useSession((s) => s.progressByMember);
   const list = m.details!.deliveries;
+  const focus = useDialogFocus();
   const share = m.transfer?.group_share;
   const until = share?.auto_until ?? 0;
   const [outcome, setOutcome] = useState("");
@@ -901,6 +908,7 @@ export function DeliveryInfo({ m }: { m: Message }) {
       <button
         className="delivery-button"
         onClick={() => {
+          focus.release();
           select(undefined);
           setError("");
           setOutcome("");
@@ -912,7 +920,10 @@ export function DeliveryInfo({ m }: { m: Message }) {
         {action} {sent}/{list.length}
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl">
+        <DialogContent
+          finalFocus={focus.opener}
+          className="max-h-[92dvh] overflow-y-auto sm:max-w-xl"
+        >
           <DialogHeader>
             <DialogTitle>
               {native ? "成员发送情况" : "成员送达情况"}
@@ -986,7 +997,30 @@ export function DeliveryInfo({ m }: { m: Message }) {
                             max={Math.max(1, current.file.size)}
                           />
                         )}
-                      {d.summary && !m.transfer?.file.image && (
+                      {current &&
+                        d.status === "pending" &&
+                        current.stage === "transferring" &&
+                        !current.paused && (
+                          <small className="block text-muted-foreground">
+                            {estimate(
+                              current.file.size - current.done,
+                              current.bps ?? 0,
+                            )}
+                          </small>
+                        )}
+                      {d.summary?.reason && (
+                        <small className="block text-destructive">
+                          {d.summary.reason}
+                        </small>
+                      )}
+                      {d.status === "failed" &&
+                        share?.durable &&
+                        !d.summary?.reason && (
+                          <small className="block text-muted-foreground">
+                            上次发送结果未知，请先核对
+                          </small>
+                        )}
+                      {!!d.summary?.elapsed_ms && !m.transfer?.file.image && (
                         <small className="block text-muted-foreground">
                           {metrics(d.summary)}
                           {d.summary.resumed > 0
@@ -1013,12 +1047,11 @@ export function DeliveryInfo({ m }: { m: Message }) {
                                 (current.done * 100) /
                                   Math.max(1, current.file.size),
                               ),
-                            ) +
-                            "% · " +
-                            formatSize(current.bps ?? 0) +
-                            "/s"
+                            ) + "%"
                         : d.uid && d.status === "pending"
-                          ? "等待接收"
+                          ? current?.stage === "queued"
+                            ? "排队中"
+                            : "等待接收"
                           : d.uid && d.status === "failed"
                             ? "待重试"
                             : d.uid && d.status === "delivered"
@@ -1026,6 +1059,9 @@ export function DeliveryInfo({ m }: { m: Message }) {
                               : (labels[d.status] ?? d.status)}
                     </span>
                     <div className="ml-auto flex flex-wrap items-center gap-1 empty:hidden">
+                      {current && d.status === "pending" && (
+                        <TaskControls item={current} />
+                      )}
                       {d.uid &&
                         m.transfer?.group_share &&
                         (!m.transfer.folder || share?.durable) &&

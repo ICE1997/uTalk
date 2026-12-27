@@ -1,3 +1,4 @@
+import { useDialogFocus } from "./useDialogFocus";
 import Outbox from "./Outbox";
 import { wasInterrupted } from "./recovery";
 import { useEffect, useState } from "react";
@@ -32,6 +33,8 @@ import {
   displayName,
   type Contact,
   type TransferRecord,
+  groupRecipients,
+  type Transfer,
 } from "./session";
 
 import { formatSize } from "./Transfers";
@@ -421,8 +424,72 @@ function eligible(
   );
 }
 
-export function selectable(r: TransferRecord, peers: Record<string, Contact>) {
-  return eligible(r, "cancel", peers) || eligible(r, "retry", peers);
+type Members = ReturnType<typeof groupRecipients>;
+type Target = TransferRecord & { recipients?: Members };
+function memberTargets(
+  r: TransferRecord,
+  op: Operation,
+  scope: string,
+  progress: Record<string, Transfer>,
+) {
+  return groupRecipients(r).filter((d) => {
+    const t = progress[d.uid!];
+    const pending = d.status === "pending";
+    if (scope === "waiting" && (!pending || (t && t.stage !== "waiting")))
+      return false;
+    if (scope === "active" && !pending) return false;
+    if (!["all", "waiting", "active"].includes(scope) && scope !== d.status)
+      return false;
+    if (op === "pause" || op === "continue")
+      return (
+        pending &&
+        t?.stage === "transferring" &&
+        !!t.paused === (op === "continue")
+      );
+    if (op === "cancel" && pending) return true;
+    if (!r.item.group_share?.durable) return false;
+    if (op === "recover") return d.status === "interrupted";
+    if (op === "cancel" || op === "retry")
+      return ["failed", "interrupted", "offline"].includes(d.status);
+    return false;
+  });
+}
+export function selectable(
+  r: TransferRecord,
+  peers: Record<string, Contact>,
+  scope: string,
+  progress: Record<string, Transfer>,
+) {
+  return (
+    eligible(r, "cancel", peers) ||
+    eligible(r, "retry", peers) ||
+    memberTargets(r, "cancel", scope, progress).length > 0
+  );
+}
+
+async function actOnMembers(op: Operation, uid: string, targets: Members) {
+  if (op === "retry" || op === "recover") {
+    const sent = await invoke<number>("retry_group_batch", {
+      uid,
+      recipients: targets.map((d) => d.uid),
+      interruptedOnly: op === "recover",
+    });
+    if (sent !== targets.length)
+      throw Error(`已邀请 ${sent}/${targets.length} 人，请查看成员回执`);
+    return;
+  }
+  const failed: string[] = [];
+  for (const d of targets) {
+    try {
+      if (op === "cancel" && d.status !== "pending")
+        await invoke("cancel_group_job", { uid, recipient: d.uid });
+      else if (op === "cancel") await invoke("cancel_file", { uid: d.uid });
+      else await invoke("pause_file", { uid: d.uid, paused: op === "pause" });
+    } catch {
+      failed.push(d.member.nick);
+    }
+  }
+  if (failed.length) throw Error(failed.join("、") + " 的任务状态已变化");
 }
 
 async function applyAction(op: Operation, { item, key }: TransferRecord) {
@@ -438,10 +505,12 @@ async function applyAction(op: Operation, { item, key }: TransferRecord) {
 }
 
 export function TransferBatch({
+  scope,
   rows,
   picked,
   choose,
 }: {
+  scope: string;
   rows: TransferRecord[];
   picked: string[] | null;
   choose: (v: string[] | null) => void;
@@ -450,19 +519,35 @@ export function TransferBatch({
   const directory = useSession((s) => s.directory);
   const [busy, lock] = useState(false);
   const [note, report] = useState("");
+  const focus = useDialogFocus();
   const [plan, review] = useState<{
     op: Operation;
-    targets: TransferRecord[];
+    targets: Target[];
     directory: typeof directory;
   } | null>(null);
-  const available = rows.filter((r) => selectable(r, peers));
+  const progress = useSession((s) => s.progressByMember);
+  const available = rows.filter((r) => selectable(r, peers, scope, progress));
   const selected = available.filter((r) => picked?.includes(r.item.uid));
-  const recovery = rows
-    .filter((r) => eligible(r, "recover", peers))
-    .slice(0, 128);
+  function forAction(list: TransferRecord[], op: Operation): Target[] {
+    return list
+      .flatMap((r): Target[] => {
+        if (eligible(r, op, peers)) return [r];
+        const recipients = memberTargets(r, op, scope, progress);
+        return recipients.length ? [{ ...r, recipients }] : [];
+      })
+      .slice(0, 128);
+  }
+  const recovery = forAction(rows, "recover");
+  const pause = forAction(rows, "pause");
+  const resume = forAction(rows, "continue");
+  const retry = forAction(rows, "retry").filter(
+    (r) =>
+      r.recipients || r.item.stage === "failed" || r.item.stage === "expired",
+  );
+  const cancel = forAction(rows, "cancel");
   async function run(
     op: Operation,
-    targets: TransferRecord[],
+    targets: Target[],
     confirmedDir = directory,
   ) {
     if (busy) return;
@@ -481,6 +566,19 @@ export function TransferBatch({
           throw Error("接收目录已变化，请重新确认");
         const live =
           state.transfers.find((x) => x.item.uid === r.item.uid) ?? r;
+        if (r.recipients) {
+          const now = memberTargets(live, op, scope, state.progressByMember);
+          if (
+            live.key !== r.key ||
+            !r.recipients.every((d) =>
+              now.some((t) => t.uid === d.uid && t.status === d.status),
+            )
+          )
+            throw Error("成员任务已变化，请重新确认");
+          await actOnMembers(op, r.item.uid, r.recipients);
+          success++;
+          continue;
+        }
         if (
           !eligible(live, op, state.peers) ||
           live.key !== r.key ||
@@ -505,9 +603,12 @@ export function TransferBatch({
     review(null);
     lock(false);
   }
-  function start(op: Operation, targets: TransferRecord[]) {
+  function start(op: Operation, targets: Target[]) {
     if (op === "pause" || op === "continue") void run(op, targets);
-    else review({ op, targets, directory });
+    else {
+      focus.release();
+      review({ op, targets, directory });
+    }
   }
   return (
     <>
@@ -526,6 +627,46 @@ export function TransferBatch({
               <ListChecks />
               批量操作
             </Button>
+            {!!pause.length && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => start("pause", pause)}
+              >
+                全部暂停
+              </Button>
+            )}
+            {!!resume.length && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => start("continue", resume)}
+              >
+                全部继续
+              </Button>
+            )}
+            {scope === "failed" && !!retry.length && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => start("retry", retry)}
+              >
+                重试失败任务
+              </Button>
+            )}
+            {["waiting", "offline"].includes(scope) && !!cancel.length && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => start("cancel", cancel)}
+              >
+                取消等待任务
+              </Button>
+            )}
             {!!recovery.length && (
               <Button
                 size="sm"
@@ -560,7 +701,7 @@ export function TransferBatch({
             </label>
             {(["accept", "pause", "continue", "retry", "cancel"] as const).map(
               (op) => {
-                const targets = selected.filter((r) => eligible(r, op, peers));
+                const targets = forAction(selected, op);
                 const Icon = icons[op];
                 return (
                   <Button
@@ -601,7 +742,10 @@ export function TransferBatch({
         }}
       >
         {plan && (
-          <DialogContent className="grid-cols-[minmax(0,1fr)]">
+          <DialogContent
+            finalFocus={focus.opener}
+            className="grid-cols-[minmax(0,1fr)]"
+          >
             <DialogHeader>
               <DialogTitle>
                 {actions[plan.op]}（{plan.targets.length}）
@@ -613,19 +757,24 @@ export function TransferBatch({
                     "。同名文件和文件夹自动编号，断点校验通过后继续接收。请核对每项来源。"
                   : plan.op === "cancel"
                     ? "将停止所列任务，待接收的邀请会被拒绝。主动取消不会保存新断点。"
-                    : "发送任务会重新邀请原联系人。群附件会重试接收至 " +
+                    : "发送任务会重新邀请所列联系人。收到的群附件会重试接收至 " +
                       plan.directory +
                       "，同名自动编号。没有匹配断点时将从头接收。"}
               </DialogDescription>
             </DialogHeader>
             <ul className="space-y-2 max-h-[34dvh] overflow-auto text-sm">
-              {plan.targets.map(({ item, key }) => (
+              {plan.targets.map(({ item, key, recipients }) => (
                 <li key={item.uid} className="break-all">
                   {item.outgoing ? "发送给 " : "来自 "}
                   {peers[key] ? displayName(peers[key]) : "离线联系人"} ·{" "}
                   {item.folder ? "[文件夹] " : ""}
                   {item.file.name} ·{" "}
                   {item.file.size ? formatSize(item.file.size) : "大小待确认"}
+                  {recipients && (
+                    <small className="block">
+                      仅处理 {recipients.map((d) => d.member.nick).join("、")}
+                    </small>
+                  )}
                   {item.group_share && !item.outgoing && (
                     <small className="block">
                       群成员 ·{" "}

@@ -30,6 +30,7 @@ import {
   type Transfer,
 } from "./session";
 import { retainedHint } from "./recovery";
+import { TaskControls } from "./TaskControls";
 import { ImagePreview, isImage } from "./ImagePreview";
 
 export function formatSize(n: number) {
@@ -71,7 +72,7 @@ export function metrics(
   );
 }
 
-function estimate(left: number, bps: number) {
+export function estimate(left: number, bps: number) {
   if (!bps) return "正在计算速度…";
   const seconds = Math.max(1, Math.ceil(left / bps));
   const duration =
@@ -301,11 +302,14 @@ export function FileCard({
               {groupUpload
                 ? item.group_share?.ticket === null && !item.classic_document
                   ? "逐人发送 · 单聊接收"
-                  : "群文件 · 详见消息回执"
+                  : compact
+                    ? "群文件"
+                    : "群文件 · 详见消息回执"
                 : label}
             </span>
           </div>
         </div>
+        {compact && !groupUpload && active && <TaskControls item={item} />}
         {stage === "transferring" && !groupUpload && (
           <Button
             size="sm"
