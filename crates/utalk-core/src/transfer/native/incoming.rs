@@ -44,7 +44,7 @@ impl Engine {
         };
         let admissible =
             images == 0 || (!conflict && port.is_some() && self.pool.has_capacity(images));
-        let Some(native) = self.native.as_mut() else {
+        let Some(native) = self.discovery.native.as_mut() else {
             return;
         };
         // Image retransmissions can regenerate the JSON UUID while reusing
@@ -89,6 +89,7 @@ impl Engine {
         // A duplicate receives a fresh transport acknowledgement, even if the
         // transfer queue has filled since the original arrived.
         if let Some(w) = self
+            .discovery
             .native
             .as_ref()
             .and_then(|n| n.service(*addr.ip(), device))
@@ -109,7 +110,7 @@ impl Engine {
         {
             return;
         }
-        let Some(native) = self.native.as_mut() else {
+        let Some(native) = self.discovery.native.as_mut() else {
             return;
         };
         if native.offers.accept(&device, offer.task, &offer.fid, true) == Some(true) {
@@ -134,6 +135,7 @@ impl Engine {
         } = offer;
         let item = self.invite(addr, task, file, None, None);
         if let Some(w) = self
+            .discovery
             .native
             .as_ref()
             .and_then(|n| n.service(*addr.ip(), &device))
@@ -161,7 +163,8 @@ impl Engine {
         let a = self.pool.active.get(&uid).ok_or(Error::Inactive)?;
         let n = a.native.clone().ok_or(Error::Inactive)?;
         let identity = self
-            .room_files
+            .groups
+            .files
             .get(&uid)
             .map(|(room, _)| room)
             .unwrap_or(&n.device);

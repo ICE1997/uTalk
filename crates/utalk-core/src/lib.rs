@@ -27,7 +27,7 @@ pub use utalk_protocol::encodable;
 use diagnostics::Signal;
 #[cfg(test)]
 use engine::start_classic_fixture;
-use engine::{Action, Direct, ExpectedIdentity, Receipts, Request, Services, TextRoute, launch};
+use engine::{Action, Direct, Engine, ExpectedIdentity, Request, Services, TextRoute, launch};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -40,13 +40,16 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
+#[cfg(test)]
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::{
-    net::{TcpListener, UdpSocket},
     sync::{mpsc, oneshot},
-    time::{Instant, interval},
+    time::Instant,
 };
 use utalk_domain::OwnCard;
-use utalk_protocol::{Body, Codec, IpMsg, MAX_PACKET, Packet, Presence, nwt::codec as nwt_codec};
+#[cfg(test)]
+use utalk_protocol::Codec;
+use utalk_protocol::{Body, IpMsg, MAX_PACKET, Packet, Presence, nwt::codec as nwt_codec};
 
 pub fn publish_download(
     tmp: tempfile::TempPath,
@@ -347,34 +350,6 @@ impl Config {
             nick,
         }
     }
-}
-
-struct Engine {
-    card: OwnCard,
-    recovery: nwt::Recovery,
-    diagnostics: diagnostics::History,
-    next_cleanup: Instant,
-    native: Option<nwt::Discovery>,
-    identity: Option<secure::Identity>,
-    policy: secure::Policy,
-    secure_jobs: tokio::task::JoinSet<secure::Job>,
-    rooms: rooms::Book,
-    roster_retry: HashMap<String, (Instant, u8)>,
-    room_files: HashMap<String, (String, String)>,
-    posts: HashMap<(String, String, String), Instant>,
-    // The native directory uses a logical peer address even without IPMsg.
-    port: u16,
-    socket: Option<UdpSocket>,
-    faulty: Arc<AtomicBool>,
-    pool: transfer::Pool,
-    codec: Arc<dyn Codec>,
-    cfg: Config,
-    local: HashSet<Addr>,
-    peers: HashMap<Addr, (Peer, Instant)>,
-    receipts: Receipts,
-    seen: HashMap<(Addr, u64), Instant>,
-    seq: u32,
-    emit: Box<dyn Fn(Event) + Send + Sync>,
 }
 
 fn check_targets(bind: Addr, targets: &[Addr]) -> Result<()> {

@@ -1,7 +1,7 @@
 use super::{FileMeta, Job, Stage};
 use crate::{Addr, Config, Engine, Event, IpMsg, nwt};
 use std::{io, net::Ipv4Addr, sync::Arc};
-use tokio::{sync::oneshot, time::Instant};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 // No sockets or background select loop. The test controls when completed
@@ -10,27 +10,19 @@ fn engine() -> Engine {
     Engine {
         cfg: Config::local("tests".into()),
         codec: Arc::new(IpMsg::new("tests", "loopback").unwrap()),
-        recovery: nwt::Recovery::new(None, nwt::Role::Legacy),
-        next_cleanup: Instant::now(),
-        card: Default::default(),
+        discovery: crate::engine::Discovery::new(
+            0,
+            Default::default(),
+            nwt::Recovery::new(None, nwt::Role::Legacy),
+        ),
         diagnostics: Default::default(),
-        native: None,
-        identity: None,
-        policy: Default::default(),
-        secure_jobs: Default::default(),
-        rooms: Default::default(),
-        roster_retry: Default::default(),
-        room_files: Default::default(),
-        posts: Default::default(),
-        port: 0,
+        security: Default::default(),
+        groups: Default::default(),
         socket: None,
         faulty: Default::default(),
         pool: Default::default(),
-        local: Default::default(),
         peers: Default::default(),
-        receipts: Default::default(),
-        seen: Default::default(),
-        seq: 0,
+        messaging: Default::default(),
         emit: Box::new(|_| {}),
     }
 }

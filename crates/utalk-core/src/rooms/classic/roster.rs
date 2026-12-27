@@ -110,38 +110,44 @@ impl Engine {
     // after resume/manual refresh, even for groups already marked as synced.
     pub(crate) fn refresh_rosters(&mut self) {
         let now = Instant::now();
-        for s in self.rooms.seats.values().filter(|s| follows_owner(s)) {
-            self.roster_retry.insert(s.room.id.clone(), (now, 0));
+        for s in self.groups.book.seats.values().filter(|s| follows_owner(s)) {
+            self.groups.retries.insert(s.room.id.clone(), (now, 0));
         }
     }
     // Attempt 0 is a regular recheck. Nonzero attempts are missing-list
     // retries and resume the longer interval once a full list arrives.
     pub(crate) fn retry_rosters(&mut self, now: Instant) {
-        self.roster_retry
-            .retain(|id, _| self.rooms.seats.get(id).is_some_and(follows_owner));
+        self.groups
+            .retries
+            .retain(|id, _| self.groups.book.seats.get(id).is_some_and(follows_owner));
         for s in self
-            .rooms
+            .groups
+            .book
             .seats
             .values()
             .filter(|s| follows_owner(s) && current(s))
         {
             if self
-                .roster_retry
+                .groups
+                .retries
                 .get(&s.room.id)
                 .is_none_or(|(_, n)| *n > 0)
             {
-                self.roster_retry
+                self.groups
+                    .retries
                     .insert(s.room.id.clone(), (now + RECHECK, 0));
             }
         }
         let due: Vec<_> = self
-            .rooms
+            .groups
+            .book
             .seats
             .values()
             .filter(|s| {
                 follows_owner(s)
                     && self
-                        .roster_retry
+                        .groups
+                        .retries
                         .get(&s.room.id)
                         .is_none_or(|(at, _)| *at <= now)
                     && self.group_peer(&s.room.owner).is_some()
@@ -154,7 +160,7 @@ impl Engine {
                 self.diagnostics.record(Signal::RosterRetry);
             }
             self.query_group(&mut s);
-            if let Some(stored) = self.rooms.seats.get_mut(&s.room.id) {
+            if let Some(stored) = self.groups.book.seats.get_mut(&s.room.id) {
                 // Preserve a previously issued request even if the send queue
                 // is temporarily full and the earlier reply is still in flight.
                 stored.native.as_mut().unwrap().requested |= s.native.unwrap().requested;
@@ -163,7 +169,7 @@ impl Engine {
     }
     pub(super) fn query_group(&mut self, s: &mut Seat) {
         let id = &s.room.id;
-        let tries = self.roster_retry.get(id).map_or(0, |(_, n)| *n);
+        let tries = self.groups.retries.get(id).map_or(0, |(_, n)| *n);
         let sent = self
             .group_send(&s.room.owner, group::signal(3006, &s.room.id))
             .is_ok();
@@ -172,13 +178,15 @@ impl Engine {
         } else {
             (roster_delay(tries), tries.saturating_add(1))
         };
-        self.roster_retry
+        self.groups
+            .retries
             .insert(id.clone(), (Instant::now() + delay, next));
         s.native.as_mut().unwrap().requested = sent;
     }
     pub(crate) fn classic_connected(&mut self, uid: &str) {
         let seats: Vec<_> = self
-            .rooms
+            .groups
+            .book
             .seats
             .values()
             .filter(|s| {
@@ -215,7 +223,7 @@ impl Engine {
             peer.nwt_uid.clone().or_else(|| peer.node.clone())
         });
         let mut updates = Vec::new();
-        for s in self.rooms.seats.values_mut() {
+        for s in self.groups.book.seats.values_mut() {
             if s.room.owner != s.me
                 && (addr.is_none() || uid.as_ref() == Some(&s.room.owner))
                 && let Some(n) = s.native.as_mut()

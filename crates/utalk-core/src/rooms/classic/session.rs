@@ -66,7 +66,7 @@ impl Engine {
     }
 
     pub(crate) fn share_session(&self, room: &str, member: &str) -> Result<GroupSession<'_>> {
-        let seat = self.rooms.seats.get(room).ok_or(Error::Inactive)?;
+        let seat = self.groups.book.seats.get(room).ok_or(Error::Inactive)?;
         check(current(seat) && seat.room.joined(member))?;
         self.group_session(member).ok_or(Error::Offline)
     }
@@ -78,7 +78,7 @@ impl Engine {
         &self,
         room: &str,
     ) -> Result<impl Iterator<Item = (&Member, Option<GroupSession<'_>>)>> {
-        let seat = self.rooms.seats.get(room).ok_or(Error::Inactive)?;
+        let seat = self.groups.book.seats.get(room).ok_or(Error::Inactive)?;
         check(current(seat))?;
         let index = index_claims(self.peers.values().map(|(peer, _)| peer));
         Ok(seat
@@ -106,16 +106,20 @@ impl Engine {
     }
 
     fn live_group_session<'a>(&'a self, uid: &str, peer: &'a Peer) -> Option<GroupSession<'a>> {
-        if self.policy.require_secure
-            || uid == self.rooms.me
+        if self.security.policy.require_secure
+            || uid == self.groups.book.me
             || peer.classic_group_uid() != Some(uid)
             || peer.changed
-            || self.policy.blocked(peer)
-            || self.policy.changed(peer)
+            || self.security.policy.blocked(peer)
+            || self.security.policy.changed(peer)
         {
             return None;
         }
-        let service = self.native.as_ref()?.service(*peer.addr.ip(), uid)?;
+        let service = self
+            .discovery
+            .native
+            .as_ref()?
+            .service(*peer.addr.ip(), uid)?;
         Some(GroupSession { peer, service })
     }
 

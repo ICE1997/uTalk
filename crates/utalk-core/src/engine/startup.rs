@@ -1,6 +1,26 @@
 //! Bind endpoints before publishing a handle. Native-only sessions have no
 //! IPMsg socket, but still use the configured logical address for history.
-use super::*;
+use super::{Discovery, Engine, ExpectedIdentity, Groups, Messaging, Security};
+use crate::{
+    Addr, Config, Error, Event, Handle, PORT, Result, check_targets, nwt, rooms, secure, transfer,
+};
+#[cfg(test)]
+use std::net::Ipv4Addr;
+use std::{
+    collections::HashSet,
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    net::{TcpListener, UdpSocket},
+    sync::mpsc,
+};
+use utalk_protocol::{Charset, Codec, IpMsg, encodable};
 
 /// Start listening. Call discover after the consumer is ready for events.
 /// The callback should forward events immediately and never block the network task.
@@ -300,34 +320,22 @@ pub(crate) async fn launch(
     let nwt = recovery.enabled.clone();
     let profiles = recovery.active.clone();
     let mut engine = Engine {
-        card: OwnCard::default(),
-        native: None,
-        recovery,
+        discovery: Discovery::new(addr.port(), local, recovery),
+        peers: Default::default(),
+        messaging: Messaging::new(sequence),
+        groups: Groups::new(seed.unwrap_or_default().reset_native()),
+        security: Security::new(key, policy),
         diagnostics: Default::default(),
-        next_cleanup: Instant::now(),
-        identity: key,
-        policy,
-        port: addr.port(),
-        secure_jobs: Default::default(),
-        rooms: seed.unwrap_or_default().reset_native(),
-        roster_retry: HashMap::new(),
-        posts: HashMap::new(),
-        room_files: HashMap::new(),
         faulty: faulty.clone(),
         pool,
         socket,
         codec: codec.into(),
         cfg,
-        local,
-        peers: HashMap::new(),
-        receipts: Receipts::default(),
-        seen: HashMap::new(),
-        seq: sequence & 0x7fff_ffff,
         emit: Box::new(emit),
     };
     engine.ensure_directory().await;
     if native_only && !profiles.load(Ordering::Relaxed) {
-        return Err(Error::Room(if engine.native.is_none() {
+        return Err(Error::Room(if engine.discovery.native.is_none() {
             "无法监听 UDP 9011，请检查内网通是否占用此端口或切换网卡"
         } else {
             "内网通原生会话未就绪，请检查 UDP 9012 和文件 TCP 端口"

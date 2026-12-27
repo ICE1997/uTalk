@@ -425,7 +425,7 @@ impl Engine {
     }
 
     pub(super) async fn promote(&mut self) {
-        while !self.pool.offers.is_empty() && !self.receipts.full() {
+        while !self.pool.offers.is_empty() && !self.messaging.receipts.full() {
             let Some(index) = self
                 .pool
                 .offers
@@ -598,7 +598,7 @@ impl Engine {
             _ => a.count.clone(),
         };
         let codec = self.codec.clone();
-        let id = self.next_packet_id();
+        let id = self.messaging.next_packet_id();
         let req = move |offset| {
             codec
                 .encode(
@@ -660,7 +660,7 @@ impl Engine {
                 return;
             }
             let Some(folder) = a.tree.take() else { return };
-            self.receipts.forget(a.item.addr, packet);
+            self.messaging.receipts.forget(a.item.addr, packet);
             let uid = a.item.uid.clone();
             let count = a.count.clone();
             self.enqueue(uid.clone(), async move {
@@ -677,7 +677,7 @@ impl Engine {
             return;
         };
         let t = &mut a.item;
-        self.receipts.forget(t.addr, packet);
+        self.messaging.receipts.forget(t.addr, packet);
         t.done = offset;
         let uid = t.uid.clone();
         let size = t.file.size;
@@ -719,7 +719,8 @@ impl Engine {
                     && a.item.outgoing == mine
                     && a.item.classic_document.as_deref() == Some(target)
                     && self
-                        .room_files
+                        .groups
+                        .files
                         .get(&a.item.uid)
                         .is_some_and(|(id, uid)| id == room && (mine || uid == author))
             })

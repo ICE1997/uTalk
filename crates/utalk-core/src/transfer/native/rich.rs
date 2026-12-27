@@ -80,7 +80,7 @@ impl Engine {
             .filter(|p| matches!(p, Prepared::Image(..)))
             .count();
         let has_text = images != parts.len();
-        if !self.pool.has_capacity(images) || (has_text && self.receipts.full()) {
+        if !self.pool.has_capacity(images) || (has_text && self.messaging.receipts.full()) {
             return Err(Error::Capacity);
         }
         let id = packet_id();
@@ -141,7 +141,7 @@ impl Engine {
             return Err(e);
         }
         if has_text {
-            self.receipts.native(addr, id);
+            self.messaging.receipts.native(addr, id);
         }
         for event in events {
             (self.emit)(event)

@@ -56,6 +56,7 @@ impl Engine {
     ) -> Transfer {
         let item = self.mark_folder(item, folder);
         if let Some(w) = self
+            .discovery
             .native
             .as_ref()
             .and_then(|n| n.service(*item.addr.ip(), &device))
@@ -162,6 +163,7 @@ impl Engine {
             return;
         }
         if self
+            .discovery
             .native
             .as_mut()
             .and_then(|n| n.offers.accept(&device, 0, &offer.task, true))
@@ -280,7 +282,8 @@ impl Engine {
         if let Some(n) = &a.native {
             let task = n.folder.clone().ok_or(Error::Inactive)?;
             let prefix = self
-                .room_files
+                .groups
+                .files
                 .get(&uid)
                 .map(|(room, _)| format!("{room}/"))
                 .unwrap_or_default();

@@ -1,7 +1,13 @@
 //! Typed commands for the single network task. All direct transmissions
 //! carry a destination and the caller's identity expectation together.
-use super::*;
+use super::Engine;
+use crate::{
+    Addr, CheckedOffer, Error, Event, Folder, GroupTarget, OwnCard, Peer, Quote, Result, Transfer,
+    TransferLimits, diagnostics, nwt, rooms, secure, transfer,
+};
 use std::{ops::ControlFlow, path::PathBuf};
+use tokio::sync::oneshot;
+use utalk_protocol::{Client, Presence};
 
 type Reply = oneshot::Sender<Result<()>>;
 pub(crate) struct Request {
@@ -142,7 +148,7 @@ impl Engine {
                 Ok(())
             }
             Action::Discover => {
-                if self.recovery.next.is_some() {
+                if self.discovery.recovery.next.is_some() {
                     self.ensure_directory().await;
                 }
                 self.refresh_directory();
@@ -209,7 +215,7 @@ impl Engine {
                     }
                 };
                 if let Some(tx) = receipt {
-                    self.receipts.track(to, id, tx);
+                    self.messaging.receipts.track(to, id, tx);
                 }
                 Ok(())
             }
@@ -252,8 +258,8 @@ impl Engine {
             || peer.nwt_uid.as_deref() != Some(uid)
             || peer.fingerprint.is_some()
             || peer.node.is_some()
-            || self.policy.blocked(peer)
-            || self.policy.changed(peer)
+            || self.security.policy.blocked(peer)
+            || self.security.policy.changed(peer)
             || self
                 .peers
                 .iter()
@@ -267,7 +273,8 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Addr, ExpectedIdentity, Peer};
+    use std::net::Ipv4Addr;
 
     #[test]
     fn selected_identity_never_matches_a_missing_or_replaced_device() {

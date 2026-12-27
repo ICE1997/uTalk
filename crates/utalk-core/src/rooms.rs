@@ -227,7 +227,8 @@ impl Engine {
         self.pool
             .invalidate_shares(|link| revoked(&(link.room.clone(), link.member.clone())));
         let cancel: HashSet<_> = self
-            .room_files
+            .groups
+            .files
             .iter()
             .filter(|(_, scope)| revoked(scope))
             .map(|(id, _)| id.clone())
@@ -236,8 +237,11 @@ impl Engine {
             self.mark_group_interrupted(&cancel);
         }
         self.terminate(|t| cancel.contains(&t.uid), Stage::Cancelled);
-        self.receipts.revoke_rooms(revoked, &self.emit);
-        self.rooms.seats.insert(seat.room.id.clone(), seat.clone());
+        self.messaging.receipts.revoke_rooms(revoked, &self.emit);
+        self.groups
+            .book
+            .seats
+            .insert(seat.room.id.clone(), seat.clone());
         self.room_event(Update::Roster(seat))
     }
     fn endpoint(&self, node: &str) -> Result<Peer> {
@@ -250,13 +254,13 @@ impl Engine {
             found.next().is_none()
                 && !p.changed
                 && p.charset == Charset::Utf8
-                && node != self.rooms.me,
+                && node != self.groups.book.me,
         )?;
         Ok(p)
     }
     fn payload(&self, to: &str, body: Wire) -> Result<String> {
         Ok(Envelope {
-            from: self.rooms.me.clone(),
+            from: self.groups.book.me.clone(),
             to: to.into(),
             body,
         }
@@ -271,7 +275,7 @@ impl Engine {
     async fn share(&mut self, seat: Seat, old: Vec<Member>) -> Result<()> {
         let room = &seat.room;
         check(room.valid())?;
-        self.payload(&self.rooms.me, Wire::Roster(room.clone()))?;
+        self.payload(&self.groups.book.me, Wire::Roster(room.clone()))?;
         self.remember(seat.clone());
         for m in old.iter().filter(|m| m.id != seat.me) {
             if seat.state == State::Closed || room.member(&m.id).is_none() {
@@ -298,7 +302,13 @@ impl Engine {
             return;
         };
         let mut jobs = vec![];
-        for s in self.rooms.seats.values().filter(|s| s.native.is_none()) {
+        for s in self
+            .groups
+            .book
+            .seats
+            .values()
+            .filter(|s| s.native.is_none())
+        {
             if s.me == s.room.owner && s.state == State::Active && s.room.member(&id).is_some() {
                 jobs.push(Wire::Roster(s.room.clone()));
             } else if s.room.owner == id {
@@ -315,14 +325,15 @@ impl Engine {
     }
     fn seat(&self, id: &str) -> Result<Seat> {
         check(valid_id(id))?;
-        self.rooms
+        self.groups
+            .book
             .seats
             .get(id)
             .cloned()
             .ok_or(Error::Room("找不到群聊，请重新连接"))
     }
     pub(super) async fn room_command(&mut self, cmd: Command) -> Result<()> {
-        let me = self.rooms.me.clone();
+        let me = self.groups.book.me.clone();
         check(valid_id(&me))?;
         if cmd.classic() {
             return self.classic_command(cmd).await;
@@ -340,7 +351,7 @@ impl Engine {
                 announcement,
             }) => {
                 let old = if version == 0 {
-                    check(!self.rooms.seats.contains_key(&id) && !members.is_empty())?;
+                    check(!self.groups.book.seats.contains_key(&id) && !members.is_empty())?;
                     vec![]
                 } else {
                     let s = self.seat(&id)?;
@@ -520,9 +531,9 @@ impl Engine {
                     Ok(id) => {
                         let scope = (seat.room.id.clone(), m.id.clone());
                         if let Some(uid) = &d.uid {
-                            self.room_files.insert(uid.clone(), scope);
+                            self.groups.files.insert(uid.clone(), scope);
                         } else {
-                            self.receipts.set_room(addr, id, scope);
+                            self.messaging.receipts.set_room(addr, id, scope);
                         }
                         d.route = Some((addr, id));
                         d.status = "pending".into();
@@ -552,9 +563,9 @@ impl Engine {
         Ok(())
     }
     async fn on_roster(&mut self, from: &str, room: Room) -> Result<()> {
-        let me = &self.rooms.me;
+        let me = &self.groups.book.me;
         check(room.valid() && room.owner == from && room.member(me).is_some())?;
-        if let Some(old) = self.rooms.seats.get(&room.id) {
+        if let Some(old) = self.groups.book.seats.get(&room.id) {
             check(old.room.owner == from)?;
             if room.version <= old.room.version {
                 return Ok(());
@@ -564,7 +575,7 @@ impl Engine {
             }
             check(old.state != State::Removed || !room.joined(me))?;
         } else {
-            check(!room.joined(me) && self.rooms.seats.len() < 512)?;
+            check(!room.joined(me) && self.groups.book.seats.len() < 512)?;
         }
         let state = if room.joined(me) {
             State::Active
@@ -643,7 +654,7 @@ impl Engine {
                     seat.state == State::Active && seat.room.joined(from) && post.valid(&seat.room),
                 )?;
                 let tag = (seat.room.id.clone(), from.to_owned(), post.id.clone());
-                if self.posts.contains_key(&tag) {
+                if self.groups.seen(&tag) {
                     return Ok(());
                 }
                 let author = seat.room.member(from).unwrap().clone();
@@ -652,13 +663,14 @@ impl Engine {
                     check(self.pool.can_add(1) && f.size > 0)?;
                     text = format!("[{}] {}", if f.image { "图片" } else { "文件" }, f.name);
                     let item = self.invite(addr, packet, f, None, None);
-                    self.room_files
+                    self.groups
+                        .files
                         .insert(item.uid.clone(), (seat.room.id.clone(), from.to_owned()));
                     Some(Box::new(item))
                 } else {
                     None
                 };
-                self.posts.insert(tag, Instant::now());
+                self.groups.remember(tag);
                 let details = Details {
                     document: None,
                     id: post.id,
@@ -703,16 +715,16 @@ impl Engine {
     ) -> Result<()> {
         let env = Envelope::decode(&data).map_err(|_| Error::Address)?;
         check(
-            !self.rooms.me.is_empty()
-                && env.to == self.rooms.me
+            !self.groups.book.me.is_empty()
+                && env.to == self.groups.book.me
                 && self.endpoint(&env.from)?.addr == addr,
         )?;
-        self.peers.get_mut(&addr).unwrap().1 = Instant::now();
-        if !self.seen.contains_key(&(addr, id)) {
-            check(self.seen.len() < 16_384)?;
+        self.peers.touch(addr);
+        if self.messaging.is_new(addr, id) {
+            check(!self.messaging.full())?;
             self.apply_space(addr, id, &env.from, env.body, file)
                 .await?;
-            self.seen.insert((addr, id), Instant::now());
+            self.messaging.remember(addr, id);
         }
         if self.peers[&addr].0.fingerprint.is_some() {
             return Ok(());

@@ -1,5 +1,8 @@
 //! Presence, text encoding and outbound packet dispatch.
-use super::*;
+use crate::{Addr, Engine, Error, Event, Quote, Result, Signal};
+use std::{io, sync::atomic::Ordering};
+use tokio::net::UdpSocket;
+use utalk_protocol::{Body, Charset, Presence};
 
 impl Engine {
     pub(crate) fn online(&self, kind: Presence) -> Body {
@@ -13,12 +16,8 @@ impl Engine {
             },
         }
     }
-    pub(crate) fn next_packet_id(&mut self) -> u64 {
-        self.seq = (self.seq % 0x7fff_ffff) + 1;
-        u64::from(self.seq)
-    }
     pub(crate) fn packet(&mut self, body: &Body, charset: Charset) -> Result<(u64, Vec<u8>)> {
-        let id = self.next_packet_id();
+        let id = self.messaging.next_packet_id();
         Ok((id, self.codec.encode(id, body, charset)?))
     }
     pub(crate) fn ipmsg(&self) -> Result<&UdpSocket> {
@@ -31,8 +30,8 @@ impl Engine {
                 kind: Presence::Entry,
                 ..
             }
-        ) && !self.policy.require_secure
-            && let Some(native) = &mut self.native
+        ) && !self.security.policy.require_secure
+            && let Some(native) = &mut self.discovery.native
             && let Err(e) = native.announce(&self.cfg.targets).await
         {
             self.diagnostics.record(Signal::AnnouncementFailed);
@@ -128,7 +127,7 @@ impl Engine {
         msg: &Body,
         charset: Charset,
     ) -> Result<u64> {
-        if self.receipts.full() {
+        if self.messaging.receipts.full() {
             return Err(Error::Full);
         }
         let (id, bytes) = self.packet(msg, charset)?;
@@ -137,7 +136,7 @@ impl Engine {
     }
     pub(crate) async fn dispatch(&mut self, to: Addr, id: u64, bytes: Vec<u8>) -> Result<()> {
         let task = self.transmit(to, Some(id), &bytes).await?;
-        self.receipts.sent(to, id, task, bytes);
+        self.messaging.receipts.sent(to, id, task, bytes);
         Ok(())
     }
 }

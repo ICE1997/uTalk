@@ -53,11 +53,11 @@ impl Engine {
         folder: bool,
     ) -> Result<(&nwt_directory::Worker, u16)> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
-        if self.policy.require_secure
+        if self.security.policy.require_secure
             || peer.fingerprint.is_some()
             || peer.changed
-            || self.policy.blocked(peer)
-            || self.policy.changed(peer)
+            || self.security.policy.blocked(peer)
+            || self.security.policy.changed(peer)
         {
             return Err(Error::Identity);
         }
@@ -71,6 +71,7 @@ impl Engine {
         }
         .ok_or(Error::Offline)?;
         let service = self
+            .discovery
             .native
             .as_ref()
             .and_then(|n| n.service(*addr.ip(), uid))
@@ -95,7 +96,7 @@ impl Engine {
         item: &Transfer,
         device: &str,
     ) -> Result<(&nwt_directory::Worker, u16)> {
-        if let Some((room, member)) = self.room_files.get(&item.uid) {
+        if let Some((room, member)) = self.groups.files.get(&item.uid) {
             if member != device {
                 return Err(Error::Identity);
             }

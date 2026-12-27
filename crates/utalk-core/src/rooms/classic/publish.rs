@@ -259,7 +259,8 @@ impl Engine {
             let mut delivery = delivery.clone();
             if row.attachment.is_some() {
                 let item = items.next().expect("one task per attachment");
-                self.room_files
+                self.groups
+                    .files
                     .insert(item.uid.clone(), (row.post.room.clone(), member.id.clone()));
                 delivery.uid = Some(item.uid.clone());
                 delivery.status = "pending".into();
@@ -341,7 +342,8 @@ impl Engine {
         }
         let room = &publication.rows.first().ok_or(Error::Inactive)?.post.room;
         let frames = publication.frames(room, parts, items.iter().map(|item| item.packet));
-        self.native
+        self.discovery
+            .native
             .as_ref()
             .and_then(|n| n.service(*addr.ip(), member))
             .ok_or(Error::Offline)?

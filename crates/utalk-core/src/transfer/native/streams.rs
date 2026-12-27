@@ -72,7 +72,8 @@ impl Engine {
         let count = if n.digest.is_none() {
             a.count.with_source(resume::Source::Classic(format!(
                 "{}/{}/{}\0{}",
-                self.room_files
+                self.groups
+                    .files
                     .get(&uid)
                     .map(|(room, _)| room.as_str())
                     .unwrap_or("file"),
@@ -130,7 +131,7 @@ impl Engine {
         let Ok(SocketAddr::V4(remote)) = stream.peer_addr() else {
             return;
         };
-        if let Some((id, _, bytes)) = &self.card.image
+        if let Some((id, _, bytes)) = &self.discovery.card.image
             && *id == fid
             && self
                 .peers

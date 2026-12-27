@@ -7,8 +7,8 @@ use utalk_protocol::nwt::Presence as Beacon;
 
 impl Engine {
     pub(crate) async fn announce_native(&mut self) {
-        if !self.policy.require_secure
-            && let Some(n) = &mut self.native
+        if !self.security.policy.require_secure
+            && let Some(n) = &mut self.discovery.native
             && n.announce(&self.cfg.targets).await.is_err()
         {
             self.diagnostics.record(Signal::AnnouncementFailed)
@@ -18,7 +18,7 @@ impl Engine {
     // 9011 is normally announced before the IPMsg introduction. Once the
     // endpoint exists, ask for a fresh beacon instead of caching unbound IDs.
     pub(crate) async fn probe_group_peer(&mut self, addr: Addr) {
-        let Some(n) = self.native.as_ref() else {
+        let Some(n) = self.discovery.native.as_ref() else {
             return;
         };
         let Some((peer, _)) = self.peers.get(&addr) else {
@@ -26,9 +26,9 @@ impl Engine {
         };
         if n.role == Role::GroupPeer
             && n.worker.is_some()
-            && !self.policy.require_secure
-            && !self.policy.blocked(peer)
-            && !self.policy.changed(peer)
+            && !self.security.policy.require_secure
+            && !self.security.policy.blocked(peer)
+            && !self.security.policy.changed(peer)
             && peer.companion_id().is_some()
             && !peer.native_info.groups
             && n.targeted(*addr.ip(), &self.cfg.targets)
@@ -38,7 +38,7 @@ impl Engine {
     }
 
     pub(crate) fn forget_group_peer(&mut self, addr: Addr) {
-        let Some(n) = self.native.as_mut() else {
+        let Some(n) = self.discovery.native.as_mut() else {
             return;
         };
         if n.seen
@@ -53,14 +53,16 @@ impl Engine {
     }
 
     pub(crate) async fn check_native_presence(&mut self, now: Instant) {
-        if self.policy.require_secure {
+        if self.security.policy.require_secure {
             return;
         }
-        let Some(n) = &mut self.native else { return };
+        let Some(n) = &mut self.discovery.native else {
+            return;
+        };
         let mut probes = n.due(now, &self.cfg.targets);
         probes.extend(n.retry_directed(now, &self.cfg.targets, 32 - probes.len()));
         for ip in probes {
-            let addr = Addr::new(ip, self.port);
+            let addr = Addr::new(ip, self.discovery.port);
             let candidate;
             let peer = match self.peers.get(&addr) {
                 Some((p, _)) => p,
@@ -71,8 +73,8 @@ impl Engine {
                 None => continue,
             };
             if peer.changed
-                || self.policy.blocked(peer)
-                || self.policy.changed(peer)
+                || self.security.policy.blocked(peer)
+                || self.security.policy.changed(peer)
                 || n.seen.get(&ip).is_some_and(|s| !s.matches(peer))
             {
                 continue;
@@ -86,7 +88,9 @@ impl Engine {
 
     pub(crate) fn replace_targets(&mut self, targets: Vec<Addr>) {
         self.cfg.targets = targets;
-        let Some(n) = &mut self.native else { return };
+        let Some(n) = &mut self.discovery.native else {
+            return;
+        };
         let removed: Vec<_> = n
             .seen
             .keys()
@@ -106,11 +110,11 @@ impl Engine {
         {
             n.disable_profiles();
             self.disable_native_chat(None);
-            self.recovery.failed();
+            self.discovery.recovery.failed();
             self.diagnostics.record(Signal::SessionUnavailable);
         }
         for ip in removed {
-            let addr = Addr::new(ip, self.port);
+            let addr = Addr::new(ip, self.discovery.port);
             if self.peers.get(&addr).is_some_and(|(p, _)| p.discovery_only) {
                 self.offline(addr)
             } else {
@@ -125,7 +129,11 @@ impl Engine {
         let Some((p, _)) = self.peers.get(&addr) else {
             return;
         };
-        let seen = self.native.as_ref().and_then(|n| n.seen.get(addr.ip()));
+        let seen = self
+            .discovery
+            .native
+            .as_ref()
+            .and_then(|n| n.seen.get(addr.ip()));
         let Some(seen) = seen.filter(|s| {
             s.transport
                 && s.when.elapsed() < TTL
@@ -149,8 +157,8 @@ impl Engine {
         peer.user.clear();
         peer.host.clear();
         self.terminate_legacy(|t| t.addr == addr, Stage::Cancelled);
-        self.receipts.disable_ipmsg(addr, &self.emit);
-        self.peers.insert(addr, (peer.clone(), last));
+        self.messaging.receipts.disable_ipmsg(addr, &self.emit);
+        self.peers.observe(peer.clone(), last);
         self.diagnostics.record(Signal::NativeOnly);
         (self.emit)(Event::Online { peer });
     }
@@ -162,8 +170,8 @@ impl Engine {
             && old.fingerprint == peer.fingerprint
             && old.user == peer.user
             && old.host == peer.host
-            && !self.policy.changed(peer)
-            && self.native.as_ref().is_some_and(|n| {
+            && !self.security.policy.changed(peer)
+            && self.discovery.native.as_ref().is_some_and(|n| {
                 n.seen.get(peer.addr.ip()).is_some_and(|s| s.matches(peer))
                     && n.service(*peer.addr.ip(), node).is_some()
             })

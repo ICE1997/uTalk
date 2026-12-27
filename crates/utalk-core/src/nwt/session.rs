@@ -10,7 +10,7 @@ use tokio::{sync::mpsc::error::TryRecvError, time::Instant};
 impl Engine {
     pub(crate) fn poll_directory(&mut self) {
         for _ in 0..64 {
-            let Some(n) = self.native.as_mut() else {
+            let Some(n) = self.discovery.native.as_mut() else {
                 return;
             };
             let Some(worker) = &mut n.worker else { return };
@@ -21,7 +21,7 @@ impl Engine {
                     n.disable_profiles();
                     self.disable_native_chat(None);
                     self.diagnostics.record(Signal::SessionUnavailable);
-                    self.recovery.failed();
+                    self.discovery.recovery.failed();
                     (self.emit)(Event::Warning {
                         detail: "内网通原生服务已退出，仍可使用设备发现和 IPMsg。".into(),
                     });
@@ -33,16 +33,16 @@ impl Engine {
 
     fn native_event(&mut self, event: NativeEvent) {
         let NativeEvent { ip, uid, payload } = event;
-        let addr = Addr::new(ip, self.port);
+        let addr = Addr::new(ip, self.discovery.port);
         let Some((peer, last)) = self.peers.get_mut(&addr) else {
             return;
         };
         let companion = peer.companion_id() == Some(uid.as_str());
-        if self.policy.require_secure
+        if self.security.policy.require_secure
             || (!companion && (peer.client != Client::Nwt || peer.nwt_uid.as_ref() != Some(&uid)))
             || peer.changed
-            || self.policy.blocked(peer)
-            || self.policy.changed(peer)
+            || self.security.policy.blocked(peer)
+            || self.security.policy.changed(peer)
         {
             return;
         }
@@ -50,7 +50,7 @@ impl Engine {
         // chat may still be active at the same address.
         if matches!(payload, Payload::Lost | Payload::Quit) {
             if matches!(payload, Payload::Quit)
-                && let Some(n) = self.native.as_mut()
+                && let Some(n) = self.discovery.native.as_mut()
             {
                 n.seen.remove(&ip);
             }
@@ -63,6 +63,7 @@ impl Engine {
             return;
         }
         if self
+            .discovery
             .native
             .as_ref()
             .filter(|n| n.seen.get(&ip).is_some_and(|o| o.matches(peer)))
@@ -92,7 +93,12 @@ impl Engine {
         }
         // Confirmed activity can outlive a missed discovery broadcast. Only
         // renew the current device after checking its route, policy and TTL.
-        if let Some(seen) = self.native.as_mut().and_then(|n| n.seen.get_mut(&ip)) {
+        if let Some(seen) = self
+            .discovery
+            .native
+            .as_mut()
+            .and_then(|n| n.seen.get_mut(&ip))
+        {
             seen.when = Instant::now();
             seen.probed = None;
         }
@@ -134,6 +140,7 @@ impl Engine {
                 if peer.native_chat && !peer.changed && peer.fingerprint.is_none() =>
             {
                 if let Some(service) = self
+                    .discovery
                     .native
                     .as_ref()
                     .and_then(|n| n.service(*addr.ip(), &uid))

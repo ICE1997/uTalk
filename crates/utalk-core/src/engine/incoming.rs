@@ -1,92 +1,21 @@
 //! IPMsg packet handling. A packet is admitted to a session before its
 //! application payload can change presence, files or the conversation.
-use super::*;
+use crate::{Addr, Engine, Error, Event, MAX_PEERS, Peer, Result, Stage, transfer};
+use tokio::time::Instant;
+use utalk_protocol::{Body, Charset, Client, Packet, Presence};
 
 impl Engine {
-    pub(crate) fn update(&mut self, peer: Peer) {
-        if let Some(uid) = &peer.nwt_uid
-            && let Some(addr) = self.peers.values().find_map(|(p, _)| {
-                (p.addr != peer.addr
-                    && p.nwt_uid.as_ref() == Some(uid)
-                    && (p.discovery_only || !peer.discovery_only))
-                    .then_some(p.addr)
-            })
-        {
-            self.offline(addr);
-        }
-        if peer.fingerprint.is_some()
-            && let Some(addr) = self.peers.values().find_map(|(p, _)| {
-                (p.addr != peer.addr && p.fingerprint == peer.fingerprint).then_some(p.addr)
-            })
-        {
-            self.offline(addr);
-        }
-        if self.peers.get(&peer.addr).is_some_and(|(old, _)| {
-            // An IPMsg introduction can add files to an existing ENet chat.
-            // Do not terminate pending native receipts on this same-device upgrade.
-            let upgrade = old.discovery_only
-                && old.native_chat
-                && peer.native_chat
-                && old.nwt_uid.is_some()
-                && old.nwt_uid == peer.nwt_uid;
-            (!upgrade && (old.user != peer.user || old.host != peer.host))
-                || (old.nwt_uid.is_some() && peer.nwt_uid.is_some() && old.nwt_uid != peer.nwt_uid)
-                || old.node != peer.node
-                || old.fingerprint != peer.fingerprint
-                || old.changed != peer.changed
-        }) {
-            self.offline(peer.addr);
-            self.seen.retain(|(a, _), _| *a != peer.addr);
-        }
-        let changed = self.peers.get(&peer.addr).is_none_or(|(p, _)| p != &peer);
-        self.peers.insert(peer.addr, (peer.clone(), Instant::now()));
-        if changed {
-            if peer.changed {
-                (self.emit)(Event::Warning {
-                    detail: format!("{} 的身份已变化，已暂停收发，请核对设备指纹。", peer.nick),
-                });
-            }
-            (self.emit)(Event::Online { peer })
-        }
-    }
-    pub(crate) fn offline(&mut self, addr: Addr) {
-        self.classic_lost(Some(addr));
-        self.stop_native_files(Some(addr));
-        self.forget_group_peer(addr);
-        self.peer_left(addr);
-        if let Some((_, last)) = self.peers.remove(&addr) {
-            let last_seen = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .saturating_sub(last.elapsed())
-                .as_millis() as i64;
-            (self.emit)(Event::Offline { addr, last_seen })
-        }
-        self.receipts.offline(addr, &self.emit);
-    }
-
-    fn rejects_plaintext(&self, addr: Addr, p: &Packet) -> bool {
-        !matches!(p.body, Body::Online { .. } | Body::Exit)
-            && (self.policy.require_secure
-                || self
-                    .peers
-                    .get(&addr)
-                    .is_some_and(|(peer, _)| peer.changed || peer.fingerprint.is_some())
-                || self
-                    .policy
-                    .blocked
-                    .iter()
-                    .chain(&self.policy.trusted)
-                    .any(|b| b.addr == addr || (b.user == p.user && b.host == p.host)))
-    }
-
     pub(crate) async fn receive(
         &mut self,
         addr: Addr,
         p: Packet,
         authenticated: bool,
     ) -> Result<()> {
-        if !authenticated && self.rejects_plaintext(addr, &p) {
+        if !authenticated
+            && self
+                .security
+                .rejects_plaintext(addr, self.peers.get(&addr).map(|e| &e.0), &p)
+        {
             return Ok(());
         }
         if !self.peers.contains_key(&addr) && self.peers.len() >= MAX_PEERS {
@@ -133,10 +62,8 @@ impl Engine {
                 self.incoming_message(addr, p, authenticated).await?;
             }
             Body::Ack(acked) => {
-                if self.receipts.acknowledge_udp(addr, acked) {
-                    if let Some((_, last)) = self.peers.get_mut(&addr) {
-                        *last = Instant::now()
-                    }
+                if self.messaging.receipts.acknowledge_udp(addr, acked) {
+                    self.peers.touch(addr);
                     (self.emit)(Event::Delivered { addr, id: acked });
                 }
             }
@@ -177,10 +104,10 @@ impl Engine {
             charset: p.charset,
             clipboard: p.clipboard,
             replies: p.replies,
-            folders: self.identity.is_some() && p.folders,
-            resume: self.identity.is_some() && p.resume,
+            folders: self.security.identity.is_some() && p.folders,
+            resume: self.security.identity.is_some() && p.resume,
             node: p.node,
-            fingerprint: if self.identity.is_some() {
+            fingerprint: if self.security.identity.is_some() {
                 p.fingerprint
             } else {
                 None
@@ -195,11 +122,11 @@ impl Engine {
             nwt_thread: false,
         };
         self.merge_nwt(&mut peer);
-        if self.policy.blocked(&peer) {
+        if self.security.policy.blocked(&peer) {
             self.offline(addr);
             return Ok(());
         }
-        peer.changed = self.policy.changed(&peer);
+        peer.changed = self.security.policy.changed(&peer);
         let sync = sync && !peer.changed;
         self.update(peer);
         if kind == Presence::Entry {
@@ -281,8 +208,8 @@ impl Engine {
             _ => return Err(Error::Inactive),
         };
         self.observe_sender(addr, p.user, p.host, p.client, p.charset);
-        if !self.seen.contains_key(&(addr, id)) {
-            if self.seen.len() >= 16_384 {
+        if self.messaging.is_new(addr, id) {
+            if self.messaging.full() {
                 return Err(Error::Full);
             }
             if !files.is_empty()
@@ -292,7 +219,7 @@ impl Engine {
                 self.transmit(addr, None, &bytes).await?;
                 return Ok(());
             }
-            self.seen.insert((addr, id), Instant::now());
+            self.messaging.remember(addr, id);
             let folder = authenticated
                 && files.len() == 1
                 && !files[0].image

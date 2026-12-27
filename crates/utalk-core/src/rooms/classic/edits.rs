@@ -32,7 +32,7 @@ impl Engine {
         members: Vec<String>,
         announcement: String,
     ) -> Result<()> {
-        let me = self.rooms.me.clone();
+        let me = self.groups.book.me.clone();
         check(
             id.strip_prefix("nwt:")
                 .is_some_and(|v| valid_id(v) && v != "0".repeat(32))
@@ -46,8 +46,8 @@ impl Engine {
         let mut s = if version == 0 {
             check(
                 !members.is_empty()
-                    && !self.rooms.seats.contains_key(&id)
-                    && self.rooms.has_space(),
+                    && !self.groups.book.seats.contains_key(&id)
+                    && self.groups.book.has_space(),
             )?;
             Seat {
                 me: me.clone(),
@@ -142,7 +142,7 @@ impl Engine {
     fn leave_classic(&mut self, id: &str) -> Result<()> {
         let mut s = self.classic_seat(id)?;
         check(matches!(s.state, State::Invited | State::Active))?;
-        if s.room.owner == self.rooms.me {
+        if s.room.owner == self.groups.book.me {
             for m in &s.room.members {
                 let _ = self.group_send(&m.id, group::signal(3008, id));
             }

@@ -73,7 +73,7 @@ impl Engine {
         let Some(mut active) = self.pool.take_active(uid) else {
             return;
         };
-        self.room_files.remove(uid);
+        self.groups.files.remove(uid);
         let item = active.terminal_snapshot(outcome, detail);
         if let Some(native) = &active.native {
             if active.count.image_limit.is_some() {
@@ -81,7 +81,7 @@ impl Engine {
             }
             self.finish_native_transfer(&item, native, active.detached);
         } else if item.outgoing {
-            self.receipts.forget(item.addr, item.packet);
+            self.messaging.receipts.forget(item.addr, item.packet);
         }
         if active.can_replay(outcome) {
             // The original outcome controls whether a direct retry is allowed.

@@ -98,17 +98,18 @@ impl Engine {
             return Err(Error::Room("自动补发仅适用于可靠传输"));
         }
         let seat = self
-            .rooms
+            .groups
+            .book
             .seats
             .get(&post.room)
             .cloned()
             .ok_or(Error::Inactive)?;
         if !post.room.starts_with("nwt:")
-            || seat.me != self.rooms.me
+            || seat.me != self.groups.book.me
             || !seat.native.as_ref().is_some_and(|n| n.synced)
             || seat.state != rooms::State::Active
             || !seat.room.joined(&seat.me)
-            || self.policy.require_secure
+            || self.security.policy.require_secure
             || !post.text.is_empty()
             || post.reply.is_some()
             || !post.mentions.is_empty()
@@ -240,7 +241,7 @@ impl Engine {
 
     pub(crate) fn send_group(&mut self, target: GroupTarget, offer: CheckedOffer) -> Result<()> {
         let id = Uuid::parse_str(&target.uid).map_err(|_| Error::Inactive)?;
-        if target.author != self.rooms.me
+        if target.author != self.groups.book.me
             || !target.room.starts_with("nwt:")
             || !utalk_protocol::valid_id(&target.post)
             || self.pool.active.contains_key(&target.uid)
@@ -328,7 +329,8 @@ impl Engine {
         let active = self.pool.active.get_mut(&item.uid).unwrap();
         active.snapshot = Some(offer.snapshot);
         active.item = item.clone();
-        self.room_files
+        self.groups
+            .files
             .insert(item.uid.clone(), (target.room, target.member));
         (self.emit)(Event::Transfer { item });
         Ok(())

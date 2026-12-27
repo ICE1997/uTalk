@@ -63,16 +63,26 @@ impl Handle {
 
 impl Engine {
     pub(crate) fn set_card(&mut self, card: OwnCard) -> Result<()> {
-        if let Some(worker) = self.native.as_ref().and_then(|n| n.worker.as_ref()) {
+        if let Some(worker) = self
+            .discovery
+            .native
+            .as_ref()
+            .and_then(|n| n.worker.as_ref())
+        {
             worker.profile(card.clone(), self.cfg.department.clone())?;
         }
-        self.card = card;
+        self.discovery.card = card;
         Ok(())
     }
     pub(crate) fn change_department(&mut self, department: Option<String>) -> Result<()> {
         if let Some(value) = department.filter(|s| *s != self.cfg.department) {
-            if let Some(worker) = self.native.as_ref().and_then(|n| n.worker.as_ref()) {
-                worker.profile(self.card.clone(), value.clone())?;
+            if let Some(worker) = self
+                .discovery
+                .native
+                .as_ref()
+                .and_then(|n| n.worker.as_ref())
+            {
+                worker.profile(self.discovery.card.clone(), value.clone())?;
             }
             self.cfg.department = value;
         }
@@ -136,9 +146,19 @@ impl Engine {
             return;
         };
         // A new endpoint invalidates any requests bound to the old one.
-        let port = port.filter(|_| self.native.as_ref().is_some_and(|n| n.listener.is_some()));
+        let port = port.filter(|_| {
+            self.discovery
+                .native
+                .as_ref()
+                .is_some_and(|n| n.listener.is_some())
+        });
         let group_change = (info.groups && chat) != peer.classic_group_uid().is_some();
-        if self.native.as_ref().is_none_or(|n| n.listener.is_none()) {
+        if self
+            .discovery
+            .native
+            .as_ref()
+            .is_none_or(|n| n.listener.is_none())
+        {
             info.folder_port = None;
         }
         let changed_port;

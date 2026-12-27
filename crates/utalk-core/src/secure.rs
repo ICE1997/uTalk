@@ -256,37 +256,25 @@ impl Handle {
 }
 impl Engine {
     pub(super) fn policy(&mut self, policy: Policy) {
-        self.policy = policy;
+        self.security.policy = policy;
         let peers: Vec<_> = self.peers.values().map(|(p, _)| p.clone()).collect();
         for mut p in peers {
-            if self.policy.blocked(&p) {
+            if self.security.policy.blocked(&p) {
                 self.terminate(|t| t.addr == p.addr, Stage::Cancelled);
                 self.offline(p.addr);
             } else {
-                p.changed = self.policy.changed(&p);
+                p.changed = self.security.policy.changed(&p);
                 self.update(p);
             }
         }
     }
     pub(super) fn route(&self, to: Addr) -> Result<Option<(Identity, String)>> {
         let p = &self.peers.get(&to).ok_or(Error::Offline)?.0;
-        if p.discovery_only {
-            return Err(Error::Room("当前没有 IPMsg 互通连接，请刷新联系人"));
-        }
-        if p.changed || self.policy.blocked(p) {
-            return Err(Error::Identity);
-        }
-        match &p.fingerprint {
-            Some(k) => Ok(Some((
-                self.identity.clone().ok_or(Error::Identity)?,
-                k.clone(),
-            ))),
-            None => Ok(None),
-        }
+        self.security.route(p)
     }
     pub(super) fn accept(&mut self, stream: TcpStream) {
-        if let Some(id) = self.identity.clone() {
-            self.secure_jobs.spawn(async move {
+        if let Some(id) = self.security.identity.clone() {
+            self.security.jobs.spawn(async move {
                 Job::Received(
                     timeout(WAIT, accept(stream, id))
                         .await
@@ -307,12 +295,12 @@ impl Engine {
             self.ipmsg()?.send_to(data, to).await?;
             return Ok(None);
         };
-        if self.secure_jobs.len() >= 320 {
+        if self.security.jobs.len() >= 320 {
             return Err(Error::Full);
         }
         let bytes = data.to_vec();
         let bind = *self.cfg.bind.ip();
-        Ok(Some(self.secure_jobs.spawn(async move {
+        Ok(Some(self.security.jobs.spawn(async move {
             let sent = timeout(WAIT, async {
                 let stream = connect(bind, to).await?;
                 let mut channel = Channel::request(stream, &id, &key, &bytes).await?;
@@ -328,7 +316,7 @@ impl Engine {
     pub(super) async fn secure_job(&mut self, job: Job) {
         match job {
             Job::Sent(addr, id, ok) => {
-                if !self.receipts.resolve_secure(addr, id, ok) {
+                if !self.messaging.receipts.resolve_secure(addr, id, ok) {
                     return;
                 }
                 if ok {
@@ -382,7 +370,7 @@ impl Engine {
                     return;
                 };
                 if self.receive(addr, p, true).await.is_ok() {
-                    self.secure_jobs.spawn(async move {
+                    self.security.jobs.spawn(async move {
                         let _ = timeout(WAIT, channel.send(b"OK")).await;
                         Job::Done
                     });

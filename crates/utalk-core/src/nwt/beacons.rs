@@ -14,16 +14,16 @@ struct Candidate {
 
 impl Engine {
     fn beacon_candidate(&self, from: Addr, data: &[u8]) -> Option<Candidate> {
-        if self.policy.require_secure {
+        if self.security.policy.require_secure {
             return None;
         }
         let ip = *from.ip();
-        let addr = Addr::new(ip, self.port);
+        let addr = Addr::new(ip, self.discovery.port);
         let (beacon, companion) = match wire::parse_for(data, self.socket.is_none()) {
             Some(beacon) => (beacon, false),
             None => {
                 let beacon = wire::parse_group_peer(data)?;
-                match self.recovery.role {
+                match self.discovery.recovery.role {
                     Role::GroupPeer => (beacon, true),
                     #[cfg(test)]
                     Role::ClassicFixture => (beacon, false),
@@ -32,13 +32,14 @@ impl Engine {
             }
         };
         if from.port() != wire::PORT
-            || self.local.iter().any(|a| a.ip() == &ip)
+            || self.discovery.local_addresses().any(|a| a.ip() == &ip)
             || ip.is_unspecified()
             || ip.is_multicast()
             || ip.is_broadcast()
             || ip.octets()[0] >= 224
             || ip.is_loopback() != self.cfg.bind.ip().is_loopback()
             || !self
+                .discovery
                 .native
                 .as_ref()
                 .is_some_and(|n| n.targeted(ip, &self.cfg.targets))
@@ -52,14 +53,14 @@ impl Engine {
             // replace, or refresh that endpoint from an unauthenticated UID.
             let (known, _) = self.peers.get(&addr)?;
             if known.companion_id() != Some(&beacon.uid)
-                || self.policy.blocked(known)
-                || self.policy.changed(known)
+                || self.security.policy.blocked(known)
+                || self.security.policy.changed(known)
             {
                 return None;
             }
             known.fingerprint.clone()
         } else {
-            if self.policy.blocked(&peer) || self.policy.changed(&peer) {
+            if self.security.policy.blocked(&peer) || self.security.policy.changed(&peer) {
                 return None;
             }
             None
@@ -84,7 +85,9 @@ impl Engine {
         };
         let addr = peer.addr;
         let ip = *addr.ip();
-        let Some(n) = &mut self.native else { return };
+        let Some(n) = &mut self.discovery.native else {
+            return;
+        };
         let now = Instant::now();
         if n.device == beacon.uid.as_bytes()
             || n.seen.get(&ip).is_some_and(|last| {
@@ -117,7 +120,7 @@ impl Engine {
         } else if let Some((known, _)) = self.peers.get(&addr) {
             if known.client != Client::Nwt
                 || known.changed
-                || self.policy.blocked(known)
+                || self.security.policy.blocked(known)
                 || (!known.discovery_only
                     && known.nwt_uid.as_ref().is_some_and(|id| id != &beacon.uid))
             {

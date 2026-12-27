@@ -19,7 +19,7 @@ impl Engine {
         };
         let Frame { id, code, body } = frame;
         let old = self.classic_seat(&id).ok();
-        let me = self.rooms.me.clone();
+        let me = self.groups.book.me.clone();
         if !valid_id(&me) {
             return;
         }
@@ -132,7 +132,7 @@ impl Engine {
             s.clone()
         } else {
             if !matches!(code, 3000 | 3003)
-                || !self.rooms.has_space()
+                || !self.groups.book.has_space()
                 || old.as_ref().is_some_and(|s| {
                     s.room.owner != uid
                         || s.state == State::Closed
@@ -143,7 +143,7 @@ impl Engine {
                 return None;
             }
             Seat {
-                me: self.rooms.me.clone(),
+                me: self.groups.book.me.clone(),
                 state: State::Invited,
                 native: Some(Classic::default()),
                 room: Room {
@@ -180,7 +180,7 @@ impl Engine {
             let requested = seat.native.as_ref().unwrap().requested;
             prev.native.as_mut().unwrap().requested = requested;
             if seat.room == prev.room && seat.state == prev.state && seat.native == prev.native {
-                self.rooms.seats.insert(id, seat);
+                self.groups.book.seats.insert(id, seat);
                 return None;
             }
             seat.room.version = prev.room.version;
@@ -223,6 +223,7 @@ impl Engine {
         let identity = mid.clone().unwrap_or_else(|| format!("{parts:?}"));
         let scope = format!("{}:{uid}", s.room.id);
         match self
+            .discovery
             .native
             .as_mut()
             .unwrap()
@@ -251,14 +252,16 @@ impl Engine {
                     let share_port = share_port(offer.folder).expect("admitted share");
                     let item =
                         self.incoming_share(addr, uid.clone(), share_port, offer, &s.room.id, &id);
-                    self.room_files
+                    self.groups
+                        .files
                         .insert(item.uid.clone(), (s.room.id.clone(), uid.clone()));
                     let kind = if item.folder { "文件夹" } else { "文件" };
                     (format!("[{kind}] {}", item.file.name), Some(Box::new(item)))
                 }
                 Part::Image(offer) => {
                     let item = self.native_item(addr, uid.clone(), port.unwrap(), offer);
-                    self.room_files
+                    self.groups
+                        .files
                         .insert(item.uid.clone(), (s.room.id.clone(), uid.clone()));
                     (format!("[图片] {}", item.file.name), Some(Box::new(item)))
                 }

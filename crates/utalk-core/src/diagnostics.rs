@@ -164,12 +164,16 @@ impl Engine {
         let mut s = Snapshot {
             enabled: self.cfg.nwt,
             native_only: self.socket.is_none(),
-            secure_only: self.policy.require_secure,
+            secure_only: self.security.policy.require_secure,
             has_targets: !self.cfg.targets.is_empty(),
-            discovery: self.native.is_some(),
-            sessions: self.recovery.active.load(Ordering::Relaxed),
-            files: self.native.as_ref().is_some_and(|n| n.listener.is_some()),
-            retry_seconds: self.recovery.next.map(|deadline| {
+            discovery: self.discovery.native.is_some(),
+            sessions: self.discovery.recovery.active.load(Ordering::Relaxed),
+            files: self
+                .discovery
+                .native
+                .as_ref()
+                .is_some_and(|n| n.listener.is_some()),
+            retry_seconds: self.discovery.recovery.next.map(|deadline| {
                 deadline
                     .saturating_duration_since(Instant::now())
                     .as_secs()

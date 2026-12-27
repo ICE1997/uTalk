@@ -30,7 +30,7 @@ impl Engine {
                 a.item.addr == addr
                     && a.item.outgoing == mine
                     && a.created.elapsed() < Duration::from_secs(120)
-                    && !self.room_files.contains_key(&a.item.uid)
+                    && !self.groups.files.contains_key(&a.item.uid)
                     && a.item.classic_document.as_deref() == Some(document)
                     && a.native
                         .as_ref()
@@ -94,6 +94,7 @@ impl Engine {
             .values()
             .any(|a| a.native.is_some() && a.item.addr == item.addr)
             && let Some(w) = self
+                .discovery
                 .native
                 .as_ref()
                 .and_then(|state| state.service(*item.addr.ip(), &n.device))

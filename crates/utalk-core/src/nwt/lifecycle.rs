@@ -73,26 +73,32 @@ impl Engine {
         if !self.cfg.nwt || !(self.cfg.bind.port() == PORT || self.cfg.bind.ip().is_loopback()) {
             return false;
         }
-        let retry = self.recovery.next.take().is_some();
-        if self.policy.require_secure {
-            self.native = None;
-            self.recovery.enabled.store(false, Ordering::Relaxed);
-            self.recovery.attempts = 0;
+        let retry = self.discovery.recovery.next.take().is_some();
+        if self.security.policy.require_secure {
+            self.discovery.native = None;
+            self.discovery
+                .recovery
+                .enabled
+                .store(false, Ordering::Relaxed);
+            self.discovery.recovery.attempts = 0;
             return false;
         }
         let mut restored = false;
-        if self.native.is_none() {
+        if self.discovery.native.is_none() {
             match Discovery::bind(
                 *self.cfg.bind.ip(),
                 wire::PORT,
-                self.recovery.node.as_deref(),
-                self.recovery.role,
+                self.discovery.recovery.node.as_deref(),
+                self.discovery.recovery.role,
             )
             .await
             {
                 Ok(n) => {
-                    self.native = Some(n);
-                    self.recovery.enabled.store(true, Ordering::Relaxed);
+                    self.discovery.native = Some(n);
+                    self.discovery
+                        .recovery
+                        .enabled
+                        .store(true, Ordering::Relaxed);
                     restored = true;
                 }
                 Err(e) => {
@@ -102,20 +108,20 @@ impl Engine {
                             detail: format!("内网通发现端口 UDP 9011 不可用，将自动重试。{e}"),
                         })
                     }
-                    self.recovery.failed();
+                    self.discovery.recovery.failed();
                     return false;
                 }
             }
         }
-        let n = self.native.as_mut().unwrap();
+        let n = self.discovery.native.as_mut().unwrap();
         if n.worker.is_none() && (self.cfg.bind.port() == PORT || cfg!(test)) {
             if let Err(e) = n
                 .enable_profiles(
                     &self.cfg,
                     self.pool.listener.is_some() || self.socket.is_none(),
-                    self.recovery.active.clone(),
+                    self.discovery.recovery.active.clone(),
                     self.diagnostics.clone(),
-                    &self.card,
+                    &self.discovery.card,
                 )
                 .await
             {
@@ -127,7 +133,7 @@ impl Engine {
                         ),
                     })
                 }
-                self.recovery.failed();
+                self.discovery.recovery.failed();
                 return restored;
             }
             restored = true;
@@ -135,20 +141,28 @@ impl Engine {
         if restored && retry {
             self.diagnostics.record(Signal::ListenerRestored);
         }
-        self.recovery.attempts = 0;
+        self.discovery.recovery.attempts = 0;
         restored
     }
 
     pub(crate) fn discovery_failed(&mut self) {
-        self.native = None;
-        self.recovery.enabled.store(false, Ordering::Relaxed);
+        self.discovery.native = None;
+        self.discovery
+            .recovery
+            .enabled
+            .store(false, Ordering::Relaxed);
         self.disable_native_chat(None);
         self.diagnostics.record(Signal::DiscoveryUnavailable);
-        self.recovery.failed();
+        self.discovery.recovery.failed();
     }
 
     pub(crate) fn refresh_directory(&mut self) {
-        if let Some(worker) = self.native.as_ref().and_then(|n| n.worker.as_ref()) {
+        if let Some(worker) = self
+            .discovery
+            .native
+            .as_ref()
+            .and_then(|n| n.worker.as_ref())
+        {
             worker.refresh();
             self.refresh_rosters();
         }
@@ -156,7 +170,7 @@ impl Engine {
 
     pub(crate) fn reset_directory(&mut self) {
         self.disable_native_chat(None);
-        if let Some(n) = &mut self.native {
+        if let Some(n) = &mut self.discovery.native {
             n.seen.clear();
             if n.worker.as_ref().is_some_and(|w| !w.reset()) {
                 n.disable_profiles();

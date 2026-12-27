@@ -40,7 +40,7 @@ fn current(s: &Seat) -> bool {
 
 impl Engine {
     pub(super) async fn classic_command(&mut self, cmd: Command) -> Result<()> {
-        if self.native.is_none() || self.policy.require_secure {
+        if self.discovery.native.is_none() || self.security.policy.require_secure {
             return Err(Error::Room("内网通原生服务不可用"));
         }
         match cmd {
@@ -78,10 +78,11 @@ impl Engine {
     }
 
     fn classic_seat(&self, id: &str) -> Result<Seat> {
-        self.rooms
+        self.groups
+            .book
             .seats
             .get(id)
-            .filter(|s| s.native.is_some() && s.me == self.rooms.me)
+            .filter(|s| s.native.is_some() && s.me == self.groups.book.me)
             .cloned()
             .ok_or(Error::Room("原生群不存在"))
     }
@@ -94,12 +95,13 @@ impl Engine {
             || peer.nwt_uid.as_ref() != Some(&uid)
             || peer.fingerprint.is_some()
             || peer.changed
-            || self.policy.changed(peer)
-            || self.policy.blocked(peer)
+            || self.security.policy.changed(peer)
+            || self.security.policy.blocked(peer)
         {
             return Err(Error::Identity);
         }
         let service = self
+            .discovery
             .native
             .as_ref()
             .and_then(|n| n.service(*addr.ip(), &uid))

@@ -62,8 +62,8 @@ impl Engine {
             if let Some(p) = seen.next()
                 && (seen.next().is_some()
                     || p.changed
-                    || self.policy.blocked(p)
-                    || self.policy.changed(p)
+                    || self.security.policy.blocked(p)
+                    || self.security.policy.changed(p)
                     || (p.fingerprint.is_some() && p.node.as_deref() != Some(member)))
             {
                 return Err(Error::Identity);
@@ -74,9 +74,9 @@ impl Engine {
             &self.endpoint(member)?
         };
         if peer.changed
-            || self.policy.changed(peer)
-            || self.policy.blocked(peer)
-            || (self.policy.require_secure && peer.fingerprint.is_none())
+            || self.security.policy.changed(peer)
+            || self.security.policy.blocked(peer)
+            || (self.security.policy.require_secure && peer.fingerprint.is_none())
         {
             return Err(Error::Identity);
         }
@@ -95,7 +95,8 @@ impl Engine {
     ) -> Result<Option<(Addr, u64)>> {
         match body {
             BodyText::Classic(bytes) => {
-                self.native
+                self.discovery
+                    .native
                     .as_ref()
                     .and_then(|n| n.service(*addr.ip(), member))
                     .ok_or(Error::Offline)?
@@ -104,7 +105,8 @@ impl Engine {
             }
             BodyText::Room => {
                 let packet = self.control(member, Wire::Post(post.clone())).await?;
-                self.receipts
+                self.messaging
+                    .receipts
                     .set_room(addr, packet, (post.room.clone(), member.into()));
                 Ok(Some((addr, packet)))
             }
@@ -118,13 +120,14 @@ impl Engine {
         retry: Option<Box<TextRetry>>,
     ) -> Result<()> {
         let seat = self
-            .rooms
+            .groups
+            .book
             .seats
             .get(&post.room)
             .cloned()
             .ok_or(Error::Inactive)?;
         check(
-            seat.me == self.rooms.me
+            seat.me == self.groups.book.me
                 && seat.state == State::Active
                 && seat.room.joined(&seat.me)
                 && post.valid(&seat.room)
@@ -132,7 +135,7 @@ impl Engine {
         )?;
         let packet = classic::classic_packet();
         let body = if let Some(classic) = &seat.native {
-            check(classic.synced && !self.policy.require_secure)?;
+            check(classic.synced && !self.security.policy.require_secure)?;
             let text = post.reply.as_ref().map_or_else(
                 || post.text.clone(),
                 |q| format!("「{}：{}」\n{}", q.name, q.excerpt, post.text),

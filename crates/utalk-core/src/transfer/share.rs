@@ -121,7 +121,8 @@ impl Engine {
         a.since = Instant::now();
         let item = a.item.clone();
         let link = item.group_share.as_ref().unwrap();
-        self.room_files
+        self.groups
+            .files
             .insert(item.uid.clone(), (link.room.clone(), link.member.clone()));
         self.pool.active.insert(item.uid.clone(), a);
         (self.emit)(Event::Transfer { item: item.clone() });
@@ -207,7 +208,8 @@ impl Engine {
         item.classic_document = old.classic_document;
         a.item = item.clone();
         self.pool.active.insert(item.uid.clone(), a);
-        self.room_files
+        self.groups
+            .files
             .insert(item.uid.clone(), (link.room.clone(), link.member.clone()));
         (self.emit)(Event::Transfer { item });
         Ok(())
@@ -223,6 +225,7 @@ impl Engine {
         post: &str,
     ) {
         if let Some(service) = self
+            .discovery
             .native
             .as_ref()
             .and_then(|w| w.service(*item.addr.ip(), &device))
@@ -323,6 +326,7 @@ impl Engine {
                     .as_deref()
                     .or_else(|| peer.0.classic_group_uid())
                 && let Some(service) = self
+                    .discovery
                     .native
                     .as_ref()
                     .and_then(|n| n.service(*t.addr.ip(), id))
@@ -390,7 +394,7 @@ impl Engine {
             if a.item.folder != folder
                 || a.item.addr != addr
                 || a.detached
-                || !self.room_files.contains_key(&a.item.uid)
+                || !self.groups.files.contains_key(&a.item.uid)
             {
                 return false;
             }
