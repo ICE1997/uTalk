@@ -142,22 +142,39 @@ export function Schedule({
     </Dialog>
   );
 }
+function reminderKey(mark: Mark) {
+  return (mark.action ? "a" : "r") + mark.id + "-" + mark.due;
+}
+
 export function Reminders({ onJump }: { onJump: () => void }) {
   const { marks, error } = usePersonal();
   const [open, show] = useState(false);
-  const [hidden, hide] = useState("");
+  const [toast, setToast] = useState<Set<string>>();
   const [failure, report] = useState("");
   const peers = useSession((s) => s.peers);
   useEffect(() => {
     let mounted = true;
+    // Loading history (including an archive) refreshes the badge only. A
+    // live reminder event may also be an MCP task with no deadline.
+    async function notify() {
+      const due = () => usePersonal.getState().marks.filter((m) => m.notified);
+      const prior = new Set(due().map(reminderKey));
+      await refreshMarks();
+      const arrived = due()
+        .map(reminderKey)
+        .filter((key) => !prior.has(key));
+      if (mounted && arrived.length) setToast(new Set(arrived));
+    }
     const listeners = [
-      desktopEvents.reminder(() => void refreshMarks()),
+      desktopEvents.reminder(() => void notify()),
       desktopEvents.openReminders(() => {
         if (
           mounted &&
           !document.querySelector('[role="dialog"]:not([data-closed])')
-        )
+        ) {
+          setToast(undefined);
           show(true);
+        }
       }),
     ];
     void Promise.all(listeners)
@@ -175,18 +192,16 @@ export function Reminders({ onJump }: { onJump: () => void }) {
   }, []);
   const reminders = marks.filter((r) => r.action || r.due !== null);
   const pending = reminders.filter((r) => r.notified);
-  const stamp = pending
-    .map((m) => (m.action ? "a" : "r") + m.id + "-" + m.due)
-    .join(",");
+  const arrived = pending.filter((m) => toast?.has(reminderKey(m))).length;
   useEffect(() => {
-    if (!stamp || hidden === stamp || open) return;
-    const timer = setTimeout(() => hide(stamp), 9000);
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(undefined), 9000);
     return () => clearTimeout(timer);
-  }, [stamp, hidden, open]);
+  }, [toast]);
   function openList() {
     report("");
     show(true);
-    hide(stamp);
+    setToast(undefined);
   }
   function jump(row: Mark) {
     show(false);
@@ -208,13 +223,13 @@ export function Reminders({ onJump }: { onJump: () => void }) {
           <span className="nav-count">{pending.length}</span>
         )}
       </Button>
-      {stamp && hidden !== stamp && !open && (
+      {arrived > 0 && !open && (
         <div role="status" className="due-toast">
           <button onClick={openList}>
             <Bell size={16} />
-            {pending.length} 条消息到了提醒时间 · 查看
+            {arrived} 条消息到了提醒时间 · 查看
           </button>
-          <button aria-label="收起提醒" onClick={() => hide(stamp)}>
+          <button aria-label="收起提醒" onClick={() => setToast(undefined)}>
             <X size={16} />
           </button>
         </div>

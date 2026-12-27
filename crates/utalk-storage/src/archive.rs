@@ -3,6 +3,11 @@
 use super::{Error, History, Result, directory, promotion};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+mod tests;
+
+// Append only. Old archives use a prefix of the current table list.
+const VERSION: u32 = 3;
 const TABLES: &[(&str, &str)] = &[
     ("conversations", "thread,peer_json,read_through"),
     ("messages", "id,thread,packet,body,sent_at,status"),
@@ -15,6 +20,8 @@ const TABLES: &[(&str, &str)] = &[
     ("message_context", "id,device,details,recalled"),
     ("received_posts", "thread,author,post"),
     ("nwt_contacts", "addr,peer_json"),
+    ("message_marks", "id,pinned,due,notified"),
+    ("message_actions", "id,title,due,notified"),
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -48,7 +55,7 @@ impl History {
         }
         tx.commit().await?;
         let data = serde_json::to_vec(&Archive {
-            version: 2,
+            version: VERSION,
             device,
             sequence,
             rows,
@@ -64,14 +71,14 @@ impl History {
             return Err(Error::ArchiveSize);
         }
         let archive: Archive = serde_json::from_slice(data).map_err(|_| Error::Archive)?;
-        let mut tx = self.0.begin().await?;
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let me: String = sqlx::query_scalar("SELECT device FROM installation")
             .fetch_one(&mut *tx)
             .await?;
-        // v1 predates the address book. Recover only real contacts from its history.
         let supported = match archive.version {
-            1 => archive.rows.len() + 1 == TABLES.len(),
-            2 => archive.rows.len() == TABLES.len(),
+            1 => archive.rows.len() == 10, // before the address book
+            2 => archive.rows.len() == 11, // before personal marks and tasks
+            VERSION => archive.rows.len() == TABLES.len(),
             _ => false,
         };
         if archive.device != me || !supported {
@@ -121,6 +128,22 @@ impl History {
             .bind(rows)
             .execute(&mut *tx)
             .await?;
+        }
+        // Keep overdue reminders visible, but never dispatch a historical
+        // notification a second time. Future reminders keep their saved state.
+        if archive.version >= 3 {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            for table in ["message_marks", "message_actions"] {
+                sqlx::query(&format!(
+                    "UPDATE {table} SET notified=1 WHERE notified=0 AND due<=?"
+                ))
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         // A backup contains only the historical receipt. No archive can
         // authorize opening local paths or silently scheduling new sends.

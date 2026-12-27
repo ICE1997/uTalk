@@ -1225,7 +1225,7 @@ async fn legacy_nwt_directory_survives_without_chat_and_never_grants_online_stat
     assert!(!entry.peer.native_chat && entry.peer.native_file_port.is_none());
     let mut legacy: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
     legacy["version"] = 1.into();
-    legacy["rows"].as_array_mut().unwrap().pop();
+    legacy["rows"].as_array_mut().unwrap().truncate(10);
     db.restore(&serde_json::to_vec(&legacy).unwrap())
         .await
         .unwrap();

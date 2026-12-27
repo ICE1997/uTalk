@@ -21,6 +21,7 @@ import {
 } from "@/stores/privacy";
 import type { Peer } from "@/types/session";
 import { useSession, reloadHistory } from "@/stores/session";
+import { refreshMarks } from "@/stores/personal";
 import { Fingerprint } from "@/components/shared/DeviceBadge";
 
 function DeviceList({
@@ -293,7 +294,7 @@ function Backups({ info }: { info: SecurityInfo }) {
       if (kind === "expire") {
         const n = await settingsApi.expireHistory();
         note("已清理 " + n + " 条过期记录");
-        if (n) await reloadHistory();
+        if (n) await Promise.all([reloadHistory(), refreshMarks()]);
       } else {
         const path = await settingsApi.archive({
           restore: kind === "restore",
@@ -304,7 +305,8 @@ function Backups({ info }: { info: SecurityInfo }) {
             ? "恢复完成，原数据已自动备份至 "
             : "备份已保存至 ") + path,
         );
-        if (kind === "restore") await reloadHistory();
+        if (kind === "restore")
+          await Promise.all([reloadHistory(), refreshMarks()]);
       }
     } catch (e) {
       note(String(e));
@@ -321,7 +323,7 @@ function Backups({ info }: { info: SecurityInfo }) {
           受保护的本地备份
         </h3>
         <p>
-          包含聊天记录、群组、联系人、收藏和附件记录。附件原文件、草稿、私钥、信任列表与应用设置不在备份内。
+          包含聊天、群组、联系人、收藏、附件记录、消息置顶、提醒和待办。原文件、草稿、待发任务、常用语、密钥、信任列表和设置不备份。
         </p>
         <p>
           备份限本机当前 Windows 账户和本次安装恢复，数据上限 128
@@ -368,7 +370,7 @@ function Backups({ info }: { info: SecurityInfo }) {
         <div className="security-confirm">
           <p>
             {action === "restore"
-              ? "将替换本机的聊天记录与联系人，并撤销所有 MCP 会话授权。恢复前会在所选备份的同一目录另存当前数据。"
+              ? "先在备份旁另存当前数据，再替换聊天、群组和联系人，撤销所有 MCP 会话授权。常用语和设置保留。旧版备份不含消息置顶、提醒和待办，恢复后这三项会清空。已到期的提醒不会再次通知。"
               : "过期消息和收藏将被删除，建议先备份。"}
           </p>
           <Button variant="outline" onClick={() => ask(undefined)}>

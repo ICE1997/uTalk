@@ -67,7 +67,9 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
     .waitFor();
   await click("安全与隐私");
   await click("备份");
+  await page.getByText(/附件记录、消息置顶、提醒和待办/).waitFor();
   await click("恢复备份");
+  await page.getByText(/旧版备份.*清空.*已到期的提醒不会再次通知/).waitFor();
   await click("取消");
   assert.equal(
     await page.evaluate(
@@ -75,6 +77,52 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
     ),
     0,
   );
+});
+
+test("还原后刷新个人标记，已到期的提醒只在列表显示", async (t) => {
+  const { page, click } = await screen(t);
+  await click("设置");
+  await click("断开连接");
+  await page
+    .getByRole("textbox", { name: "显示昵称", disabled: false })
+    .waitFor();
+  await click("安全与隐私");
+  await click("备份");
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    let restored = false;
+    bridge.invoke = async (cmd, args) => {
+      if (cmd === "history_archive" && args.restore) {
+        restored = true;
+        return "D:/before.utbackup";
+      }
+      if (restored && cmd === "message_marks") {
+        return [
+          {
+            key: "a",
+            id: 1,
+            due: 1,
+            pinned: true,
+            notified: true,
+            excerpt: "还原的提醒",
+          },
+        ];
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await click("恢复备份");
+  await click("确认并选择备份");
+  await page.getByText(/恢复完成.*before.utbackup/).waitFor();
+  await page.keyboard.press("Escape");
+  await page
+    .locator('[aria-label="消息提醒"] .nav-count')
+    .filter({ hasText: "1" })
+    .waitFor();
+  assert.equal(await page.locator(".due-toast").count(), 0);
+  await click("消息提醒");
+  await page.getByText("还原的提醒").waitFor();
 });
 
 test("小窗口设备指纹和隐私设置不溢出", async (t) => {
