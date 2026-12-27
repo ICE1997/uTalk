@@ -189,6 +189,7 @@ impl Engine {
             items: offer.snapshot.items.unwrap_or_default() as u64,
             items_done: 0,
             image_acknowledged: false,
+            failure: None,
             detail: None,
             path: Some(offer.snapshot.path.clone()),
             classic_document: (!individual).then(|| post.id.clone()),

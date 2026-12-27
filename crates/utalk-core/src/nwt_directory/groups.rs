@@ -504,6 +504,10 @@ async fn directory_loopback_independent_group_recipients() {
                 && item.uid == share.uid
                 && item.stage == Stage::Failed
             {
+                assert_eq!(
+                    item.failure,
+                    Some(utalk_domain::TransferFailure::SourceChanged)
+                );
                 break;
             }
         }

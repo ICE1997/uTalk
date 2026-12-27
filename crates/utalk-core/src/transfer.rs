@@ -7,6 +7,7 @@ mod completion;
 #[cfg(test)]
 mod completion_tests;
 mod durable;
+mod failure;
 mod folder;
 mod group_file;
 mod invitation;
@@ -23,6 +24,7 @@ mod upload;
 pub(crate) use acceptance::{Acceptance, PendingDestination};
 pub use checked::{CheckedOffer, FileSnapshot};
 pub use durable::{GroupPlan, GroupTarget};
+pub(crate) use failure::SourceChange;
 pub(crate) use group_file::{FileAccess, GroupFile, GroupFiles};
 use jobs::{Job, Jobs};
 pub(crate) use upload::Upload;
@@ -33,7 +35,6 @@ use crate::{
 };
 use std::{
     collections::{HashMap, VecDeque},
-    io,
     path::PathBuf,
     pin::Pin,
     sync::Arc,
@@ -162,22 +163,4 @@ impl Pool {
         self.jobs
             .spawn(async move { Job::Header(streams::handshake(stream).await) });
     }
-}
-
-fn transfer_error(e: &io::Error) -> String {
-    match e.kind() {
-        io::ErrorKind::StorageFull => "磁盘空间不足，请释放空间或更换接收目录后重试".into(),
-        io::ErrorKind::PermissionDenied => "无法读写文件，请检查权限或文件占用".into(),
-        io::ErrorKind::NotFound => "文件或目录不存在，请核对原路径".into(),
-        io::ErrorKind::ConnectionReset
-        | io::ErrorKind::ConnectionAborted
-        | io::ErrorKind::BrokenPipe => "连接已中断，请等待对方上线后重试".into(),
-        io::ErrorKind::TimedOut => "传输超时，请检查网络和限速设置".into(),
-        _ => e.to_string(),
-    }
-}
-#[test]
-fn report_local_storage_failures() {
-    assert!(transfer_error(&io::ErrorKind::StorageFull.into()).contains("磁盘空间不足"));
-    assert!(transfer_error(&io::ErrorKind::PermissionDenied.into()).contains("权限"));
 }

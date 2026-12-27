@@ -239,9 +239,9 @@ impl Engine {
                 if let Some(snapshot) = expected {
                     let offer = CheckedOffer::inspect(&snapshot.path)
                         .await
-                        .map_err(|_| io::Error::other("发送文件夹已变化"))?;
+                        .map_err(|_| io::Error::other(super::SourceChange::Folder))?;
                     if offer.snapshot() != &snapshot || offer.folder() != Some(&folder) {
-                        return Err(io::Error::other("发送文件夹已变化"));
+                        return Err(io::Error::other(super::SourceChange::Folder));
                     }
                 }
                 let stream = secure::connect(bind, target).await?;

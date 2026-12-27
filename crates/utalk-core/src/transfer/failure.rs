@@ -1,0 +1,87 @@
+//! 传输错误先分类再生成提示。群回执和重试逻辑都不能解析提示文字。
+use std::io;
+use utalk_domain::TransferFailure;
+
+/// 保留旧客户端显示的各类提示，同时为流式 I/O 提供可识别的错误来源。
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SourceChange {
+    #[error("发送文件已变化")]
+    File,
+    #[error("发送文件夹已变化")]
+    Folder,
+    #[error("发送文件已更改")]
+    Revision,
+}
+
+pub(super) fn classify(error: &io::Error) -> TransferFailure {
+    if error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<SourceChange>())
+    {
+        return TransferFailure::SourceChanged;
+    }
+    match error.kind() {
+        io::ErrorKind::StorageFull => TransferFailure::StorageFull,
+        io::ErrorKind::PermissionDenied => TransferFailure::PermissionDenied,
+        io::ErrorKind::NotFound => TransferFailure::NotFound,
+        io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe => TransferFailure::Disconnected,
+        io::ErrorKind::TimedOut => TransferFailure::TimedOut,
+        _ => TransferFailure::Other,
+    }
+}
+
+pub(super) fn display_message(failure: TransferFailure, error: &io::Error) -> String {
+    match failure {
+        TransferFailure::StorageFull => "磁盘空间不足，请释放空间或更换接收目录后重试".into(),
+        TransferFailure::PermissionDenied => "无法读写文件，请检查权限或文件占用".into(),
+        TransferFailure::NotFound => "文件或目录不存在，请核对原路径".into(),
+        TransferFailure::Disconnected => "连接已中断，请等待对方上线后重试".into(),
+        TransferFailure::TimedOut => "传输超时，请检查网络和限速设置".into(),
+        TransferFailure::SourceChanged | TransferFailure::Other => error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SourceChange, TransferFailure, classify, display_message};
+    use std::io;
+
+    #[test]
+    fn only_a_typed_source_change_reports_a_changed_upload() {
+        for cause in [
+            SourceChange::File,
+            SourceChange::Folder,
+            SourceChange::Revision,
+        ] {
+            let error = io::Error::other(cause);
+            assert_eq!(classify(&error), TransferFailure::SourceChanged);
+            // 相同文字无法证明是文件内容变更。
+            assert_eq!(
+                classify(&io::Error::other(error.to_string())),
+                TransferFailure::Other
+            );
+        }
+    }
+
+    #[test]
+    fn report_local_storage_failures() {
+        for (kind, expected, message) in [
+            (
+                io::ErrorKind::StorageFull,
+                TransferFailure::StorageFull,
+                "磁盘空间不足",
+            ),
+            (
+                io::ErrorKind::PermissionDenied,
+                TransferFailure::PermissionDenied,
+                "权限",
+            ),
+        ] {
+            let error = io::Error::from(kind);
+            assert_eq!(classify(&error), expected);
+            assert!(display_message(expected, &error).contains(message));
+        }
+    }
+}

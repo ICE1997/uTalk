@@ -84,6 +84,18 @@ pub struct GroupShare {
     pub ticket: Option<String>,
     pub post: String,
 }
+/// 当前传输尝试的错误分类。消息摘要在入库时生成，恢复历史无需重建系统错误。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferFailure {
+    SourceChanged,
+    StorageFull,
+    PermissionDenied,
+    NotFound,
+    Disconnected,
+    TimedOut,
+    Other,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transfer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,6 +134,9 @@ pub struct Transfer {
     #[serde(default)]
     pub items_done: u64,
     pub stage: Stage,
+    /// 仅在引擎与日志之间传递。历史 JSON 和桌面事件仍使用原有 detail 字段。
+    #[serde(skip)]
+    pub failure: Option<TransferFailure>,
     pub detail: Option<String>,
     pub path: Option<PathBuf>,
 }

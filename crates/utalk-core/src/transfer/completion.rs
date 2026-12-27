@@ -1,9 +1,30 @@
 //! Terminal transitions are applied once. A transfer can report interruption
 //! to its caller while still retaining a failed Classic card for a later pull.
-use super::{Active, Pool, Stage, Transfer, native::Native};
+use super::{Active, Pool, Stage, Transfer, failure, native::Native};
 use crate::{Engine, Event};
+use std::io;
+use utalk_domain::TransferFailure;
 
 impl Active {
+    /// 持久群上传因连接中断而结束时，保留可重试状态。源文件变化仍按失败处理。
+    fn interrupted_upload(&self, error: &io::Error) -> bool {
+        self.item.outgoing
+            && self
+                .item
+                .group_share
+                .as_ref()
+                .is_some_and(|share| share.durable)
+            && matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::NotConnected
+            )
+    }
+
     fn terminal_snapshot(&self, outcome: Stage, detail: Option<String>) -> Transfer {
         let mut item = self.item.clone();
         if outcome == Stage::Completed {
@@ -70,11 +91,40 @@ impl Pool {
 
 impl Engine {
     pub(super) fn end(&mut self, uid: &str, outcome: Stage, detail: Option<String>) {
+        self.finish_transfer(uid, outcome, detail, None);
+    }
+
+    pub(super) fn fail_io(&mut self, uid: &str, error: io::Error) {
+        let Some(active) = self.pool.active.get_mut(uid) else {
+            return;
+        };
+        if active.interrupted_upload(&error) {
+            active.item.interrupted = true;
+        }
+        if active.native.is_some() {
+            self.diagnostics.file_error(error.kind());
+        }
+        let kind = failure::classify(&error);
+        let message = failure::display_message(kind, &error);
+        self.finish_transfer(uid, Stage::Failed, Some(message), Some(kind));
+    }
+
+    fn finish_transfer(
+        &mut self,
+        uid: &str,
+        outcome: Stage,
+        detail: Option<String>,
+        failure: Option<TransferFailure>,
+    ) {
         let Some(mut active) = self.pool.take_active(uid) else {
             return;
         };
         self.groups.files.remove(uid);
-        let item = active.terminal_snapshot(outcome, detail);
+        // 仅在本次失败事件上附加原因。中断会转换成取消，重放票据也不继承旧错误。
+        let mut item = active.terminal_snapshot(outcome, detail);
+        if item.stage == Stage::Failed {
+            item.failure = failure;
+        }
         if let Some(native) = &active.native {
             if active.count.image_limit.is_some() {
                 self.pool.cache_image(&item, native);

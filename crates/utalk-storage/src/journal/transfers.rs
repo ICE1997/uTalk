@@ -1,21 +1,7 @@
 use super::{Journal, Notice, Recipient};
-use crate::{Error, Extra, Result};
+use crate::{Error, Extra, Result, rooms::MemberStatus};
 use utalk_domain::Stage;
 use utalk_domain::{GroupShare, Transfer};
-
-fn member_status(item: &Transfer) -> Option<&'static str> {
-    match item.stage {
-        _ if item.interrupted && item.group_share.as_ref().is_some_and(|g| g.durable) => {
-            Some("interrupted")
-        }
-        Stage::Completed => Some("delivered"),
-        Stage::Expired | Stage::Cancelled if item.image_sent_without_download() => Some("sent"),
-        Stage::Cancelled => Some("cancelled"),
-        Stage::Rejected => Some("rejected"),
-        Stage::Expired | Stage::Failed => Some("failed"),
-        Stage::Queued | Stage::Waiting | Stage::Transferring => None,
-    }
-}
 
 impl Journal {
     pub(super) async fn transfer(&mut self, item: Transfer) -> Result<Option<Notice>> {
@@ -50,7 +36,7 @@ impl Journal {
             let (row, index) = self.db.group_recipient(&key, link, &item.uid).await?;
             let message = self
                 .db
-                .delivered_to(&key, row, index, "pending", Some(item))
+                .delivered_to(&key, row, index, MemberStatus::Pending, Some(item))
                 .await?;
             self.uploads
                 .insert(item.uid.clone(), Recipient::new(&key, row, index));
@@ -67,7 +53,7 @@ impl Journal {
 
     async fn member_transfer(&mut self, item: Transfer, recipient: Recipient) -> Result<Notice> {
         let Recipient { key, row, index } = recipient;
-        let Some(status) = member_status(&item) else {
+        let Some(status) = MemberStatus::from_transfer(&item) else {
             return Ok(Notice::Transfer { key, item });
         };
         self.uploads.remove(&item.uid);

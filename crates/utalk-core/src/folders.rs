@@ -110,7 +110,7 @@ impl Folder {
             let file = fs::File::open(p)?;
             let m = file.metadata()?;
             if !m.is_file() || m.len() != entry.size || m.modified()? != entry.modified {
-                return Err(io::Error::other("发送文件已变化"));
+                return Err(io::Error::other(crate::transfer::SourceChange::File));
             }
             Ok(tokio::fs::File::from_std(file))
         })

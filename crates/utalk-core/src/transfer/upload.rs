@@ -73,7 +73,7 @@ impl Upload {
                     != expected
             })
         {
-            return Err(io::Error::other("发送文件已更改"));
+            return Err(io::Error::other(super::SourceChange::Revision));
         }
         Ok(())
     }

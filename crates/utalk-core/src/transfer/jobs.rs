@@ -1,6 +1,6 @@
 //! Every queued stream attempt has a unique Tokio task ID even when the
 //! transfer keeps the same journal UID across retries.
-use super::{Conflict, Pool, Stage, transfer_error};
+use super::{Conflict, Pool, Stage};
 use crate::{Engine, folders, nwt_folders, nwt_streams, secure, streams};
 use std::{io, path::PathBuf, time::Duration};
 use tokio::{
@@ -106,12 +106,7 @@ impl Engine {
                         .await;
                         self.end(&uid, Stage::Completed, None)
                     }
-                    Err(error) => {
-                        if active.native.is_some() {
-                            self.diagnostics.file_error(error.kind());
-                        }
-                        self.end(&uid, Stage::Failed, Some(transfer_error(&error)))
-                    }
+                    Err(error) => self.fail_io(&uid, error),
                 }
             }
             Job::CachedImage(uid, path, size) => {
@@ -158,26 +153,7 @@ impl Engine {
         });
         match result {
             Ok(()) => self.end(&uid, Stage::Completed, None),
-            Err(error) => {
-                if active.item.outgoing
-                    && active.item.group_share.as_ref().is_some_and(|s| s.durable)
-                    && matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::NotConnected
-                    )
-                {
-                    active.item.interrupted = true;
-                }
-                if active.native.is_some() {
-                    self.diagnostics.file_error(error.kind());
-                }
-                self.end(&uid, Stage::Failed, Some(transfer_error(&error)))
-            }
+            Err(error) => self.fail_io(&uid, error),
         }
     }
 

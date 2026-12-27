@@ -67,6 +67,7 @@ impl Pool {
             } else {
                 Stage::Waiting
             },
+            failure: None,
             detail: None,
             path,
         };

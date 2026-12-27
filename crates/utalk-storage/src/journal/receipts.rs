@@ -1,5 +1,5 @@
 use super::{Journal, Notice};
-use crate::Result;
+use crate::{Result, rooms::MemberStatus};
 use std::net::SocketAddrV4;
 
 pub(super) type Route = (SocketAddrV4, u64);
@@ -44,7 +44,11 @@ impl Journal {
         delivered: bool,
     ) -> Result<Option<Notice>> {
         if let Some(Recipient { key, row, index }) = self.receipts.remove(&route) {
-            let status = if delivered { "delivered" } else { "failed" };
+            let status = if delivered {
+                MemberStatus::Delivered
+            } else {
+                MemberStatus::Failed
+            };
             let message = self.db.delivered_to(&key, row, index, status, None).await?;
             return Ok(Some(Notice::Revised { key, message }));
         }
@@ -75,7 +79,7 @@ impl Journal {
             .chain(self.uploads.into_values())
         {
             self.db
-                .delivered_to(&key, row, index, "failed", None)
+                .delivered_to(&key, row, index, MemberStatus::Failed, None)
                 .await?;
         }
         for text in self.pending.into_values() {

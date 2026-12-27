@@ -1,8 +1,12 @@
-use super::{Error, History, Message, Result, journal, message};
+mod delivery;
+mod status;
+pub(crate) use status::MemberStatus;
+
+use super::{Error, History, Message, Result, journal};
 use std::time::{SystemTime, UNIX_EPOCH};
 use utalk_domain::{
-    DocumentId, Peer, Seat, Stage, Transfer,
-    rooms::{Book, State, TransferSummary},
+    DocumentId, Peer, Seat,
+    rooms::{Book, State},
 };
 
 impl History {
@@ -82,117 +86,6 @@ impl History {
         }
         tx.commit().await?;
         Ok(())
-    }
-
-    pub(crate) async fn delivered_to(
-        &self,
-        key: &str,
-        id: i64,
-        index: usize,
-        status: &str,
-        item: Option<&Transfer>,
-    ) -> Result<Message> {
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let row =
-            sqlx::query("SELECT * FROM message_details WHERE thread=? AND id=? AND recalled=0")
-                .bind(key)
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(Error::Missing)?;
-        let mut msg = message(&row)?;
-        let details = msg.details.as_mut().ok_or(Error::Missing)?;
-        let delivery = details.deliveries.get_mut(index).ok_or(Error::Missing)?;
-        if delivery.uid.is_none() && delivery.status == "cancelled" {
-            // Roster removal revokes this recipient. A late timeout from the
-            // former session must not make it look retryable again.
-            return Ok(msg);
-        }
-        delivery.status = status.into();
-        if let Some(link) = item.and_then(|t| t.group_share.as_deref()) {
-            delivery.individual = link.ticket.is_none();
-        }
-        // Store a local reason without copying raw OS paths or protocol data.
-        let reason = match status {
-            "interrupted" => Some("连接中断，等待重新邀请"),
-            "failed" if item.is_some_and(|t| t.stage == Stage::Expired) => {
-                Some("对方未在有效期内接收")
-            }
-            "failed"
-                if item
-                    .and_then(|t| t.detail.as_deref())
-                    .is_some_and(|s| s.contains("已变化") || s.contains("已更改")) =>
-            {
-                Some("发送源已变化，请重新选择")
-            }
-            "failed" if item.is_none() => Some("上次发送结果未知，请先核对"),
-            "failed" => Some("传输失败，请检查连接与源文件"),
-            _ => None,
-        };
-        delivery.summary = item
-            .filter(|t| t.elapsed_ms > 0 || reason.is_some())
-            .map(|t| TransferSummary {
-                reason: reason.map(str::to_owned),
-                done: t.done,
-                resumed: t.resumed,
-                elapsed_ms: t.elapsed_ms,
-                repeated: t.group_share.as_ref().is_some_and(|share| share.repeated),
-            });
-        if let Some(uid) = &delivery.uid {
-            sqlx::query("UPDATE group_jobs SET state=?,individual=?,addr=coalesce(addr,?),generation=generation+1 WHERE uid=? AND message_id=?")
-                .bind(status).bind(delivery.individual).bind(item.map(|t|t.addr.to_string())).bind(uid).bind(id).execute(&mut *tx).await?;
-        } else if status == "delivered" {
-            sqlx::query("DELETE FROM room_text_jobs WHERE message_id=? AND position=?")
-                .bind(id)
-                .bind(index as i64)
-                .execute(&mut *tx)
-                .await?;
-        }
-        if let Some(t) = item
-            && msg
-                .transfer
-                .as_ref()
-                .is_some_and(|first| first.uid == t.uid)
-        {
-            sqlx::query("UPDATE attachments SET data=? WHERE uid=?")
-                .bind(serde_json::to_string(t)?)
-                .bind(&t.uid)
-                .execute(&mut *tx)
-                .await?;
-            msg.transfer = Some(Box::new(t.clone()));
-        }
-        let state = if details
-            .deliveries
-            .iter()
-            .any(|d| matches!(d.status.as_str(), "pending" | "queued"))
-        {
-            "pending"
-        } else if details.deliveries.iter().all(|d| d.status == "delivered") {
-            "delivered"
-        } else if details
-            .deliveries
-            .iter()
-            .all(|d| matches!(d.status.as_str(), "sent" | "delivered"))
-        {
-            "sent"
-        } else {
-            "timeout"
-        };
-        msg.status = Some(state.into());
-        sqlx::query("UPDATE message_context SET details=? WHERE id=?")
-            .bind(serde_json::to_string(details)?)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        // As for initial native posts, the legacy column is restricted to
-        // three values. Details carry the distinct sent / delivered states.
-        sqlx::query("UPDATE messages SET status=? WHERE id=?")
-            .bind(if state == "sent" { "delivered" } else { state })
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(msg)
     }
 
     pub async fn classic_endpoint(&self, key: &str, uid: &str) -> Result<std::net::SocketAddrV4> {

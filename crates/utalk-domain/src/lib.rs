@@ -21,4 +21,4 @@ mod transfer;
 pub use document::{DocumentId, Quote, valid_id};
 pub use message::{Message, Page, ReplyRef, Thread, TransferRecord};
 pub use peer::{Charset, Client, NativeInfo, NativeStatus, Peer};
-pub use transfer::{FileMeta, GroupShare, InvalidFileName, Stage, Transfer};
+pub use transfer::{FileMeta, GroupShare, InvalidFileName, Stage, Transfer, TransferFailure};

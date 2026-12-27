@@ -57,9 +57,9 @@ pub(super) async fn validate_file(snapshot: &FileSnapshot, file: &mut File) -> i
         &mut vec![0; 256 * 1024],
     )
     .await
-    .map_err(|_| io::Error::other("发送文件已变化"))?;
+    .map_err(|_| io::Error::other(super::SourceChange::File))?;
     if <[u8; 32]>::from(h.finalize()) != snapshot.digest {
-        return Err(io::Error::other("发送文件已变化"));
+        return Err(io::Error::other(super::SourceChange::File));
     }
     Ok(())
 }
@@ -218,7 +218,13 @@ mod tests {
             .unwrap()
             .set_modified(batch.snapshot.modified)
             .unwrap();
-        assert!(validate_file(&batch.snapshot, &mut b.file).await.is_err());
+        let error = validate_file(&batch.snapshot, &mut b.file)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            crate::transfer::failure::classify(&error),
+            utalk_domain::TransferFailure::SourceChanged
+        );
         std::fs::write(&path, b"short").unwrap();
         assert!(CheckedOffer::for_invitation(&batch).await.is_err());
     }
