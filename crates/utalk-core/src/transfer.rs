@@ -32,8 +32,7 @@ const INVITATIONS_PER_PEER: usize = 3;
 const MAX_OFFERS: usize = 128;
 const TTL: Duration = Duration::from_secs(600);
 
-pub type Transfer = utalk_domain::Transfer<GroupPlan>;
-pub type GroupShare = utalk_domain::GroupShare<GroupPlan>;
+pub use utalk_domain::{GroupShare, Transfer};
 
 impl From<utalk_domain::InvalidFileName> for Error {
     fn from(_: utalk_domain::InvalidFileName) -> Self {
@@ -435,7 +434,7 @@ impl Engine {
         }
     }
     pub(super) fn configure_transfers(&mut self, limits: TransferLimits) -> Result<()> {
-        limits.validate()?;
+        limits.validate().map_err(Error::Room)?;
         self.pool.bandwidth.upload.set(limits.upload_kib);
         self.pool.bandwidth.download.set(limits.download_kib);
         self.pool.limits = limits;

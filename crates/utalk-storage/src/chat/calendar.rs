@@ -52,7 +52,7 @@ mod tests {
         let file = dir.path().join("history.db");
         let db = History::open(&file).await?;
         let seed = Instant::now();
-        let peer = utalk_core::Peer::nwt_device("192.0.2.1:2425".parse().unwrap());
+        let peer = utalk_domain::Peer::nwt_device("192.0.2.1:2425".parse().unwrap());
         sqlx::query("INSERT INTO conversations(thread,peer_json) VALUES('large',?)")
             .bind(serde_json::to_string(&peer)?)
             .execute(&db.0)

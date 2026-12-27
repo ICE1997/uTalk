@@ -10,8 +10,7 @@ use direct::Direction;
 use receipts::{PendingText, Recipient, Route};
 use serde::Serialize;
 use std::{collections::HashMap, net::SocketAddrV4};
-use utalk_core::{Event, Transfer, rooms::Seat};
-use utalk_domain::{Client, Peer};
+use utalk_domain::{Client, Event, Peer, Seat, Transfer};
 
 pub const ECHO_KEY: &str = "local:echo";
 

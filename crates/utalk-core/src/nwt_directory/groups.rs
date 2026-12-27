@@ -599,7 +599,7 @@ async fn directory_loopback_independent_group_recipients() {
             owner.group_endpoint(&seat.room.id, &z, true).await.unwrap(),
             c
         );
-        plan.invite(&owner, target(c)).await.unwrap();
+        owner.invite_group(&plan, target(c)).await.unwrap();
         let invitation = direct(&mut second).await;
         assert!(invitation.folder);
         two.accept(invitation.uid, out.path().into()).await.unwrap();

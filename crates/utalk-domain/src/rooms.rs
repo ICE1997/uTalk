@@ -1,4 +1,5 @@
 //! Roster and post invariants shared by both group transports.
+pub use crate::group::{Book, TextIdentity, TextPlan, TextResult, TextRetry, Update};
 use crate::valid_id;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, net::SocketAddrV4 as Addr};

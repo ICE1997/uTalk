@@ -13,7 +13,7 @@ try {
         'utalk-domain'   = @()
         'utalk-protocol' = @('utalk-domain')
         'utalk-core'     = @('utalk-domain', 'utalk-protocol')
-        'utalk-storage'  = @('utalk-domain', 'utalk-core')
+        'utalk-storage'  = @('utalk-domain')
         'utalk-service'  = @('utalk-domain', 'utalk-core', 'utalk-storage')
         'utalk-cli'      = @('utalk-core', 'utalk-service')
         'utalk-mcp'      = @()
@@ -38,6 +38,14 @@ try {
                 throw "Runtime dependency in $name"
             }
         }
+    }
+
+    # Storage tests use domain events. The live socket integration lives in service.
+    $storage = cargo tree --locked -p utalk-storage --edges normal,dev --prefix none
+    if ($LASTEXITCODE) { throw 'Cannot read the storage dependency graph' }
+    $leaks = @($storage -match '^utalk-(?!storage |domain )')
+    if ($leaks.Count) {
+        throw "Storage must build and test without networking: $($leaks -join ', ')"
     }
 
     # Check the actual normal feature graph. Workspace builds can unify features

@@ -1,7 +1,7 @@
 //! IPv4 discovery plans, shared by manual connect and the reconnect monitor.
 use crate::{Addr, Config, PORT};
 use if_addrs::IfAddr;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{collections::HashSet, io, net::Ipv4Addr};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -46,31 +46,7 @@ pub fn interfaces() -> io::Result<Vec<Interface>> {
     Ok(found)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Preferences {
-    pub native_only: bool,
-    pub nwt: bool,
-    pub department: String,
-    pub adapter: String,
-    pub manual: Vec<Ipv4Addr>,
-    pub broadcast: bool,
-    pub auto_connect: bool,
-}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            nwt: true,
-            native_only: false,
-            department: String::new(),
-            adapter: String::new(),
-            manual: Vec::new(),
-            broadcast: true,
-            auto_connect: false,
-        }
-    }
-}
+pub use utalk_domain::Preferences;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -105,8 +81,14 @@ pub(super) fn department(value: &str) -> Result<String, &'static str> {
         .join("/"))
 }
 
-impl Preferences {
-    pub fn validate(&self, interfaces: &[Interface]) -> Result<(), String> {
+/// Convert persisted choices into live routes using the current network.
+pub trait PreferencesExt {
+    fn validate(&self, interfaces: &[Interface]) -> Result<(), String>;
+    fn plan(&self, interfaces: &[Interface]) -> Result<Plan, String>;
+}
+
+impl PreferencesExt for Preferences {
+    fn validate(&self, interfaces: &[Interface]) -> Result<(), String> {
         if self.native_only && !self.nwt {
             return Err("仅内网通原生模式需要启用内网通设备发现".into());
         }
@@ -135,7 +117,7 @@ impl Preferences {
         Ok(())
     }
 
-    pub fn plan(&self, interfaces: &[Interface]) -> Result<Plan, String> {
+    fn plan(&self, interfaces: &[Interface]) -> Result<Plan, String> {
         self.validate(interfaces)?;
         let mut local = Vec::new();
         let mut targets = Vec::new();

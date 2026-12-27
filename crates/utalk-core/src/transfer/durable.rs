@@ -4,47 +4,16 @@ use super::checked::Content;
 use super::*;
 use crate::nwt_codec::{group, share::Attachment};
 
-#[derive(Debug, Clone)]
-pub struct GroupPlan {
-    pub snapshot: FileSnapshot,
-    pub tree: Option<Folder>,
-    pub addresses: HashMap<String, Addr>,
-}
-
-impl GroupPlan {
-    /// One verified manifest per dispatch pass. No descriptor is shared
-    /// between recipients (try_clone would also share the seek position).
-    pub fn verified(offer: CheckedOffer) -> Self {
-        Self {
-            tree: offer.folder().cloned(),
-            snapshot: offer.snapshot,
-            addresses: HashMap::new(),
-        }
-    }
-
-    pub async fn invite(&self, h: &Handle, target: GroupTarget) -> Result<()> {
-        CheckedOffer::for_invitation(self)
-            .await?
-            .send_group(h, target)
-            .await
-    }
-}
-
-#[derive(Debug)]
-pub struct GroupTarget {
-    pub uid: String,
-    pub room: String,
-    pub author: String,
-    pub post: String,
-    pub member: String,
-    pub addr: Option<Addr>,
-    pub individual: bool,
-    pub repeated: bool,
-    pub document: Option<String>,
-    pub auto_until: i64,
-}
+pub use utalk_domain::{GroupPlan, GroupTarget};
 
 impl Handle {
+    pub async fn invite_group(&self, plan: &GroupPlan, target: GroupTarget) -> Result<()> {
+        CheckedOffer::for_invitation(plan)
+            .await?
+            .send_group(self, target)
+            .await
+    }
+
     pub async fn group_endpoint(&self, room: &str, member: &str, folder: bool) -> Result<Addr> {
         let (tx, rx) = oneshot::channel();
         self.request(Action::GroupEndpoint {
@@ -58,6 +27,16 @@ impl Handle {
     }
 }
 impl CheckedOffer {
+    /// One verified manifest per dispatch pass. No descriptor is shared
+    /// between recipients (try_clone would also share the seek position).
+    pub fn into_plan(self) -> GroupPlan {
+        GroupPlan {
+            tree: self.folder().map(|folder| folder.0.clone()),
+            snapshot: self.snapshot,
+            addresses: HashMap::new(),
+        }
+    }
+
     pub async fn plan_group(
         self,
         h: &Handle,
@@ -214,7 +193,7 @@ impl Engine {
                 durable: true,
                 auto_until: until,
                 plan: Some(Box::new(GroupPlan {
-                    tree: offer.folder().cloned(),
+                    tree: offer.folder().map(|folder| folder.0.clone()),
                     snapshot: offer.snapshot,
                     addresses,
                 })),

@@ -1,7 +1,7 @@
 use super::{Journal, Notice, Recipient};
 use crate::{Error, Extra, Result};
-use utalk_core::{GroupShare, Transfer};
 use utalk_domain::Stage;
+use utalk_domain::{GroupShare, Transfer};
 
 fn member_status(item: &Transfer) -> Option<&'static str> {
     match item.stage {

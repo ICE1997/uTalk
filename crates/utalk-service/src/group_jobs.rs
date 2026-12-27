@@ -97,7 +97,7 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
             outcome
                 .ok()
                 .filter(|offer| offer.snapshot() == &job.source)
-                .map(GroupPlan::verified)
+                .map(CheckedOffer::into_plan)
                 .ok_or_else(|| job.source.clone()),
         );
         Ok(())
@@ -156,7 +156,7 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
                 return Err("源文件或目录内容已变化，已停止补发，请重新选择".into());
             }
         };
-        if let Err(e) = checked.invite(h, job.target).await {
+        if let Err(e) = h.invite_group(checked, job.target).await {
             let state = if matches!(e, utalk_core::Error::Closed) {
                 "failed"
             } else if previous == "queued" {

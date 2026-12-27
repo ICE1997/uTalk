@@ -1,7 +1,7 @@
 //! Project stored message rows and advance read markers by logical message.
 use crate::{History, Message, PAGE_SIZE, Page, ReplyRef, Result, Thread};
 use sqlx::{Row, sqlite::SqliteRow};
-use utalk_core::Transfer;
+use utalk_domain::Transfer;
 use utalk_domain::{DocumentId, rooms::Details};
 
 pub(super) fn native_sent(details: Option<&Details>) -> bool {

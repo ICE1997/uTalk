@@ -3,8 +3,8 @@ use super::{
     journal::{ECHO_KEY, peer_key},
 };
 use serde::{Deserialize, Serialize};
-use utalk_core::{TransferLimits, network::Preferences};
 use utalk_domain::Peer;
+use utalk_domain::{Preferences, TransferLimits};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Profile {

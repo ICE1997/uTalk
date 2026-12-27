@@ -1,10 +1,9 @@
 use super::{Journal, Notice, Recipient};
 use crate::{Extra, Result, room_text::Authorization};
-use utalk_core::{
-    Transfer,
-    rooms::{Seat, TextPlan, TextResult, Update},
+use utalk_domain::{
+    Seat, Transfer,
+    rooms::{Details, TextPlan, TextResult, Update},
 };
-use utalk_domain::rooms::Details;
 
 impl Journal {
     pub(super) async fn room_update(&mut self, update: Update) -> Result<Option<Notice>> {

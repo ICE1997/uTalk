@@ -1,13 +1,23 @@
-use std::{
-    net::{Ipv4Addr, SocketAddrV4},
-    time::Duration,
-};
-use tokio::{sync::mpsc, time::timeout};
-use utalk_core::{Charset, Client, Config, Event, Peer, start};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use utalk_domain::{Charset, Classic, Client, Event, FileSnapshot, Peer, Seat};
 use utalk_storage::{
     History, PAGE_SIZE,
     journal::{ECHO_KEY, Journal, Notice},
 };
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+fn attachment(path: std::path::PathBuf) -> FileSnapshot {
+    FileSnapshot {
+        path,
+        size: 3,
+        items: None,
+        modified: std::time::SystemTime::UNIX_EPOCH,
+        digest: [0x5a; 32],
+    }
+}
 
 fn peer(port: u16) -> Peer {
     Peer {
@@ -278,60 +288,8 @@ async fn loopback_keeps_a_single_thread_across_ports_and_recovers_pending() {
 }
 
 #[tokio::test]
-async fn actual_udp_round_trip_persists_in_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = History::open(&dir.path().join("test.sqlite3"))
-        .await
-        .unwrap();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let (other_tx, mut other_rx) = mpsc::unbounded_channel();
-    let b = start(Config::local("乙".into()), move |e| {
-        let _ = other_tx.send(e);
-    })
-    .await
-    .unwrap();
-    let mut config = Config::local("甲".into());
-    config.targets.push(b.addr());
-    let a = start(config, move |e| {
-        let _ = tx.send(e);
-    })
-    .await
-    .unwrap();
-    let mut j = Journal::new(db.clone(), Some(b.addr()));
-    timeout(Duration::from_secs(4), async {
-        a.discover().await.unwrap();
-        let entry = rx.recv().await.unwrap();
-        assert!(matches!(
-            j.push(entry).await.unwrap(),
-            Some(Notice::Online { .. })
-        ));
-        a.send(b.addr(), "你好，SQLite 😀".into()).await.unwrap();
-        while let Some(e) = other_rx.recv().await {
-            if let Event::Incoming { addr, text, .. } = e {
-                b.send(addr, text).await.unwrap();
-                break;
-            }
-        }
-        for _ in 0..3 {
-            j.push(rx.recv().await.unwrap()).await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
-    a.stop().await.unwrap();
-    b.stop().await.unwrap();
-    j.finish().await.unwrap();
-    let messages = db.page(ECHO_KEY, None, "").await.unwrap().messages;
-    assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0].status.as_deref(), Some("delivered"));
-    assert_eq!(messages[1].text, "你好，SQLite 😀");
-    assert!(messages[1].status.is_none());
-    db.close().await;
-}
-
-#[tokio::test]
 async fn attachment_uses_one_message_survives_search_and_cancels_after_restart() {
-    use utalk_core::{Stage, Transfer};
+    use utalk_domain::{Stage, Transfer};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.sqlite3");
     let db = History::open(&path).await.unwrap();
@@ -465,7 +423,7 @@ async fn overlapping_markers_only_remove_rendered_incoming_rows() {
 
 #[tokio::test]
 async fn attachment_archive_paginates_without_crossing_threads_or_matching_wildcards() {
-    use utalk_core::{Stage, Transfer};
+    use utalk_domain::{Stage, Transfer};
     use utalk_storage::{FileFilter, FileStatus};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("archive.sqlite3");
@@ -699,7 +657,7 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
         id: 9,
         text: "回信".into(),
         outgoing: false,
-        quote: utalk_core::Quote {
+        quote: utalk_domain::Quote {
             packet: 8,
             mine: true,
             local: None,
@@ -740,7 +698,7 @@ async fn quote_uses_direction_and_packet_within_original_thread() {
 
 #[tokio::test]
 async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
-    use utalk_core::rooms::*;
+    use utalk_domain::rooms::*;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("classic.db");
     let db = History::open(&path).await.unwrap();
@@ -828,7 +786,7 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
     );
     assert_eq!(db.threads().await.unwrap()[0].unread, 1);
     // A repeated transfer after restart keeps the original card and unread count.
-    use utalk_core::{Stage, Transfer};
+    use utalk_domain::{Stage, Transfer};
     let mut attachment = post(&remote);
     let Event::Space(update) = &mut attachment else {
         unreachable!()
@@ -930,7 +888,7 @@ async fn classic_posts_keep_sender_scope_unread_and_no_receipt_after_reopen() {
 
 #[tokio::test]
 async fn room_thread_reopens_with_attribution_receipts_search_mute_and_scoped_recall() {
-    use utalk_core::rooms::*;
+    use utalk_domain::rooms::*;
     use utalk_storage::{Change, Search};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("groups.db");
@@ -1053,7 +1011,7 @@ async fn room_thread_reopens_with_attribution_receipts_search_mute_and_scoped_re
 
 #[tokio::test]
 async fn direct_recall_requires_original_device_and_direction() {
-    use utalk_core::rooms::{Update, new_id};
+    use utalk_domain::rooms::Update;
     let dir = tempfile::tempdir().unwrap();
     let db = History::open(&dir.path().join("recall.db")).await.unwrap();
     let mut j = Journal::new(db.clone(), None);
@@ -1317,7 +1275,7 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
             id: 6,
             text: "知道了".into(),
             outgoing: true,
-            quote: utalk_core::Quote {
+            quote: utalk_domain::Quote {
                 packet: 5,
                 mine: false,
                 local: Some(id),
@@ -1615,7 +1573,7 @@ async fn native_text_history_survives_ipmsg_upgrade_receipt_restart_and_reused_i
     card.native_chat = true;
     card.native_file_port = Some(53121);
     card.native_info.signature = "本机测试".into();
-    card.native_info.status = Some(utalk_core::NativeStatus::Away);
+    card.native_info.status = Some(utalk_domain::NativeStatus::Away);
     card.native_info.custom_avatar = true;
     let key = online(&mut journal, card.clone()).await;
     let id = (1u64 << 61) + 127;
@@ -1835,7 +1793,7 @@ async fn outbox_deadline_manual_claim_and_cancel_selection_are_atomic() {
 }
 #[tokio::test]
 async fn transfer_limits_round_trip_and_reject_invalid_updates() {
-    use utalk_core::TransferLimits;
+    use utalk_domain::TransferLimits;
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("settings.sqlite");
     let db = History::open(&file).await.unwrap();
@@ -1885,7 +1843,7 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
         document: Some(doc),
     };
     let recall = |uid: &str, outgoing| {
-        Event::Space(Box::new(utalk_core::rooms::Update::Recall {
+        Event::Space(Box::new(utalk_domain::rooms::Update::Recall {
             addr,
             room: None,
             target: doc.clone(),
@@ -1921,7 +1879,7 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
         document: Some(doc.clone()),
     };
     j.push(output).await.unwrap();
-    let image:utalk_core::Transfer=serde_json::from_value(serde_json::json!({
+    let image:utalk_domain::Transfer=serde_json::from_value(serde_json::json!({
         "uid":"card","classic_document":doc,"addr":addr,"packet":7,"file":{"id":301,"name":"图.png","size":7,"modified":0,"image":true},
         "stage":"waiting","done":0,"outgoing":true
     })).unwrap();
@@ -2168,7 +2126,7 @@ async fn recover_large_history_after_abrupt_exit() {
         .unwrap();
     assert_eq!(tasks.len(), 2);
     assert!(tasks[0].item.interrupted && !tasks[0].item.paused);
-    assert_eq!(tasks[0].item.stage, utalk_core::Stage::Cancelled);
+    assert_eq!(tasks[0].item.stage, utalk_domain::Stage::Cancelled);
     assert_eq!(tasks[0].item.retained, 0);
     assert_eq!(tasks[1].item.retained, 512);
     db.close().await;
@@ -2178,12 +2136,7 @@ async fn queued_files_are_private_atomic_bound_and_survive_a_restart() {
     use utalk_storage::outbox::Schedule;
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("private-name.txt");
-    std::fs::write(&file, b"abc").unwrap();
-    let snapshot = utalk_core::CheckedOffer::inspect(&file)
-        .await
-        .unwrap()
-        .snapshot()
-        .clone();
+    let snapshot = attachment(file);
     let path = d.path().join("history.db");
     let mut p = peer(2425);
     p.nwt_uid = Some("a".repeat(32));
@@ -2262,16 +2215,11 @@ async fn queued_files_are_private_atomic_bound_and_survive_a_restart() {
 
 #[tokio::test]
 async fn only_confirmed_interruptions_rearm_automatic_attachments() {
-    use utalk_core::{Stage, Transfer};
+    use utalk_domain::{Stage, Transfer};
     use utalk_storage::outbox::Schedule;
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("f");
-    std::fs::write(&file, b"abc").unwrap();
-    let snapshot = utalk_core::CheckedOffer::inspect(&file)
-        .await
-        .unwrap()
-        .snapshot()
-        .clone();
+    let snapshot = attachment(file);
     let db = History::open(&d.path().join("db")).await.unwrap();
     let mut j = Journal::new(db.clone(), None);
     let mut p = peer(2425);

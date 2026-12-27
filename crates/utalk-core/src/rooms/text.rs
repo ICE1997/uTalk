@@ -2,39 +2,6 @@
 //! another local message and never resolves an empty selection to the room.
 use super::*;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TextIdentity {
-    pub addr: Addr,
-    pub fingerprint: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct TextPlan {
-    pub seat: Seat,
-    pub packet: u64,
-    pub text: String,
-    pub details: Box<Details>,
-    pub automatic: bool,
-    pub identities: HashMap<String, TextIdentity>,
-}
-
-#[derive(Debug)]
-pub struct TextRetry {
-    pub claim: String,
-    pub member: String,
-    pub author: String,
-    pub owner: String,
-    pub identity: Option<TextIdentity>,
-    pub deadline: Option<i64>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct TextResult {
-    pub claim: String,
-    pub identity: TextIdentity,
-    pub route: Option<(Addr, u64)>,
-}
-
 impl Handle {
     pub async fn post_room_text(&self, post: Post, automatic: bool) -> Result<()> {
         self.space(Command::Text(post, automatic, None)).await

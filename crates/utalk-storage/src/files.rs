@@ -1,8 +1,8 @@
 use super::{Error, History, Peer, Result, TransferRecord, outbox};
 use serde::Deserialize;
 use sqlx::Row;
-use utalk_core::{GroupShare, Transfer};
 use utalk_domain::Stage;
+use utalk_domain::{GroupShare, Transfer};
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]

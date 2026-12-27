@@ -1,29 +1,10 @@
 //! Reconcile independent owner and member versions, and retry missing lists.
 use super::current;
 use crate::nwt_codec::group::{self, Info};
-use crate::rooms::{Book, Seat, State};
+use crate::rooms::{Seat, State};
 use crate::{Addr, Engine, Signal};
 use std::time::Duration;
 use tokio::time::Instant;
-
-impl Book {
-    pub(crate) fn reset_native(mut self) -> Self {
-        for seat in self.seats.values_mut() {
-            if let Some(n) = seat.native.as_mut() {
-                n.synced = seat.me == seat.room.owner && seat.state == State::Active;
-                n.requested = false;
-            }
-        }
-        self
-    }
-    pub(super) fn has_space(&self) -> bool {
-        self.seats
-            .values()
-            .filter(|s| s.native.is_some() && matches!(s.state, State::Invited | State::Active))
-            .count()
-            < 128
-    }
-}
 
 fn follows_owner(s: &Seat) -> bool {
     s.state == State::Active && s.room.owner != s.me && s.native.is_some()

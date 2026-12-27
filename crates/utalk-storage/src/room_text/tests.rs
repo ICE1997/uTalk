@@ -1,8 +1,8 @@
 use super::*;
 use crate::journal::{Journal, Notice};
-use utalk_core::{
-    Event,
-    rooms::{Classic, Delivery, Member, Room, TextPlan, Update, new_id},
+use utalk_domain::{
+    Classic, Event,
+    rooms::{Delivery, Member, Room, TextPlan, Update},
 };
 
 fn member(name: &str) -> Member {

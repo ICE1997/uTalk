@@ -1,8 +1,7 @@
 use super::*;
-use utalk_core::rooms::{Book, Seat};
 use utalk_domain::{
-    DocumentId, Stage,
-    rooms::{State, TransferSummary},
+    DocumentId, Seat, Stage,
+    rooms::{Book, State, TransferSummary},
 };
 
 impl History {

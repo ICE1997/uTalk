@@ -8,7 +8,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Notify;
-use utalk_core::network::{Interface, Plan, Preferences, interfaces};
+use utalk_core::network::{Interface, Plan, Preferences, PreferencesExt, interfaces};
 use utalk_storage::{History, Profile};
 
 pub static WAKE: Notify = Notify::const_new();

@@ -174,7 +174,8 @@ impl Engine {
         self.enqueue(uid.clone(), async move {
             if let Some(snapshot) = expected {
                 let mut file = source.for_validation().await;
-                if let Err(e) = snapshot.validate_file(&mut file).await {
+                if let Err(e) = crate::transfer::checked::validate_file(&snapshot, &mut file).await
+                {
                     return Job::Done(uid, Err(e));
                 }
             }

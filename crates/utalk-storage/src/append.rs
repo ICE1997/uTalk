@@ -4,7 +4,7 @@ mod quotes;
 use super::{Error, History, Message, Result, group_jobs, native_sent, promotion, room_text};
 use sqlx::SqliteConnection;
 use std::time::{SystemTime, UNIX_EPOCH};
-use utalk_core::Transfer;
+use utalk_domain::Transfer;
 use utalk_domain::{Client, DocumentId, Peer, Quote, rooms::Details};
 
 pub(super) enum Extra {

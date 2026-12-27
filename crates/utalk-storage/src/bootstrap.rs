@@ -48,7 +48,7 @@ pub(super) async fn initialize(db: &mut SqliteConnection) -> Result<bool> {
         .await?;
     }
     sqlx::query("INSERT OR IGNORE INTO installation VALUES(1,?)")
-        .bind(utalk_core::rooms::new_id())
+        .bind(crate::new_id())
         .execute(&mut *db)
         .await?;
     Ok(fts)

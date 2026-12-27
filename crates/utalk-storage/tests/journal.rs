@@ -1,6 +1,5 @@
 //! End-to-end event ordering and storage boundaries for the per-connection journal.
-use utalk_core::{Event, Transfer};
-use utalk_domain::{DocumentId, Peer, Stage};
+use utalk_domain::{DocumentId, Event, Peer, Stage, Transfer};
 use utalk_storage::{
     History,
     journal::{Journal, Notice, peer_key},

@@ -6,7 +6,7 @@ use super::*;
 use crate::transfer::{GroupFile, GroupFiles};
 use serde::Deserialize;
 use std::path::PathBuf;
-pub use text::{TextIdentity, TextPlan, TextResult, TextRetry};
+pub use utalk_domain::rooms::{Book, TextIdentity, TextPlan, TextResult, TextRetry, Update};
 use utalk_protocol::utalk::{Envelope, Wire};
 use utalk_protocol::{FileMeta, valid_id};
 use uuid::Uuid;
@@ -28,33 +28,6 @@ impl From<utalk_domain::InvalidRecipients> for Error {
     fn from(_: utalk_domain::InvalidRecipients) -> Self {
         INVALID_ROOM
     }
-}
-
-#[derive(Default)]
-pub struct Book {
-    pub me: String,
-    pub seats: HashMap<String, Seat>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub enum Update {
-    Roster(Seat),
-    Text(Box<TextPlan>),
-    TextResult(TextResult),
-    Message {
-        seat: Seat,
-        packet: u64,
-        text: String,
-        details: Box<Details>,
-        file: Option<Box<Transfer>>,
-    },
-    Recall {
-        addr: Addr,
-        room: Option<String>,
-        author: String,
-        target: String,
-        outgoing: bool,
-    },
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1,5 +1,6 @@
 //! Transport-independent file metadata and transfer snapshots.
-//! Plan is an in-memory dispatch capability, never stored or sent.
+//! The group invitation plan is in-memory only and skipped on serialization.
+use crate::GroupPlan;
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddrV4 as Addr, path::PathBuf};
 
@@ -68,14 +69,13 @@ pub enum Stage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub struct GroupShare<Plan> {
+pub struct GroupShare {
     #[serde(default)]
     pub durable: bool,
     #[serde(default)]
     pub auto_until: i64,
     #[serde(skip)]
-    pub plan: Option<Box<Plan>>,
+    pub plan: Option<Box<GroupPlan>>,
     #[serde(default)]
     pub repeated: bool,
     pub room: String,
@@ -85,10 +85,9 @@ pub struct GroupShare<Plan> {
     pub post: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub struct Transfer<Plan> {
+pub struct Transfer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_share: Option<Box<GroupShare<Plan>>>,
+    pub group_share: Option<Box<GroupShare>>,
     /// Document UUID for a single Classic group attachment (not a share ticket).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classic_document: Option<String>,
@@ -127,7 +126,7 @@ pub struct Transfer<Plan> {
     pub path: Option<PathBuf>,
 }
 
-impl<Plan> Transfer<Plan> {
+impl Transfer {
     /// Classic clients may display a cached inline image without a TCP pull.
     /// Never infer transferred bytes or a read receipt from this state.
     pub fn image_sent_without_download(&self) -> bool {

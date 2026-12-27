@@ -9,8 +9,7 @@ pub struct ReplyRef {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(bound(serialize = ""))]
-pub struct Message<Plan> {
+pub struct Message {
     pub device: Option<String>,
     /// Classic direct text segments and inline images share this identity.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,26 +25,24 @@ pub struct Message<Plan> {
     pub quote: Option<ReplyRef>,
     pub at: i64,
     pub status: Option<String>,
-    pub transfer: Option<Box<Transfer<Plan>>>,
+    pub transfer: Option<Box<Transfer>>,
 }
 
 #[derive(Debug, Serialize)]
-#[serde(bound(serialize = ""))]
-pub struct TransferRecord<Plan> {
+pub struct TransferRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<rooms::Details>,
     pub id: i64,
     pub key: String,
     pub at: i64,
-    pub item: Transfer<Plan>,
+    pub item: Transfer,
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(bound(serialize = ""))]
-pub struct Thread<Plan> {
+pub struct Thread {
     pub key: String,
     pub peer: Peer,
-    pub last: Message<Plan>,
+    pub last: Message,
     pub unread: i64,
     pub first_unread: Option<i64>,
     pub mentioned: bool,
@@ -53,8 +50,7 @@ pub struct Thread<Plan> {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(bound(serialize = ""))]
-pub struct Page<Plan> {
-    pub messages: Vec<Message<Plan>>,
+pub struct Page {
+    pub messages: Vec<Message>,
     pub more: bool,
 }

@@ -11,8 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
-use utalk_core::Transfer;
-use utalk_domain::Peer;
+use utalk_domain::{Peer, Transfer};
 
 mod append;
 mod archive;
@@ -43,6 +42,25 @@ pub use relocation::Relocated;
 use timeline::{message, native_sent};
 
 pub const PAGE_SIZE: i64 = 50;
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+#[cfg(test)]
+fn snapshot(
+    path: std::path::PathBuf,
+    size: u64,
+    items: Option<usize>,
+) -> utalk_domain::FileSnapshot {
+    utalk_domain::FileSnapshot {
+        path,
+        size,
+        items,
+        modified: SystemTime::UNIX_EPOCH,
+        digest: [0xA5; 32],
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -81,10 +99,7 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-pub type Message = utalk_domain::Message<utalk_core::GroupPlan>;
-pub type TransferRecord = utalk_domain::TransferRecord<utalk_core::GroupPlan>;
-pub type Thread = utalk_domain::Thread<utalk_core::GroupPlan>;
-pub type Page = utalk_domain::Page<utalk_core::GroupPlan>;
+pub use utalk_domain::{Message, Page, Thread, TransferRecord};
 
 #[derive(Clone)]
 pub struct History(SqlitePool, bool);

@@ -2,47 +2,24 @@
 //! a directory again to decide what to send after the user has confirmed it.
 use crate::{Error, Result};
 use std::{
-    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::SystemTime,
 };
 use tempfile::TempDir;
-use utalk_protocol::FileMeta;
+use utalk_domain::folder::{Entry, FolderManifest, ManifestBuilder, Selection, component};
+pub(crate) use utalk_domain::folder::{LIMIT, Names, invalid};
 
-pub(crate) const LIMIT: usize = 10_000;
-pub(crate) use utalk_domain::MAX_RELATIVE_PATH as PATH_LIMIT;
-const DEPTH: usize = 32;
-
+/// Only the transport can open the files in a validated selection.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Folder {
-    pub(crate) root: PathBuf,
-    pub(crate) entries: Arc<Vec<Entry>>,
-    pub(crate) meta: FileMeta,
-}
-#[derive(Debug, PartialEq)]
-pub(crate) struct Entry {
-    pub path: String,
-    pub directory: bool,
-    pub size: u64,
-    pub modified: SystemTime,
+pub struct Folder(pub(crate) FolderManifest);
+
+impl std::ops::Deref for Folder {
+    type Target = Selection;
+    fn deref(&self) -> &Selection {
+        self.0.selection()
+    }
 }
 
-pub(crate) fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "文件夹传输数据无效或不完整")
-}
-fn component(name: &str) -> io::Result<()> {
-    FileMeta {
-        id: 0,
-        name: name.into(),
-        size: 0,
-        image: false,
-        modified: 0,
-    }
-    .validate()
-    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "目录中含有不支持的文件名"))
-}
 fn check_type(path: &Path) -> io::Result<fs::Metadata> {
     let m = fs::symlink_metadata(path)?;
     #[cfg(windows)]
@@ -59,54 +36,6 @@ fn file_name(p: &Path) -> io::Result<String> {
     component(name)?;
     Ok(name.to_owned())
 }
-#[derive(Default)]
-pub(crate) struct Names {
-    entries: HashSet<String>,
-    dirs: std::collections::HashMap<String, String>,
-}
-impl Names {
-    /// Even implicit parent directories count towards the resource limit.
-    pub fn add(&mut self, path: &str, directory: bool) -> io::Result<PathBuf> {
-        if path.encode_utf16().count() > PATH_LIMIT {
-            return Err(io::Error::other("相对路径超过 299 个字符"));
-        }
-        let mut parts = path.split('\\').peekable();
-        let mut out = PathBuf::new();
-        let mut name = String::new();
-        let mut depth = 0;
-        while let Some(p) = parts.next() {
-            component(p)?;
-            depth += 1;
-            if depth > DEPTH {
-                return Err(io::Error::other("文件夹层级超过 32 层"));
-            }
-            out.push(p);
-            if !name.is_empty() {
-                name.push('\\')
-            }
-            name.push_str(p);
-            let key = name.to_uppercase();
-            if parts.peek().is_some() || directory {
-                if self.entries.contains(&key) && !self.dirs.contains_key(&key) {
-                    return Err(invalid());
-                }
-                if self.dirs.entry(key.clone()).or_insert_with(|| name.clone()) != &name {
-                    return Err(invalid());
-                }
-            } else if self.dirs.contains_key(&key) {
-                return Err(invalid());
-            }
-            if parts.peek().is_none() && !self.entries.insert(key) {
-                return Err(invalid());
-            }
-            if self.entries.len() > LIMIT || self.dirs.len() > LIMIT {
-                return Err(io::Error::other("文件夹最多支持 10000 项"));
-            }
-        }
-        Ok(out)
-    }
-}
-
 impl Folder {
     pub fn size(&self) -> u64 {
         self.meta.size
@@ -120,14 +49,12 @@ impl Folder {
             .map_err(io::Error::other)?
     }
     fn scan(root: PathBuf) -> Result<Self> {
-        let name = file_name(&root)?;
+        file_name(&root)?;
         if !check_type(&root)?.is_dir() {
             return Err(Error::File);
         }
-        let mut entries = vec![];
-        let mut names = Names::default();
+        let mut builder = ManifestBuilder::default();
         let mut stack = vec![(root.clone(), String::new())];
-        let mut size = 0u64;
         while let Some((parent, prefix)) = stack.pop() {
             if !check_type(&parent)?.is_dir() {
                 return Err(invalid().into());
@@ -141,37 +68,23 @@ impl Folder {
                 }
                 let path = format!("{prefix}{name}");
                 let directory = stat.is_dir();
-                names.add(&path, directory)?;
                 if directory {
                     stack.push((child, format!("{path}\\")))
                 }
                 let bytes = if directory { 0 } else { stat.len() };
-                size = size.checked_add(bytes).ok_or_else(invalid)?;
-                entries.push(Entry {
+                builder.push(Entry {
                     path,
                     directory,
                     size: bytes,
                     modified: stat.modified()?,
-                });
+                })?;
             }
         }
-        if size == 0 {
+        let manifest = builder.finish(root)?;
+        if manifest.selection().meta.size == 0 {
             return Err(Error::Folder("文件夹中至少需要一个非空文件"));
         }
-        entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        let meta = FileMeta {
-            id: 0,
-            name,
-            size,
-            image: false,
-            modified: 0,
-        };
-        meta.validate()?;
-        Ok(Self {
-            root,
-            entries: Arc::new(entries),
-            meta,
-        })
+        Ok(Self(manifest))
     }
     pub(crate) async fn verify(&self) -> Result<()> {
         if self != &Self::inspect(self.root.clone()).await? {

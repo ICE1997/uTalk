@@ -2,8 +2,10 @@
 //! identity pins are local only, and never reconstructed from a backup.
 use super::*;
 use std::collections::HashMap;
-use utalk_core::rooms::{self, Seat, TextIdentity, TextResult, TextRetry};
-use utalk_domain::rooms::{Details, Post, State};
+use utalk_domain::{
+    Seat,
+    rooms::{Details, Post, State, TextIdentity, TextResult, TextRetry},
+};
 
 #[cfg(test)]
 mod tests;
@@ -225,7 +227,7 @@ impl History {
         auto: bool,
     ) -> Result<Option<(Post, TextRetry)>> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let claim = rooms::new_id();
+        let claim = new_id();
         let Some(r) = sqlx::query(
             "UPDATE room_text_jobs SET claim=?,generation=generation+1
             WHERE message_id=? AND member=? AND generation=? AND claim IS NULL

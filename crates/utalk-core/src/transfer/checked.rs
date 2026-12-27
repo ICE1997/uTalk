@@ -1,18 +1,10 @@
 //! Local commitments for deferred direct transfers. No protocol fields change.
 use super::*;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::SystemTime};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileSnapshot {
-    pub path: PathBuf,
-    pub size: u64,
-    pub items: Option<usize>,
-    pub modified: SystemTime,
-    pub digest: [u8; 32],
-}
+pub use utalk_domain::FileSnapshot;
 
 pub(super) enum Content {
     File(Source),
@@ -48,26 +40,24 @@ async fn hash_file(
     Ok(())
 }
 
-impl FileSnapshot {
-    // Classic may wait minutes before accepting an offer, or request another
-    // download on the same ticket. Verify the handle we are going to send.
-    pub(super) async fn validate_file(&self, file: &mut File) -> io::Result<()> {
-        file.rewind().await?;
-        let mut h = Sha256::new();
-        hash_file(
-            file,
-            self.size,
-            self.modified,
-            &mut h,
-            &mut vec![0; 256 * 1024],
-        )
-        .await
-        .map_err(|_| io::Error::other("发送文件已变化"))?;
-        if <[u8; 32]>::from(h.finalize()) != self.digest {
-            return Err(io::Error::other("发送文件已变化"));
-        }
-        Ok(())
+// Classic may wait minutes before accepting an offer, or request another
+// download on the same ticket. Verify the handle we are going to send.
+pub(super) async fn validate_file(snapshot: &FileSnapshot, file: &mut File) -> io::Result<()> {
+    file.rewind().await?;
+    let mut h = Sha256::new();
+    hash_file(
+        file,
+        snapshot.size,
+        snapshot.modified,
+        &mut h,
+        &mut vec![0; 256 * 1024],
+    )
+    .await
+    .map_err(|_| io::Error::other("发送文件已变化"))?;
+    if <[u8; 32]>::from(h.finalize()) != snapshot.digest {
+        return Err(io::Error::other("发送文件已变化"));
     }
+    Ok(())
 }
 
 impl CheckedOffer {
@@ -86,11 +76,11 @@ impl CheckedOffer {
         let content = match &plan.tree {
             Some(t)
                 if meta.is_dir()
-                    && t.root == s.path
-                    && t.size() == s.size
-                    && Some(t.items()) == s.items =>
+                    && t.selection().root == s.path
+                    && t.selection().meta.size == s.size
+                    && Some(t.selection().entries.len()) == s.items =>
             {
-                Content::Folder(t.clone())
+                Content::Folder(Folder(t.clone()))
             }
             None if meta.is_file() && meta.len() == s.size && s.items.is_none() => {
                 let file = Source::open(s.path.clone(), false).await?;
@@ -206,7 +196,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("plan.bin");
         std::fs::write(&path, b"abcdef").unwrap();
-        let batch = GroupPlan::verified(CheckedOffer::inspect(&path).await.unwrap());
+        let batch = CheckedOffer::inspect(&path).await.unwrap().into_plan();
         let Content::File(mut a) = CheckedOffer::for_invitation(&batch).await.unwrap().content
         else {
             panic!()
@@ -224,7 +214,7 @@ mod tests {
             .unwrap()
             .set_modified(batch.snapshot.modified)
             .unwrap();
-        assert!(batch.snapshot.validate_file(&mut b.file).await.is_err());
+        assert!(validate_file(&batch.snapshot, &mut b.file).await.is_err());
         std::fs::write(&path, b"short").unwrap();
         assert!(CheckedOffer::for_invitation(&batch).await.is_err());
     }
@@ -246,7 +236,7 @@ mod tests {
             CheckedOffer::inspect(&root).await.unwrap().snapshot()
         );
         let mut handle = File::open(&p).await.unwrap();
-        file.validate_file(&mut handle).await.unwrap();
+        validate_file(&file, &mut handle).await.unwrap();
         assert_eq!(handle.stream_position().await.unwrap(), 0);
         std::fs::write(&p, b"xyz").unwrap();
         std::fs::File::options()
@@ -255,7 +245,7 @@ mod tests {
             .unwrap()
             .set_modified(file.modified)
             .unwrap();
-        assert!(file.validate_file(&mut handle).await.is_err());
+        assert!(validate_file(&file, &mut handle).await.is_err());
         assert_ne!(
             file.digest,
             CheckedOffer::inspect(&p).await.unwrap().snapshot().digest

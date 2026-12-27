@@ -2,8 +2,8 @@
 //! expected recipient address stay in SQLite, never in retry IPC arguments.
 use super::*;
 use std::net::SocketAddrV4;
-use utalk_core::{FileSnapshot, GroupTarget};
 use utalk_domain::rooms::Details;
+use utalk_domain::{FileSnapshot, GroupTarget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
@@ -292,20 +292,14 @@ impl History {
 mod tests {
     use super::*;
     use crate::journal::{Journal, Notice};
-    use utalk_core::{CheckedOffer, Event, GroupPlan, Stage, rooms::*};
+    use utalk_domain::{Classic, Event, GroupPlan, Seat, Stage, rooms::*};
 
     #[tokio::test]
     async fn durable_group_dispatch_survives_reopen_and_revokes_stale_claims() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("chat.db");
         let tree = dir.path().join("folder");
-        std::fs::create_dir(&tree).unwrap();
-        std::fs::write(tree.join("a"), b"abc").unwrap();
-        let source = CheckedOffer::inspect(&tree)
-            .await
-            .unwrap()
-            .snapshot()
-            .clone();
+        let source = crate::snapshot(tree.clone(), 3, Some(1));
         let db = History::open(&path).await?;
         let mut journal = Journal::new(db.clone(), None);
         let me = Member {

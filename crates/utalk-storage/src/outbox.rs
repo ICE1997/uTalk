@@ -1,6 +1,6 @@
 use super::*;
 use sqlx::Row;
-use utalk_core::FileSnapshot;
+use utalk_domain::FileSnapshot;
 use utalk_domain::{Client, Stage};
 
 #[derive(Debug, Serialize)]
@@ -533,8 +533,7 @@ mod tests {
     async fn only_the_current_unsubmitted_automatic_attachment_can_be_rearmed() -> Result<()> {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("file.bin");
-        std::fs::write(&path, b"data").unwrap();
-        let file = utalk_core::CheckedOffer::inspect(&path).await.unwrap();
+        let file = crate::snapshot(path, 4, None);
         let db = History::open(&tmp.path().join("released.db")).await?;
         let mut p = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
         p.nwt_uid = Some("a".repeat(32));
@@ -544,7 +543,7 @@ mod tests {
                 .schedule_files(
                     &key,
                     &p,
-                    std::slice::from_ref(file.snapshot()),
+                    std::slice::from_ref(&file),
                     Schedule {
                         manual,
                         ..Default::default()
@@ -576,20 +575,14 @@ mod tests {
     -> Result<()> {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("file.bin");
-        std::fs::write(&path, b"data").unwrap();
-        let file = utalk_core::CheckedOffer::inspect(&path).await.unwrap();
+        let file = crate::snapshot(path, 4, None);
         let db = History::open(&tmp.path().join("queue.db")).await?;
         let mut p = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
         p.nwt_uid = Some("a".repeat(32));
         let key = journal::peer_key(&p)?;
         db.enqueue_text(&key, &p, "text").await?;
         let ids = db
-            .schedule_files(
-                &key,
-                &p,
-                &[file.snapshot().clone(), file.snapshot().clone()],
-                Schedule::default(),
-            )
+            .schedule_files(&key, &p, &[file.clone(), file], Schedule::default())
             .await?;
         assert!(
             db.claim_attachment(&key, &p, ids[0], "first", false)
