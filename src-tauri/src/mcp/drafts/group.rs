@@ -1,6 +1,9 @@
 //! Resolve group identities only inside the desktop. MCP member handles are scoped
 //! to the grant and conversation; room IDs, addresses and device IDs never leave it.
-use super::*;
+use crate::mcp::{BAD_QUERY, Grant, STORAGE, Scope, Store, query};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, sync::Arc};
 use utalk_core::rooms::{Member, Seat, State as Membership};
 
 pub(super) const ROOM_CHANGED: &str = "群成员或群资料已变化，请核实后重新提交";

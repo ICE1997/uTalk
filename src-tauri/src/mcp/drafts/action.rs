@@ -1,5 +1,7 @@
 //! Authorized local tasks never enter a network transport.
-use super::*;
+use super::{INVALID, SOURCE, Status, validate};
+use crate::mcp::{DENIED, STORAGE, Store, now};
+use utalk_core::Peer;
 
 pub(super) fn validate_action(text: &str, due: Option<i64>) -> Result<(), String> {
     validate(text)?;
@@ -50,12 +52,7 @@ impl Store {
         let _guard = self.changes.lock().await;
         let (proposal, days) = {
             let mut l = self.live.lock().unwrap();
-            if (self.access)().map(|a| a.0) != Some(epoch)
-                || version != l.version
-                || !l.registry.enabled
-            {
-                return Err(DENIED.into());
-            }
+            self.draft_policy(&l, epoch, version)?;
             l.prune();
             let d = l.find_draft(id)?.clone();
             if d.status != Status::Preparing || !d.action {
@@ -83,13 +80,8 @@ impl Store {
         let quote = self.draft_quote(key, Some(source), days).await?;
         {
             let mut l = self.live.lock().unwrap();
-            let (current, policy) = (self.access)().ok_or(DENIED)?;
-            if epoch != current
-                || l.version != version
-                || !l.registry.enabled
-                || policy.blocked(&peer)
-                || policy.changed(&peer)
-            {
+            let policy = self.draft_policy(&l, epoch, version)?;
+            if policy.blocked(&peer) || policy.changed(&peer) {
                 return Err(DENIED.into());
             }
             l.prune();

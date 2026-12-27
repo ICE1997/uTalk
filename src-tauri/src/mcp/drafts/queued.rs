@@ -1,7 +1,14 @@
 //! An offline text belongs to both an outbox row and the originating MCP grant.
 //! Only the broker may claim it, using the same identity check as desktop text.
 //! Dropping either the grant or the local row cancels the intent.
-use super::*;
+use super::{Status, recipient};
+use crate::{
+    mcp::{DENIED, Live, Store, now},
+    security::Vault,
+};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tauri::{Emitter, Manager};
+use utalk_core::Peer;
 
 pub(super) const TTL: Duration = Duration::from_secs(24 * 60 * 60);
 

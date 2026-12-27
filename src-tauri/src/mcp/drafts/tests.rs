@@ -136,6 +136,51 @@ async fn grants_default_to_read_only_and_sends_never_cross_clients() {
 }
 
 #[tokio::test]
+async fn full_client_queue_allows_idempotent_reads_but_no_duplicate_submission() {
+    let f = Fixture::new().await;
+    let b = &f.bridge;
+    let key = seed(b, 4195, "收件人", "测试原文").await;
+    let (token, _, scope) = f.authorize("A", &key).await;
+    let (other, _, second) = f.authorize("B", &key).await;
+    let request = |scope: &str, id: usize, text: usize| json!({"conversation_id":scope,"request_id":format!("r{id}"),"text":format!("正文{text}")});
+    let mut records = Vec::new();
+    for i in 0..8 {
+        records.push(
+            stage(b, &token, "send_message", request(&scope, i, i))
+                .await
+                .unwrap(),
+        );
+    }
+    let mut implicit = request(&scope, 0, 0);
+    implicit.as_object_mut().unwrap().remove("request_id");
+    for args in [request(&scope, 0, 0), implicit] {
+        assert_eq!(
+            stage(b, &token, "send_message", args).await.unwrap(),
+            records[0]
+        );
+    }
+    for (args, reason) in [
+        (request(&scope, 0, 9), "request_id 已对应另一条请求"),
+        (
+            request(&scope, 9, 0),
+            "已存在相同的发送请求，请使用原 request_id 查询",
+        ),
+        (request(&scope, 9, 9), "并发提交过多，请稍后重试"),
+    ] {
+        assert_eq!(
+            stage(b, &token, "send_message", args).await.unwrap_err(),
+            reason
+        );
+    }
+    let separate = stage(b, &other, "send_message", request(&second, 0, 0))
+        .await
+        .unwrap();
+    assert_ne!(separate["send_id"], records[0]["send_id"]);
+    assert_eq!(b.desktop_drafts().unwrap().len(), 9);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn expired_locked_disconnected_and_removed_sources_are_never_sent() {
     let f = Fixture::new().await;
     let b = &f.bridge;
