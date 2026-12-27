@@ -81,13 +81,13 @@ pub async fn send_batch(
     let batch = Broadcast::new(peers, text, !tokens.is_empty()).map_err(err)?;
     let (handle, files) = {
         let mut slot = state.lock().await;
-        let session = slot.session.as_mut().ok_or("已断开连接")?;
+        let handle = slot.session.as_ref().ok_or("已断开连接")?.node.clone();
         let files = if tokens.is_empty() {
             vec![]
         } else {
-            crate::selection::take_selected(&mut session.picked, &tokens)?
+            crate::selection::take_selected(&mut slot.picked, &tokens)?
         };
-        (session.node.clone(), files)
+        (handle, files)
     };
     let sources: Vec<_> = files.iter().map(crate::selection::Picked::source).collect();
     Ok(batch.submit(&handle, &sources).await)

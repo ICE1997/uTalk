@@ -3,7 +3,6 @@
 use super::{
     Connection,
     dialogs::{Picker, pick},
-    node,
 };
 use serde::Serialize;
 use std::{path::PathBuf, time::SystemTime};
@@ -97,7 +96,6 @@ pub async fn choose_files(
     drop_token: Option<String>,
     folder: Option<bool>,
 ) -> Result<Vec<Picked>, String> {
-    let handle = node(&state).await?;
     let paths = if let Some(id) = drop_token {
         window
             .state::<DropSlot>()
@@ -120,12 +118,7 @@ pub async fn choose_files(
     };
     let files = inspect(paths).await?;
     let mut slot = state.lock().await;
-    let session = slot
-        .session
-        .as_mut()
-        .filter(|s| s.node.same_session(&handle))
-        .ok_or("已断开连接")?;
-    remember(&mut session.picked, &files);
+    remember(&mut slot.picked, &files);
     Ok(files)
 }
 
@@ -147,13 +140,9 @@ pub async fn preview_selection(
     let file = state
         .lock()
         .await
-        .session
-        .as_ref()
-        .and_then(|s| {
-            s.picked
-                .iter()
-                .find(|f| f.token == token && f.folder.is_none() && f.size <= 16 * 1024 * 1024)
-        })
+        .picked
+        .iter()
+        .find(|f| f.token == token && f.folder.is_none() && f.size <= 16 * 1024 * 1024)
         .cloned()
         .ok_or("请重新选择图片")?;
     file.check().await?;
@@ -407,6 +396,23 @@ pub(crate) async fn verify_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn draft_token_survives_disconnect_but_not_reuse_or_process_replacement() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("note.txt");
+        std::fs::write(&path, "notes").unwrap();
+        let selected = inspect(vec![path]).await.unwrap();
+        let tokens = [selected[0].token.clone()];
+        let mut link = crate::network::Link::default();
+        remember(&mut link.picked, &selected);
+        link.disconnect().await.unwrap();
+        let mut fresh = crate::network::Link::default();
+        assert!(take_selected(&mut fresh.picked, &tokens).is_err());
+        let files = take_selected(&mut link.picked, &tokens).unwrap();
+        files[0].check().await.unwrap();
+        assert!(take_selected(&mut link.picked, &tokens).is_err());
+    }
+
     #[tokio::test]
     async fn only_confirmed_files_are_consumed_once() {
         let d = tempfile::tempdir().unwrap();

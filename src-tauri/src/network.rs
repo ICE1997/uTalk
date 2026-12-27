@@ -17,6 +17,8 @@ const PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Link {
+    // Picker tokens belong to editor drafts and survive a socket replacement.
+    pub(super) picked: Vec<crate::selection::Picked>,
     pub session: Option<Session>,
     lan: Option<(String, Preferences)>,
     plan: Option<Plan>,

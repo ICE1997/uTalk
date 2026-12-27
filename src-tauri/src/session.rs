@@ -1,7 +1,5 @@
 //! Desktop session lifetime. A connection owns one engine, event writer and dispatcher.
-use crate::{
-    events::write_events, loopback::loopback, network, outbox, rooms, security, selection,
-};
+use crate::{events::write_events, loopback::loopback, network, outbox, rooms, security};
 use tauri::{AppHandle, Manager, State};
 use tokio::{
     sync::{Mutex, mpsc},
@@ -13,7 +11,6 @@ use utalk_storage::{History, journal::Journal};
 
 pub(super) struct Session {
     pub(super) node: Handle,
-    pub(super) picked: Vec<selection::Picked>,
     pub(super) echo: Option<Handle>,
     pub(super) delivery: Delivery,
     writer: JoinHandle<Result<(), String>>,
@@ -141,7 +138,6 @@ pub(super) async fn start_session(
         echo,
         writer,
         delivery,
-        picked: Vec::new(),
     };
     if let Err(e) = session.node.discover().await {
         let _ = session.close().await;

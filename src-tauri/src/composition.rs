@@ -340,15 +340,13 @@ pub(crate) async fn send_composition(
         if draft.key != key || draft.peer.changed {
             return Err("收件人已变化，请重新确认".into());
         }
+        let handle = session.node.clone();
         let selected = if tokens.is_empty() {
             Vec::new()
         } else {
-            take_selected(&mut session.picked, &tokens)?
+            take_selected(&mut slot.picked, &tokens)?
         };
-        (
-            session.node.clone(),
-            std::collections::VecDeque::from(selected),
-        )
+        (handle, std::collections::VecDeque::from(selected))
     };
     let result = async {
         for f in &selected {
@@ -357,16 +355,9 @@ pub(crate) async fn send_composition(
         Ok(draft.submit(&app, &db, &handle, &mut selected).await)
     }
     .await;
-    // Failed and unsubmitted selections are valid only for the original connection.
-    if !selected.is_empty()
-        && let Some(session) = state
-            .lock()
-            .await
-            .session
-            .as_mut()
-            .filter(|s| s.node.same_session(&handle))
-    {
-        remember(&mut session.picked, selected.make_contiguous());
+    // The unsent tail still belongs to the draft, even after a reconnect.
+    if !selected.is_empty() {
+        remember(&mut state.lock().await.picked, selected.make_contiguous());
     }
     result
 }
