@@ -2274,7 +2274,23 @@ async fn only_confirmed_interruptions_rearm_automatic_attachments() {
                 .unwrap();
             item.stage = Stage::Cancelled;
             item.interrupted = interrupted;
-            j.push(Event::Transfer { item }).await.unwrap();
+            let Some(Notice::Transfer { item, .. }) =
+                j.push(Event::Transfer { item }).await.unwrap()
+            else {
+                panic!("expected terminal notice");
+            };
+            assert_eq!(item.outbox_managed, interrupted && !manual);
+            assert_eq!(
+                db.transfer(&uid).await.unwrap().outbox_managed,
+                item.outbox_managed
+            );
+            assert_eq!(
+                serde_json::to_value(&item)
+                    .unwrap()
+                    .get("outbox_managed")
+                    .is_some(),
+                item.outbox_managed
+            );
             let after = db.queued_texts(&key).await.unwrap();
             if !interrupted || manual {
                 assert!(after.is_empty());

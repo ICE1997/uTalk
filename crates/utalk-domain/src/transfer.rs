@@ -129,6 +129,9 @@ pub struct Transfer {
     pub paused: bool,
     #[serde(default)]
     pub interrupted: bool,
+    /// 本机已把这次中断交还给待发任务，历史记录不再单独提示重试。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outbox_managed: bool,
     #[serde(default)]
     pub items: u64,
     #[serde(default)]

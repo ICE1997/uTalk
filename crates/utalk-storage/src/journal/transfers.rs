@@ -1,16 +1,14 @@
 use super::{Journal, Notice, Recipient};
 use crate::{Error, Extra, Result, rooms::MemberStatus};
 use utalk_domain::Stage;
-use utalk_domain::{GroupShare, Transfer};
+use utalk_domain::Transfer;
 
 impl Journal {
     pub(super) async fn transfer(&mut self, item: Transfer) -> Result<Option<Notice>> {
         // A repeated offer refers to the original group card. Never let stale
         // group traffic fall through to direct-message creation.
-        if let Some(link) = &item.group_share
-            && item.stage == Stage::Waiting
-        {
-            return self.reopen_group(&item, link).await.map(Some);
+        if item.group_share.is_some() && item.stage == Stage::Waiting {
+            return self.reopen_group(item).await.map(Some);
         }
         if let Some(recipient) = self.uploads.get(&item.uid).cloned() {
             return self.member_transfer(item, recipient).await.map(Some);
@@ -30,20 +28,21 @@ impl Journal {
         Err(Error::NoPeer)
     }
 
-    async fn reopen_group(&mut self, item: &Transfer, link: &GroupShare) -> Result<Notice> {
+    async fn reopen_group(&mut self, mut item: Transfer) -> Result<Notice> {
+        let link = item.group_share.as_deref().ok_or(Error::Missing)?;
         let key = format!("room:{}", link.room);
         let message = if item.outgoing {
             let (row, index) = self.db.group_recipient(&key, link, &item.uid).await?;
             let message = self
                 .db
-                .delivered_to(&key, row, index, MemberStatus::Pending, Some(item))
+                .delivered_to(&key, row, index, MemberStatus::Pending, Some(&item))
                 .await?;
             self.uploads
                 .insert(item.uid.clone(), Recipient::new(&key, row, index));
             message
         } else {
             let row = self.db.group_download(&key, link, &item.uid).await?;
-            self.db.finish_file(item).await?;
+            self.db.finish_file(&mut item).await?;
             self.transfers.insert(item.uid.clone(), key.clone());
             // The original row can be outside the recent-transfers window.
             self.db.get_message(&key, row).await?
@@ -93,7 +92,7 @@ impl Journal {
         })
     }
 
-    async fn tracked_transfer(&mut self, item: Transfer, key: String) -> Result<Notice> {
+    async fn tracked_transfer(&mut self, mut item: Transfer, key: String) -> Result<Notice> {
         // Byte progress is live only. A Classic image acknowledgement matters
         // even when a cached recipient never requests the bytes.
         match item.stage {
@@ -101,7 +100,7 @@ impl Journal {
             Stage::Queued | Stage::Waiting | Stage::Transferring => {}
             _ => {
                 self.transfers.remove(&item.uid);
-                self.db.finish_file(&item).await?;
+                self.db.finish_file(&mut item).await?;
             }
         }
         Ok(Notice::Transfer { key, item })

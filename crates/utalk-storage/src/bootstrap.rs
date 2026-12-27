@@ -84,6 +84,16 @@ pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
     sqlx::query("DELETE FROM outbox WHERE state='waiting' AND id IN (SELECT id FROM outbox_mcp)")
         .execute(&mut *db)
         .await?;
+    // 崩溃前已交接的待发文件只有待发任务能报告结果未知。不要再把同一次
+    // 邀请显示为可手动续传的中断。关联严格使用这次认领的传输 UID。
+    sqlx::query(
+        "UPDATE attachments SET data=json_set(data,'$.outbox_managed',json('true'))
+         WHERE uid IN (SELECT transfer_uid FROM outbox_files JOIN outbox USING(id)
+                       WHERE state='sending' AND transfer_uid IS NOT NULL)
+           AND json_extract(data,'$.stage') IN ('queued','waiting','transferring')",
+    )
+    .execute(&mut *db)
+    .await?;
     sqlx::query("UPDATE outbox SET state='unknown' WHERE state='sending'")
         .execute(&mut *db)
         .await?;

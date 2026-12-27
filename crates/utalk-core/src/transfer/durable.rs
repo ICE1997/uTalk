@@ -186,6 +186,7 @@ impl Engine {
             elapsed_ms: 0,
             paused: false,
             interrupted: false,
+            outbox_managed: false,
             items: offer.snapshot.items.unwrap_or_default() as u64,
             items_done: 0,
             image_acknowledged: false,

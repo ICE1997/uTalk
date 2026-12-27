@@ -206,7 +206,7 @@ impl History {
 // explicit cancel, expired invitation, crash or missing receipt is never retried.
 pub(crate) async fn complete_attachment(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    item: &Transfer,
+    item: &mut Transfer,
 ) -> Result<()> {
     let claim = sqlx::query_as::<_, (i64, bool, i64)>(
         "SELECT f.id,recover,attempts FROM outbox_files f JOIN outbox USING(id)
@@ -231,6 +231,8 @@ pub(crate) async fn complete_attachment(
             .bind(id)
             .execute(&mut **tx)
             .await?;
+        // 只有此处知道准确的认领关系。待发记录负责之后的重邀、失败或过期。
+        item.outbox_managed = true;
     } else {
         sqlx::query("DELETE FROM outbox WHERE id=?")
             .bind(id)

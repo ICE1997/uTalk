@@ -60,6 +60,7 @@ impl Pool {
             elapsed_ms: 0,
             paused: false,
             interrupted: false,
+            outbox_managed: false,
             items: 0,
             items_done: 0,
             stage: if deferred.is_some() {

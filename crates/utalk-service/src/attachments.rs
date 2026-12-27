@@ -342,6 +342,7 @@ pub async fn retry(
         return Err(Error::Invalid("文件来自旧地址，请核对收件人后重新选择文件"));
     }
     if key.starts_with("room:")
+        || item.outbox_managed
         || item.folder
         || !item.outgoing
         || !matches!(
