@@ -121,7 +121,7 @@ export function Contacts({
   // attached scroll element as state so the first measurement always runs.
   const [viewport, setViewport] = useState<HTMLElement | null>(null);
   const pending = recent && filter === "待处理";
-  const { reasons, warning } = usePendingThreads(recent);
+  const { reasons, warning } = usePendingThreads(recent, pending);
   const groups = useMemo(
     () => (grouped ? categories(peers) : []),
     [grouped, peers],

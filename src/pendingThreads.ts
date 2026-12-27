@@ -2,12 +2,16 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { usePersonal } from "./personal";
-import { groupRecipients, useSession, type Contact } from "./session";
-
-type Queued = { key: string };
+import { useShallow } from "zustand/react/shallow";
+import {
+  groupRecipients,
+  useSession,
+  type Contact,
+  type TransferRecord,
+} from "./session";
 
 function useQueuedThreads(enabled: boolean) {
-  const [queued, setQueued] = useState<Set<string>>(() => new Set());
+  const [queued, setQueued] = useState<string[]>([]);
   const [warning, warn] = useState(false);
   useEffect(() => {
     if (!enabled || !isTauri()) return;
@@ -16,18 +20,20 @@ function useQueuedThreads(enabled: boolean) {
     async function load() {
       if (!live) return;
       const token = ++generation;
-      const results = await Promise.allSettled([
-        invoke<Queued[]>("all_queued"),
-        invoke<Queued[]>("room_text_tasks"),
-      ]);
-      if (live && token === generation) {
-        // The outbox includes text and per-member rows. Store only thread IDs.
-        const keys = new Set<string>();
-        for (const result of results)
-          if (result.status === "fulfilled")
-            for (const row of result.value) keys.add(row.key);
-        setQueued(keys);
-        warn(results.some((result) => result.status === "rejected"));
+      try {
+        const keys = await invoke<string[]>("queued_thread_keys");
+        if (!live || token !== generation) return;
+        // SQLite returns sorted, unique keys. Editing an item or retrying
+        // one member usually leaves the list of affected threads unchanged.
+        setQueued((old) =>
+          old.length === keys.length && old.every((key, i) => key === keys[i])
+            ? old
+            : keys,
+        );
+        warn(false);
+      } catch {
+        // Keep the last successful snapshot until the next event or focus.
+        if (live && token === generation) warn(true);
       }
     }
     let frame = 0;
@@ -52,9 +58,26 @@ function useQueuedThreads(enabled: boolean) {
   return { queued, warning: enabled && warning };
 }
 
-export function usePendingThreads(enabled: boolean) {
-  const marks = usePersonal((s) => (enabled ? s.marks : null));
-  const transfers = useSession((s) => (enabled ? s.transfers : null));
+function needsAttention(row: TransferRecord) {
+  const { item } = row;
+  return (
+    (!item.outgoing && item.stage === "waiting") ||
+    item.interrupted ||
+    item.stage === "failed" ||
+    (item.group_share?.durable &&
+      groupRecipients(row).some((d) =>
+        ["failed", "interrupted", "changed"].includes(d.status),
+      ))
+  );
+}
+
+export function usePendingThreads(enabled: boolean, pending: boolean) {
+  // Regular recents only need queued keys. Progress on unrelated files
+  // should not invalidate the filtered list or its sort order either.
+  const marks = usePersonal((s) => (pending ? s.marks : null));
+  const transfers = useSession(
+    useShallow((s) => (pending ? s.transfers.filter(needsAttention) : null)),
+  );
   const { queued, warning } = useQueuedThreads(enabled);
   const reasons = useMemo(() => {
     const result = new Map<string, string>();
@@ -62,16 +85,7 @@ export function usePendingThreads(enabled: boolean) {
     for (const row of transfers ?? []) {
       const { key, item } = row;
       if (!item.outgoing && item.stage === "waiting") result.set(key, "待接收");
-      else if (
-        !result.has(key) &&
-        (item.interrupted ||
-          item.stage === "failed" ||
-          (item.group_share?.durable &&
-            groupRecipients(row).some((d) =>
-              ["failed", "interrupted", "changed"].includes(d.status),
-            )))
-      )
-        result.set(key, "传输异常");
+      else if (!result.has(key)) result.set(key, "传输异常");
     }
     for (const row of marks ?? []) {
       if (row.action) result.set(row.key, "待办");

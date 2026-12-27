@@ -20,6 +20,34 @@ pub struct Queued {
     pub expires: Option<i64>,
 }
 
+const EXPIRE: &str = "UPDATE outbox SET state='expired'
+    WHERE state IN ('waiting','manual','failed') AND expires<=unixepoch()";
+const QUEUED: &str = "SELECT o.id,thread,body,state,expires,attempts,identity GLOB 'mcp:*' AS mcp,
+    json_extract(snapshot,'$.size') AS bytes,json_extract(snapshot,'$.items') AS items";
+
+impl sqlx::FromRow<'_, SqliteRow> for Queued {
+    fn from_row(r: &SqliteRow) -> std::result::Result<Self, sqlx::Error> {
+        let file = if let Some(attempts) = r.try_get::<Option<i64>, _>("attempts")? {
+            Some(FileInfo {
+                size: r.try_get::<i64, _>("bytes")? as u64,
+                items: r.try_get::<Option<i64>, _>("items")?.map(|n| n as usize),
+                attempts,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            id: r.try_get("id")?,
+            key: r.try_get("thread")?,
+            mcp: r.try_get("mcp")?,
+            file,
+            body: r.try_get("body")?,
+            state: r.try_get("state")?,
+            expires: r.try_get("expires")?,
+        })
+    }
+}
+
 fn identity(p: &Peer) -> Option<String> {
     if p.changed {
         return None;
@@ -204,43 +232,52 @@ impl History {
         .fetch_optional(&self.0)
         .await?)
     }
+    /// Direct entries stay visible in every state, even after their contact
+    /// disappears. No need to expire or load their contents for this filter.
+    pub async fn queued_thread_keys(&self) -> Result<Vec<String>> {
+        let mut query = sqlx::QueryBuilder::new("SELECT thread FROM outbox UNION SELECT m.thread");
+        Ok(query
+            .push(room_text::REVIEWABLE_JOBS)
+            .push(" ORDER BY 1")
+            .build_query_scalar()
+            .fetch_all(&self.0)
+            .await?)
+    }
+
     pub async fn queued_texts(&self, key: &str) -> Result<Vec<Queued>> {
         self.outbox_rows(Some(key)).await
     }
 
     pub async fn outbox_rows(&self, key: Option<&str>) -> Result<Vec<Queued>> {
-        sqlx::query("UPDATE outbox SET state='expired' WHERE (?1 IS NULL OR thread=?1) AND state IN ('waiting','manual','failed') AND expires<=unixepoch()").bind(key).execute(&self.0).await?;
-        let rows = sqlx::query(
-            "SELECT o.id,thread,body,state,expires,attempts,identity GLOB 'mcp:*' AS mcp,
-            json_extract(snapshot,'$.size') AS bytes,json_extract(snapshot,'$.items') AS items
-            FROM outbox o LEFT JOIN outbox_files f ON o.id=f.id
-            WHERE (?1 IS NULL OR thread=?1) ORDER BY o.id",
-        )
-        .bind(key)
-        .fetch_all(&self.0)
-        .await?;
-        rows.into_iter()
-            .map(|r| {
-                let file = if let Some(attempts) = r.try_get::<Option<i64>, _>("attempts")? {
-                    Some(FileInfo {
-                        size: r.try_get::<i64, _>("bytes")? as u64,
-                        items: r.try_get::<Option<i64>, _>("items")?.map(|n| n as usize),
-                        attempts,
-                    })
-                } else {
-                    None
-                };
-                Ok(Queued {
-                    id: r.try_get("id")?,
-                    key: r.try_get("thread")?,
-                    mcp: r.try_get("mcp")?,
-                    file,
-                    body: r.try_get("body")?,
-                    state: r.try_get("state")?,
-                    expires: r.try_get("expires")?,
-                })
-            })
-            .collect()
+        let mut expire = sqlx::QueryBuilder::new(EXPIRE);
+        let mut rows = sqlx::QueryBuilder::new(QUEUED);
+        rows.push(" FROM outbox o LEFT JOIN outbox_files f ON o.id=f.id");
+        // A nullable OR predicate prevents SQLite from seeking queued_for.
+        if let Some(key) = key {
+            expire.push(" AND thread=").push_bind(key);
+            rows.push(" WHERE o.thread=").push_bind(key);
+        }
+        expire.build().execute(&self.0).await?;
+        Ok(rows
+            .push(" ORDER BY o.id")
+            .build_query_as()
+            .fetch_all(&self.0)
+            .await?)
+    }
+
+    /// Files already submitted have a live transfer card in the timeline.
+    pub async fn queued_files(&self) -> Result<Vec<Queued>> {
+        sqlx::QueryBuilder::new(EXPIRE)
+            .push(" AND id IN (SELECT id FROM outbox_files)")
+            .build()
+            .execute(&self.0)
+            .await?;
+        Ok(sqlx::QueryBuilder::new(QUEUED)
+            .push(" FROM outbox_files f JOIN outbox o ON o.id=f.id")
+            .push(" WHERE o.state!='sending' ORDER BY f.id")
+            .build_query_as()
+            .fetch_all(&self.0)
+            .await?)
     }
     pub async fn cancel_text(&self, key: &str, id: i64) -> Result<()> {
         if sqlx::query("DELETE FROM outbox WHERE thread=? AND id=? AND state!='sending'")
@@ -467,6 +504,50 @@ pub(super) async fn complete_attachment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn file_projection_excludes_text_and_submitted_offers_and_expires_only_files()
+    -> Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("file.bin");
+        std::fs::write(&path, b"data").unwrap();
+        let file = utalk_core::CheckedOffer::inspect(&path).await.unwrap();
+        let db = History::open(&tmp.path().join("queue.db")).await?;
+        let mut p = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
+        p.nwt_uid = Some("a".repeat(32));
+        let key = journal::peer_key(&p)?;
+        db.enqueue_text(&key, &p, "text").await?;
+        let ids = db
+            .schedule_files(
+                &key,
+                &p,
+                &[file.snapshot().clone(), file.snapshot().clone()],
+                Schedule::default(),
+            )
+            .await?;
+        assert!(
+            db.claim_attachment(&key, &p, ids[0], "first", false)
+                .await?
+        );
+        sqlx::query("UPDATE outbox SET expires=1 WHERE state='waiting'")
+            .execute(&db.0)
+            .await?;
+        assert_eq!(db.queued_thread_keys().await?, [key.as_str()]);
+        let files = db.queued_files().await?;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].id, ids[1]);
+        assert_eq!(files[0].state, "expired");
+        assert_eq!(files[0].file.as_ref().unwrap().size, 4);
+        let state: String = sqlx::query_scalar("SELECT state FROM outbox WHERE body='text'")
+            .fetch_one(&db.0)
+            .await?;
+        assert_eq!(state, "waiting");
+        let rows = db.queued_texts(&key).await?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].state, "expired");
+        assert_eq!(rows[1].state, "sending");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn mcp_text_requires_its_own_claim_and_cannot_be_edited_into_a_desktop_send() -> Result<()>

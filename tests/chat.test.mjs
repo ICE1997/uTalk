@@ -767,8 +767,18 @@ function desktop() {
           handlers["utalk-outbox"]?.(args.key);
           return before - window.roomTasks.length;
         }
-        case "all_queued":
-          return window.outbox ?? [];
+        case "queued_thread_keys":
+          return [
+            ...new Set(
+              [...(window.outbox ?? []), ...(window.roomTasks ?? [])].map(
+                (r) => r.key,
+              ),
+            ),
+          ];
+        case "queued_files":
+          return (window.outbox ?? []).filter(
+            (r) => r.file && r.state !== "sending",
+          );
         case "queued_texts":
           return (window.outbox ?? []).filter((i) => i.key === args.key);
         case "pick_pending":
@@ -1402,9 +1412,20 @@ test("会话增强：未读和提及筛选，待处理随单聊和群聊待发�
   await shot("chat-filter");
   const reads = () =>
     page.evaluate(
-      () => window.calls.filter((c) => c.cmd === "all_queued").length,
+      () => window.calls.filter((c) => c.cmd === "queued_thread_keys").length,
     );
   const before = await reads();
+  assert.ok(before > 0);
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some(
+        (c) =>
+          c.cmd === "all_queued" ||
+          (c.cmd === "room_text_tasks" && !c.args?.key),
+      ),
+    ),
+    false,
+  );
   await page.evaluate(() => window.receiveNwt("2"));
   await recent.locator(".unread").filter({ hasText: "2" }).waitFor();
   assert.equal(await reads(), before);

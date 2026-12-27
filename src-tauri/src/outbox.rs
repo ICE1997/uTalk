@@ -135,8 +135,13 @@ fn selected(
     Ok(files)
 }
 #[tauri::command]
-pub(crate) async fn all_queued(db: State<'_, History>) -> Result<Vec<Queued>, String> {
-    db.outbox_rows(None).await.map_err(|e| e.to_string())
+pub(crate) async fn queued_thread_keys(db: State<'_, History>) -> Result<Vec<String>, String> {
+    db.queued_thread_keys().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn queued_files(db: State<'_, History>) -> Result<Vec<Queued>, String> {
+    db.queued_files().await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

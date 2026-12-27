@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { memo, useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useDialogFocus } from "./useDialogFocus";
@@ -13,7 +13,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { useSession, displayName, peerInfo } from "./session";
-import { describe, ready, type Item } from "./Outbox";
+import { describe, ready, type Item } from "./QueuedTexts";
 import { formatSize } from "./Transfers";
 
 type Filter = {
@@ -23,6 +23,10 @@ type Filter = {
   outgoing?: boolean;
   query: string;
 };
+
+const waitingToSend = (i: Item) =>
+  i.state === "waiting" || i.state === "manual";
+
 export function usePendingFiles(f: Filter) {
   const [rows, set] = useState<Item[]>([]);
   const [error, report] = useState("");
@@ -30,9 +34,9 @@ export function usePendingFiles(f: Filter) {
   const load = useCallback(async () => {
     const id = ++serial.current;
     try {
-      const data = await invoke<Item[]>("all_queued");
+      const data = await invoke<Item[]>("queued_files");
       if (serial.current === id) {
-        set(data.filter((i) => i.file && i.state !== "sending"));
+        set(data);
         report("");
       }
     } catch (e) {
@@ -45,44 +49,62 @@ export function usePendingFiles(f: Filter) {
     ["all", "offline", "failed", "interrupted"].includes(f.status);
   useEffect(() => {
     if (!enabled || !isTauri()) return;
-    const sub = listen<string>("utalk-outbox", () => void load());
-    void load();
+    let live = true;
+    let frame = 0;
+    const sub = listen("utalk-outbox", () => {
+      if (!live || frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        void load();
+      });
+    });
+    void sub
+      .then(() => {
+        if (live) void load();
+      })
+      .catch((e) => {
+        if (live) report(String(e));
+      });
     return () => {
+      live = false;
+      cancelAnimationFrame(frame);
       serial.current++;
-      void sub.then((off) => off());
+      void sub.then((off) => off()).catch(() => {});
     };
   }, [enabled, load]);
   useEffect(() => {
-    const times = rows
-      .filter((i) => i.state === "waiting" || i.state === "manual")
-      .flatMap((i) => (i.expires ? [i.expires] : []));
-    if (!times.length) return;
+    if (!enabled) return;
+    let deadline = Infinity;
+    for (const item of rows)
+      if (waitingToSend(item) && item.expires)
+        deadline = Math.min(deadline, item.expires);
+    if (!Number.isFinite(deadline)) return;
     const id = window.setTimeout(
       () => void load(),
-      Math.min(
-        2147483647,
-        Math.max(1000, Math.min(...times) * 1000 - Date.now() + 100),
-      ),
+      Math.min(2147483647, Math.max(1000, deadline * 1000 - Date.now() + 100)),
     );
     return () => clearTimeout(id);
-  }, [load, rows]);
-  const items = rows.filter(
-    (i) =>
-      enabled &&
-      (!f.key || f.key === i.key) &&
-      i.body.toLowerCase().includes(f.query.toLowerCase()) &&
-      (f.status === "all" ||
-        (f.status === "offline" && i.state === "waiting") ||
-        (f.status === "interrupted" &&
-          i.state === "waiting" &&
-          !!i.file?.attempts) ||
-        (f.status === "failed" &&
-          ["failed", "unknown", "changed", "expired"].includes(i.state))),
-  );
-  return { items, error, load };
+  }, [enabled, load, rows]);
+  const items = useMemo(() => {
+    if (!enabled) return [];
+    const query = f.query.toLowerCase();
+    return rows.filter(
+      (i) =>
+        (!f.key || f.key === i.key) &&
+        (!query || i.body.toLowerCase().includes(query)) &&
+        (f.status === "all" ||
+          (f.status === "offline" && i.state === "waiting") ||
+          (f.status === "interrupted" &&
+            i.state === "waiting" &&
+            !!i.file?.attempts) ||
+          (f.status === "failed" &&
+            ["failed", "unknown", "changed", "expired"].includes(i.state))),
+    );
+  }, [enabled, f.key, f.query, f.status, rows]);
+  return useMemo(() => ({ items, error, load }), [items, error, load]);
 }
 
-export function PendingFiles({
+export const PendingFiles = memo(function PendingFiles({
   queue,
 }: {
   queue: ReturnType<typeof usePendingFiles>;
@@ -92,8 +114,9 @@ export function PendingFiles({
   const [confirm, ask] = useState<Item[]>([]);
   const [busy, lock] = useState(false);
   const [error, report] = useState("");
-  const waiting = queue.items.filter((i) =>
-    ["waiting", "manual"].includes(i.state),
+  const waiting = useMemo(
+    () => queue.items.filter(waitingToSend),
+    [queue.items],
   );
   async function run(items: Item[], send = false) {
     lock(true);
@@ -184,7 +207,7 @@ export function PendingFiles({
                     ask([i]);
                   }}
                 >
-                  {waiting.includes(i) ? "取消待发" : "移除记录"}
+                  {waitingToSend(i) ? "取消待发" : "移除记录"}
                 </Button>
               </div>
             );
@@ -228,4 +251,4 @@ export function PendingFiles({
       </Dialog>
     </>
   );
-}
+});

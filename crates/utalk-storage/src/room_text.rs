@@ -28,6 +28,14 @@ pub struct Task {
     generation: i64,
 }
 
+// Keep the pending-thread filter and the per-message retry dialog in sync.
+// Automatic retries additionally require an unexpired grant below.
+pub(super) const REVIEWABLE_JOBS: &str = "
+    FROM room_text_jobs j JOIN messages m ON m.id=j.message_id
+    JOIN message_context x ON x.id=m.id JOIN conversations c ON c.thread=m.thread
+    WHERE j.claim IS NULL AND x.recalled=0 AND m.status IS NOT NULL
+        AND json_extract(x.details,'$.deliveries['||j.position||'].status') IN ('offline','failed')";
+
 pub(super) async fn record(
     tx: &mut sqlx::SqliteConnection,
     id: i64,
@@ -172,12 +180,9 @@ impl History {
             "SELECT m.id,m.thread,m.body,m.sent_at,j.member,j.auto_until,j.generation,
             json_extract(c.peer_json,'$.nick') AS room,
             json_extract(x.details,'$.deliveries['||j.position||'].member.nick') AS nick,
-            json_extract(x.details,'$.deliveries['||j.position||'].status') AS delivery
-            FROM room_text_jobs j JOIN messages m ON m.id=j.message_id
-            JOIN message_context x ON x.id=m.id JOIN conversations c ON c.thread=m.thread
-            WHERE j.claim IS NULL AND x.recalled=0 AND m.status IS NOT NULL
-                AND delivery IN ('offline','failed')",
+            json_extract(x.details,'$.deliveries['||j.position||'].status') AS delivery",
         );
+        query.push(REVIEWABLE_JOBS);
         if let Some(id) = id {
             query.push(" AND j.message_id=").push_bind(id);
         }

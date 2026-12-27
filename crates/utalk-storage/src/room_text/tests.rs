@@ -92,6 +92,42 @@ fn result(retry: TextRetry, packet: Option<u64>) -> TextResult {
 }
 
 #[tokio::test]
+async fn pending_keys_merge_orphan_direct_and_retryable_group_tasks() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pending.db");
+    let db = History::open(&path).await?;
+    let mut j = Journal::new(db.clone(), None);
+    let s = seat(true);
+    let message = post(&mut j, &s, false).await?;
+    let mut p = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
+    p.nwt_uid = Some("a".repeat(32));
+    let direct = crate::journal::peer_key(&p)?;
+    db.queue_mcp_text(&direct, &p, "MCP", &new_id(), 60).await?;
+    let mut keys = [s.key(), direct.clone()];
+    keys.sort();
+    assert_eq!(db.queued_thread_keys().await?, keys);
+
+    let jobs = db.room_text_tasks(None, None, false).await?;
+    assert_eq!(jobs.len(), 2);
+    db.claim_room_text(&jobs[0], false).await?.unwrap();
+    assert_eq!(db.queued_thread_keys().await?, keys);
+    db.cancel_room_text(&s.key(), message.id, std::slice::from_ref(&jobs[1].member))
+        .await?
+        .unwrap();
+    assert_eq!(db.queued_thread_keys().await?, [direct]);
+
+    // Restart drops the MCP request but surfaces the uncertain room claim.
+    drop(j);
+    db.close().await;
+    let db = History::open(&path).await?;
+    assert_eq!(db.queued_thread_keys().await?, [s.key()]);
+    db.redact(&s.key(), &s.me, &message.details.unwrap().id, true)
+        .await?;
+    assert!(db.queued_thread_keys().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn classic_preserves_receipts_and_excludes_expired_recalled_and_removed_members() -> Result<()>
 {
     let dir = tempfile::tempdir().unwrap();
