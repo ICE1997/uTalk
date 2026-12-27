@@ -463,6 +463,7 @@ export function desktop() {
     department: "",
   };
   const calls = (window.calls = []);
+  window.batchEvents = [];
   const picks = {
     picked: { token: "picked", name: "排期.xlsx", size: 20387 },
     folder: {
@@ -1126,7 +1127,8 @@ export function desktop() {
             const key = Object.keys(peers).find(
               (k) => peers[k].addr === p.addr,
             );
-            const id = 50 + i * 2;
+            const id = 50 + window.batchEvents.length * 2;
+            const batch_item = "text-" + id;
             const m = { ...msg(id, text, true), status: "pending" };
             const f = {
               ...doc,
@@ -1134,23 +1136,37 @@ export function desktop() {
               outgoing: true,
               stage: "waiting",
             };
-            announce({ type: "message", key, message: m });
-            announce({
-              type: "message",
-              key,
-              message: {
-                ...msg(id + 1, "[文件] 排期.xlsx", true),
-                transfer: f,
-              },
-            });
-            // Receipt arrives after the attachment is already the latest message.
-            announce({ type: "receipt", key, id, delivered: true });
-            announce({
-              type: "transfer",
-              key,
-              item: { ...f, stage: i ? "completed" : "rejected" },
-            });
-            return { sent: 2, failures: [] };
+            const submitted = [];
+            const failures = [];
+            if (text.trim()) {
+              submitted.push(batch_item);
+              announce({ type: "message", key, message: m });
+            }
+            if (window.batchFileError) failures.push(window.batchFileError);
+            else if (args.tokens.length) {
+              submitted.push(f.uid);
+              announce({
+                type: "message",
+                key,
+                message: {
+                  ...msg(id + 1, "[文件] 排期.xlsx", true),
+                  transfer: f,
+                },
+              });
+            }
+            const events = {
+              receipt: (delivered = true) =>
+                announce({ type: "receipt", key, id, batch_item, delivered }),
+              file: (stage) =>
+                announce({ type: "transfer", key, item: { ...f, stage } }),
+            };
+            window.batchEvents.push(events);
+            if (!window.holdBatch) {
+              if (submitted.includes(batch_item)) events.receipt();
+              if (submitted.includes(f.uid))
+                events.file(i ? "completed" : "rejected");
+            }
+            return { submitted, failures };
           });
         case "nwt_contacts":
           return structuredClone(directory);

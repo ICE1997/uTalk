@@ -88,6 +88,68 @@ test("分组群发先确认，发送给内网通和 uTalk 的文件使用选择�
     ["内网通", "IPMsg"],
   );
   assert.deepEqual(args.tokens, ["picked"]);
+  await page.evaluate(() => {
+    window.mcpMessage(77, "请确认本周排期。");
+    window.batchEvents[1].receipt();
+    window.batchEvents[1].file("completed");
+  });
+  assert.equal(await dialog.getByText(/已送达 2 \/ 2/).count(), 1);
+  await click("完成");
+});
+
+test("群发按批次核对同文和同名附件，乱序、重复或失败不串单", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => (window.holdBatch = true));
+  await click("群聊");
+  const dialog = page.getByRole("dialog");
+  async function submit() {
+    await click("群发消息");
+    await dialog.getByText("林清").click();
+    await dialog.getByLabel("群发文字").fill("进度");
+    await click("选择群发文件");
+    await click("下一步");
+    await click("确认群发");
+    await dialog.getByText(/已送达 0 \/ 2/).waitFor();
+  }
+  await submit();
+  await click("完成");
+  await submit();
+  await page.evaluate(() => {
+    const [first, second] = window.batchEvents;
+    first.receipt();
+    first.file("completed");
+    window.mcpMessage(78, "进度");
+    window.mockTransfer({
+      id: 79,
+      item: {
+        uid: "other",
+        outgoing: true,
+        file: { name: "排期.xlsx", size: 10, image: false },
+        stage: "completed",
+        done: 10,
+      },
+    });
+    second.file("completed");
+    second.file("completed");
+    second.file("transferring");
+  });
+  await dialog.getByText(/已送达 1 \/ 2/).waitFor();
+  await page.evaluate(() => {
+    window.batchEvents[1].receipt(false);
+    window.batchEvents[1].receipt(false);
+  });
+  await dialog.getByText(/失败或未确认 1/).waitFor();
+  assert.equal(await dialog.getByText(/已送达 1 \/ 2/).count(), 1);
+  await click("完成");
+  await page.evaluate(() => (window.batchFileError = "文件已移动"));
+  await submit();
+  await dialog.getByText("文件已移动").waitFor();
+  await page.evaluate(() => {
+    window.batchEvents[2].file("completed");
+    window.batchEvents[2].receipt();
+  });
+  await dialog.getByText(/已送达 1 \/ 2/).waitFor();
+  await dialog.getByText(/失败或未确认 1/).waitFor();
   await click("完成");
 });
 

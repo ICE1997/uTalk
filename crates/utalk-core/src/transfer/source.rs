@@ -13,8 +13,9 @@ impl Handle {
         host: String,
         path: PathBuf,
         image: bool,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let source = Source::open(path, image).await?;
+        let uid = source.uid;
         self.direct(
             to,
             Direct::Offer {
@@ -23,7 +24,8 @@ impl Handle {
                 source: Box::new(source),
             },
         )
-        .await
+        .await?;
+        Ok(uid.to_string())
     }
 }
 

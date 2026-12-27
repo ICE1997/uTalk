@@ -11,8 +11,10 @@ use utalk_protocol::FileMeta;
 use uuid::Uuid;
 
 impl Handle {
-    pub async fn offer_folder_for(&self, peer: &Peer, folder: Folder) -> Result<()> {
-        self.send_tree(peer, folder, Uuid::new_v4()).await
+    pub async fn offer_folder_for(&self, peer: &Peer, folder: Folder) -> Result<String> {
+        let uid = Uuid::new_v4();
+        self.send_tree(peer, folder, uid).await?;
+        Ok(uid.to_string())
     }
     pub(super) async fn send_tree(&self, peer: &Peer, folder: Folder, uid: Uuid) -> Result<()> {
         folder.verify().await?;

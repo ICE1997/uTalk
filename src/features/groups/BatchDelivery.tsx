@@ -1,6 +1,6 @@
 import { groupApi } from "@/api/groups";
 import { useState, useEffect, useRef } from "react";
-import type { Contact, Message } from "@/types/session";
+import type { Contact, Notice } from "@/types/session";
 import {
   useSession,
   watchNotices,
@@ -12,7 +12,32 @@ import {
 import type { PickedFile } from "@/types/transfers";
 
 type Report = Awaited<ReturnType<typeof groupApi.batch>>[number];
-type Tracker = { contact: Contact; messages: Message[]; report?: Report };
+type Tracker = {
+  contact: Contact;
+  report: Report;
+  delivered: number;
+  failed: number;
+};
+
+// 只有终态能改变送达数。普通单聊和 MCP 的文字回执没有群发项目 ID。
+function outcome(event: Notice) {
+  if (event.type === "receipt" && event.batch_item)
+    return {
+      key: event.key,
+      uid: event.batch_item,
+      delivered: event.delivered,
+    };
+  if (
+    event.type === "transfer" &&
+    event.item.outgoing &&
+    !inProgress(event.item)
+  )
+    return {
+      key: event.key,
+      uid: event.item.uid,
+      delivered: event.item.stage === "completed",
+    };
+}
 
 export function useBatchDelivery() {
   const [results, setResults] = useState<Tracker[]>([]);
@@ -30,44 +55,30 @@ export function useBatchDelivery() {
     files: PickedFile[],
   ) {
     stop.current?.();
-    const tracker: Tracker[] = recipients.map((contact) => ({
-      contact,
-      messages: [],
-    }));
-    const byKey = new Map(tracker.map((entry) => [entry.contact.key, entry]));
-    const names = new Set(files.map((file) => file.name));
-    const update = () =>
-      setResults(tracker.map((t) => ({ ...t, messages: [...t.messages] })));
-
-    // 回执和文件进度可能比群发命令先返回，先订阅、再发送。结果页关闭前继续接收更新。
+    // 命令返回前只按联系人暂存去重的终态，不保留其他单聊的正文或文件信息。
+    const early = new Map(
+      recipients.map((p) => [p.key, new Map<string, boolean>()]),
+    );
+    const pending = new Map<string, Set<string>>();
     const unsubscribe = watchNotices((event) => {
-      if (!("key" in event)) return;
-      const entry = byKey.get(event.key);
-      if (!entry) return;
-      if (event.type === "message") {
-        const message = event.message;
-        if (!message.status) return;
-        if (
-          message.transfer
-            ? !names.has(message.transfer.file.name)
-            : message.text !== text
-        )
-          return;
-        entry.messages.push(message);
-      } else if (event.type === "receipt") {
-        entry.messages = entry.messages.map((m) =>
-          m.id === event.id
-            ? { ...m, status: event.delivered ? "delivered" : "timeout" }
-            : m,
-        );
-      } else if (event.type === "transfer") {
-        entry.messages = entry.messages.map((m) =>
-          m.transfer?.uid === event.item.uid
-            ? { ...m, transfer: event.item }
-            : m,
-        );
-      } else return;
-      if (entry.report) update();
+      const result = outcome(event);
+      if (!result) return;
+      const { key, uid, delivered } = result;
+      const buffered = early.get(key);
+      if (buffered) {
+        if (!buffered.has(uid)) buffered.set(uid, delivered);
+        return;
+      }
+      if (!pending.get(key)?.delete(uid)) return;
+      setResults((rows) =>
+        rows.map((row) =>
+          row.contact.key !== key
+            ? row
+            : delivered
+              ? { ...row, delivered: row.delivered + 1 }
+              : { ...row, failed: row.failed + 1 },
+        ),
+      );
     });
     stop.current = unsubscribe;
     try {
@@ -77,8 +88,23 @@ export function useBatchDelivery() {
         tokens: files.map((f) => f.token),
       });
       if (stop.current !== unsubscribe) return;
-      reports.forEach((report, i) => (tracker[i].report = report));
-      update();
+      // 服务按收件人顺序返回实际提交成功的项目 ID。失败项目没有待收回执。
+      const rows = recipients.map((contact, i) => {
+        const report = reports[i];
+        const outcomes = early.get(contact.key)!;
+        const awaiting = new Set(report.submitted);
+        pending.set(contact.key, awaiting);
+        let delivered = 0;
+        let failed = report.failures.length;
+        for (const [uid, ok] of outcomes) {
+          if (!awaiting.delete(uid)) continue;
+          if (ok) delivered++;
+          else failed++;
+        }
+        return { contact, report, delivered, failed };
+      });
+      early.clear();
+      setResults(rows);
     } catch (e) {
       unsubscribe();
       if (stop.current === unsubscribe) stop.current = undefined;
@@ -88,27 +114,18 @@ export function useBatchDelivery() {
   return { send, results };
 }
 
-function BatchResult({ contact, messages, report }: Tracker) {
+function BatchResult({ contact, delivered, failed, report }: Tracker) {
   const online = useSession((state) => !!state.peers[contact.key]?.online);
-  const ok = messages.filter((m) =>
-    m.transfer ? m.transfer.stage === "completed" : m.status === "delivered",
-  ).length;
-  const failed =
-    messages.filter((m) =>
-      m.transfer
-        ? !inProgress(m.transfer) && m.transfer.stage !== "completed"
-        : m.status === "timeout",
-    ).length + (report?.failures.length ?? 0);
   return (
     <div className="room-row">
       <span className="mini-face">{displayName(contact)[0]}</span>
       <div className="min-w-0 flex-1">
         <strong>{displayName(contact)}</strong>
         <small>{displayEndpoint(contact)}</small>
-        {report?.failures[0] && <em>{report.failures[0]}</em>}
+        {report.failures[0] && <em>{report.failures[0]}</em>}
       </div>
       <span>
-        已送达 {ok} / {(report?.sent ?? 0) + (report?.failures.length ?? 0)}
+        已送达 {delivered} / {report.submitted.length + report.failures.length}
         {failed > 0 && <em>失败或未确认 {failed}</em>}
         {!online && <em>已离线</em>}
       </span>

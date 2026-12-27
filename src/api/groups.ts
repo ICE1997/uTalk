@@ -31,7 +31,7 @@ export const groupApi = {
   }>("post_room"),
   batch: command<
     { peers: Peer[]; text: string; tokens: string[] },
-    { sent: number; failures: string[] }[]
+    { submitted: string[]; failures: string[] }[]
   >("send_batch"),
   tasks: command<RoomMessage, RoomTask[]>("room_text_tasks"),
   retryText: command<Recipients, number>("retry_room_text"),

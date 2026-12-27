@@ -31,6 +31,16 @@ impl<'a> DirectText<'a> {
         handle.text_for(self.peer, self.text, self.quote).await
     }
 
+    pub(crate) async fn batch(
+        peer: &'a Peer,
+        text: String,
+        handle: &Handle,
+    ) -> Result<String, Error> {
+        let message = Self::new(peer, text, None);
+        message.check()?;
+        handle.batch_text_for(peer, message.text).await
+    }
+
     /// Return the receipt for this packet, including for repeated identical text.
     pub async fn track(self, handle: &Handle) -> Result<oneshot::Receiver<()>, Error> {
         self.check()?;

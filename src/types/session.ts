@@ -170,7 +170,13 @@ export type Notice =
   | { type: "warning"; detail: string }
   | { type: "message"; key: string; message: Message }
   | { type: "transfer"; key: string; item: Transfer }
-  | { type: "receipt"; key: string; id: number; delivered: boolean };
+  | {
+      type: "receipt";
+      key: string;
+      id: number;
+      batch_item?: string;
+      delivered: boolean;
+    };
 
 export type Change =
   | { action: "delete"; ids: number[] }

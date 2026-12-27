@@ -152,7 +152,29 @@ mod tests {
                 .unwrap()
                 .submit(&db, &node, &sources)
                 .await;
-            assert!(reports.iter().all(|r| r.sent == 2 && r.failures.is_empty()));
+            assert!(
+                reports
+                    .iter()
+                    .all(|r| r.submitted.len() == 2 && r.failures.is_empty())
+            );
+            // Match the exact emitted operations, independently of filename and text.
+            for (peer, report) in peers.iter().zip(&reports) {
+                for expected in &report.submitted {
+                    let (addr, uid) = loop {
+                        match rx.recv().await.unwrap() {
+                            Event::Outgoing {
+                                addr,
+                                batch_item: Some(uid),
+                                ..
+                            } => break (addr, uid),
+                            Event::Transfer { item } => break (item.addr, item.uid),
+                            _ => {}
+                        }
+                    };
+                    assert_eq!(addr, peer.addr);
+                    assert_eq!(&uid, expected);
+                }
+            }
             let mut buf = [0; 8192];
             let n = old.recv(&mut buf).await.unwrap();
             assert!(buf[..n].ends_with(b":notice\0"));
@@ -169,7 +191,8 @@ mod tests {
                 .submit(&db, &node, &[])
                 .await;
             assert_eq!(reports[0].failures.len(), 1);
-            assert_eq!(reports[1].sent, 1);
+            assert!(reports[0].submitted.is_empty());
+            assert_eq!(reports[1].submitted.len(), 1);
             let mut received = vec![];
             let mut offered = false;
             while received.len() < 2 || !offered {

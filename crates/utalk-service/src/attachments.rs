@@ -70,7 +70,9 @@ impl<'a> Route<'a> {
 
     pub async fn send(self, handle: &Handle, path: PathBuf, image: bool) -> Result<()> {
         match self {
-            Self::Direct(peer) => handle.offer_for(peer, path, image).await?,
+            Self::Direct(peer) => {
+                handle.offer_for(peer, path, image).await?;
+            }
             Self::Reviewed { peer, uid, text } => {
                 let caption =
                     (image && peer.native_chat && !text.is_empty()).then(|| text.to_owned());
@@ -135,37 +137,54 @@ impl Selection<'_> {
         room: Option<&RoomTarget>,
         picture: bool,
     ) -> Result<()> {
-        if let Some(tree) = self.folder {
-            if picture {
-                return Err(Error::Invalid("文件夹不能作为图片发送"));
-            }
-            match room {
-                Some(room) => {
-                    handle
-                        .post_folder(room.clone().post(), tree.clone())
-                        .await?
-                }
-                None => handle.offer_folder_for(peer, tree.clone()).await?,
-            }
+        let Some(room) = room else {
+            self.send_direct(handle, peer, picture).await?;
+            return Ok(());
+        };
+        if let Some(tree) = self.content(picture).await? {
+            handle
+                .post_folder(room.clone().post(), tree.clone())
+                .await?;
             return Ok(());
         }
-        self.check().await?;
-        Route::local(peer, room)
+        Route::Room(room)
             .send(handle, self.path.to_owned(), picture)
             .await
+    }
+
+    async fn content(&self, picture: bool) -> Result<Option<&Folder>> {
+        if self.folder.is_some() && picture {
+            return Err(Error::Invalid("文件夹不能作为图片发送"));
+        }
+        if self.folder.is_none() {
+            self.check().await?;
+        }
+        Ok(self.folder)
+    }
+
+    async fn send_direct(&self, handle: &Handle, peer: &Peer, picture: bool) -> Result<String> {
+        Ok(match self.content(picture).await? {
+            Some(tree) => handle.offer_folder_for(peer, tree.clone()).await?,
+            None => {
+                handle
+                    .offer_for(peer, self.path.to_owned(), picture)
+                    .await?
+            }
+        })
     }
 }
 
 #[derive(Serialize, Default)]
 pub struct Report {
-    pub sent: usize,
+    /// One local text ID or transfer UID per successful handoff, in selection order.
+    pub submitted: Vec<String>,
     pub failures: Vec<String>,
 }
 
 impl Report {
-    fn record(&mut self, result: Result<()>) {
+    fn record(&mut self, result: Result<String>) {
         match result {
-            Ok(()) => self.sent += 1,
+            Ok(uid) => self.submitted.push(uid),
             Err(e) => self.failures.push(e.to_string()),
         }
     }
@@ -209,27 +228,27 @@ impl Broadcast {
         files: &[Selection<'_>],
     ) -> Vec<Report> {
         let mut reports = Vec::with_capacity(self.peers.len());
+        let has_text = !self.text.trim().is_empty();
         for peer in self.peers {
             let h = handle.expecting(peer.fingerprint.clone());
             let mut report = Report::default();
             let _turn = match online_turn(db, &peer).await {
                 Ok(turn) => turn,
                 Err(e) => {
-                    report.record(Err(e));
+                    report.failures = vec![e.to_string(); files.len() + usize::from(has_text)];
                     reports.push(report);
                     continue;
                 }
             };
-            if !self.text.trim().is_empty() {
+            if has_text {
                 report.record(
-                    DirectText::new(&peer, self.text.clone(), None)
-                        .submit(&h)
+                    DirectText::batch(&peer, self.text.clone(), &h)
                         .await
                         .map_err(Error::from),
                 );
             }
             for file in files {
-                report.record(file.send(&h, &peer, None, false).await);
+                report.record(file.send_direct(&h, &peer, false).await);
             }
             reports.push(report);
         }

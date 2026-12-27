@@ -290,7 +290,7 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
         vec![],
     )
     .await?;
-    if report[0].sent != 1 {
+    if report[0].submitted.len() != 1 {
         return Err("batch failed".into());
     }
     let id = new_id();

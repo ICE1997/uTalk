@@ -301,7 +301,7 @@ async fn live_text_joins_the_backlog_but_forwarding_and_other_peers_do_not() {
             crate::attachments::Broadcast::new(vec![peer.clone()], "越过队首".into(), false)
                 .unwrap();
         let reports = batch.submit(&db, &handle, &[]).await;
-        assert_eq!(reports[0].sent, 0);
+        assert!(reports[0].submitted.is_empty());
         assert_eq!(reports[0].failures.len(), 1);
         assert!(
             delivery

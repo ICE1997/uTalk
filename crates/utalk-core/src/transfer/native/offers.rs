@@ -74,11 +74,12 @@ impl Handle {
             .await
     }
 
-    pub async fn offer_for(&self, peer: &Peer, path: PathBuf, image: bool) -> Result<()> {
+    pub async fn offer_for(&self, peer: &Peer, path: PathBuf, image: bool) -> Result<String> {
         let handle = self.expecting(peer.fingerprint.clone());
         if peer.native_file_port.is_some() {
             let device = peer.nwt_uid.clone().ok_or(Error::Offline)?;
             let mut source = Source::open(path, image).await?;
+            let uid = source.uid;
             let digest = if image {
                 Some(tcp::image_digest(&mut source.file, source.meta.size).await?)
             } else {
@@ -93,7 +94,8 @@ impl Handle {
                         digest,
                     },
                 )
-                .await
+                .await?;
+            Ok(uid.to_string())
         } else if peer.discovery_only {
             Err(Error::Offline)
         } else {
