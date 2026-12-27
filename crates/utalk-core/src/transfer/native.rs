@@ -138,6 +138,7 @@ impl Engine {
             self.pending.insert(
                 (addr, id),
                 Pending {
+                    receipt: None,
                     native: true,
                     task: None,
                     room: None,

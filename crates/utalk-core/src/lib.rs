@@ -247,6 +247,7 @@ struct Request {
     expected: Option<Option<String>>,
     action: Action,
     reply: oneshot::Sender<Result<()>>,
+    receipt: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Clone)]
@@ -283,11 +284,15 @@ impl Handle {
         self.addr
     }
     async fn request(&self, action: Action) -> Result<()> {
+        self.submit(action, None).await
+    }
+    async fn submit(&self, action: Action, receipt: Option<oneshot::Sender<()>>) -> Result<()> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Request {
                 action,
                 reply,
+                receipt,
                 expected: self.expected.clone(),
             })
             .await
@@ -307,20 +312,43 @@ impl Handle {
     }
     /// Use the same live route and identity checks for typing, quoting and forwarding.
     pub async fn text_for(&self, peer: &Peer, text: String, quote: Option<Quote>) -> Result<()> {
-        let handle = self.expecting(peer.fingerprint.clone());
-        if peer.native_chat {
+        self.send_text(peer, text, quote, None).await
+    }
+
+    /// Observe this specific packet, even when identical texts are sent concurrently.
+    /// The channel closes without a value on timeout, disconnection or shutdown.
+    pub async fn tracked_text_for(
+        &self,
+        peer: &Peer,
+        text: String,
+        quote: Option<Quote>,
+    ) -> Result<oneshot::Receiver<()>> {
+        let (tx, rx) = oneshot::channel();
+        self.send_text(peer, text, quote, Some(tx)).await?;
+        Ok(rx)
+    }
+
+    async fn send_text(
+        &self,
+        peer: &Peer,
+        text: String,
+        quote: Option<Quote>,
+        receipt: Option<oneshot::Sender<()>>,
+    ) -> Result<()> {
+        let action = if peer.native_chat {
             let uid = peer.nwt_uid.clone().ok_or(Error::Offline)?;
-            handle.native_text(peer.addr, uid, text, quote).await
+            Action::NativeText(peer.addr, uid, text, quote)
         } else {
-            handle
-                .request(Action::Send(
-                    peer.addr,
-                    text,
-                    Some((peer.user.clone(), peer.host.clone())),
-                    quote,
-                ))
-                .await
-        }
+            Action::Send(
+                peer.addr,
+                text,
+                Some((peer.user.clone(), peer.host.clone())),
+                quote,
+            )
+        };
+        self.expecting(peer.fingerprint.clone())
+            .submit(action, receipt)
+            .await
     }
 
     /// Bind native sends to the device selected by the user, even on a reused IP.
@@ -361,6 +389,7 @@ impl Handle {
 }
 
 struct Pending {
+    receipt: Option<oneshot::Sender<()>>,
     native: bool,
     task: Option<tokio::task::AbortHandle>,
     room: Option<(String, String)>,
@@ -787,13 +816,26 @@ impl Engine {
         }
         Ok(())
     }
+    fn track(&mut self, addr: Addr, id: u64, receipt: Option<oneshot::Sender<()>>) {
+        if receipt.is_some()
+            && let Some(pending) = self.pending.get_mut(&(addr, id))
+        {
+            pending.receipt = receipt;
+        }
+    }
+    fn acknowledge(&mut self, addr: Addr, id: u64) {
+        if let Some(tx) = self.pending.remove(&(addr, id)).and_then(|p| p.receipt) {
+            let _ = tx.send(());
+        }
+    }
+
     async fn send(
         &mut self,
         to: Addr,
         text: String,
         expected: Option<(String, String)>,
         quote: Option<Quote>,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let peer = &self.peers.get(&to).ok_or(Error::Offline)?.0;
         if expected.is_none()
             && peer.native_chat
@@ -830,7 +872,7 @@ impl Engine {
                 quote,
                 outgoing: true,
             });
-            return Ok(());
+            return Ok(id);
         }
         let msg = Body::Text {
             content: text.clone(),
@@ -843,7 +885,7 @@ impl Engine {
             id,
             text,
         });
-        Ok(())
+        Ok(id)
     }
     async fn send_packet(&mut self, to: Addr, msg: &Body, charset: Charset) -> Result<u64> {
         if self.pending.len() >= 256 {
@@ -858,6 +900,7 @@ impl Engine {
         self.pending.insert(
             (to, id),
             Pending {
+                receipt: None,
                 native: false,
                 task,
                 bytes,
@@ -1168,7 +1211,7 @@ impl Engine {
             }
             Body::Ack(acked) => {
                 if self.pending.get(&(addr, acked)).is_some_and(|p| !p.native) {
-                    self.pending.remove(&(addr, acked));
+                    self.acknowledge(addr, acked);
                     if let Some((_, last)) = self.peers.get_mut(&addr) {
                         *last = Instant::now()
                     }
@@ -1250,7 +1293,7 @@ impl Engine {
         let stop = loop {
             tokio::select! {
                 req=rx.recv()=>{
-                    let Some(Request{action,reply,expected})=req else{break None};
+                    let Some(Request{action,reply,expected,receipt})=req else{break None};
                     if let (Some(key),Action::Send(to,..)|Action::NativeRich(to,..)|Action::NativeText(to,..)|Action::Offer(to,..)|Action::NativeOffer(to,..)|Action::OfferFolder(to,..))=(expected,&action)
                         && self.peers.get(to).is_none_or(|(p,_)|p.fingerprint!=key){
                         let _=reply.send(Err(Error::Identity));continue;
@@ -1286,8 +1329,8 @@ impl Engine {
                             self.announce(self.online(Presence::Entry)).await
                         },
                         Action::NativeRich(addr,uid,parts)=>self.send_rich(addr,uid,parts),
-                        Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote),
-                        Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await,
+                        Action::NativeText(to,uid,text,quote)=>self.send_native(to,&uid,text,quote).map(|id|self.track(to,id,receipt)),
+                        Action::Send(to,text,expected,quote)=>self.send(to,text,expected,quote).await.map(|id|self.track(to,id,receipt)),
                         Action::Space(cmd)=>self.room_command(*cmd).await,
                         Action::OfferFolder(addr,device,folder,uid)=>self.offer_folder(addr,device,*folder,uid).await,
                         Action::NativeOffer(addr,uid,source,digest)=>self.offer_native(addr,uid,*source,digest),

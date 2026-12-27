@@ -128,8 +128,15 @@ async fn profile_then_chat() {
     assert!(
         matches!(events.recv().await,Some(Event::Online{peer}) if peer.discovery_only && !peer.native_profile)
     );
+    let Some(Event::Online { peer }) = events.recv().await else {
+        panic!()
+    };
     assert!(
-        matches!(events.recv().await,Some(Event::Online{peer}) if peer.discovery_only && peer.native_profile && peer.native_chat && peer.nick=="林工" && peer.group=="总部/开发/平台")
+        peer.discovery_only
+            && peer.native_profile
+            && peer.native_chat
+            && peer.nick == "林工"
+            && peer.group == "总部/开发/平台"
     );
     // No IPMsg introduction or answer has arrived. All content travels over ENet.
     assert!(matches!(
@@ -222,8 +229,8 @@ async fn profile_then_chat() {
         excerpt: "新内容".into(),
         local: None,
     };
-    handle
-        .native_text(addr, selected, "好的".into(), Some(quote))
+    let receipt = handle
+        .tracked_text_for(&peer, "好的".into(), Some(quote))
         .await
         .unwrap();
     let Some(Event::Reply {
@@ -239,6 +246,7 @@ async fn profile_then_chat() {
     );
     // Do not send an IPMsg fallback after a missing ACK.
     assert!(matches!(events.recv().await,Some(Event::Timeout{id,..}) if id==reply_id));
+    assert!(receipt.await.is_err());
     let mut buffer = [0; 8192];
     while let Ok((len, _)) = chat.try_recv_from(&mut buffer) {
         assert!(matches!(
@@ -504,8 +512,8 @@ async fn native_files(standalone: bool) {
     };
     if standalone {
         assert!(status.native_only && status.files && !handle.files_enabled());
-        handle
-            .text_for(&peer, "原生双向验证".into(), None)
+        let receipt = handle
+            .tracked_text_for(&peer, "原生双向验证".into(), None)
             .await
             .unwrap();
         let Some(Event::Outgoing { id, .. }) = events.recv().await else {
@@ -516,6 +524,7 @@ async fn native_files(standalone: bool) {
         );
         other.ack(a, &uid, id);
         assert!(matches!(events.recv().await, Some(Event::Delivered { .. })));
+        receipt.await.unwrap();
         other.message(a, &uid, 42, "收到").unwrap();
         assert!(matches!(events.recv().await,Some(Event::Incoming{text,..}) if text=="收到"));
         assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 42 });

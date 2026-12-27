@@ -323,15 +323,17 @@ impl Engine {
     pub(super) async fn secure_job(&mut self, job: Job) {
         match job {
             Job::Sent(addr, id, ok) => {
-                if self.pending.remove(&(addr, id)).is_none() {
+                if !self.pending.contains_key(&(addr, id)) {
                     return;
                 }
                 if ok {
+                    self.acknowledge(addr, id);
                     if let Some((_, t)) = self.peers.get_mut(&addr) {
                         *t = Instant::now()
                     }
                     (self.emit)(Event::Delivered { addr, id });
                 } else {
+                    self.pending.remove(&(addr, id));
                     self.terminate(
                         |t| t.outgoing && t.addr == addr && t.packet == id,
                         Stage::Failed,

@@ -56,7 +56,7 @@ impl Engine {
         uid: &str,
         text: String,
         quote: Option<Quote>,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
         if !peer.native_chat || peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
             return Err(Error::Offline);
@@ -85,6 +85,7 @@ impl Engine {
         self.pending.insert(
             (addr, id),
             Pending {
+                receipt: None,
                 native: true,
                 task: None,
                 room: None,
@@ -110,12 +111,16 @@ impl Engine {
                 document,
             }
         });
-        Ok(())
+        Ok(id)
     }
 
     pub(super) fn native_receipt(&mut self, addr: Addr, id: u64, delivered: bool) {
         if self.pending.get(&(addr, id)).is_some_and(|p| p.native) {
-            self.pending.remove(&(addr, id));
+            if delivered {
+                self.acknowledge(addr, id);
+            } else {
+                self.pending.remove(&(addr, id));
+            }
             (self.emit)(if delivered {
                 Event::Delivered { addr, id }
             } else {

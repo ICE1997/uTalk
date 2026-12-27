@@ -84,7 +84,7 @@ async fn xx_text_receipts_and_multiframe_images_require_the_advertised_device() 
             .await
             .is_err()
     );
-    a.send(b.addr(), "私信".into()).await.unwrap();
+    let receipt = a.tracked_text_for(&pb, "私信".into(), None).await.unwrap();
     assert_eq!(
         next(&mut rb, |e| if let Event::Incoming { text, .. } = e {
             Some(text)
@@ -98,6 +98,7 @@ async fn xx_text_receipts_and_multiframe_images_require_the_advertised_device() 
         matches!(e, Event::Delivered { .. }).then_some(())
     })
     .await;
+    receipt.await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("照片.png");
     let bytes: Vec<_> = (0..132599).map(|i| i as u8).collect();
