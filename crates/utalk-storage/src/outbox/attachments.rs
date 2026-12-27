@@ -55,27 +55,25 @@ impl History {
         schedule: Schedule,
     ) -> Result<Vec<i64>> {
         let target = file_identity(key, peer)?;
-        if files.is_empty() || files.len() > 32 || schedule.id.is_some() {
+        if schedule.id.is_some() {
             return Err(Error::InvalidPending);
         }
         schedule.validate_ttl()?;
-        let mut tx = self.0.begin().await?;
+        let mut tx = self.reserve_outbox(key, files.len()).await?;
         let mut ids = Vec::with_capacity(files.len());
         for snapshot in files {
             let name = snapshot_name(snapshot)?;
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO outbox(thread,identity,body,state,expires)
-                SELECT ?1,?2,?3,?4,CASE WHEN ?5>0 THEN unixepoch()+?5 END
-                WHERE (SELECT count(*) FROM outbox WHERE thread=?1)<32 RETURNING id",
+                VALUES(?1,?2,?3,?4,CASE WHEN ?5>0 THEN unixepoch()+?5 END) RETURNING id",
             )
             .bind(key)
             .bind(&target)
             .bind(name)
             .bind(schedule.initial_state())
             .bind(schedule.ttl)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(Error::InvalidPending)?;
+            .fetch_one(&mut *tx)
+            .await?;
             store_snapshot(&mut tx, id, snapshot, !schedule.manual).await?;
             ids.push(id);
         }

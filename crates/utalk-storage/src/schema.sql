@@ -135,6 +135,15 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS queued_for ON outbox(thread,identity,state,id);
 
+-- 过期历史与有效队列分开计数。所有过期路径共用相同的上限，保留最近到期的 32 项。
+CREATE TRIGGER IF NOT EXISTS trim_expired_outbox AFTER UPDATE OF state ON outbox
+WHEN NEW.state='expired' AND OLD.state!='expired' BEGIN
+    DELETE FROM outbox WHERE id IN (
+        SELECT id FROM outbox WHERE thread=NEW.thread AND state='expired'
+        ORDER BY expires DESC,id DESC LIMIT -1 OFFSET 32
+    );
+END;
+
 -- The MCP client and its live send authorization never enter a backup.
 CREATE TABLE IF NOT EXISTS outbox_mcp (
     id INTEGER PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,

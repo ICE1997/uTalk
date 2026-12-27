@@ -60,21 +60,19 @@ impl History {
             tx.commit().await?;
             return Ok(());
         }
-        let result = sqlx::query(
+        let mut tx = self.reserve_outbox(key, 1).await?;
+        sqlx::query(
             "INSERT INTO outbox(thread,identity,body,state,expires)
-            SELECT ?1,?2,?3,?4,CASE WHEN ?5>0 THEN unixepoch()+?5 END
-            WHERE (SELECT count(*) FROM outbox WHERE thread=?1)<32",
+            VALUES(?1,?2,?3,?4,CASE WHEN ?5>0 THEN unixepoch()+?5 END)",
         )
         .bind(key)
         .bind(target)
         .bind(text)
         .bind(state)
         .bind(schedule.ttl)
-        .execute(&self.0)
+        .execute(&mut *tx)
         .await?;
-        if result.rows_affected() != 1 {
-            return Err(Error::InvalidPending);
-        }
+        tx.commit().await?;
         Ok(())
     }
 

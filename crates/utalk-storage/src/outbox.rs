@@ -6,6 +6,8 @@ mod composition_tests;
 mod inline;
 mod mcp;
 mod pending;
+#[cfg(test)]
+mod quota_tests;
 mod recipient;
 #[cfg(test)]
 mod tests;
@@ -18,7 +20,7 @@ pub use composition::Entry;
 pub use inline::QueuedInline;
 pub use pending::Next;
 use serde::Serialize;
-use sqlx::{Row, sqlite::SqliteRow};
+use sqlx::{Row, Sqlite, Transaction, sqlite::SqliteRow};
 pub use text::TextSubmission;
 
 #[derive(Debug, Serialize)]
@@ -43,6 +45,7 @@ pub struct Queued {
 
 pub(super) const EXPIRE: &str = "UPDATE outbox SET state='expired'
     WHERE state IN ('waiting','manual','failed') AND expires<=unixepoch()";
+const MAX_PENDING: usize = 32;
 const QUEUED: &str = "SELECT o.id,thread,body,state,expires,attempts,identity GLOB 'mcp:*' AS mcp,
     c.reply, coalesce(c.images,0) AS images,
     json_extract(snapshot,'$.size') AS bytes,json_extract(snapshot,'$.items') AS items";
@@ -94,6 +97,34 @@ impl Schedule {
 }
 
 impl History {
+    /// 过期、检查整批容量、写入共用一个事务。即使从未打开过列表，也能释放到期任务。
+    /// 正在发送、失败和结果未知等仍占位，避免把未核对的任务当作历史清理。
+    async fn reserve_outbox(
+        &self,
+        key: &str,
+        count: usize,
+    ) -> Result<Transaction<'static, Sqlite>> {
+        if !(1..=MAX_PENDING).contains(&count) {
+            return Err(Error::InvalidPending);
+        }
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::QueryBuilder::new(EXPIRE)
+            .push(" AND thread=")
+            .push_bind(key)
+            .build()
+            .execute(&mut *tx)
+            .await?;
+        let used: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM outbox WHERE thread=? AND state!='expired'")
+                .bind(key)
+                .fetch_one(&mut *tx)
+                .await?;
+        if used > (MAX_PENDING - count) as i64 {
+            return Err(Error::InvalidPending);
+        }
+        Ok(tx)
+    }
+
     /// Direct entries stay visible in every state, even after their contact
     /// disappears. No need to expire or load their contents for this filter.
     pub async fn queued_thread_keys(&self) -> Result<Vec<String>> {
@@ -157,7 +188,7 @@ impl History {
     }
 
     pub async fn cancel_pending_texts(&self, key: &str, ids: &[i64]) -> Result<u64> {
-        if ids.is_empty() || ids.len() > 32 {
+        if ids.is_empty() || ids.len() > MAX_PENDING {
             return Err(Error::InvalidPending);
         }
         Ok(sqlx::query(

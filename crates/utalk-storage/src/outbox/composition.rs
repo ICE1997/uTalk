@@ -30,7 +30,7 @@ struct Preview {
 }
 
 fn prepare(entries: &[Entry]) -> Result<Vec<Preview>> {
-    if entries.is_empty() || entries.len() > 32 {
+    if entries.is_empty() || entries.len() > super::MAX_PENDING {
         return Err(Error::InvalidPending);
     }
     let mut previews = Vec::with_capacity(entries.len());
@@ -124,15 +124,7 @@ impl History {
             None
         };
 
-        // 先取得写锁，再检查容量和引用。并发入队不能超额，也不能交错插入同一批次。
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox WHERE thread=?")
-            .bind(key)
-            .fetch_one(&mut *tx)
-            .await?;
-        if count + entries.len() as i64 > 32 {
-            return Err(Error::InvalidPending);
-        }
+        let mut tx = self.reserve_outbox(key, entries.len()).await?;
         let expires: Option<i64> = if media {
             Some(
                 sqlx::query_scalar("SELECT unixepoch()+86400")

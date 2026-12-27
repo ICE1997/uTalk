@@ -81,9 +81,12 @@ pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
     .await?;
     // An MCP send's authorization lives only in the originating run.
     // Preserve desktop intent and never replay an ambiguous handoff.
-    sqlx::query("DELETE FROM outbox WHERE state='waiting' AND id IN (SELECT id FROM outbox_mcp)")
-        .execute(&mut *db)
-        .await?;
+    sqlx::query(
+        "DELETE FROM outbox WHERE state IN ('waiting','expired')
+         AND id IN (SELECT id FROM outbox_mcp)",
+    )
+    .execute(&mut *db)
+    .await?;
     // 崩溃前已交接的待发文件只有待发任务能报告结果未知。不要再把同一次
     // 邀请显示为可手动续传的中断。关联严格使用这次认领的传输 UID。
     sqlx::query(

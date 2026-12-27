@@ -21,12 +21,11 @@ impl History {
             return Err(Error::InvalidPending);
         }
         let target = format!("mcp:{}", text_target(key, peer, text)?);
-        let mut tx = self.0.begin().await?;
+        let mut tx = self.reserve_outbox(key, 1).await?;
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO outbox(thread,identity,body,state,expires)
              SELECT ?1,?2,?3,'waiting',unixepoch()+?4
-             WHERE (SELECT count(*) FROM outbox WHERE thread=?1)<32
-               AND NOT EXISTS(SELECT 1 FROM outbox_mcp WHERE send_id=?5)
+             WHERE NOT EXISTS(SELECT 1 FROM outbox_mcp WHERE send_id=?5)
              RETURNING id",
         )
         .bind(key)
