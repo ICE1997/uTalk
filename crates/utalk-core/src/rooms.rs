@@ -3,6 +3,7 @@
 mod classic;
 mod text;
 use super::*;
+use crate::transfer::{GroupFile, GroupFiles};
 use serde::Deserialize;
 use std::path::PathBuf;
 pub use text::{TextIdentity, TextPlan, TextResult, TextRetry};
@@ -74,24 +75,24 @@ pub enum Edit {
     },
 }
 #[derive(Clone)]
-pub enum Attachment {
-    File(PathBuf),
+pub enum Attachment<F = PathBuf> {
+    File(F),
     /// Report delivery in this room, but send one resumable 1009 per member.
     /// This must be the sole part, with no accompanying group document.
-    MemberFile(PathBuf),
-    Image(PathBuf),
+    MemberFile(F),
+    Image(F),
     Folder(Folder),
 }
-pub enum Inline {
+pub enum Inline<F = PathBuf> {
     Text { text: String, mentions: Vec<String> },
-    Image(PathBuf),
+    Image(F),
 }
 pub(super) enum Command {
     Text(Post, bool, Option<Box<TextRetry>>),
-    Rich(Post, Vec<Inline>, Option<Vec<String>>),
+    Rich(Post, Vec<Inline<GroupFile>>, Option<Vec<String>>),
     Edit(Edit),
-    Send(Post, Option<(PathBuf, bool)>, Option<Vec<String>>),
-    Bundle(Post, Vec<Attachment>),
+    Send(Post, Option<GroupFile>, Option<Vec<String>>),
+    Bundle(Post, Vec<Attachment<GroupFile>>),
     ClassicDirect {
         addr: Addr,
         uid: String,
@@ -150,7 +151,15 @@ impl Handle {
                 && (2..=33).contains(&parts.len())
                 && (1..=16).contains(&images),
         )?;
-        self.space(Command::Rich(post, parts, recipients)).await
+        let mut files = GroupFiles::new(true, recipients.is_some());
+        let mut prepared = Vec::with_capacity(parts.len());
+        for part in parts {
+            prepared.push(match part {
+                Inline::Text { text, mentions } => Inline::Text { text, mentions },
+                Inline::Image(path) => Inline::Image(files.prepare(path, true).await?),
+            });
+        }
+        self.space(Command::Rich(post, prepared, recipients)).await
     }
     pub async fn post_bundle(&self, post: Post, files: Vec<Attachment>) -> Result<()> {
         check(
@@ -175,10 +184,22 @@ impl Handle {
                 tree.verify().await?;
             }
         }
-        self.space(Command::Bundle(post, files)).await
+        let mut sources = GroupFiles::new(true, false);
+        let mut prepared = Vec::with_capacity(files.len());
+        for file in files {
+            prepared.push(match file {
+                Attachment::Image(path) => Attachment::Image(sources.prepare(path, true).await?),
+                Attachment::File(path) => Attachment::File(sources.prepare(path, false).await?),
+                Attachment::MemberFile(path) => {
+                    Attachment::MemberFile(sources.prepare(path, false).await?)
+                }
+                Attachment::Folder(tree) => Attachment::Folder(tree),
+            });
+        }
+        self.space(Command::Bundle(post, prepared)).await
     }
     pub async fn post(&self, post: Post, file: Option<(PathBuf, bool)>) -> Result<()> {
-        self.space(Command::Send(post, file, None)).await
+        self.send_post(post, file, None).await
     }
     /// Post only to the approved members at post.version. Supply a fresh post.id
     /// on each retry. Classic non-image files use the persistent group job API.
@@ -189,8 +210,21 @@ impl Handle {
         recipients: Vec<String>,
     ) -> Result<()> {
         check(!post.room.starts_with("nwt:") || !matches!(file, Some((_, false))))?;
-        self.space(Command::Send(post, file, Some(recipients)))
-            .await
+        self.send_post(post, file, Some(recipients)).await
+    }
+    async fn send_post(
+        &self,
+        post: Post,
+        file: Option<(PathBuf, bool)>,
+        recipients: Option<Vec<String>>,
+    ) -> Result<()> {
+        let prepared = if let Some((path, image)) = file {
+            let mut files = GroupFiles::new(post.room.starts_with("nwt:"), recipients.is_some());
+            Some(files.prepare(path, image).await?)
+        } else {
+            None
+        };
+        self.space(Command::Send(post, prepared, recipients)).await
     }
     pub async fn recall_native(&self, addr: Addr, uid: String, target: String) -> Result<()> {
         self.space(Command::ClassicDirect { addr, uid, target })
@@ -473,18 +507,19 @@ impl Engine {
     async fn publish(
         &mut self,
         mut post: Post,
-        file: Option<(PathBuf, bool)>,
+        file: Option<GroupFile>,
         recipients: Option<&[String]>,
     ) -> Result<()> {
         let seat = self.seat(&post.room)?;
         let author = seat.room.member(&seat.me).cloned().ok_or(Error::Offline)?;
         check(seat.state == State::Active && author.joined)?;
-        if let Some((path, image)) = &file {
-            let name = path
+        if let Some(file) = &file {
+            let name = file
+                .path()
                 .file_name()
                 .and_then(|v| v.to_str())
                 .ok_or(Error::File)?;
-            post.text = format!("[{}] {name}", if *image { "图片" } else { "文件" });
+            post.text = format!("[{}] {name}", if file.image() { "图片" } else { "文件" });
         }
         check(post.valid(&seat.room))?;
         let mut deliveries = vec![];
@@ -502,18 +537,8 @@ impl Engine {
             };
             if let Ok(peer) = self.endpoint(&m.id) {
                 let addr = peer.addr;
-                let result = if let Some((path, image)) = &file {
-                    let source = if recipients.is_some() {
-                        transfer::Source::open_reviewed(path.clone(), *image).await
-                    } else {
-                        transfer::Source::open(path.clone(), *image).await
-                    };
-                    let Ok(source) = source else {
-                        d.status = "failed".into();
-                        deliveries.push(d);
-                        continue;
-                    };
-                    self.offer(addr, peer.user, peer.host, source, Some(data))
+                let result = if let Some(file) = &file {
+                    self.offer(addr, peer.user, peer.host, file.for_member(), Some(data))
                         .await
                         .map(|t| {
                             let id = t.packet;

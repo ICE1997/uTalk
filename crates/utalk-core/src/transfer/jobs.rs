@@ -78,7 +78,7 @@ impl Engine {
             }
             Job::Avatar | Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
             Job::NativeHeader(Ok((stream, nwt_streams::Request::File(fid)))) => {
-                self.serve_native(stream, fid).await
+                self.serve_native(stream, fid)
             }
             Job::NativeHeader(Ok((stream, nwt_streams::Request::Folder(hello)))) => {
                 self.folder_stream(stream, hello)

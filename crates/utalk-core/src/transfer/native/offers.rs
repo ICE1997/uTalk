@@ -3,7 +3,7 @@ use super::{Destination, Native, Prepared, packet_id};
 use crate::{
     Action, Addr, Direct, Engine, Error, Event, Handle, Peer, Result, nwt_codec as codec,
     nwt_streams as tcp, nwt_text,
-    transfer::{Source, Transfer},
+    transfer::{GroupFile, Source, Transfer, Upload},
 };
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -123,32 +123,28 @@ impl Engine {
         (self.emit)(Event::Transfer { item });
         Ok(())
     }
-    pub(crate) async fn group_image(
+    pub(crate) fn group_image(
         &mut self,
         addr: Addr,
         device: String,
-        path: PathBuf,
+        file: &GroupFile,
         parts: &mut Vec<serde_json::Value>,
-        reviewed: bool,
     ) -> Result<Transfer> {
-        let mut source = if reviewed {
-            Source::open_reviewed(path, true).await?
-        } else {
-            Source::open(path, true).await?
-        };
-        let digest = tcp::image_digest(&mut source.file, source.meta.size).await?;
         self.queue_native(
             addr,
             device,
-            source,
-            Destination::GroupImage { digest, parts },
+            file.for_member(),
+            Destination::GroupImage {
+                digest: file.image_digest()?,
+                parts,
+            },
         )
     }
     pub(in crate::transfer) fn queue_native(
         &mut self,
         addr: Addr,
         device: String,
-        source: Source,
+        source: Source<impl Into<Upload>>,
         destination: Destination<'_>,
     ) -> Result<Transfer> {
         if !self.pool.has_capacity(1) {
@@ -209,7 +205,7 @@ impl Engine {
             addr,
             task,
             source.meta,
-            Some((source.file, source.path)),
+            Some((source.file.into(), source.path)),
             None,
         );
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {

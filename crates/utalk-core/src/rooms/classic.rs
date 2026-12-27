@@ -49,8 +49,8 @@ impl Engine {
             Command::Send(post, file, recipients) => {
                 let files = file
                     .into_iter()
-                    .map(|(path, image)| {
-                        if image {
+                    .map(|path| {
+                        if path.image() {
                             Attachment::Image(path)
                         } else {
                             Attachment::File(path)
@@ -58,16 +58,11 @@ impl Engine {
                     })
                     .collect();
                 self.publish_classic(post, Content::Cards(files), recipients.as_deref())
-                    .await
             }
             Command::Rich(post, parts, recipients) => {
                 self.publish_classic(post, Content::Rich(parts), recipients.as_deref())
-                    .await
             }
-            Command::Bundle(post, files) => {
-                self.publish_classic(post, Content::Cards(files), None)
-                    .await
-            }
+            Command::Bundle(post, files) => self.publish_classic(post, Content::Cards(files), None),
             Command::ClassicDirect { addr, uid, target } => self.recall_direct(addr, uid, target),
             Command::Recall {
                 room,

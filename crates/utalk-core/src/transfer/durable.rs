@@ -275,7 +275,7 @@ impl Engine {
         } else {
             let (service, port) = session.file_endpoint(folder)?;
             let (meta, source, tree) = match offer.content {
-                Content::File(s) => (s.meta, Some((s.file, s.path)), None),
+                Content::File(s) => (s.meta, Some((s.file.into(), s.path)), None),
                 Content::Folder(t) => (t.meta.clone(), None, Some(t)),
             };
             let packet = share::ticket();

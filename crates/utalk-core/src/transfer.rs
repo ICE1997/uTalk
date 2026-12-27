@@ -10,8 +10,12 @@ mod folder;
 pub use checked::{CheckedOffer, FileSnapshot};
 #[cfg(test)]
 mod completion_tests;
+mod group_file;
 pub(super) mod native;
 mod share;
+mod upload;
+pub(crate) use group_file::{GroupFile, GroupFiles};
+pub(crate) use upload::Upload;
 pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
 use super::*;
 use std::{collections::VecDeque, path::PathBuf, pin::Pin};
@@ -36,9 +40,9 @@ impl From<utalk_domain::InvalidFileName> for Error {
         Self::Wire(utalk_protocol::Error::FileName)
     }
 }
-pub(super) struct Source {
+pub(super) struct Source<F = File> {
     uid: Uuid,
-    file: File,
+    file: F,
     meta: FileMeta,
     path: PathBuf,
 }
@@ -86,12 +90,22 @@ impl Source {
         }
         let mut options = tokio::fs::OpenOptions::new();
         options.read(true);
+        // Keep a replacement symlink from redirecting the final component
+        // between symlink_metadata and open. Review still guards ancestors.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        #[cfg(windows)]
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
         #[cfg(windows)]
         if _reviewed {
             options.share_mode(1); // FILE_SHARE_READ
         }
         let file = options.open(&path).await?;
         let stat = file.metadata().await?;
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&stat) & 0x400 != 0 {
+            return Err(Error::File);
+        }
         if !stat.is_file() || stat.len() == 0 {
             return Err(Error::File);
         }
@@ -155,7 +169,7 @@ struct Active {
     running: Option<Instant>,
     sample: u64,
     save_as: Option<String>,
-    source: Option<File>,
+    source: Option<Upload>,
     snapshot: Option<FileSnapshot>,
     count: streams::Counter,
     task: Option<AbortHandle>,
@@ -259,7 +273,7 @@ impl Engine {
         addr: Addr,
         user: String,
         host: String,
-        source: Source,
+        source: Source<impl Into<Upload>>,
         space: Option<String>,
     ) -> Result<Transfer> {
         self.route(addr)?;
@@ -301,7 +315,7 @@ impl Engine {
             addr,
             id,
             source.meta,
-            Some((source.file, source.path)),
+            Some((source.file.into(), source.path)),
             deferred,
         ))
     }
@@ -311,7 +325,7 @@ impl Engine {
         addr: Addr,
         packet: u64,
         file: FileMeta,
-        source: Option<(File, PathBuf)>,
+        source: Option<(Upload, PathBuf)>,
         deferred: Option<Vec<u8>>,
     ) -> Transfer {
         self.invite_with_id(Uuid::new_v4(), addr, packet, file, source, deferred)
@@ -323,7 +337,7 @@ impl Engine {
         addr: Addr,
         packet: u64,
         file: FileMeta,
-        source: Option<(File, PathBuf)>,
+        source: Option<(Upload, PathBuf)>,
         deferred: Option<Vec<u8>>,
     ) -> Transfer {
         let (source, path) = source.unzip();

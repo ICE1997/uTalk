@@ -195,32 +195,39 @@ async fn copy(
 }
 
 pub async fn upload(
-    mut file: File,
+    file: impl Into<crate::transfer::Upload>,
     mut stream: Link,
     offset: u64,
     size: u64,
     count: Counter,
 ) -> io::Result<()> {
-    resume::seek(&mut file, &mut stream, offset).await?;
-    let mut left = size - offset;
+    let file = file.into();
+    file.verify(size, None).await?;
+    resume::prove_prefix(&file, &mut stream, offset).await?;
+    let mut at = offset;
+    let mut buf = vec![
+        0;
+        if matches!(stream, Link::Secure(_)) {
+            CHUNK
+        } else {
+            64 * 1024
+        }
+    ];
+    while at < size {
+        count.ready().await;
+        let n = (size - at).min(buf.len() as u64) as usize;
+        timeout(IDLE, file.read_at(at, &mut buf[..n])).await??;
+        count.pace(n).await;
+        match &mut stream {
+            Link::Legacy(tcp) => timeout(IDLE, tcp.write_all(&buf[..n])).await??,
+            Link::Secure(ch) => timeout(IDLE, ch.send(&buf[..n])).await??,
+        }
+        at += n as u64;
+        count.advance(n as u64);
+    }
     match stream {
-        Link::Legacy(mut tcp) => {
-            copy(file, &mut tcp, left, count).await?;
-            tcp.shutdown().await
-        }
-        Link::Secure(mut ch) => {
-            let mut buf = vec![0; CHUNK];
-            while left > 0 {
-                count.ready().await;
-                let n = left.min(CHUNK as u64) as usize;
-                timeout(IDLE, file.read_exact(&mut buf[..n])).await??;
-                count.pace(n).await;
-                timeout(IDLE, ch.send(&buf[..n])).await??;
-                left -= n as u64;
-                count.advance(n as u64);
-            }
-            ch.stream.shutdown().await
-        }
+        Link::Legacy(mut tcp) => tcp.shutdown().await,
+        Link::Secure(mut ch) => ch.stream.shutdown().await,
     }
 }
 

@@ -277,26 +277,24 @@ impl Part {
 
 // Both sides negotiated resume/1. The sender proves the exact prefix before
 // the receiver accepts the first byte of the suffix.
-pub(crate) async fn seek(file: &mut File, link: &mut Link, offset: u64) -> io::Result<()> {
-    if offset == 0 {
-        return Ok(());
-    }
-    match link {
-        Link::Legacy(_) => {
-            file.seek(io::SeekFrom::Start(offset)).await?;
+pub(crate) async fn prove_prefix(
+    file: &crate::transfer::Upload,
+    link: &mut Link,
+    offset: u64,
+) -> io::Result<()> {
+    if offset > 0
+        && let Link::Secure(ch) = link
+    {
+        let mut at = 0;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0; 128 * 1024];
+        while at < offset {
+            let n = (offset - at).min(buf.len() as u64) as usize;
+            file.read_at(at, &mut buf[..n]).await?;
+            hash.update(&buf[..n]);
+            at += n as u64;
         }
-        Link::Secure(ch) => {
-            let mut left = offset;
-            let mut hash = Sha256::new();
-            let mut buf = vec![0; 128 * 1024];
-            while left > 0 {
-                let n = left.min(buf.len() as u64) as usize;
-                file.read_exact(&mut buf[..n]).await?;
-                hash.update(&buf[..n]);
-                left -= n as u64;
-            }
-            timeout(VERIFY, ch.send(&hash.finalize())).await??;
-        }
+        timeout(VERIFY, ch.send(&hash.finalize())).await??;
     }
     Ok(())
 }

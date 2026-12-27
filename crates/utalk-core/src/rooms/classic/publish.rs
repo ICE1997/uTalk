@@ -6,24 +6,24 @@ use crate::nwt_text::valid_text;
 use crate::rooms::{
     Attachment, Delivery, Details, Inline, Member, Post, Room, Update, check, new_id,
 };
-use crate::{Addr, Engine, Error, Result, Transfer};
+use crate::{Addr, Engine, Error, Result, Transfer, transfer::GroupFile};
 use serde_json::{Value, json};
 use utalk_protocol::valid_id;
 
 pub(super) enum Content {
-    Cards(Vec<Attachment>),
-    Rich(Vec<Inline>),
+    Cards(Vec<Attachment<GroupFile>>),
+    Rich(Vec<Inline<GroupFile>>),
 }
 
 struct Row {
     post: Post,
-    attachment: Option<Attachment>,
+    attachment: Option<Attachment<GroupFile>>,
     file: Option<Box<Transfer>>,
     deliveries: Vec<Delivery>,
 }
 
 impl Row {
-    fn new(post: Post, attachment: Option<Attachment>) -> Self {
+    fn new(post: Post, attachment: Option<Attachment<GroupFile>>) -> Self {
         Self {
             post,
             attachment,
@@ -48,7 +48,7 @@ struct Publication {
 }
 
 impl Publication {
-    fn cards(post: Post, files: Vec<Attachment>, room: &Room) -> Result<Self> {
+    fn cards(post: Post, files: Vec<Attachment<GroupFile>>, room: &Room) -> Result<Self> {
         let mut rows = Vec::with_capacity(files.len() + 1);
         if !post.text.trim().is_empty() || files.is_empty() {
             check(post.valid(room))?;
@@ -59,10 +59,10 @@ impl Publication {
         }
         for f in files {
             let (kind, path) = match &f {
-                Attachment::File(path) => ("文件", path),
-                Attachment::MemberFile(path) => ("逐人发送", path),
-                Attachment::Image(path) => ("图片", path),
-                Attachment::Folder(tree) => ("文件夹", &tree.root),
+                Attachment::File(path) => ("文件", path.path()),
+                Attachment::MemberFile(path) => ("逐人发送", path.path()),
+                Attachment::Image(path) => ("图片", path.path()),
+                Attachment::Folder(tree) => ("文件夹", tree.root.as_path()),
             };
             let mut p = post.clone();
             p.text = format!(
@@ -86,7 +86,7 @@ impl Publication {
         })
     }
 
-    fn rich(mut post: Post, parts: Vec<Inline>, room: &Room) -> Result<Self> {
+    fn rich(mut post: Post, parts: Vec<Inline<GroupFile>>, room: &Room) -> Result<Self> {
         check(valid_id(&post.id))?;
         let mut rows = Vec::with_capacity(parts.len());
         let mut total = 0;
@@ -112,7 +112,8 @@ impl Publication {
                     p.mentions.clear();
                     p.text = format!(
                         "[图片] {}",
-                        path.file_name()
+                        path.path()
+                            .file_name()
                             .and_then(|n| n.to_str())
                             .ok_or(Error::File)?
                     );
@@ -170,7 +171,7 @@ impl Publication {
 }
 
 impl Engine {
-    pub(super) async fn publish_classic(
+    pub(super) fn publish_classic(
         &mut self,
         post: Post,
         content: Content,
@@ -186,9 +187,7 @@ impl Engine {
         };
         let mut sent = false;
         for member in seat.recipients(recipients)? {
-            sent |= self
-                .publish_to_member(&mut publication, member, recipients.is_some())
-                .await;
+            sent |= self.publish_to_member(&mut publication, member);
         }
         if !sent {
             return Err(Error::Room(if publication.document.is_some() {
@@ -222,18 +221,12 @@ impl Engine {
         Ok(())
     }
 
-    async fn publish_to_member(
-        &mut self,
-        publication: &mut Publication,
-        member: &Member,
-        reviewed: bool,
-    ) -> bool {
+    fn publish_to_member(&mut self, publication: &mut Publication, member: &Member) -> bool {
         let addr = self.group_peer(&member.id).map(|peer| peer.addr);
         let mut items = Vec::new();
         let sent = match addr {
             Some(to) => self
-                .queue_publication(publication, to, &member.id, reviewed, &mut items)
-                .await
+                .queue_publication(publication, to, &member.id, &mut items)
                 .is_ok(),
             None => false,
         };
@@ -273,12 +266,11 @@ impl Engine {
 
     // Nothing reaches ENet until the entire document has been prepared.
     // Return all partial reservations to the caller for rollback on failure.
-    async fn queue_publication(
+    fn queue_publication(
         &mut self,
         publication: &Publication,
         addr: Addr,
         member: &str,
-        reviewed: bool,
         items: &mut Vec<Transfer>,
     ) -> Result<()> {
         let files = publication
@@ -300,38 +292,15 @@ impl Engine {
                 Some(Attachment::MemberFile(path)) if publication.direct() => {
                     // The 1009 is already a complete direct invitation. No
                     // 3011 is sent and no group recall ID is attached.
-                    items.push(
-                        self.member_file(addr, member.to_owned(), path.clone(), post)
-                            .await?,
-                    );
+                    items.push(self.member_file(addr, member.to_owned(), path, post)?);
                     return Ok(());
                 }
                 Some(Attachment::MemberFile(_)) => return Err(Error::File),
                 Some(Attachment::Image(path)) => {
-                    self.group_image(addr, member.to_owned(), path.clone(), &mut parts, reviewed)
-                        .await?
+                    self.group_image(addr, member.to_owned(), path, &mut parts)?
                 }
-                Some(Attachment::File(path)) => {
-                    self.group_share(
-                        addr,
-                        member.to_owned(),
-                        path.clone(),
-                        None,
-                        post,
-                        &mut parts,
-                    )
-                    .await?
-                }
-                Some(Attachment::Folder(tree)) => {
-                    self.group_share(
-                        addr,
-                        member.to_owned(),
-                        tree.root.clone(),
-                        Some(tree),
-                        post,
-                        &mut parts,
-                    )
-                    .await?
+                Some(attachment @ (Attachment::File(_) | Attachment::Folder(_))) => {
+                    self.group_share(addr, member.to_owned(), attachment, post, &mut parts)?
                 }
             };
             self.bind_classic_document(
@@ -355,6 +324,16 @@ impl Engine {
 mod tests {
     use super::{Attachment, Inline, Post, Publication, Room, group, json, new_id};
 
+    async fn attachment(name: &str, image: bool) -> super::GroupFile {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+        crate::transfer::GroupFiles::new(true, false)
+            .prepare(path, image)
+            .await
+            .unwrap()
+    }
+
     fn draft() -> (Room, Post) {
         let room = Room {
             id: format!("nwt:{}", new_id()),
@@ -375,13 +354,13 @@ mod tests {
         (room, post)
     }
 
-    #[test]
-    fn standalone_cards_keep_their_document_and_task_after_text() {
+    #[tokio::test]
+    async fn standalone_cards_keep_their_document_and_task_after_text() {
         let (room, mut post) = draft();
         post.text = "说明".into();
         let files = vec![
-            Attachment::File("a.txt".into()),
-            Attachment::File("b.txt".into()),
+            Attachment::File(attachment("a.txt", false).await),
+            Attachment::File(attachment("b.txt", false).await),
         ];
         let cards = Publication::cards(post.clone(), files, &room).unwrap();
         let [header, first, second] = cards.rows.as_slice() else {
@@ -410,14 +389,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rich_rows_preserve_order_and_share_a_single_recall_document() {
+    #[tokio::test]
+    async fn rich_rows_preserve_order_and_share_a_single_recall_document() {
         let (room, post) = draft();
         let text = |s: &str| Inline::Text {
             text: s.to_owned(),
             mentions: vec![],
         };
-        let parts = vec![text("前"), Inline::Image("a.png".into()), text("后")];
+        let parts = vec![
+            text("前"),
+            Inline::Image(attachment("a.png", true).await),
+            text("后"),
+        ];
         let rich = Publication::rich(post.clone(), parts, &room).unwrap();
         let wire = vec![json!({"txt":"前"}), json!({"img":"a"}), json!({"txt":"后"})];
         let frames = rich.frames(&room.id, wire.clone(), [41].into_iter());
@@ -432,10 +415,10 @@ mod tests {
         assert!(rich.rows.iter().all(|row| row.post.id != post.id));
     }
 
-    #[test]
-    fn direct_invitation_preserves_the_post_id_and_rejects_a_stale_roster() {
+    #[tokio::test]
+    async fn direct_invitation_preserves_the_post_id_and_rejects_a_stale_roster() {
         let (room, mut post) = draft();
-        let files = vec![Attachment::MemberFile("a.txt".into())];
+        let files = vec![Attachment::MemberFile(attachment("a.txt", false).await)];
         let direct = Publication::cards(post.clone(), files.clone(), &room).unwrap();
         assert!(direct.direct());
         assert_eq!(direct.rows[0].post.id, post.id);

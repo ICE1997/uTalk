@@ -2,11 +2,7 @@
 //! bytes flow only on an explicitly offered or accepted TCP connection.
 use super::{Addr, Ipv4Addr, resume, secure, streams::Counter};
 use md5::{Digest, Md5};
-use std::{
-    io,
-    path::Path,
-    time::{Duration, UNIX_EPOCH},
-};
+use std::{io, path::Path, time::Duration};
 use tempfile::{NamedTempFile, TempPath};
 use tokio::{
     fs::File,
@@ -92,37 +88,27 @@ pub(super) async fn request(tcp: TcpStream) -> io::Result<(TcpStream, u64)> {
 }
 pub(super) async fn upload(
     mut tcp: TcpStream,
-    mut file: File,
+    file: impl Into<crate::transfer::Upload>,
     fid: u64,
     size: u64,
     modified: u64,
     count: Counter,
 ) -> io::Result<()> {
-    let stat = file.metadata().await?;
-    if stat.len() != size
-        || stat
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            != modified
-    {
-        return Err(io::Error::other("发送文件已更改"));
-    }
+    let file = file.into();
+    file.verify(size, Some(modified)).await?;
     send(&mut tcp, &header(2, 108, &[fid, size, modified])).await?;
     let req = receive(&mut tcp, 3, 108).await?;
     let mut offset = field(&req, 60);
     if field(&req, 52) != fid || offset >= size {
         return Err(invalid());
     }
-    file.seek(io::SeekFrom::Start(offset)).await?;
     count.reused(offset);
     while offset < size {
         count.ready().await;
         let n = (size - offset).min(CHUNK as u64) as usize;
         let mut b = header(4, DATA + n, &[fid, size, offset]);
         b[76..80].copy_from_slice(&(n as u32).to_be_bytes());
-        timeout(IDLE, file.read_exact(&mut b[DATA..])).await??;
+        timeout(IDLE, file.read_at(offset, &mut b[DATA..])).await??;
         count.pace(n).await;
         send(&mut tcp, &b).await?;
         offset += n as u64;
@@ -143,6 +129,32 @@ fn image_type(bytes: &[u8]) -> io::Result<&'static str> {
     }
 }
 pub(super) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 16]> {
+    read_image(file, size, None).await
+}
+
+// Copy while hashing. Nothing is made visible in the destination directory.
+pub(super) async fn snapshot_image(file: &mut File, size: u64) -> io::Result<(File, [u8; 16])> {
+    let mut snapshot = File::from_std(tokio::task::spawn_blocking(tempfile::tempfile).await??);
+    let digest = read_image(file, size, Some(&mut snapshot)).await?;
+    snapshot.flush().await?;
+    let modified = file.metadata().await?.modified()?;
+    let held = snapshot.into_std().await;
+    let snapshot = tokio::task::spawn_blocking(move || {
+        held.set_modified(modified)?;
+        Ok::<_, io::Error>(File::from_std(held))
+    })
+    .await??;
+    Ok((snapshot, digest))
+}
+
+#[cfg(test)]
+tokio::task_local! { pub(crate) static IMAGE_BYTES: std::cell::Cell<u64>; }
+
+async fn read_image(
+    file: &mut File,
+    size: u64,
+    mut snapshot: Option<&mut File>,
+) -> io::Result<[u8; 16]> {
     if !(1..=IMAGE_MAX).contains(&size) {
         return Err(invalid());
     }
@@ -152,10 +164,15 @@ pub(super) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 
     while left > 0 {
         let n = left.min(CHUNK as u64) as usize;
         file.read_exact(&mut buf[..n]).await?;
+        #[cfg(test)]
+        let _ = IMAGE_BYTES.try_with(|bytes| bytes.set(bytes.get() + n as u64));
         if left == size {
             image_type(&buf[..n])?;
         }
         hash.update(&buf[..n]);
+        if let Some(target) = snapshot.as_mut() {
+            target.write_all(&buf[..n]).await?;
+        }
         left -= n as u64;
     }
     file.rewind().await?;
@@ -346,7 +363,7 @@ mod tests {
         let stat = file.metadata().await?;
         let modified = stat
             .modified()?
-            .duration_since(UNIX_EPOCH)
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
         let size = stat.len();

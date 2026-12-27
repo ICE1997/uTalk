@@ -189,8 +189,8 @@ pub(crate) async fn upload(
                 return Err(invalid());
             }
             if e.size > 0 {
-                let mut file = folder.open(index as usize).await?;
-                resume::seek(&mut file, &mut link, offset).await?;
+                let file = crate::transfer::Upload::from(folder.open(index as usize).await?);
+                resume::prove_prefix(&file, &mut link, offset).await?;
                 count.reused(if skip == 1 { e.size } else { offset });
                 if skip == 0 {
                     send(&mut link, &data(index, 2, 1)).await?;
@@ -199,7 +199,7 @@ pub(crate) async fn upload(
                         count.ready().await;
                         let n = left.min(BLOCK as u64) as usize;
                         let mut b = data(index, 0, n);
-                        timeout(IDLE, file.read_exact(&mut b[54..])).await??;
+                        timeout(IDLE, file.read_at(e.size - left, &mut b[54..])).await??;
                         count.pace(n).await;
                         send(&mut link, &b).await?;
                         left -= n as u64;

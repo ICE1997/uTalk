@@ -124,7 +124,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(in crate::transfer) async fn serve_native(&mut self, stream: TcpStream, fid: u64) {
+    pub(in crate::transfer) fn serve_native(&mut self, stream: TcpStream, fid: u64) {
         if fid == 0 {
             return;
         }
@@ -160,30 +160,23 @@ impl Engine {
         }
         let uid = a.item.uid.clone();
         let a = self.pool.active.get_mut(&uid).unwrap();
-        let source = if a.item.group_share.is_some() {
-            let Some(file) = a.source.as_ref() else {
-                return;
-            };
-            match file.try_clone().await {
-                Ok(f) => f,
-                Err(e) => return self.end(&uid, Stage::Failed, Some(e.to_string())),
-            }
+        let Some(source) = (if a.item.group_share.is_some() {
+            a.source.clone()
         } else {
-            let Some(file) = a.source.take() else {
-                return;
-            };
-            file
+            a.source.take()
+        }) else {
+            return;
         };
         let size = a.item.file.size;
         let modified = a.item.file.modified;
         let count = a.count.clone();
         let expected = a.snapshot.clone();
         self.enqueue(uid.clone(), async move {
-            let mut source = source;
-            if let Some(snapshot) = expected
-                && let Err(e) = snapshot.validate_file(&mut source).await
-            {
-                return Job::Done(uid, Err(e));
+            if let Some(snapshot) = expected {
+                let mut file = source.for_validation().await;
+                if let Err(e) = snapshot.validate_file(&mut file).await {
+                    return Job::Done(uid, Err(e));
+                }
             }
             Job::Done(
                 uid,

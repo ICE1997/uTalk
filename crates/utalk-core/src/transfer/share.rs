@@ -253,14 +253,14 @@ impl Engine {
             folder: (item.folder && !item.outgoing).then(|| Uuid::new_v4().simple().to_string()),
         });
     }
-    pub(crate) async fn member_file(
+    pub(crate) fn member_file(
         &mut self,
         addr: Addr,
         device: String,
-        path: PathBuf,
+        file: &GroupFile,
         post: &rooms::Post,
     ) -> Result<Transfer> {
-        let source = Source::open(path, false).await?;
+        let source = file.for_member();
         let mut item =
             self.queue_native(addr, device.clone(), source, native::Destination::File)?;
         item.group_share = Some(Box::new(GroupShare {
@@ -276,23 +276,24 @@ impl Engine {
         self.pool.active.get_mut(&item.uid).unwrap().item = item.clone();
         Ok(item)
     }
-    pub(crate) async fn group_share(
+    pub(crate) fn group_share(
         &mut self,
         addr: Addr,
         device: String,
-        path: PathBuf,
-        tree: Option<&Folder>,
+        attachment: &rooms::Attachment<GroupFile>,
         post: &rooms::Post,
         parts: &mut Vec<serde_json::Value>,
     ) -> Result<Transfer> {
         if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
         }
-        let (meta, source) = if let Some(folder) = tree {
-            (folder.meta.clone(), None)
-        } else {
-            let source = Source::open(path, false).await?;
-            (source.meta, Some((source.file, source.path)))
+        let (meta, source, tree) = match attachment {
+            rooms::Attachment::File(file) => {
+                let source = file.for_member();
+                (source.meta, Some((source.file, source.path)), None)
+            }
+            rooms::Attachment::Folder(folder) => (folder.meta.clone(), None, Some(folder)),
+            _ => return Err(Error::File),
         };
         let (_, port) = self.group_file_endpoint(addr, &device, tree.is_some())?;
         let offer = Attachment {
