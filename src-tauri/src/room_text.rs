@@ -1,7 +1,6 @@
 use crate::{Connection, node, outbox::publish};
 use tauri::{AppHandle, Emitter, State};
 use utalk_service::room_text;
-pub(crate) use utalk_service::room_text::handoff;
 use utalk_storage::{History, room_text::Task};
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -33,6 +32,7 @@ pub(super) async fn retry_room_text(
         let _ = app.emit("utalk-outbox", key);
     })
     .await
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -43,5 +43,7 @@ pub(super) async fn cancel_room_text(
     id: i64,
     members: Vec<String>,
 ) -> Result<usize, String> {
-    room_text::cancel(&db, key, id, &members, &|n| publish(&app, n)).await
+    room_text::cancel(&db, key, id, &members, &|n| publish(&app, n))
+        .await
+        .map_err(err)
 }

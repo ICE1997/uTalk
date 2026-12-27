@@ -3,13 +3,13 @@
 //! submission cursor, not a guarantee of remote delivery.
 use crate::{
     Connection, files,
-    rooms::{self, Target},
+    rooms::Target,
     selection::{Picked, remember, take_selected},
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use utalk_core::{Handle, Peer};
-use utalk_service::{compose, routing::DirectText};
+use utalk_service::{compose::Body, outgoing::Share};
 use utalk_storage::{
     History,
     journal::{ECHO_KEY, peer_key},
@@ -17,14 +17,14 @@ use utalk_storage::{
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) enum Part {
+pub(crate) enum Part<Png = String> {
     Text {
         text: String,
         #[serde(default)]
         mentions: Vec<String>,
     },
     Image {
-        data: String,
+        data: Png,
     },
     MemberFile {
         token: String,
@@ -38,12 +38,12 @@ pub(crate) enum Part {
     },
 }
 #[derive(Deserialize)]
-pub(crate) struct Composition {
+pub(crate) struct Composition<Png = String> {
     pub key: String,
     pub peer: Peer,
     pub room: Option<Target>,
     pub reply: Option<i64>,
-    pub parts: Vec<Part>,
+    pub parts: Vec<Part<Png>>,
 }
 #[derive(Serialize)]
 pub(crate) struct Report {
@@ -51,32 +51,50 @@ pub(crate) struct Report {
     pub error: Option<String>,
 }
 
-fn validate(parts: &[Part], reply: Option<i64>) -> Result<Vec<String>, String> {
+struct Prepared {
+    tokens: Vec<String>,
+    parts: Vec<Part<Vec<u8>>>,
+}
+
+// Drop each base64 string as it is decoded. Both the single-image and rich
+// document paths receive only checked PNG bytes, and neither has to decode again.
+fn validate(parts: Vec<Part>, reply: Option<i64>) -> Result<Prepared, String> {
     if parts.is_empty() || parts.len() > 65 {
         return Err("消息已空或分段太多".into());
     }
     let mut tokens = vec![];
+    let mut checked = Vec::with_capacity(parts.len());
     let mut images = 0;
     let mut total = 0;
     let mut has_text = false;
     for part in parts {
-        match part {
+        checked.push(match part {
             Part::Text { text, mentions } => {
                 if text.trim().is_empty() || text.chars().count() > 4096 || mentions.len() > 32 {
                     return Err("请检查每段文字，最多 4096 个字符".into());
                 }
                 has_text = true;
+                Part::Text { text, mentions }
             }
-            Part::File { token, .. } | Part::MemberFile { token, .. } => tokens.push(token.clone()),
+            Part::File { token, picture } => {
+                tokens.push(token.clone());
+                Part::File { token, picture }
+            }
+            Part::MemberFile { token, automatic } => {
+                tokens.push(token.clone());
+                Part::MemberFile { token, automatic }
+            }
             Part::Image { data } => {
                 images += 1;
                 total += data.len();
                 if total > 64 * 1024 * 1024 {
                     return Err("粘贴图片合计过大，请分批发送".into());
                 }
-                files::decode_image(data)?;
+                Part::Image {
+                    data: files::decode_image(&data)?,
+                }
             }
-        }
+        });
     }
     if tokens.len() + images > 32 {
         return Err("每批最多 32 个附件".into());
@@ -84,12 +102,15 @@ fn validate(parts: &[Part], reply: Option<i64>) -> Result<Vec<String>, String> {
     if reply.is_some() && !has_text {
         return Err("引用消息时请填写回复文字".into());
     }
-    Ok(tokens)
+    Ok(Prepared {
+        tokens,
+        parts: checked,
+    })
 }
 
 // A file2 card hides other elements in Classic. Delimit a run at every
 // ordinary file/folder, and before the seventeenth inline image.
-fn rich_run(parts: &[Part]) -> usize {
+fn rich_run<Png>(parts: &[Part<Png>]) -> usize {
     let mut images = 0;
     let mut len = 0;
     for p in parts.iter().take(33) {
@@ -104,7 +125,7 @@ fn rich_run(parts: &[Part]) -> usize {
     if images == 0 { 0 } else { len }
 }
 
-impl Composition {
+impl Composition<Vec<u8>> {
     async fn submit(
         &self,
         app: &AppHandle,
@@ -136,30 +157,56 @@ impl Composition {
                 self.rich(app, db, handle, chunk, quote, selected).await
             } else {
                 match part {
-                    Part::Text { text, mentions } => {
-                        self.text(db, handle, text, mentions, reply.take()).await
+                    Part::Text { text, mentions } => Body::Text {
+                        text: text.clone(),
+                        mentions: mentions.clone(),
                     }
-                    Part::Image { data } => match files::decode_image(data) {
-                        Ok(bytes) => {
-                            files::send_image(app, handle, &self.peer, &bytes, self.room.clone())
-                                .await
-                        }
-                        Err(e) => Err(e),
-                    },
+                    .submit(
+                        db,
+                        handle,
+                        &self.peer,
+                        self.room.as_ref(),
+                        &self.key,
+                        reply.take(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string()),
+                    Part::Image { data } => {
+                        files::send_image(app, handle, &self.peer, data, self.room.clone()).await
+                    }
                     Part::File { .. } | Part::MemberFile { .. } => {
                         let file = selected.front().expect("validated selection");
                         let r = match (part, &self.room) {
-                            (Part::MemberFile { automatic, .. }, Some(room)) => {
-                                file.send_group(handle, room, true, *automatic).await
-                            }
+                            (Part::MemberFile { automatic, .. }, Some(room)) => file
+                                .source()
+                                .send_group(
+                                    handle,
+                                    room,
+                                    Share::Individual {
+                                        automatic: *automatic,
+                                    },
+                                )
+                                .await
+                                .map_err(|e| e.to_string()),
                             (Part::File { picture: false, .. }, Some(room))
                                 if room.id.starts_with("nwt:") =>
                             {
-                                file.send_group(handle, room, false, false).await
+                                file.source()
+                                    .send_group(handle, room, Share::Card)
+                                    .await
+                                    .map_err(|e| e.to_string())
                             }
                             (Part::File { picture, .. }, _) => {
-                                file.send(handle, &self.peer, self.room.as_ref(), *picture)
-                                    .await
+                                async {
+                                    if *picture {
+                                        file.picture_path().await?;
+                                    }
+                                    file.source()
+                                        .send(handle, &self.peer, self.room.as_ref(), *picture)
+                                        .await
+                                        .map_err(|e| e.to_string())
+                                }
+                                .await
                             }
                             _ => Err("请选择原生群".into()),
                         };
@@ -189,7 +236,7 @@ impl Composition {
         app: &AppHandle,
         db: &History,
         handle: &Handle,
-        chunk: &[Part],
+        chunk: &[Part<Vec<u8>>],
         reply: Option<i64>,
         selected: &mut std::collections::VecDeque<Picked>,
     ) -> Result<(), String> {
@@ -215,23 +262,16 @@ impl Composition {
                         Inline::Image(p)
                     }
                     Part::Image { data } => {
-                        let p = files::stage_png(app, &files::decode_image(data)?).await?;
+                        let p = files::stage_png(app, data).await?;
                         created.push(p.clone());
                         Inline::Image(p)
                     }
                 })
             }
-            if let Some(room) = self.room.clone() {
-                let post = rooms::compose_post(db, room, String::new(), reply, vec![]).await?;
-                handle.post_rich(post, parts).await
-            } else {
-                let quote = compose::reply(db, &self.key, reply).await?;
-                let device = self.peer.nwt_uid.clone().ok_or("内网通设备已离线")?;
-                handle
-                    .native_rich(self.peer.addr, device, parts, quote)
-                    .await
-            }
-            .map_err(|e| e.to_string())
+            Body::Rich(parts)
+                .submit(db, handle, &self.peer, self.room.as_ref(), &self.key, reply)
+                .await
+                .map_err(|e| e.to_string())
         }
         .await;
         if result.is_ok() {
@@ -243,27 +283,6 @@ impl Composition {
         }
         result
     }
-
-    async fn text(
-        &self,
-        db: &History,
-        handle: &Handle,
-        text: &str,
-        mentions: &[String],
-        reply: Option<i64>,
-    ) -> Result<(), String> {
-        if let Some(room) = &self.room {
-            let post = rooms::compose_post(db, room.clone(), text.into(), reply, mentions.to_vec())
-                .await?;
-            handle.post(post, None).await
-        } else {
-            let quote = compose::reply(db, &self.key, reply).await?;
-            DirectText::new(&self.peer, text.into(), quote)
-                .submit(handle)
-                .await
-        }
-        .map_err(|e| e.to_string())
-    }
 }
 
 #[tauri::command]
@@ -273,7 +292,27 @@ pub(crate) async fn send_composition(
     db: State<'_, History>,
     draft: Composition,
 ) -> Result<Report, String> {
-    let tokens = validate(&draft.parts, draft.reply)?;
+    let Composition {
+        parts,
+        reply,
+        key,
+        peer,
+        room,
+    } = draft;
+    let Prepared { tokens, parts } = if parts.iter().any(|p| matches!(p, Part::Image { .. })) {
+        tokio::task::spawn_blocking(move || validate(parts, reply))
+            .await
+            .map_err(|e| e.to_string())??
+    } else {
+        validate(parts, reply)?
+    };
+    let draft = Composition {
+        parts,
+        reply,
+        key,
+        peer,
+        room,
+    };
     if draft
         .parts
         .iter()
@@ -334,7 +373,32 @@ pub(crate) async fn send_composition(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Part, rich_run, validate};
+
+    #[test]
+    fn trusted_png_bytes_are_reused_in_order_and_never_accepted_from_ipc() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let icon = include_bytes!("../icons/icon.png");
+        let prepared = validate(
+            vec![
+                Part::Text {
+                    text: "caption".into(),
+                    mentions: vec![],
+                },
+                Part::Image {
+                    data: STANDARD.encode(icon),
+                },
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(rich_run(&prepared.parts), 2);
+        assert!(matches!(&prepared.parts[1], Part::Image {data} if data.as_slice() == icon));
+        assert!(
+            serde_json::from_value::<Part>(serde_json::json!({"kind":"image","data":[1,2,3]}))
+                .is_err()
+        );
+    }
     #[test]
     fn ordered_parts_reject_empty_quotes_invalid_images_and_paths() {
         let data = serde_json::json!([
@@ -342,8 +406,8 @@ mod tests {
             {"kind":"text","text":"下文"},{"kind":"file","token":"a"}
         ]);
         let parts = serde_json::from_value::<Vec<Part>>(data).unwrap();
-        assert_eq!(validate(&parts, Some(2)).unwrap(), ["b", "a"]);
         assert_eq!(rich_run(&parts), 0);
+        assert_eq!(validate(parts, Some(2)).unwrap().tokens, ["b", "a"]);
         let mixed = serde_json::json!([{"kind":"text","text":"上文"},{"kind":"image","data":"png"},{"kind":"text","text":"下文"},{"kind":"file","token":"file"}]);
         assert_eq!(
             rich_run(&serde_json::from_value::<Vec<Part>>(mixed).unwrap()),
@@ -357,15 +421,24 @@ mod tests {
         .unwrap();
         assert_eq!(rich_run(&split), 1);
         assert_eq!(rich_run(&split[1..]), 0);
-        assert_eq!(validate(&split, None).unwrap(), ["a", "b"]);
+        assert_eq!(validate(split, None).unwrap().tokens, ["a", "b"]);
         assert!(
             serde_json::from_value::<Part>(
                 serde_json::json!({"kind":"memberFile","token":"b","picture":true})
             )
             .is_err()
         );
-        assert!(validate(&parts[1..2], Some(2)).is_err());
-        assert!(validate(&[Part::Image { data: "bad".into() }], None).is_err());
+        assert!(
+            validate(
+                vec![Part::File {
+                    token: "b".into(),
+                    picture: false
+                }],
+                Some(2)
+            )
+            .is_err()
+        );
+        assert!(validate(vec![Part::Image { data: "bad".into() }], None).is_err());
         assert!(
             serde_json::from_value::<Part>(
                 serde_json::json!({"kind":"file","token":"a","path":"untrusted"})
@@ -374,7 +447,7 @@ mod tests {
         );
         assert!(
             validate(
-                &(0..33)
+                (0..33)
                     .map(|i| Part::File {
                         token: i.to_string(),
                         picture: false

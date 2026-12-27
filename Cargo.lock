@@ -4886,10 +4886,12 @@ version = "1.2.0"
 dependencies = [
  "serde",
  "tempfile",
+ "thiserror 2.0.24",
  "tokio",
  "utalk-core",
  "utalk-domain",
  "utalk-storage",
+ "uuid",
 ]
 
 [[package]]

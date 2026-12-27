@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State, Window};
 use utalk_core::{Charset, Peer};
 pub(crate) use utalk_service::compose::ForwardSource;
-use utalk_service::{compose::quote_for, routing::DirectText};
+use utalk_service::{attachments, compose::ReplyAccess, routing::DirectText};
 use utalk_storage::{
     Change, History, Hit, Message, Page, Search,
     journal::{ECHO_KEY, peer_key},
@@ -23,7 +23,7 @@ pub(super) async fn send_message(
     text: String,
 ) -> Result<(), String> {
     if let Some(source) = source {
-        source.check(&db).await?;
+        source.check(&db).await.map_err(err)?;
     }
     DirectText::new(&peer, text, None)
         .submit(&node(&state).await?)
@@ -107,8 +107,11 @@ pub async fn reply_message(
         }
         s.node.clone()
     };
-    let quote = quote_for(&db, &key, id).await?;
-    DirectText::new(&peer, text, Some(quote))
+    let quote = ReplyAccess::Local
+        .reply(&db, &key, Some(id))
+        .await
+        .map_err(err)?;
+    DirectText::new(&peer, text, quote)
         .submit(&handle)
         .await
         .map_err(err)
@@ -124,43 +127,7 @@ pub async fn forward_file(
     room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
-    let message = db.get_message(&key, id).await.map_err(err)?;
-    if message.recalled {
-        return Err("原消息已撤回".into());
-    }
-    let item = message.transfer.ok_or("没有可转发的文件")?;
-    let path = crate::files::saved(&db, &item.uid, false).await?;
-    if item.outgoing
-        && std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .map_err(err)?
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            != item.file.modified
-    {
-        return Err("原文件已变化，请重新选择".into());
-    }
-    if let Some(room) = room {
-        if !item.file.image && room.id.starts_with("nwt:") {
-            let checked = utalk_core::CheckedOffer::inspect(&path)
-                .await
-                .map_err(err)?;
-            if checked.folder().is_some() {
-                return Err("原文件已变化，请重新选择".into());
-            }
-            return checked
-                .plan_group(&handle, room.post(), false, false)
-                .await
-                .map_err(err);
-        }
-        return handle
-            .post(room.post(), Some((path, item.file.image)))
-            .await
-            .map_err(err);
-    }
-    handle
-        .offer_for(&peer, path, item.file.image)
+    attachments::forward(&db, &handle, &key, id, &peer, room.as_ref())
         .await
         .map_err(err)
 }

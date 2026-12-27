@@ -1,30 +1,19 @@
 use crate::{Connection, node};
-use serde::{Deserialize, Serialize};
 use tauri::State;
 use utalk_core::{
-    Peer, Quote,
-    rooms::{self, Edit, Post, Seat, Snippet},
+    Peer,
+    rooms::{Edit, Seat},
+};
+pub(crate) use utalk_service::compose::RoomTarget as Target;
+use utalk_service::{
+    attachments::{Broadcast, Report},
+    outgoing::{Audience, Content},
+    recall,
 };
 use utalk_storage::History;
 
 pub(crate) const BOT: &str = "00000000000000000000000000000001";
-#[derive(Clone, Deserialize)]
-pub(crate) struct Target {
-    pub id: String,
-    pub version: u32,
-}
-impl Target {
-    pub fn post(self) -> Post {
-        Post {
-            room: self.id,
-            version: self.version,
-            id: rooms::new_id(),
-            text: String::new(),
-            reply: None,
-            mentions: vec![],
-        }
-    }
-}
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -52,46 +41,23 @@ pub async fn post_room(
 ) -> Result<(), String> {
     let forwarded = source.is_some();
     if let Some(source) = source {
-        source.check(&db).await?;
+        source.check(&db).await.map_err(err)?;
     }
-    let post = compose_post(&db, room, text, reply, mentions).await?;
+    let post = room
+        .compose(&db, text, reply, mentions)
+        .await
+        .map_err(err)?;
     let h = node(&state).await?;
     if forwarded {
-        h.post(post, None).await.map_err(err)
+        Audience::All
+            .publish(&h, post, Content::Text)
+            .await
+            .map_err(err)
     } else {
         h.post_room_text(post, automatic.unwrap_or(false))
             .await
             .map_err(err)
     }
-}
-
-pub(crate) async fn compose_post(
-    db: &History,
-    room: Target,
-    text: String,
-    reply: Option<i64>,
-    mentions: Vec<String>,
-) -> Result<Post, String> {
-    let mut post = room.post();
-    post.text = text;
-    post.mentions = mentions;
-    if let Some(id) = reply {
-        let m = db
-            .get_message(&format!("room:{}", post.room), id)
-            .await
-            .map_err(err)?;
-        let d = m
-            .details
-            .filter(|_| !m.recalled)
-            .ok_or("原消息已撤回或不可用")?;
-        post.reply = Some(Snippet {
-            id: d.id,
-            author: d.author.id,
-            name: d.author.nick,
-            excerpt: Quote::excerpt(&m.text),
-        });
-    }
-    Ok(post)
 }
 
 #[tauri::command]
@@ -101,94 +67,10 @@ pub async fn recall_message(
     key: String,
     id: i64,
 ) -> Result<(), String> {
-    // The owner task can accept a retry just before its receipt is journaled.
-    // Do not omit that recipient from an immediate withdrawal.
-    let _guard = if key.starts_with("room:") {
-        let guard = crate::room_text::handoff(id).await;
-        if db.room_text_submitting(id).await.map_err(err)? {
-            return Err("群文字正在提交，请稍后再撤回".into());
-        }
-        Some(guard)
-    } else {
-        None
-    };
-    let message = db.get_message(&key, id).await.map_err(err)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-    if message.status.is_none()
-        || message.recalled
-        || message.transfer.as_ref().is_some_and(|t| {
-            let target = if key.starts_with("room:nwt:") {
-                message
-                    .details
-                    .as_ref()
-                    .map(|d| d.document.as_ref().unwrap_or(&d.id).as_str())
-            } else if message.details.is_none() && t.file.image && !t.folder {
-                message
-                    .device
-                    .as_deref()
-                    .and_then(|d| d.strip_prefix("nwt:"))
-                    .and_then(|d| d.split_once(':'))
-                    .map(|(_, doc)| doc)
-            } else {
-                None
-            };
-            target.is_none() || t.classic_document.as_deref() != target
-        })
-        || now - message.at >= 120_000
-    {
-        return Err("只能撤回两分钟内自己发送的文字、原生图片或原生群附件".into());
-    }
-    if message.details.is_none()
-        && let Some((uid, doc)) = message
-            .device
-            .as_deref()
-            .and_then(|k| k.strip_prefix("nwt:"))
-            .and_then(|key| key.split_once(':'))
-    {
-        let addr = db.classic_endpoint(&key, uid).await.map_err(err)?;
-        return node(&state)
-            .await?
-            .recall_native(addr, uid.to_owned(), doc.to_owned())
-            .await
-            .map_err(err);
-    }
-    let (room, target, peers) = if let Some(d) = message.details {
-        let room = key.strip_prefix("room:").ok_or("会话不匹配")?.to_owned();
-        (
-            Some(room),
-            d.document.unwrap_or(d.id),
-            d.deliveries
-                .into_iter()
-                .filter(|d| d.status != "offline")
-                .map(|d| d.member.id)
-                .collect(),
-        )
-    } else {
-        (
-            None,
-            message.packet,
-            vec![message.device.ok_or("原客户端不支持撤回")?],
-        )
-    };
-    node(&state)
-        .await?
-        .recall(room, target, peers)
-        .await
-        .map_err(err)?;
-    if key.starts_with("room:") {
-        db.stop_room_text(&key, id).await.map_err(err)?;
-    }
-    Ok(())
+    let h = node(&state).await?;
+    recall::recall(&db, &h, &key, id).await.map_err(err)
 }
 
-#[derive(Serialize)]
-pub struct Report {
-    pub sent: usize,
-    pub failures: Vec<String>,
-}
 #[tauri::command]
 pub async fn send_batch(
     state: State<'_, Connection>,
@@ -196,23 +78,7 @@ pub async fn send_batch(
     text: String,
     tokens: Vec<String>,
 ) -> Result<Vec<Report>, String> {
-    if !tokens.is_empty()
-        && peers
-            .iter()
-            .any(|p| p.discovery_only && p.native_file_port.is_none())
-    {
-        return Err("所选联系人中有人未提供文件传输，请移除文件或仅选择可传文件的联系人".into());
-    }
-    if peers.is_empty()
-        || peers.len() > 32
-        || (tokens.is_empty() && text.trim().is_empty())
-        || peers
-            .iter()
-            .enumerate()
-            .any(|(i, p)| p.addr.port() == 0 || peers[..i].iter().any(|a| a.addr == p.addr))
-    {
-        return Err("请选择 1 至 32 位不同的在线联系人并填写发送内容".into());
-    }
+    let batch = Broadcast::new(peers, text, !tokens.is_empty()).map_err(err)?;
     let (handle, files) = {
         let mut slot = state.lock().await;
         let session = slot.session.as_mut().ok_or("已断开连接")?;
@@ -223,51 +89,20 @@ pub async fn send_batch(
         };
         (session.node.clone(), files)
     };
-    Ok(distribute(&handle, &files, peers, text).await)
-}
-
-async fn distribute(
-    handle: &utalk_core::Handle,
-    files: &[crate::selection::Picked],
-    peers: Vec<Peer>,
-    text: String,
-) -> Vec<Report> {
-    let mut reports = vec![];
-    for p in peers {
-        let handle = &handle.expecting(p.fingerprint.clone());
-        let mut report = Report {
-            sent: 0,
-            failures: vec![],
-        };
-        if !text.trim().is_empty() {
-            match utalk_service::routing::DirectText::new(&p, text.clone(), None)
-                .submit(handle)
-                .await
-            {
-                Ok(()) => report.sent += 1,
-                Err(e) => report.failures.push(err(e)),
-            }
-        }
-        for file in files {
-            match file.send(handle, &p, None, false).await {
-                Ok(()) => report.sent += 1,
-                Err(e) => report.failures.push(e),
-            }
-        }
-        reports.push(report);
-    }
-    reports
+    let sources: Vec<_> = files.iter().map(crate::selection::Picked::source).collect();
+    Ok(batch.submit(&handle, &sources).await)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tokio::{
         net::UdpSocket,
         sync::mpsc,
         time::{Duration, timeout},
     };
+    use utalk_core::rooms;
     use utalk_core::{Config, Event, start_with_files};
+    use utalk_service::attachments::Broadcast;
     #[tokio::test]
     async fn mixed_batch_keeps_each_recipient_private_and_continues_after_encoding_errors() {
         timeout(Duration::from_secs(6), async {
@@ -308,7 +143,11 @@ mod tests {
             let path = dir.path().join("report.txt");
             std::fs::write(&path, b"test").unwrap();
             let files = crate::selection::inspect(vec![path]).await.unwrap();
-            let reports = distribute(&node, &files, peers.clone(), "notice".into()).await;
+            let sources: Vec<_> = files.iter().map(crate::selection::Picked::source).collect();
+            let reports = Broadcast::new(peers.clone(), "notice".into(), true)
+                .unwrap()
+                .submit(&node, &sources)
+                .await;
             assert!(reports.iter().all(|r| r.sent == 2 && r.failures.is_empty()));
             let mut buf = [0; 8192];
             let n = old.recv(&mut buf).await.unwrap();
@@ -321,7 +160,10 @@ mod tests {
                     && !offer.contains("UT8:")
                     && !offer.contains(&other.addr().to_string())
             );
-            let reports = distribute(&node, &[], peers, "🙂".into()).await;
+            let reports = Broadcast::new(peers, "🙂".into(), false)
+                .unwrap()
+                .submit(&node, &[])
+                .await;
             assert_eq!(reports[0].failures.len(), 1);
             assert_eq!(reports[1].sent, 1);
             let mut received = vec![];

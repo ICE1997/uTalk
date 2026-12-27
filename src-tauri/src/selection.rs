@@ -8,6 +8,7 @@ use super::{
 use serde::Serialize;
 use std::{path::PathBuf, time::SystemTime};
 use tauri::{DragDropEvent, Emitter, Manager, State, Window, WindowEvent};
+use utalk_service::attachments::Selection;
 use uuid::Uuid;
 
 const LIMIT: usize = 32;
@@ -190,76 +191,17 @@ impl Picked {
         crate::files::preview_path(self.path.clone()).await?;
         Ok(self.path.clone())
     }
+    pub(crate) fn source(&self) -> Selection<'_> {
+        Selection {
+            path: &self.path,
+            folder: self.folder.as_ref(),
+            size: self.size,
+            modified: self.modified,
+        }
+    }
+
     pub(crate) async fn check(&self) -> Result<(), String> {
-        let meta = tokio::fs::symlink_metadata(&self.path)
-            .await
-            .map_err(|e| e.to_string())?;
-        if self.folder.is_some() {
-            if !meta.is_dir() {
-                return Err("文件夹已移动或变化，请重新选择".into());
-            }
-        } else if !meta.is_file()
-            || meta.len() != self.size
-            || meta.modified().ok() != Some(self.modified)
-        {
-            return Err("文件已移动或变化，请重新选择".into());
-        }
-        Ok(())
-    }
-    pub(super) async fn send_group(
-        &self,
-        handle: &utalk_core::Handle,
-        room: &crate::rooms::Target,
-        individual: bool,
-        automatic: bool,
-    ) -> Result<(), String> {
-        self.check().await?;
-        let checked = utalk_core::CheckedOffer::inspect(&self.path)
-            .await
-            .map_err(|e| e.to_string())?;
-        if checked.folder() != self.folder.as_ref() {
-            return Err("所选附件已变化，请重新选择".into());
-        }
-        self.check().await?;
-        checked
-            .plan_group(handle, room.clone().post(), individual, automatic)
-            .await
-            .map_err(|e| e.to_string())
-    }
-    pub(super) async fn send(
-        &self,
-        handle: &utalk_core::Handle,
-        peer: &utalk_core::Peer,
-        room: Option<&crate::rooms::Target>,
-        picture: bool,
-    ) -> Result<(), String> {
-        if let Some(tree) = &self.folder {
-            if picture {
-                return Err("文件夹不能作为图片发送".into());
-            }
-            if let Some(room) = room {
-                return handle
-                    .post_folder(room.clone().post(), tree.clone())
-                    .await
-                    .map_err(|e| e.to_string());
-            }
-            return handle
-                .offer_folder_for(peer, tree.clone())
-                .await
-                .map_err(|e| e.to_string());
-        }
-        self.check().await?;
-        if picture {
-            crate::files::preview_path(self.path.clone()).await?;
-        }
-        if let Some(room) = room {
-            handle
-                .post(room.clone().post(), Some((self.path.clone(), picture)))
-                .await
-        } else {
-            handle.offer_for(peer, self.path.clone(), picture).await
-        }
-        .map_err(|e| e.to_string())
+        self.source().check().await.map_err(|e| e.to_string())
     }
 }
 

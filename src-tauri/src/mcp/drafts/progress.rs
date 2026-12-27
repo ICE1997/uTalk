@@ -1,6 +1,11 @@
 //! A delivery is keyed by the post/document ID (or the transfer UUID). Never
 //! infer a recipient or a receipt from a filename, a timestamp or text.
-use super::*;
+use super::{Group, INVALID, Status, group};
+use crate::mcp::identifier;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use utalk_service::group_jobs::Recipient;
+use utalk_storage::journal::Notice;
 
 #[derive(Clone)]
 struct Leg {
@@ -67,7 +72,7 @@ pub(super) struct Batch {
     pub file_id: String,
     pub texts: Vec<String>,
     pub files: Vec<String>,
-    pub retries: Vec<String>,
+    pub retries: Vec<Recipient>,
 }
 impl Progress {
     pub(super) fn visible(&self, desktop: bool) -> Vec<Value> {
@@ -146,7 +151,10 @@ impl Progress {
                 }
                 if let Some(step) = r.file.as_mut().filter(|s| s.retryable()) {
                     if let Some(uid) = step.uid.as_ref().filter(|_| self.card.is_some()) {
-                        batch.retries.push(uid.clone());
+                        batch.retries.push(Recipient {
+                            uid: uid.clone(),
+                            member: r.member.id.clone(),
+                        });
                         step.state = "pending".into();
                     } else {
                         *step = Leg::new(&batch.file_id);

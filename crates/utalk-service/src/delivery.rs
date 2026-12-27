@@ -6,7 +6,7 @@ use utalk_core::{Handle, Peer, secure::Policy};
 use utalk_storage::{History, journal::Notice};
 
 use crate::{
-    outbox,
+    Error, Result, outbox,
     queue::Queue,
     roster::{self, Roster},
 };
@@ -35,9 +35,9 @@ impl Context {
         let _ = flag.wait_for(|v| *v).await;
     }
 
-    pub fn authorize(&self, key: &str, p: &Peer) -> Result<(), String> {
+    pub fn authorize(&self, key: &str, p: &Peer) -> Result<()> {
         if self.stopping() {
-            return Err("连接正在恢复".into());
+            return Err(Error::Reconnecting);
         }
         outbox::check_recipient(&self.events.policy(), &self.bot, key, p)
     }
@@ -145,7 +145,7 @@ impl Delivery {
             .wake(&self.0.direct, key, false, ids);
     }
 
-    pub async fn submit(&self, key: &str, expected: &Peer, id: i64) -> Result<(), String> {
+    pub async fn submit(&self, key: &str, expected: &Peer, id: i64) -> Result<()> {
         let inner = &self.0;
         let rx = inner
             .presence
@@ -153,7 +153,8 @@ impl Delivery {
             .unwrap()
             .direct
             .manual(&inner.direct, key, expected, id)?;
-        rx.await.map_err(|_| "连接中断或对方已离线")?
+        rx.await
+            .map_err(|_| Error::Invalid("连接中断或对方已离线"))?
     }
 
     /// Invalidate unsubmitted work before stopping the actor. Do not abort

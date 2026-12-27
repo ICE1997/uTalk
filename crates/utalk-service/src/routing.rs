@@ -42,7 +42,9 @@ impl<'a> DirectText<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::DirectText;
+    use utalk_core::Error;
+    use utalk_domain::Peer;
 
     #[test]
     fn changed_identity_or_incomplete_native_route_cannot_fall_back_to_an_address() {

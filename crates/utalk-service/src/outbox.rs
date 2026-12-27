@@ -1,5 +1,5 @@
 //! Desktop-authored deferred items. MCP owns its own authorization and claims.
-use crate::{delivery::Context, queue::Queue, routing::DirectText};
+use crate::{Error, Result, delivery::Context, queue::Queue, routing::DirectText};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -8,15 +8,13 @@ use tokio::sync::oneshot;
 use utalk_core::{CheckedOffer, FileSnapshot, Peer, secure::Policy};
 use utalk_storage::journal::{ECHO_KEY, peer_key};
 
-pub async fn prepare_choices(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileSnapshot>, String> {
+pub async fn prepare_choices(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileSnapshot>> {
     if paths.len() > 32 {
-        return Err("每批最多选择 32 项".into());
+        return Err(Error::Invalid("每批最多选择 32 项"));
     }
     let mut files = Vec::new();
     for path in paths {
-        let checked = CheckedOffer::inspect(&path)
-            .await
-            .map_err(|e| format!("无法校验选择的项目。{e}"))?;
+        let checked = CheckedOffer::inspect(&path).await.map_err(Error::Inspect)?;
         files.push(checked.snapshot().clone());
     }
     Ok(files)
@@ -25,9 +23,9 @@ pub async fn prepare_choices(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileS
 pub fn selected(
     choices: &[(String, FileSnapshot)],
     tokens: &[String],
-) -> Result<Vec<FileSnapshot>, String> {
+) -> Result<Vec<FileSnapshot>> {
     if tokens.is_empty() || tokens.len() > 32 {
-        return Err("每批请选择 1 到 32 项".into());
+        return Err(Error::Invalid("每批请选择 1 到 32 项"));
     }
     let mut files = vec![];
     let mut entries = 0;
@@ -35,27 +33,27 @@ pub fn selected(
         let (_, f) = choices
             .iter()
             .find(|(t, _)| t == token && !tokens[..i].contains(t))
-            .ok_or("选择已失效，请重新添加文件")?;
+            .ok_or(Error::Invalid("选择已失效，请重新添加文件"))?;
         entries += f.items.unwrap_or_default();
         if entries > 10000 {
-            return Err("每批文件夹合计最多 10000 项".into());
+            return Err(Error::Invalid("每批文件夹合计最多 10000 项"));
         }
         files.push(f.clone())
     }
     Ok(files)
 }
 
-pub fn check_recipient(policy: &Policy, bot: &str, key: &str, peer: &Peer) -> Result<(), String> {
+pub fn check_recipient(policy: &Policy, bot: &str, key: &str, peer: &Peer) -> Result<()> {
     if peer.changed || policy.blocked(peer) || policy.changed(peer) {
-        return Err("对方已被屏蔽或设备身份已变化，请重新核对".into());
+        return Err(Error::Blocked);
     }
     if key != ECHO_KEY && !peer_key(peer).is_ok_and(|live| live == key) {
-        return Err("会话与设备身份不匹配".into());
+        return Err(Error::Invalid("会话与设备身份不匹配"));
     }
     if key == ECHO_KEY
         && (!peer.addr.ip().is_loopback() || peer.fingerprint.as_deref() != Some(bot))
     {
-        return Err("回声助手身份不匹配，请重新开启本机测试".into());
+        return Err(Error::Invalid("回声助手身份不匹配，请重新开启本机测试"));
     }
     Ok(())
 }
@@ -86,12 +84,8 @@ struct Route {
 }
 
 impl Route {
-    fn peer(&self) -> Result<Peer, String> {
-        self.live
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| "对方已离线".into())
+    fn peer(&self) -> Result<Peer> {
+        self.live.lock().unwrap().clone().ok_or(Error::Offline)
     }
 }
 
@@ -113,7 +107,7 @@ pub(crate) struct Batch {
     files: bool,
     folders: bool,
     added: HashSet<i64>,
-    manual: Vec<(i64, oneshot::Sender<Result<(), String>>)>,
+    manual: Vec<(i64, oneshot::Sender<Result<()>>)>,
 }
 
 impl Routes {
@@ -125,10 +119,10 @@ impl Routes {
         key: &str,
         expected: &Peer,
         id: i64,
-    ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
-        let route = self.0.get(key).ok_or("对方已离线")?;
+    ) -> Result<oneshot::Receiver<Result<()>>> {
+        let route = self.0.get(key).ok_or(Error::Offline)?;
         if !same_recipient(&route.peer()?, expected) {
-            return Err("原设备身份或地址已变化".into());
+            return Err(Error::RouteChanged);
         }
         let (tx, rx) = oneshot::channel();
         queue.push(key.to_owned(), |pending| {
@@ -281,41 +275,28 @@ async fn drain_text(ctx: &Context, key: &str, route: &Route) {
     }
 }
 
-fn error(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-
-async fn submit(ctx: &Context, route: &Route, key: &str, id: i64) -> Result<(), String> {
+async fn submit(ctx: &Context, route: &Route, key: &str, id: i64) -> Result<()> {
     let peer = route.peer()?;
     ctx.authorize(key, &peer)?;
     if key != ECHO_KEY
-        && let Some((_, snapshot)) = ctx
-            .db
-            .pending_files(key, &peer, Some(id))
-            .await
-            .map_err(error)?
-            .pop()
+        && let Some((_, snapshot)) = ctx.db.pending_files(key, &peer, Some(id)).await?.pop()
     {
         return dispatch(ctx, key, route, id, &snapshot, true).await;
     }
     let (_, body) = ctx
         .db
         .claim_scheduled(key, &peer, Some(id))
-        .await
-        .map_err(error)?
-        .ok_or("消息已过期、已提交或设备不匹配")?;
+        .await?
+        .ok_or(Error::Invalid("消息已过期、已提交或设备不匹配"))?;
     let result = if route.peer().is_err() || ctx.authorize(key, &peer).is_err() {
-        Err("对方已离线或身份已变化".into())
+        Err(Error::Invalid("对方已离线或身份已变化"))
     } else {
         DirectText::new(&peer, body, None)
             .submit(&ctx.handle)
             .await
-            .map_err(error)
+            .map_err(Error::from)
     };
-    ctx.db
-        .finish_queued(id, result.is_ok())
-        .await
-        .map_err(error)?;
+    ctx.db.finish_queued(id, result.is_ok()).await?;
     result
 }
 
@@ -326,18 +307,18 @@ async fn dispatch(
     id: i64,
     snapshot: &FileSnapshot,
     manual: bool,
-) -> Result<(), String> {
+) -> Result<()> {
     let peer = route.peer()?;
     ctx.authorize(key, &peer)?;
     let inspected = tokio::select! {
-        _=ctx.cancelled()=>return Err("连接正在恢复".into()),
+        _=ctx.cancelled()=>return Err(Error::Reconnecting),
         result=CheckedOffer::inspect(&snapshot.path)=>result,
     };
     let checked = match inspected {
         Ok(file) if file.snapshot() == snapshot => file,
         _ => {
-            ctx.db.source_changed(id).await.map_err(error)?;
-            return Err("原文件已变更或无法读取，请重新选择".into());
+            ctx.db.source_changed(id).await?;
+            return Err(Error::Invalid("原文件已变更或无法读取，请重新选择"));
         }
     };
     let uid = checked.uid();
@@ -347,31 +328,23 @@ async fn dispatch(
         || !ctx
             .db
             .claim_attachment(key, &peer, id, &uid, manual)
-            .await
-            .map_err(error)?
+            .await?
     {
-        return Err("连接已变化、任务已过期或已被处理".into());
+        return Err(Error::Invalid("连接已变化、任务已过期或已被处理"));
     }
     if route.peer().is_err() || ctx.authorize(key, &peer).is_err() {
         if manual {
-            ctx.db
-                .attachment_rejected(&uid, false)
-                .await
-                .map_err(error)?;
+            ctx.db.attachment_rejected(&uid, false).await?;
         } else {
-            ctx.db
-                .release_unsubmitted_attachment(&uid)
-                .await
-                .map_err(error)?;
+            ctx.db.release_unsubmitted_attachment(&uid).await?;
         }
-        return Err("连接正在恢复".into());
+        return Err(Error::Reconnecting);
     }
     if let Err(e) = checked.submit(&ctx.handle, &peer).await {
         ctx.db
             .attachment_rejected(&uid, matches!(e, utalk_core::Error::Closed))
-            .await
-            .map_err(error)?;
-        return Err(error(e));
+            .await?;
+        return Err(e.into());
     }
     Ok(())
 }

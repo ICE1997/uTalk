@@ -3,6 +3,7 @@
 use super::{Draft, SOURCE, validate};
 use crate::mcp::{Bridge, DAY, Store, now};
 use utalk_core::Quote;
+use utalk_service::compose::ReplyAccess;
 
 impl Draft {
     pub(super) fn source(&self) -> Option<i64> {
@@ -17,22 +18,17 @@ impl Store {
         source: Option<i64>,
         days: u32,
     ) -> Result<Option<Quote>, String> {
-        let Some(id) = source else { return Ok(None) };
-        let m = self.db.get_message(key, id).await.map_err(|_| SOURCE)?;
         let at = now();
-        if m.recalled
-            || m.transfer.is_some()
-            || m.at < at - i64::from(days) * DAY
-            || m.at > at
-            || m.text.trim().is_empty()
-        {
-            return Err(SOURCE.into());
-        }
-        let quote = Quote {
-            packet: m.packet.parse().map_err(|_| SOURCE)?,
-            mine: m.status.is_some(),
-            excerpt: Quote::excerpt(&m.text),
-            local: Some(id),
+        let access = ReplyAccess::GrantedText {
+            since: at - i64::from(days) * DAY,
+            through: at,
+        };
+        let Some(quote) = access
+            .reply(&self.db, key, source)
+            .await
+            .map_err(|_| SOURCE)?
+        else {
+            return Ok(None);
         };
         validate(&quote.excerpt).map_err(|_| SOURCE)?;
         Ok(Some(quote))

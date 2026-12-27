@@ -48,19 +48,20 @@ impl Draft {
         if !book.seats.get(&room.id).is_some_and(|s| group.matches(s)) {
             return Err(ROOM_CHANGED.into());
         }
-        let target = crate::rooms::Target {
+        let target = utalk_service::compose::RoomTarget {
             id: room.id.clone(),
             version: room.version,
         };
-        crate::rooms::compose_post(
-            &store.db,
-            target,
-            group.text(text),
-            self.source(),
-            group.mentions.clone(),
-        )
-        .await
-        .map(Some)
+        target
+            .compose(
+                &store.db,
+                group.text(text),
+                self.source(),
+                group.mentions.clone(),
+            )
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 }
 

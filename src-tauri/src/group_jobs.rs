@@ -2,7 +2,6 @@
 use crate::{Connection, node, outbox::publish};
 use tauri::{AppHandle, State};
 use utalk_service::group_jobs;
-pub(crate) use utalk_service::group_jobs::dispatch;
 use utalk_storage::History;
 
 #[tauri::command]
@@ -15,15 +14,19 @@ pub(super) async fn retry_group_batch(
     interrupted_only: Option<bool>,
 ) -> Result<usize, String> {
     let h = node(&state).await?;
-    group_jobs::retry_group_batch(
+    group_jobs::retry_batch(
         &db,
         &h,
         &uid,
-        recipients.as_deref(),
-        interrupted_only.unwrap_or(false),
+        group_jobs::Selection::Tasks {
+            ids: recipients.as_deref(),
+            interrupted_only: interrupted_only.unwrap_or(false),
+        },
         &|n| publish(&app, n),
     )
     .await
+    .and_then(group_jobs::RetryReport::count)
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -35,5 +38,7 @@ pub(super) async fn cancel_group_job(
     recipient: String,
 ) -> Result<(), String> {
     let h = node(&state).await.ok();
-    group_jobs::cancel_group_job(&db, h.as_ref(), &uid, &recipient, &|n| publish(&app, n)).await
+    group_jobs::cancel_group_job(&db, h.as_ref(), &uid, &recipient, &|n| publish(&app, n))
+        .await
+        .map_err(|e| e.to_string())
 }

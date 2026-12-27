@@ -1,22 +1,21 @@
 //! MCP write requests execute under a desktop grant. History is bounded and local.
 //! The MCP response never includes edits, message text, device addresses or credentials.
-use super::{
-    BAD_QUERY, Bridge, DENIED, Grant, Live, STORAGE, Scope, Store, attachments, identifier, now,
-    query,
-};
+use super::{BAD_QUERY, Bridge, DENIED, Grant, Live, Scope, Store, attachments, now, query};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager, State};
-use utalk_core::{Handle, Peer, Quote, secure::Policy};
+#[cfg(all(test, windows))]
+use utalk_core::Handle;
+use utalk_core::{Peer, Quote, secure::Policy};
+#[cfg(all(test, windows))]
 use utalk_storage::journal::Notice;
 
 #[cfg(all(test, windows))]
-use super::{Rights, Root};
+use super::{Rights, Root, identifier};
 #[cfg(all(test, windows))]
 use std::collections::HashMap;
 #[cfg(all(test, windows))]

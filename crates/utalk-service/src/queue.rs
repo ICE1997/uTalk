@@ -196,7 +196,8 @@ impl<K: Clone + Eq + Hash, V> Inbox<K, V> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Queue;
+    use std::sync::Arc;
     use tokio::{
         sync::{Semaphore, mpsc},
         time::{Duration, timeout},

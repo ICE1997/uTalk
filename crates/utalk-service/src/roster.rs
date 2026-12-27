@@ -231,9 +231,16 @@ impl Roster {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Roster;
+    use crate::queue::{Handoff, Queue};
+    use std::collections::HashSet;
     use tokio::sync::mpsc;
     use utalk_core::rooms::{Classic, Member, Room};
+    use utalk_core::{
+        Peer,
+        rooms::{Book, Seat, State},
+    };
+    use utalk_storage::journal::Notice;
 
     fn seat(id: &str, member: &str) -> Seat {
         let classic = Classic {

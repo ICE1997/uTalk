@@ -67,6 +67,7 @@ async fn connected(state: &Connection) -> Option<Delivery> {
 
 fn check_recipient(vault: &Vault, key: &str, p: &Peer) -> Result<(), String> {
     utalk_service::outbox::check_recipient(&vault.policy(), &vault.bot.fingerprint(), key, p)
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Default)]
@@ -97,7 +98,7 @@ pub(crate) async fn pick_pending(
         },
     )
     .await?;
-    let files = prepare_choices(paths).await?;
+    let files = prepare_choices(paths).await.map_err(|e| e.to_string())?;
     let mut choices = pool.0.lock().await;
     let mut previews = vec![];
     for entry in files {
@@ -132,7 +133,7 @@ pub(crate) async fn enqueue_files(
 ) -> Result<(), String> {
     check_recipient(&app.state::<Vault>(), &key, &peer)?;
     let mut choices = pool.0.lock().await;
-    let files = selected(&choices, &tokens)?;
+    let files = selected(&choices, &tokens).map_err(|e| e.to_string())?;
     let ids = db
         .schedule_files(&key, &peer, &files, schedule)
         .await
@@ -227,7 +228,10 @@ pub(crate) async fn submit_queued(
     id: i64,
 ) -> Result<(), String> {
     let delivery = connected(&state).await.ok_or("未连接")?;
-    let result = delivery.submit(&key, &peer, id).await;
+    let result = delivery
+        .submit(&key, &peer, id)
+        .await
+        .map_err(|e| e.to_string());
     let _ = app.emit("utalk-outbox", key);
     result
 }

@@ -1,11 +1,19 @@
 //! Shared by the initial submission and subsequent explicit member retries.
-use super::*;
+use super::{Draft, INVALID, progress};
+use crate::mcp::{STORAGE, Store, attachments};
+use std::sync::Arc;
+use tauri::Emitter;
 use utalk_core::{
-    CheckedOffer,
+    CheckedOffer, Handle,
     rooms::{Inline, Post},
 };
-use utalk_service::routing::DirectText;
-use utalk_storage::group_jobs::Trigger;
+use utalk_service::{
+    attachments::Route,
+    group_jobs,
+    outgoing::{Audience, Content, Share},
+    routing::DirectText,
+};
+use utalk_storage::journal::Notice;
 use uuid::Uuid;
 
 pub(super) struct Dispatch<'a> {
@@ -36,40 +44,26 @@ impl Dispatch<'_> {
             .update(&self.proposal.id, |d| d.progress.complete(post, false));
     }
     async fn retry_files(&self, card: &str) -> Result<(), String> {
-        let db = &self.owner.db;
-        let jobs = db
-            .group_jobs(Trigger::Batch, Some(card), None, None)
-            .await
-            .map_err(|_| STORAGE)?;
-        let mut prepared = None;
-        let mut started = HashSet::new();
-        let notify = |notice: Notice| self.owner.retry_notice(notice);
-        for job in jobs {
-            let uid = job.target.uid.clone();
-            if self.batch.retries.contains(&uid)
-                && self.batch.files.contains(&job.target.member)
-                && crate::group_jobs::dispatch(
-                    db,
-                    self.handle,
-                    job,
-                    &mut prepared,
-                    Trigger::Batch,
-                    &notify,
-                )
-                .await
-                .is_ok()
+        let result = group_jobs::retry_batch(
+            &self.owner.db,
+            self.handle,
+            card,
+            group_jobs::Selection::Approved(&self.batch.retries),
+            &|n| self.owner.retry_notice(n),
+        )
+        .await;
+        for retry in &self.batch.retries {
+            if !result
+                .as_ref()
+                .is_ok_and(|report| report.started.contains(&retry.uid))
             {
-                started.insert(uid);
-            }
-        }
-        for uid in &self.batch.retries {
-            if !started.contains(uid) {
                 self.owner.update(&self.proposal.id, |d| {
-                    d.progress.retry_failed(uid, "failed")
+                    d.progress.retry_failed(&retry.uid, "failed")
                 });
             }
         }
-        if started.len() == self.batch.files.len() {
+        let report = result.map_err(|_| STORAGE)?;
+        if report.started.len() == self.batch.files.len() {
             Ok(())
         } else {
             Err("部分成员不可重试，请检查传输中心".into())
@@ -119,14 +113,13 @@ impl Dispatch<'_> {
                 .attachment
                 .as_ref()
                 .is_some_and(|a| a.kind == "image");
-            let caption =
-                (image && peer.native_chat && !self.text.is_empty()).then(|| self.text.clone());
             let uid = Uuid::parse_str(&batch.file_id).map_err(|_| INVALID)?;
-            if let Err(e) = self
-                .handle
-                .offer_reviewed(peer, file.path().to_owned(), image, uid, caption)
-                .await
-            {
+            let route = Route::Reviewed {
+                peer,
+                uid,
+                text: &self.text,
+            };
+            if let Err(e) = route.send(self.handle, file.path().to_owned(), image).await {
                 self.fail(&batch.file_id);
                 return Err(format!("附件提交失败，请检查会话中的发送记录。{e}"));
             }
@@ -156,9 +149,8 @@ impl Dispatch<'_> {
                 },
                 Inline::Image(self.file.as_ref().ok_or(INVALID)?.path().to_owned()),
             ];
-            return self
-                .handle
-                .post_rich_selected(post, parts, batch.files.clone())
+            return Audience::Selected(&batch.files)
+                .publish(self.handle, post, Content::Rich(parts))
                 .await
                 .map_err(|e| {
                     self.fail(&batch.body_id);
@@ -168,9 +160,8 @@ impl Dispatch<'_> {
         let mut result = Ok(());
         if !batch.texts.is_empty() {
             post.id = batch.body_id.clone();
-            if let Err(e) = self
-                .handle
-                .post_selected(post.clone(), None, batch.texts.clone())
+            if let Err(e) = Audience::Selected(&batch.texts)
+                .publish(self.handle, post.clone(), Content::Text)
                 .await
             {
                 self.fail(&batch.body_id);
@@ -185,40 +176,26 @@ impl Dispatch<'_> {
         post.mentions.clear();
         post.reply = None;
         let file_result = if let Some(checked) = self.checked.take() {
-            // Planning creates one job per recipient. A new plan is safe only
-            // before a card exists and when every original recipient was selected.
-            if self.card.is_some()
-                || self
-                    .proposal
-                    .group
-                    .as_ref()
-                    .is_none_or(|g| g.recipients.len() != batch.files.len())
-            {
-                self.fail(&batch.file_id);
-                return Err("未创建群文件任务，请核对会话后选择全部失败成员".into());
+            let group = self.proposal.group.as_ref().ok_or(INVALID)?;
+            Share::Approved {
+                seat: &group.seat,
+                selected: &batch.files,
+                existing_card: self.card.is_some(),
             }
-            checked
-                .plan_group(self.handle, post, false, false)
-                .await
-                .map_err(|e| e.to_string())
+            .submit(self.handle, post, checked)
+            .await
+            .map_err(|e| e.to_string())
         } else if let Some(card) = &self.card {
             self.retry_files(card).await
         } else {
             let path = self.file.as_ref().ok_or(INVALID)?.path().to_owned();
-            self.handle
-                .post_selected(post, Some((path, image)), batch.files.clone())
+            Audience::Selected(&batch.files)
+                .publish(self.handle, post, Content::File { path, image })
                 .await
                 .map_err(|e| e.to_string())
         };
         if let Err(e) = file_result {
             self.fail(&batch.file_id);
-            for uid in &batch.retries {
-                if self.card.is_some() && e == STORAGE {
-                    self.owner.update(&self.proposal.id, |d| {
-                        d.progress.retry_failed(uid, "failed")
-                    });
-                }
-            }
             result = Err(e);
         }
         result

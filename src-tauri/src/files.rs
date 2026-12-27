@@ -7,7 +7,10 @@ use utalk_core::Stage;
 use utalk_storage::{History, TransferRecord};
 use uuid::Uuid;
 
-pub(crate) const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
+use utalk_service::attachments;
+pub(crate) use utalk_service::attachments::IMAGE_LIMIT;
+#[cfg(test)]
+use utalk_service::attachments::previewable;
 
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -116,49 +119,15 @@ pub(crate) async fn retry_file(
     key: String,
     uid: String,
 ) -> Result<(), String> {
-    let item = db.transfer(&uid).await.map_err(error)?;
-    let (original, mut peer) = db.transfer_peer(&uid).await.map_err(error)?;
-    if key.starts_with("nwt:") && item.addr != peer.addr {
-        return Err("文件来自旧地址，请核对收件人后重新选择文件".into());
-    }
-    if key.starts_with("room:")
-        || item.folder
-        || !item.outgoing
-        || !matches!(
-            item.stage,
-            Stage::Failed | Stage::Cancelled | Stage::Expired | Stage::Rejected
-        )
-        || key != original
-    {
-        return Err("该文件无法重发".into());
-    }
-    let (handle, addr) = {
+    let (handle, echo) = {
         let slot = state.lock().await;
         let s = slot.session.as_ref().ok_or("未连接")?;
-        let addr = match (&s.echo, key == utalk_storage::journal::ECHO_KEY) {
-            (Some(bot), true) => bot.addr(),
-            (None, false) => peer.addr,
-            _ => return Err("原联系人不在线".into()),
-        };
-        (s.node.clone(), addr)
+        (
+            s.node.clone(),
+            s.echo.as_ref().map(utalk_core::Handle::addr),
+        )
     };
-    let path = item.path.ok_or("没有原文件路径")?;
-    let meta = tokio::fs::symlink_metadata(&path).await.map_err(error)?;
-    if !meta.is_file()
-        || meta.len() != item.file.size
-        || meta
-            .modified()
-            .map_err(error)?
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            != item.file.modified
-    {
-        return Err("原文件已变化，请重新选择并发送".into());
-    }
-    peer.addr = addr;
-    handle
-        .offer_for(&peer, path, item.file.image)
+    attachments::retry(&db, &handle, &key, &uid, echo)
         .await
         .map_err(error)
 }
@@ -169,7 +138,7 @@ pub(crate) async fn save_copy(
     db: State<'_, History>,
     uid: String,
 ) -> Result<Option<PathBuf>, String> {
-    let source = saved(&db, &uid, false).await?;
+    let source = attachments::saved(&db, &uid, false).await.map_err(error)?;
     let name = source
         .file_name()
         .and_then(|s| s.to_str())
@@ -231,15 +200,10 @@ pub(crate) async fn send_image(
     room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
     let path = stage_png(app, bytes).await?;
-    let result = async {
-        if let Some(room) = room {
-            handle.post(room.post(), Some((path.clone(), true))).await
-        } else {
-            handle.offer_for(peer, path.clone(), true).await
-        }
-        .map_err(error)
-    }
-    .await;
+    let result = attachments::Route::local(peer, room.as_ref())
+        .send(handle, path.clone(), true)
+        .await
+        .map_err(error);
     if result.is_err() {
         let _ = tokio::fs::remove_file(path).await;
     }
@@ -353,44 +317,17 @@ pub(crate) async fn retry_group_file(
     recipient: Option<String>,
     to_direct: Option<bool>,
 ) -> Result<(), String> {
-    // Only history IDs cross IPC. Paths, tickets and original room come from SQLite.
-    let mut t = db.transfer(&uid).await.map_err(error)?;
-    let link = t.group_share.as_ref().ok_or("此附件没有原生群下载信息")?;
-    if db.transfer_peer(&uid).await.map_err(error)?.0 != format!("room:{}", link.room) {
-        return Err("原群消息已失效".into());
-    }
-    if t.outgoing {
-        let recipient = recipient.ok_or("请选择原收件人")?;
-        if link.durable {
-            use tauri::Emitter;
-            use utalk_storage::group_jobs::Trigger;
-            let trigger = if to_direct.unwrap_or(false) {
-                Trigger::Direct
-            } else {
-                Trigger::Manual
-            };
-            let job = db
-                .group_jobs(trigger, Some(&uid), Some(&recipient), None)
-                .await
-                .map_err(error)?
-                .pop()
-                .ok_or("原任务已失效或正在处理，请核对群成员")?;
-            let h = node(&state).await?;
-            return crate::group_jobs::dispatch(&db, &h, job, &mut None, trigger, &|n| {
-                let _ = app.emit("utalk-event", &n);
-            })
-            .await;
-        }
-        t.uid = recipient;
-    } else if recipient.is_some() {
-        return Err("接收任务不支持转发".into());
-    }
     let handle = node(&state).await?;
-    if to_direct.unwrap_or_default() {
-        handle.retry_group_as_direct(t).await.map_err(error)
-    } else {
-        handle.retry_group(t).await.map_err(error)
-    }
+    utalk_service::group_jobs::retry_file(
+        &db,
+        &handle,
+        &uid,
+        recipient,
+        to_direct.unwrap_or_default(),
+        &|notice| crate::outbox::publish(&app, notice),
+    )
+    .await
+    .map_err(error)
 }
 
 #[tauri::command]
@@ -428,32 +365,6 @@ pub(crate) async fn recent_transfers(
     db.recent_transfers().await.map_err(error)
 }
 
-fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
-    size <= IMAGE_LIMIT as u64
-        && (clipboard
-            || std::path::Path::new(name).extension().is_some_and(|ext| {
-                ["png", "jpg", "jpeg", "webp"]
-                    .iter()
-                    .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-            }))
-}
-
-// The renderer can only request paths from completed transfers by local UUID.
-pub(crate) async fn saved(db: &History, uid: &str, image: bool) -> Result<PathBuf, String> {
-    let item = db.transfer(uid).await.map_err(error)?;
-    if item.folder
-        || item.stage != Stage::Completed
-        || (image && !previewable(&item.file.name, item.file.image, item.file.size))
-    {
-        return Err("文件不可用".into());
-    }
-    let path = item.path.ok_or("没有保存路径")?;
-    let meta = tokio::fs::symlink_metadata(&path).await.map_err(error)?;
-    if !meta.is_file() || meta.len() != item.file.size {
-        return Err("文件已移动或内容已变化".into());
-    }
-    Ok(path)
-}
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Card {
     status: u8,
@@ -529,7 +440,7 @@ pub(crate) async fn native_avatar(
 
 #[tauri::command]
 pub(crate) async fn preview(db: State<'_, History>, uid: String) -> Result<String, String> {
-    let path = saved(&db, &uid, true).await?;
+    let path = attachments::saved(&db, &uid, true).await.map_err(error)?;
     preview_path(path).await
 }
 pub(crate) async fn preview_path(path: PathBuf) -> Result<String, String> {
@@ -594,7 +505,7 @@ pub(crate) async fn reveal(db: State<'_, History>, uid: String) -> Result<(), St
         }
         path
     } else {
-        saved(&db, &uid, false).await?
+        attachments::saved(&db, &uid, false).await.map_err(error)?
     };
     #[cfg(windows)]
     {

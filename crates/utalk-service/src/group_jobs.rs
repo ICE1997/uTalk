@@ -1,23 +1,16 @@
 //! Durable group attachment dispatch. Each scan owns a single source
 //! verification cache and releases it before the next user action.
-use crate::{delivery::Context, queue::Handoff, roster::Recipients};
+use crate::{Error, Result, delivery::Context, queue::Handoff, roster::Recipients};
+use std::collections::HashSet;
 use utalk_core::{CheckedOffer, FileSnapshot, GroupPlan, Handle};
 use utalk_storage::{
     History,
     group_jobs::{Claim, Job, Trigger},
     journal::Notice,
 };
-fn error(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
 
-async fn failed(
-    db: &History,
-    claim: &Claim,
-    status: &str,
-    notify: &impl Fn(Notice),
-) -> Result<(), String> {
-    if let Some((key, message)) = db.group_failure(claim, status).await.map_err(error)? {
+async fn failed(db: &History, claim: &Claim, status: &str, notify: &impl Fn(Notice)) -> Result<()> {
+    if let Some((key, message)) = db.group_failure(claim, status).await? {
         notify(Notice::Revised { key, message });
     }
     Ok(())
@@ -25,16 +18,16 @@ async fn failed(
 
 // Cache negative results too. A replaced multi-GB source should be hashed
 // just once before all affected recipients are marked for re-selection.
-pub type Validation = Result<GroupPlan, FileSnapshot>;
+type Validation = std::result::Result<GroupPlan, FileSnapshot>;
 
-pub async fn dispatch(
+async fn dispatch(
     db: &History,
     h: &Handle,
     job: Job,
     prepared: &mut Option<Validation>,
     trigger: Trigger,
     notify: &impl Fn(Notice),
-) -> Result<(), String> {
+) -> Result<()> {
     let _room = Handoff::Room(format!("room:{}", job.target.room))
         .lock()
         .await;
@@ -57,13 +50,9 @@ struct Attempt<'a, F> {
 impl<F: Fn(Notice)> Attempt<'_, F> {
     // Only the initial durable offer owns queued rows. Any failed preflight
     // must make those rows actionable even if shutdown wins the race.
-    async fn prepare(
-        &self,
-        job: &mut Job,
-        prepared: &mut Option<Validation>,
-    ) -> Result<(), String> {
+    async fn prepare(&self, job: &mut Job, prepared: &mut Option<Validation>) -> Result<()> {
         if self.h.needs_rebind() || self.session.is_some_and(Context::stopping) {
-            return Err("网络正在恢复".into());
+            return Err(Error::NetworkRecovering);
         }
         let addr = self
             .h
@@ -72,10 +61,9 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
                 &job.target.member,
                 job.source.items.is_some(),
             )
-            .await
-            .map_err(error)?;
+            .await?;
         if job.target.addr.is_some_and(|expected| expected != addr) {
-            return Err("成员地址已变化，请重新选择文件并确认".into());
+            return Err(Error::Invalid("成员地址已变化，请重新选择文件并确认"));
         }
         job.target.addr = Some(addr);
         if prepared.as_ref().is_some_and(|result| match result {
@@ -87,7 +75,7 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
         let inspection = CheckedOffer::inspect(&job.source.path);
         let outcome = if let Some(ctx) = self.session {
             tokio::select! {
-                _ = ctx.cancelled() => return Err("连接正在恢复".into()),
+                _ = ctx.cancelled() => return Err(Error::Reconnecting),
                 result = inspection => result,
             }
         } else {
@@ -108,22 +96,18 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
         mut job: Job,
         prepared: &mut Option<Validation>,
         trigger: Trigger,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         let (db, h, notify) = (self.db, self.h, self.notify);
         if let Err(e) = self.prepare(&mut job, prepared).await {
             if trigger == Trigger::Initial
-                && let Some(claim) = db.claim_group(&job, false).await.map_err(error)?
+                && let Some(claim) = db.claim_group(&job, false).await?
             {
                 failed(db, &claim, "offline", notify).await?;
             }
             return Err(e);
         }
         let auto = trigger == Trigger::Online;
-        let claim = db
-            .claim_group(&job, auto)
-            .await
-            .map_err(error)?
-            .ok_or("任务已取消、过期或正在处理")?;
+        let claim = db.claim_group(&job, auto).await?.ok_or(Error::ClaimLost)?;
         let previous = job.previous().to_owned();
         if self.session.is_some_and(Context::stopping) {
             failed(
@@ -137,7 +121,7 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
                 notify,
             )
             .await?;
-            return Err("连接正在恢复".into());
+            return Err(Error::Reconnecting);
         }
         let checked = match prepared {
             Some(Ok(v)) => v,
@@ -153,7 +137,9 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
                     notify,
                 )
                 .await?;
-                return Err("源文件或目录内容已变化，已停止补发，请重新选择".into());
+                return Err(Error::Invalid(
+                    "源文件或目录内容已变化，已停止补发，请重新选择",
+                ));
             }
         };
         if let Err(e) = h.invite_group(checked, job.target).await {
@@ -165,7 +151,7 @@ impl<F: Fn(Notice)> Attempt<'_, F> {
                 &previous
             };
             failed(db, &claim, state, notify).await?;
-            return Err(error(e));
+            return Err(e.into());
         }
         Ok(())
     }
@@ -223,35 +209,122 @@ async fn scan(
     }
 }
 
-pub async fn retry_group_batch(
+/// A delegated retry must match the original task and its member together.
+pub struct Recipient {
+    pub uid: String,
+    pub member: String,
+}
+
+pub enum Selection<'a> {
+    Tasks {
+        ids: Option<&'a [String]>,
+        interrupted_only: bool,
+    },
+    Approved(&'a [Recipient]),
+}
+
+impl Selection<'_> {
+    fn includes(&self, uid: &str, member: &str, previous: &str) -> bool {
+        match self {
+            Self::Tasks {
+                ids,
+                interrupted_only,
+            } => {
+                (!*interrupted_only || previous == "interrupted")
+                    && ids.is_none_or(|v| v.iter().any(|id| id == uid))
+            }
+            Self::Approved(pairs) => pairs.iter().any(|p| p.uid == uid && p.member == member),
+        }
+    }
+}
+
+pub struct RetryReport {
+    pub started: HashSet<String>,
+    last: Option<Error>,
+}
+
+impl RetryReport {
+    pub fn count(self) -> Result<usize> {
+        if self.started.is_empty() {
+            Err(self.last.unwrap_or(Error::Invalid("暂无可以重试的成员")))
+        } else {
+            Ok(self.started.len())
+        }
+    }
+}
+
+pub async fn retry_batch(
+    db: &History,
+    handle: &Handle,
+    card: &str,
+    selection: Selection<'_>,
+    notify: &impl Fn(Notice),
+) -> Result<RetryReport> {
+    let mut prepared = None;
+    let mut report = RetryReport {
+        started: HashSet::new(),
+        last: None,
+    };
+    let jobs = db
+        .group_jobs(Trigger::Batch, Some(card), None, None)
+        .await?;
+    for job in jobs {
+        if !selection.includes(&job.target.uid, &job.target.member, job.previous()) {
+            continue;
+        }
+        let uid = job.target.uid.clone();
+        match dispatch(db, handle, job, &mut prepared, Trigger::Batch, notify).await {
+            Ok(()) => {
+                report.started.insert(uid);
+            }
+            Err(e) => report.last = Some(e),
+        }
+    }
+    Ok(report)
+}
+
+/// Look up original attachment paths, room and tickets only in the journal.
+pub async fn retry_file(
     db: &History,
     handle: &Handle,
     uid: &str,
-    recipients: Option<&[String]>,
-    interrupted_only: bool,
+    recipient: Option<String>,
+    to_direct: bool,
     notify: &impl Fn(Notice),
-) -> Result<usize, String> {
-    let mut sent = 0;
-    let mut prepared = None;
-    let mut last = String::from("暂无可以重试的成员");
-    for job in db
-        .group_jobs(Trigger::Batch, Some(uid), None, None)
-        .await
-        .map_err(error)?
-    {
-        if recipients
-            .as_ref()
-            .is_some_and(|ids| !ids.contains(&job.target.uid))
-            || (interrupted_only && job.previous() != "interrupted")
-        {
-            continue;
-        }
-        match dispatch(db, handle, job, &mut prepared, Trigger::Batch, notify).await {
-            Ok(()) => sent += 1,
-            Err(e) => last = e,
-        }
+) -> Result<()> {
+    let mut item = db.transfer(uid).await?;
+    let link = item
+        .group_share
+        .as_ref()
+        .ok_or(Error::Invalid("此附件没有原生群下载信息"))?;
+    if db.transfer_peer(uid).await?.0 != format!("room:{}", link.room) {
+        return Err(Error::Invalid("原群消息已失效"));
     }
-    if sent == 0 { Err(last) } else { Ok(sent) }
+    if item.outgoing {
+        let recipient = recipient.ok_or(Error::Invalid("请选择原收件人"))?;
+        if link.durable {
+            let trigger = if to_direct {
+                Trigger::Direct
+            } else {
+                Trigger::Manual
+            };
+            let job = db
+                .group_jobs(trigger, Some(uid), Some(&recipient), None)
+                .await?
+                .pop()
+                .ok_or(Error::Invalid("原任务已失效或正在处理，请核对群成员"))?;
+            return dispatch(db, handle, job, &mut None, trigger, notify).await;
+        }
+        item.uid = recipient;
+    } else if recipient.is_some() {
+        return Err(Error::Invalid("接收任务不支持转发"));
+    }
+    if to_direct {
+        handle.retry_group_as_direct(item).await?;
+    } else {
+        handle.retry_group(item).await?;
+    }
+    Ok(())
 }
 
 pub async fn cancel_group_job(
@@ -260,21 +333,49 @@ pub async fn cancel_group_job(
     uid: &str,
     recipient: &str,
     notify: &impl Fn(Notice),
-) -> Result<(), String> {
+) -> Result<()> {
     let job = db
         .group_jobs(Trigger::Batch, Some(uid), Some(recipient), None)
-        .await
-        .map_err(error)?
+        .await?
         .pop()
-        .ok_or("当前任务无法取消")?;
+        .ok_or(Error::Invalid("当前任务无法取消"))?;
     let claim = db
         .claim_group(&job, false)
-        .await
-        .map_err(error)?
-        .ok_or("任务状态已变化")?;
+        .await?
+        .ok_or(Error::Invalid("任务状态已变化"))?;
     // Revoke a surviving pull ticket too. Offline jobs have no active engine.
     if let Some(h) = handle {
         let _ = h.cancel(recipient.to_owned()).await;
     }
     failed(db, &claim, "cancelled", notify).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Recipient, Selection};
+
+    #[test]
+    fn approved_retry_matches_pairs_and_never_crosses_members() {
+        let pairs = [
+            Recipient {
+                uid: "u1".into(),
+                member: "alice".into(),
+            },
+            Recipient {
+                uid: "u2".into(),
+                member: "bob".into(),
+            },
+        ];
+        let approved = Selection::Approved(&pairs);
+        assert!(approved.includes("u2", "bob", "offline"));
+        assert!(!approved.includes("u2", "alice", "offline"));
+        assert!(!approved.includes("u1", "bob", "interrupted"));
+        assert!(!Selection::Approved(&[]).includes("u1", "alice", "failed"));
+        let only_interrupted = Selection::Tasks {
+            ids: None,
+            interrupted_only: true,
+        };
+        assert!(only_interrupted.includes("u1", "alice", "interrupted"));
+        assert!(!only_interrupted.includes("u1", "alice", "offline"));
+    }
 }
