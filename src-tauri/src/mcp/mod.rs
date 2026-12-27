@@ -1,4 +1,4 @@
-//! Only the desktop authorizes reads. The stdio adapter has no database path.
+//! The desktop controls local access. MCP cannot submit messages or make approval decisions.
 use crate::{protection, security::Vault};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,9 @@ use utalk_core::{Peer, secure::Policy};
 use utalk_storage::{History, journal::Notice};
 use zeroize::Zeroizing;
 
+#[cfg(all(test, windows))]
+mod codex_tests;
+pub(crate) mod drafts;
 #[cfg(windows)]
 mod pipe;
 mod query;
@@ -39,17 +42,19 @@ fn identifier() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Scope {
     key: String,
     id: String,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Grant {
     id: String,
     name: String,
     days: u32,
     scopes: Vec<Scope>,
+    #[serde(default)]
+    can_draft: bool,
     digest: [u8; 32],
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -78,6 +83,8 @@ struct Log {
 }
 #[derive(Default)]
 struct Live {
+    drafts: VecDeque<drafts::Draft>,
+    announce_draft: bool,
     registry: Registry,
     version: u64,
     logs: VecDeque<Log>,
@@ -94,6 +101,7 @@ struct Store {
     file: PathBuf,
     exe: PathBuf,
     live: Mutex<Live>,
+    draft_signal: tokio::sync::Notify,
 }
 pub struct Bridge {
     store: Arc<Store>,
@@ -130,6 +138,8 @@ impl Store {
         saved.enabled = false;
         if self.persist(live, saved).is_err() {
             live.registry.enabled = false;
+            live.drafts.clear();
+            self.draft_signal.notify_one();
             live.version = live.version.wrapping_add(1);
             live.warning = Some(format!(
                 "{reason}。本次已停用，但未能保存关闭状态，请检查本地存储。"
@@ -143,6 +153,10 @@ impl Store {
         let sealed = protection::crypt(&bytes, DOMAIN, true).map_err(|_| "无法保护授权")?;
         protection::save(&self.file, &sealed, true).map_err(|_| "无法写入本机授权设置")?;
         live.version = live.version.wrapping_add(1);
+        // A newly edited or reset credential must never inherit pending requests.
+        if live.invalidate_drafts(&registry) {
+            self.draft_signal.notify_one();
+        }
         live.registry = registry;
         live.warning = None;
         Ok(())
@@ -205,6 +219,7 @@ impl Bridge {
                 file,
                 exe,
                 live: Mutex::new(live),
+                draft_signal: Default::default(),
             }),
             listener: Mutex::default(),
             changes: Default::default(),
@@ -243,6 +258,7 @@ impl Bridge {
     pub fn shutdown(&self) {
         let mut l = self.store.live.lock().unwrap();
         l.registry.enabled = false;
+        l.drafts.clear();
         l.version = l.version.wrapping_add(1);
         self.stop();
     }
@@ -282,9 +298,12 @@ impl Bridge {
         Ok(())
     }
     pub fn observe(&self, notice: &Notice) {
+        let mut live = self.store.live.lock().unwrap();
+        if live.on_notice(notice) {
+            self.store.draft_signal.notify_one();
+        }
         match notice {
             Notice::Room { seat } => {
-                let mut live = self.store.live.lock().unwrap();
                 let key = seat.key();
                 if live
                     .registry
@@ -296,7 +315,7 @@ impl Bridge {
                 }
             }
             Notice::Online { key, peer } => {
-                let mut l = self.store.live.lock().unwrap();
+                let l = &mut *live;
                 if !l.registry.grants.is_empty()
                     && (peer.changed
                         || l.online.get(key).is_some_and(|old| {
@@ -309,13 +328,17 @@ impl Bridge {
                 l.online.insert(key.clone(), peer.clone());
             }
             Notice::Offline { key, .. } => {
-                self.store.live.lock().unwrap().online.remove(key);
+                live.online.remove(key);
             }
             _ => {}
         }
     }
     pub fn offline(&self) {
-        self.store.live.lock().unwrap().online.clear();
+        let mut live = self.store.live.lock().unwrap();
+        live.online.clear();
+        if live.cancel_pending() {
+            self.store.draft_signal.notify_one();
+        }
     }
     fn status(&self) -> Value {
         let l = self.store.live.lock().unwrap();
@@ -327,6 +350,7 @@ impl Bridge {
                 let keys = client.scopes.iter().map(|s| &s.key).collect::<Vec<_>>();
                 json!({
                     "id":client.id, "name":client.name, "days":client.days, "keys":keys,
+                    "can_draft":client.can_draft,
                     "last_used":l.recent.get(&client.id), "connected":l.connected(&client.id)
                 })
             })
@@ -342,6 +366,7 @@ impl Bridge {
         name: String,
         keys: Vec<String>,
         days: u32,
+        can_draft: bool,
     ) -> Result<Value, String> {
         let _guard = self.changes.lock().await;
         let name = name.trim();
@@ -355,6 +380,9 @@ impl Bridge {
             || keys.iter().any(|k| k.is_empty() || k.len() > 2048)
         {
             return Err("请设置 1–32 字的名称、1–90 天时间范围，并选择 1–128 个不同的会话".into());
+        }
+        if can_draft && keys.iter().all(|k| k.starts_with("room:")) {
+            return Err("草稿权限需要至少选择一个单聊会话".into());
         }
         let known = self.store.directory(&keys).await?;
         if keys.iter().any(|k| !known.contains_key(k)) {
@@ -388,11 +416,13 @@ impl Bridge {
                 name: String::new(),
                 days,
                 scopes: vec![],
+                can_draft,
                 digest: [0; 32],
             }
         };
         client.name = name.into();
         client.days = days;
+        client.can_draft = can_draft;
         client.scopes = keys
             .into_iter()
             .map(|key| {
@@ -499,8 +529,11 @@ pub async fn mcp_grant(
     name: String,
     keys: Vec<String>,
     days: u32,
+    can_draft: Option<bool>,
 ) -> Result<Value, String> {
-    bridge.grant(id, name, keys, days).await
+    bridge
+        .grant(id, name, keys, days, can_draft.unwrap_or(false))
+        .await
 }
 #[tauri::command]
 pub fn mcp_reset(bridge: State<'_, Bridge>, id: String) -> Result<Value, String> {

@@ -530,10 +530,14 @@ fn main() {
                 tray::install(app.handle())?;
                 tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
             }
+            tauri::async_runtime::spawn(mcp::drafts::monitor(app.handle().clone()));
             tauri::async_runtime::spawn(personal::monitor(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(security::guard(tauri::generate_handler![
+            mcp::drafts::mcp_drafts,
+            mcp::drafts::mcp_reject,
+            mcp::drafts::mcp_approve,
             mcp::mcp_status,
             mcp::mcp_toggle,
             mcp::mcp_grant,

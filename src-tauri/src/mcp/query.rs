@@ -213,14 +213,19 @@ impl Store {
     pub(super) async fn dispatch(&self, request: Request) -> Result<Value, String> {
         let (client, version) = self.authenticate(&request.token)?;
         let epoch = (self.access)().map(|(epoch, _)| epoch);
-        let valid = TOOLS.contains(&request.tool.as_str());
+        let draft = drafts::TOOLS.contains(&request.tool.as_str());
+        let valid = draft || TOOLS.contains(&request.tool.as_str());
         let answer = if epoch.is_none() {
             Err(DENIED.into())
         } else if valid {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(6),
-                self.query(&client, &request),
-            )
+            tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                if draft {
+                    self.draft_command(&client, &request, epoch.ok_or(DENIED)?, version)
+                        .await
+                } else {
+                    self.query(&client, &request).await
+                }
+            })
             .await
             .unwrap_or_else(|_| Err("查询超时，请缩小范围".into()))
         } else {
@@ -241,7 +246,7 @@ impl Store {
             .as_ref()
             .ok()
             .and_then(|v| v["items"].as_array())
-            .map_or(0, Vec::len);
+            .map_or(usize::from(draft && answer.is_ok()), Vec::len);
         let at = now();
         if version == l.version && l.registry.enabled {
             l.recent.insert(client.id, at);

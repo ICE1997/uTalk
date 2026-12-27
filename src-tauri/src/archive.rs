@@ -104,6 +104,10 @@ pub async fn expire_history(
         return Err("请先断开连接再清理历史记录".into());
     }
     let n = vault.cleanup(&db).await?;
+    if n > 0 {
+        // Cleanup runs disconnected and may span multiple conversations.
+        tauri::Manager::state::<crate::mcp::Bridge>(&app).discard_sources(|_, _| true);
+    }
     #[cfg(windows)]
     crate::tray::refresh(&app, false).await;
     Ok(n)

@@ -5,7 +5,7 @@ use std::{
     ptr::null,
     sync::{
         LazyLock,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering},
     },
 };
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -17,6 +17,10 @@ use windows_sys::{
     },
     core::w,
 };
+
+const UNREAD: u8 = 0;
+const REMINDER: u8 = 1;
+const APPROVAL: u8 = 2;
 
 const CALLBACK: u32 = WM_APP + 146;
 const ICON_ID: u32 = 1;
@@ -37,7 +41,7 @@ pub struct Tray {
     unread: AtomicI64,
     refresh_lock: tokio::sync::Mutex<()>,
     notifications: AtomicBool,
-    reminder_alert: AtomicBool,
+    alert: AtomicU8,
     last_alert: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
@@ -153,6 +157,29 @@ fn should_alert(
 }
 
 pub fn reminder(app: &AppHandle) {
+    notify_action(
+        app,
+        REMINDER,
+        "uTalk · 稍后提醒",
+        "有消息到了提醒时间，请打开 uTalk 查看。",
+    );
+}
+
+pub fn approval(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !handle.state::<crate::security::Vault>().locked() {
+            notify_action(
+                &handle,
+                APPROVAL,
+                "uTalk · AI 审批",
+                "有新的单聊草稿待审批，点击核对并处理。",
+            );
+        }
+    });
+}
+
+fn notify_action(app: &AppHandle, kind: u8, title: &str, body: &str) {
     let tray = app.state::<Tray>();
     if !tray.available() || !tray.notifications.load(Ordering::Relaxed) {
         return;
@@ -166,10 +193,10 @@ pub fn reminder(app: &AppHandle) {
     let mut data = icon_data(raw.0);
     data.uFlags = NIF_INFO | NIF_REALTIME;
     data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
-    data.szInfoTitle = wide("uTalk · 稍后提醒");
-    data.szInfo = wide("有消息到了提醒时间，请打开 uTalk 查看。");
+    data.szInfoTitle = wide(title);
+    data.szInfo = wide(body);
     if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
-        tray.reminder_alert.store(true, Ordering::Relaxed);
+        tray.alert.store(kind, Ordering::Relaxed);
     }
 }
 
@@ -203,7 +230,7 @@ fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) 
         enabled,
         foreground(hwnd),
     ) {
-        tray.reminder_alert.store(false, Ordering::Relaxed);
+        tray.alert.store(UNREAD, Ordering::Relaxed);
         data.uFlags |= NIF_INFO | NIF_REALTIME;
         data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
         data.szInfoTitle = wide("uTalk · 新消息");
@@ -211,7 +238,7 @@ fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) 
             .filter(|_| app.state::<crate::security::Vault>().preview())
             .unwrap_or_else(|| format!("你有 {count} 条未读消息，点击查看。"));
         data.szInfo = wide(&body);
-    } else if !enabled || (count == 0 && !tray.reminder_alert.load(Ordering::Relaxed)) {
+    } else if !enabled || (count == 0 && tray.alert.load(Ordering::Relaxed) == UNREAD) {
         data.uFlags |= NIF_INFO; // empty text dismisses any outstanding alert
     }
     unsafe {
@@ -323,15 +350,16 @@ unsafe extern "system" fn subclass(
                     // NIN_KEYSELECT = NIN_SELECT | NINF_KEY.
                     NIN_SELECT | KEY_SELECT | WM_LBUTTONUP => show(&app),
                     NIN_BALLOONUSERCLICK => {
-                        if app
-                            .state::<Tray>()
-                            .reminder_alert
-                            .swap(false, Ordering::Relaxed)
-                        {
-                            show(&app);
-                            let _ = app.emit("utalk-open-reminders", ());
-                        } else {
-                            open_unread(&app);
+                        match app.state::<Tray>().alert.swap(UNREAD, Ordering::Relaxed) {
+                            REMINDER => {
+                                show(&app);
+                                let _ = app.emit("utalk-open-reminders", ());
+                            }
+                            APPROVAL => {
+                                show(&app);
+                                let _ = app.emit("mcp-open-drafts", ());
+                            }
+                            _ => open_unread(&app),
                         }
                     }
                     WM_CONTEXTMENU | WM_RBUTTONUP => menu(hwnd, &app),

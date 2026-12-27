@@ -31,11 +31,11 @@ pub async fn muted_threads(db: State<'_, History>) -> Result<Vec<String>, String
 #[tauri::command]
 pub async fn manage_messages(
     _app: AppHandle,
-    db: State<'_, History>,
+    bridge: State<'_, crate::mcp::Bridge>,
     key: String,
     change: Change,
 ) -> Result<(), String> {
-    db.change(&key, change).await.map_err(err)?;
+    bridge.change_messages(&key, change).await?;
     #[cfg(windows)]
     crate::tray::refresh(&_app, false).await;
     Ok(())

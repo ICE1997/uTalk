@@ -23,7 +23,7 @@ fn peer(port: u16, name: &str) -> Peer {
         folders: false,
         resume: false,
         node: None,
-        fingerprint: None,
+        fingerprint: Some(format!("{port:064x}")),
         changed: false,
         discovery_only: false,
         nwt_uid: None,
@@ -35,7 +35,7 @@ fn peer(port: u16, name: &str) -> Peer {
     }
 }
 
-async fn seed(bridge: &Bridge, port: u16, name: &str, text: &str) -> String {
+pub(super) async fn seed(bridge: &Bridge, port: u16, name: &str, text: &str) -> String {
     let mut journal = Journal::new(bridge.store.db.clone(), None);
     let peer = peer(port, name);
     let addr = peer.addr;
@@ -58,7 +58,83 @@ async fn seed(bridge: &Bridge, port: u16, name: &str, text: &str) -> String {
     }
     key
 }
-fn config(result: &Value) -> Value {
+
+// Two fresh secure identities bound to OS-assigned loopback ports. No broadcast.
+type Events = tokio::sync::mpsc::UnboundedReceiver<Event>;
+async fn launch(cfg: crate::Config) -> (crate::Handle, Events) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let node = crate::secure::start(
+        cfg,
+        crate::Book {
+            me: utalk_core::rooms::new_id(),
+            ..Default::default()
+        },
+        crate::Identity::generate().unwrap(),
+        Policy::default(),
+        move |e| {
+            let _ = tx.send(e);
+        },
+    )
+    .await
+    .unwrap();
+    (node, rx)
+}
+
+pub(super) async fn pair(bridge: &Bridge) -> (String, crate::Handle, crate::Handle, Events) {
+    let (b, mut rb) = launch(crate::Config::local("本机测试员".into())).await;
+    let mut cfg = crate::Config::local("审批测试".into());
+    cfg.targets.push(b.addr());
+    let (a, mut ra) = launch(cfg).await;
+    let mut journal = Journal::new(bridge.store.db.clone(), None);
+    a.discover().await.unwrap();
+    let key = tokio::time::timeout(Duration::from_secs(8), async {
+        while !matches!(rb.recv().await.unwrap(), Event::Online { .. }) {}
+        while let Some(e) = ra.recv().await {
+            if let Some(n @ Notice::Online { .. }) = journal.push(e).await.unwrap() {
+                bridge.observe(&n);
+                break;
+            }
+        }
+        b.send(a.addr(), "本机合成消息".into()).await.unwrap();
+        loop {
+            let e = ra.recv().await.unwrap();
+            if let Some(n) = journal.push(e).await.unwrap() {
+                bridge.observe(&n);
+                if let Notice::Message { key, .. } = n {
+                    return key;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    (key, a, b, rb)
+}
+
+pub(super) async fn expect_reply(events: &mut Events, body: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await.unwrap() {
+                Event::Reply {
+                    text,
+                    quote,
+                    outgoing: false,
+                    ..
+                } => {
+                    assert_eq!(text, body);
+                    assert_eq!(quote.excerpt, "本机合成消息");
+                    break;
+                }
+                Event::Incoming { .. } => panic!("expected a structured reply"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+pub(super) fn config(result: &Value) -> Value {
     let config: Value = serde_json::from_str(result["config"].as_str().unwrap()).unwrap();
     config["mcpServers"]
         .as_object()
@@ -68,13 +144,18 @@ fn config(result: &Value) -> Value {
         .unwrap()
         .clone()
 }
-fn secret(config: &Value) -> String {
+pub(super) fn secret(config: &Value) -> String {
     config["env"]["UTALK_MCP_TOKEN"]
         .as_str()
         .unwrap()
         .to_owned()
 }
-async fn call(bridge: &Bridge, token: &str, tool: &str, args: Value) -> Result<Value, String> {
+pub(super) async fn call(
+    bridge: &Bridge,
+    token: &str,
+    tool: &str,
+    args: Value,
+) -> Result<Value, String> {
     bridge
         .store
         .dispatch(query::Request {
@@ -104,19 +185,19 @@ async fn isolation_revoke_reopen_and_remove_grants_before_restore() {
     assert_eq!(bridge.status()["enabled"], false);
     assert!(
         bridge
-            .grant(None, "test".into(), vec![a.clone()], 7)
+            .grant(None, "test".into(), vec![a.clone()], 7, false)
             .await
             .is_err()
     );
     bridge.toggle(true).await.unwrap();
     assert!(
         bridge
-            .grant(None, "test".into(), vec!["no-such-thread".into()], 7)
+            .grant(None, "test".into(), vec!["no-such-thread".into()], 7, false)
             .await
             .is_err()
     );
     let settings = bridge
-        .grant(None, "test".into(), vec![a.clone(), c.clone()], 7)
+        .grant(None, "test".into(), vec![a.clone(), c.clone()], 7, false)
         .await
         .unwrap();
     let token = secret(&config(&settings));
@@ -125,7 +206,7 @@ async fn isolation_revoke_reopen_and_remove_grants_before_restore() {
         .unwrap()
         .to_owned();
     let second = bridge
-        .grant(None, "B".into(), vec![b.clone()], 7)
+        .grant(None, "B".into(), vec![b.clone()], 7, false)
         .await
         .unwrap();
     let second = secret(&config(&second));
@@ -203,7 +284,7 @@ async fn isolation_revoke_reopen_and_remove_grants_before_restore() {
     .unwrap();
     assert_eq!(direct["items"][0]["text"], "排期确认");
     let updated = reopened
-        .grant(Some(id.clone()), "test".into(), vec![b.clone()], 1)
+        .grant(Some(id.clone()), "test".into(), vec![b.clone()], 1, false)
         .await
         .unwrap();
     assert!(updated["config"].is_null());
@@ -288,7 +369,7 @@ async fn denied_if_lock_changes_during_read() {
     bridge.toggle(true).await.unwrap();
     let token = secret(&config(
         &bridge
-            .grant(None, "desktop".into(), vec![key], 1)
+            .grant(None, "desktop".into(), vec![key], 1, false)
             .await
             .unwrap(),
     ));
@@ -363,10 +444,7 @@ impl Drop for ClientProcess {
     }
 }
 
-// cargo build -p utalk-mcp, then cargo test -p utalk installed_stdio_pair -- --ignored
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs a built utalk-mcp.exe alongside the isolated desktop test host"]
-async fn installed_stdio_pair() {
+pub(super) fn run_installed_host(test_name: &str) -> bool {
     let this = std::env::current_exe().unwrap();
     if !this.file_name().unwrap().eq_ignore_ascii_case("uTalk.exe") {
         let adapter = std::env::var_os("UTALK_TEST_MCP_PATH")
@@ -383,16 +461,21 @@ async fn installed_stdio_pair() {
         std::fs::copy(adapter, dir.path().join("utalk-mcp.exe")).expect("build utalk-mcp first");
         assert!(
             Command::new(host)
-                .args([
-                    "--ignored",
-                    "--exact",
-                    "mcp::tests::installed_stdio_pair",
-                    "--nocapture"
-                ])
+                .args(["--ignored", "--exact", test_name, "--nocapture"])
                 .status()
                 .unwrap()
                 .success()
         );
+        return true;
+    }
+    false
+}
+
+// cargo build -p utalk-mcp, then cargo test -p utalk installed_stdio_pair -- --ignored
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built utalk-mcp.exe alongside the isolated desktop test host"]
+async fn installed_stdio_pair() {
+    if run_installed_host("mcp::tests::installed_stdio_pair") {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -403,7 +486,7 @@ async fn installed_stdio_pair() {
     seed(&bridge, 4032, "未授权", "本机私密消息").await;
     bridge.toggle(true).await.unwrap();
     let result = bridge
-        .grant(None, "测试".into(), vec![key], 7)
+        .grant(None, "测试".into(), vec![key], 7, false)
         .await
         .unwrap();
     let mut child = ClientProcess::start(&config(&result));
@@ -415,7 +498,7 @@ async fn installed_stdio_pair() {
             .as_array()
             .unwrap()
             .len(),
-        6
+        11
     );
     let contacts = child.tool(3, "list_contacts", json!({}));
     let target = &contacts["structuredContent"]["items"][0];
