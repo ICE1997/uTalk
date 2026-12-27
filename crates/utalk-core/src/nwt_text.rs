@@ -69,7 +69,7 @@ impl Engine {
             .as_ref()
             .and_then(|n| n.service(*addr.ip(), uid))
             .ok_or(Error::Offline)?;
-        if self.pending.len() >= 256 {
+        if self.receipts.full() {
             return Err(Error::Full);
         }
         let body = quote.as_ref().map(|q| q.plain(&text));
@@ -82,18 +82,7 @@ impl Engine {
         // Reserve the upper range for native messages, apart from IPMsg's u31 sequence.
         let id = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
         let document = Some(service.message(*addr.ip(), uid, id, content)?);
-        self.pending.insert(
-            (addr, id),
-            Pending {
-                receipt: None,
-                native: true,
-                task: None,
-                room: None,
-                bytes: vec![],
-                next: Instant::now() + RECEIPT_WAIT,
-                retries: 0,
-            },
-        );
+        self.receipts.native(addr, id);
         (self.emit)(if let Some(quote) = quote {
             Event::Reply {
                 document,
@@ -115,12 +104,7 @@ impl Engine {
     }
 
     pub(super) fn native_receipt(&mut self, addr: Addr, id: u64, delivered: bool) {
-        if self.pending.get(&(addr, id)).is_some_and(|p| p.native) {
-            if delivered {
-                self.acknowledge(addr, id);
-            } else {
-                self.pending.remove(&(addr, id));
-            }
+        if self.receipts.resolve_native(addr, id, delivered) {
             (self.emit)(if delivered {
                 Event::Delivered { addr, id }
             } else {
@@ -155,14 +139,7 @@ impl Engine {
                 (self.emit)(Event::Online { peer: peer.clone() });
             }
         }
-        self.pending.retain(|&(addr, id), p| {
-            if p.native && target.is_none_or(|a| a == addr) {
-                (self.emit)(Event::Timeout { addr, id });
-                false
-            } else {
-                true
-            }
-        });
+        self.receipts.disable_native(target, &self.emit);
     }
 }
 

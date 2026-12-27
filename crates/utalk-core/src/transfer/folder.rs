@@ -19,12 +19,14 @@ impl Handle {
             None
         };
         self.expecting(peer.fingerprint.clone())
-            .request(Action::OfferFolder(
+            .direct(
                 peer.addr,
-                device,
-                Box::new(folder),
-                uid,
-            ))
+                Direct::OfferFolder {
+                    device,
+                    folder: Box::new(folder),
+                    uid,
+                },
+            )
             .await
     }
 }

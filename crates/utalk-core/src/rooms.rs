@@ -310,14 +310,7 @@ impl Engine {
             self.mark_group_interrupted(&cancel);
         }
         self.terminate(|t| cancel.contains(&t.uid), Stage::Cancelled);
-        self.pending.retain(|&(addr, id), p| {
-            if p.room.as_ref().is_some_and(revoked) {
-                (self.emit)(Event::Timeout { addr, id });
-                false
-            } else {
-                true
-            }
-        });
+        self.receipts.revoke_rooms(revoked, &self.emit);
         self.rooms.seats.insert(seat.room.id.clone(), seat.clone());
         self.room_event(Update::Roster(seat))
     }
@@ -606,8 +599,8 @@ impl Engine {
                         let scope = (seat.room.id.clone(), m.id.clone());
                         if let Some(uid) = &d.uid {
                             self.room_files.insert(uid.clone(), scope);
-                        } else if let Some(p) = self.pending.get_mut(&(addr, id)) {
-                            p.room = Some(scope);
+                        } else {
+                            self.receipts.set_room(addr, id, scope);
                         }
                         d.route = Some((addr, id));
                         d.status = "pending".into();

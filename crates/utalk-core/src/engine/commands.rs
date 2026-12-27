@@ -1,0 +1,288 @@
+//! Typed commands for the single network task. All direct transmissions
+//! carry a destination and the caller's identity expectation together.
+use super::*;
+use std::{ops::ControlFlow, path::PathBuf};
+
+type Reply = oneshot::Sender<Result<()>>;
+pub(crate) struct Request {
+    pub(crate) action: Action,
+    pub(crate) reply: Reply,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) enum ExpectedIdentity {
+    /// Low-level address-only sends resolve the current occupant.
+    #[default]
+    Unspecified,
+    /// The user selected a known device without a fingerprint.
+    Unkeyed,
+    Fingerprint(String),
+}
+
+impl ExpectedIdentity {
+    pub(crate) fn selected(key: Option<String>) -> Self {
+        key.map_or(Self::Unkeyed, Self::Fingerprint)
+    }
+
+    fn check(&self, peer: Option<&Peer>) -> Result<()> {
+        let valid = match self {
+            Self::Unspecified => true,
+            Self::Unkeyed => peer.is_some_and(|p| p.fingerprint.is_none()),
+            Self::Fingerprint(key) => peer.is_some_and(|p| p.fingerprint.as_ref() == Some(key)),
+        };
+        if valid { Ok(()) } else { Err(Error::Identity) }
+    }
+}
+
+pub(crate) enum TextRoute {
+    Automatic,
+    Login { user: String, host: String },
+    Classic(String),
+}
+
+pub(crate) enum Direct {
+    Text {
+        route: TextRoute,
+        text: String,
+        quote: Option<Quote>,
+        receipt: Option<oneshot::Sender<()>>,
+    },
+    NativeRich {
+        device: String,
+        parts: Vec<transfer::native::Prepared>,
+    },
+    Offer {
+        user: String,
+        host: String,
+        source: Box<transfer::Source>,
+    },
+    OfferFolder {
+        device: Option<String>,
+        folder: Box<Folder>,
+        uid: uuid::Uuid,
+    },
+    NativeOffer {
+        device: String,
+        source: Box<transfer::Source>,
+        digest: Option<[u8; 16]>,
+    },
+}
+
+pub(crate) enum Action {
+    CheckMove {
+        old: Addr,
+        current: Addr,
+        uid: String,
+    },
+    Profile(OwnCard),
+    Trace(bool),
+    Inspect(oneshot::Sender<diagnostics::Snapshot>),
+    NativeAvatar(Addr, String, oneshot::Sender<nwt::AvatarSource>),
+    Policy(secure::Policy),
+    Space(Box<rooms::Command>),
+    Discover,
+    Targets {
+        targets: Vec<Addr>,
+        department: Option<String>,
+    },
+    Direct {
+        to: Addr,
+        expected: ExpectedIdentity,
+        payload: Direct,
+    },
+    ReceiveImage(String, String, PathBuf, u64),
+    Limits(TransferLimits),
+    Pause(String, bool),
+    Tune(String, Option<u32>, bool),
+    Accept(String, PathBuf, Option<String>, transfer::Conflict),
+    Cancel(String),
+    PlanGroup {
+        offer: Box<(rooms::Post, CheckedOffer)>,
+        individual: bool,
+        automatic: bool,
+    },
+    SendGroup(Box<(GroupTarget, CheckedOffer)>),
+    GroupEndpoint {
+        room: String,
+        member: String,
+        folder: bool,
+        reply: oneshot::Sender<Addr>,
+    },
+    RetryGroup {
+        item: Box<Transfer>,
+        to_direct: bool,
+    },
+    Stop,
+}
+
+impl Engine {
+    /// Only Stop defers its reply until the sockets and workers are gone.
+    pub(super) async fn handle_request(&mut self, request: Request) -> ControlFlow<Reply> {
+        let Request { action, reply } = request;
+        let result = match action {
+            Action::Stop => return ControlFlow::Break(reply),
+            Action::CheckMove { old, current, uid } => self.check_move(old, current, &uid),
+            Action::Profile(card) => self.set_card(card),
+            Action::NativeAvatar(addr, uid, tx) => self.avatar_source(addr, &uid).map(|source| {
+                let _ = tx.send(source);
+            }),
+            Action::Trace(enabled) => {
+                self.diagnostics.trace(enabled);
+                Ok(())
+            }
+            Action::Inspect(tx) => {
+                let _ = tx.send(self.snapshot());
+                Ok(())
+            }
+            Action::Policy(policy) => {
+                self.reset_directory();
+                self.policy(policy);
+                self.ensure_directory().await;
+                self.announce_native().await;
+                Ok(())
+            }
+            Action::Discover => {
+                if self.recovery.next.is_some() {
+                    self.ensure_directory().await;
+                }
+                self.refresh_directory();
+                self.announce(self.online(Presence::Entry)).await
+            }
+            Action::Targets {
+                targets,
+                department,
+            } => self.set_discovery(targets, department).await,
+            Action::Direct {
+                to,
+                expected,
+                payload,
+            } => self.send_direct(to, expected, payload).await,
+            Action::Space(cmd) => self.room_command(*cmd).await,
+            Action::ReceiveImage(uid, scope, dir, limit) => self.auto_image(uid, scope, dir, limit),
+            Action::Limits(limits) => self.configure_transfers(limits),
+            Action::Pause(uid, paused) => self.pause_file(&uid, paused),
+            Action::Tune(uid, rate, first) => self.tune(&uid, rate, first),
+            Action::Accept(uid, dir, name, policy) => {
+                self.accept_file(uid, dir, name, policy).await
+            }
+            Action::GroupEndpoint {
+                room,
+                member,
+                folder,
+                reply,
+            } => self.share_peer(&room, &member).and_then(|addr| {
+                self.group_file_endpoint(addr, &member, folder)?;
+                reply.send(addr).map_err(|_| Error::Closed)
+            }),
+            Action::PlanGroup {
+                offer,
+                individual,
+                automatic,
+            } => self.plan_group(offer.0, offer.1, individual, automatic),
+            Action::SendGroup(data) => self.send_group(data.0, data.1),
+            Action::RetryGroup { item, to_direct } => self.retry_group(*item, to_direct),
+            Action::Cancel(uid) => self.cancel_file(&uid).await,
+        };
+        let _ = reply.send(result);
+        ControlFlow::Continue(())
+    }
+
+    async fn send_direct(
+        &mut self,
+        to: Addr,
+        expected: ExpectedIdentity,
+        payload: Direct,
+    ) -> Result<()> {
+        expected.check(self.peers.get(&to).map(|(peer, _)| peer))?;
+        match payload {
+            Direct::Text {
+                route,
+                text,
+                quote,
+                receipt,
+            } => {
+                let id = match route {
+                    TextRoute::Classic(uid) => self.send_native(to, &uid, text, quote)?,
+                    TextRoute::Automatic => self.send(to, text, None, quote).await?,
+                    TextRoute::Login { user, host } => {
+                        self.send(to, text, Some((user, host)), quote).await?
+                    }
+                };
+                if let Some(tx) = receipt {
+                    self.receipts.track(to, id, tx);
+                }
+                Ok(())
+            }
+            Direct::NativeRich { device, parts } => self.send_rich(to, device, parts),
+            Direct::OfferFolder {
+                device,
+                folder,
+                uid,
+            } => self.offer_folder(to, device, *folder, uid).await,
+            Direct::NativeOffer {
+                device,
+                source,
+                digest,
+            } => self.offer_native(to, device, *source, digest),
+            Direct::Offer { user, host, source } => {
+                let item = self.offer(to, user, host, *source, None).await?;
+                (self.emit)(Event::Transfer { item });
+                Ok(())
+            }
+        }
+    }
+
+    async fn set_discovery(
+        &mut self,
+        targets: Vec<Addr>,
+        department: Option<String>,
+    ) -> Result<()> {
+        self.replace_targets(targets);
+        self.change_department(department)?;
+        self.announce(self.online(Presence::Entry)).await
+    }
+
+    fn check_move(&self, old: Addr, current: Addr, uid: &str) -> Result<()> {
+        let (peer, _) = self.peers.get(&current).ok_or(Error::Identity)?;
+        if old.ip() == current.ip()
+            || peer.client != Client::Nwt
+            || !peer.native_chat
+            || !peer.native_profile
+            || peer.changed
+            || peer.nwt_uid.as_deref() != Some(uid)
+            || peer.fingerprint.is_some()
+            || peer.node.is_some()
+            || self.policy.blocked(peer)
+            || self.policy.changed(peer)
+            || self
+                .peers
+                .iter()
+                .any(|(addr, (other, _))| *addr != current && other.nwt_uid.as_deref() == Some(uid))
+        {
+            return Err(Error::Identity);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_identity_never_matches_a_missing_or_replaced_device() {
+        let mut peer = Peer::nwt_device(Addr::new(Ipv4Addr::LOCALHOST, 4100));
+        let unkeyed = ExpectedIdentity::selected(None);
+        let selected = ExpectedIdentity::selected(Some("first".to_owned()));
+        assert!(ExpectedIdentity::default().check(None).is_ok());
+        assert!(unkeyed.check(None).is_err());
+        assert!(selected.check(None).is_err());
+        assert!(unkeyed.check(Some(&peer)).is_ok());
+        assert!(selected.check(Some(&peer)).is_err());
+        peer.fingerprint = Some("first".to_owned());
+        assert!(unkeyed.check(Some(&peer)).is_err());
+        assert!(selected.check(Some(&peer)).is_ok());
+        peer.fingerprint = Some("second".to_owned());
+        assert!(selected.check(Some(&peer)).is_err());
+    }
+}

@@ -249,7 +249,7 @@ impl Handle {
     /// Bind a UI action to the identity visible when the user initiated it.
     pub fn expecting(&self, key: Option<String>) -> Self {
         Self {
-            expected: Some(key),
+            expected: ExpectedIdentity::selected(key),
             ..self.clone()
         }
     }
@@ -328,17 +328,15 @@ impl Engine {
     pub(super) async fn secure_job(&mut self, job: Job) {
         match job {
             Job::Sent(addr, id, ok) => {
-                if !self.pending.contains_key(&(addr, id)) {
+                if !self.receipts.resolve_secure(addr, id, ok) {
                     return;
                 }
                 if ok {
-                    self.acknowledge(addr, id);
                     if let Some((_, t)) = self.peers.get_mut(&addr) {
                         *t = Instant::now()
                     }
                     (self.emit)(Event::Delivered { addr, id });
                 } else {
-                    self.pending.remove(&(addr, id));
                     self.terminate(
                         |t| t.outgoing && t.addr == addr && t.packet == id,
                         Stage::Failed,

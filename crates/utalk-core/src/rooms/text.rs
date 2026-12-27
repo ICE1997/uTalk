@@ -104,9 +104,8 @@ impl Engine {
             }
             BodyText::Room => {
                 let packet = self.control(member, Wire::Post(post.clone())).await?;
-                if let Some(p) = self.pending.get_mut(&(addr, packet)) {
-                    p.room = Some((post.room.clone(), member.into()));
-                }
+                self.receipts
+                    .set_room(addr, packet, (post.room.clone(), member.into()));
                 Ok(Some((addr, packet)))
             }
         }

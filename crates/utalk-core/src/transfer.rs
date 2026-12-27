@@ -46,8 +46,15 @@ impl Handle {
         image: bool,
     ) -> Result<()> {
         let source = Source::open(path, image).await?;
-        self.request(Action::Offer(to, user, host, Box::new(source)))
-            .await
+        self.direct(
+            to,
+            Direct::Offer {
+                user,
+                host,
+                source: Box::new(source),
+            },
+        )
+        .await
     }
 }
 impl Source {
@@ -422,7 +429,7 @@ impl Engine {
     }
 
     pub(super) async fn promote(&mut self) {
-        while !self.pool.offers.is_empty() && self.pending.len() < 256 {
+        while !self.pool.offers.is_empty() && !self.receipts.full() {
             let Some(index) = self
                 .pool
                 .offers
@@ -657,7 +664,7 @@ impl Engine {
                 return;
             }
             let Some(folder) = a.tree.take() else { return };
-            self.pending.remove(&(a.item.addr, packet));
+            self.receipts.forget(a.item.addr, packet);
             let uid = a.item.uid.clone();
             let count = a.count.clone();
             self.enqueue(uid.clone(), async move {
@@ -674,7 +681,7 @@ impl Engine {
             return;
         };
         let t = &mut a.item;
-        self.pending.remove(&(t.addr, packet));
+        self.receipts.forget(t.addr, packet);
         t.done = offset;
         let uid = t.uid.clone();
         let size = t.file.size;
@@ -859,7 +866,7 @@ impl Engine {
                 self.signal_file(&item, n, None)
             }
         } else if item.outgoing {
-            self.pending.remove(&(item.addr, item.packet));
+            self.receipts.forget(item.addr, item.packet);
         }
         if item.outgoing
             && item

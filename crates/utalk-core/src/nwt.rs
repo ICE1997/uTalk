@@ -598,16 +598,7 @@ impl Engine {
         peer.user.clear();
         peer.host.clear();
         self.terminate_legacy(|t| t.addr == addr, Stage::Cancelled);
-        self.pending.retain(|&(to, id), pending| {
-            if to != addr || pending.native {
-                return true;
-            }
-            if let Some(task) = &pending.task {
-                task.abort()
-            }
-            (self.emit)(Event::Timeout { addr, id });
-            false
-        });
+        self.receipts.disable_ipmsg(addr, &self.emit);
         self.peers.insert(addr, (peer.clone(), last));
         self.diagnostics.record(Signal::NativeOnly);
         (self.emit)(Event::Online { peer });

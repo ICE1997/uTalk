@@ -47,12 +47,12 @@ pub struct GroupTarget {
 impl Handle {
     pub async fn group_endpoint(&self, room: &str, member: &str, folder: bool) -> Result<Addr> {
         let (tx, rx) = oneshot::channel();
-        self.request(Action::GroupEndpoint(
-            room.into(),
-            member.into(),
+        self.request(Action::GroupEndpoint {
+            room: room.into(),
+            member: member.into(),
             folder,
-            tx,
-        ))
+            reply: tx,
+        })
         .await?;
         rx.await.map_err(|_| Error::Closed)
     }
@@ -65,11 +65,11 @@ impl CheckedOffer {
         individual: bool,
         automatic: bool,
     ) -> Result<()> {
-        h.request(Action::PlanGroup(
-            Box::new((post, self)),
+        h.request(Action::PlanGroup {
+            offer: Box::new((post, self)),
             individual,
             automatic,
-        ))
+        })
         .await
     }
     pub async fn send_group(self, h: &Handle, target: GroupTarget) -> Result<()> {

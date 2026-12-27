@@ -65,7 +65,13 @@ impl Handle {
             return Err(Error::Room("请填写引用回复文字"));
         }
         self.expecting(None)
-            .request(Action::NativeRich(addr, device, prepared))
+            .direct(
+                addr,
+                Direct::NativeRich {
+                    device,
+                    parts: prepared,
+                },
+            )
             .await
     }
 }
@@ -81,7 +87,7 @@ impl Engine {
             .filter(|p| matches!(p, Prepared::Image(..)))
             .count();
         let has_text = images != parts.len();
-        if !self.pool.has_capacity(images) || (has_text && self.pending.len() >= 256) {
+        if !self.pool.has_capacity(images) || (has_text && self.receipts.full()) {
             return Err(Error::Capacity);
         }
         let id = packet_id();
@@ -140,18 +146,7 @@ impl Engine {
             return Err(e);
         }
         if has_text {
-            self.pending.insert(
-                (addr, id),
-                Pending {
-                    receipt: None,
-                    native: true,
-                    task: None,
-                    room: None,
-                    bytes: vec![],
-                    next: Instant::now() + nwt_text::RECEIPT_WAIT,
-                    retries: 0,
-                },
-            );
+            self.receipts.native(addr, id);
         }
         for event in events {
             (self.emit)(event)
@@ -218,29 +213,31 @@ impl Handle {
                     if !nwt_text::valid_text(&text) {
                         return Err(Error::File);
                     }
-                    Action::NativeRich(
-                        peer.addr,
+                    Direct::NativeRich {
                         device,
-                        vec![
+                        parts: vec![
                             Prepared::Text(text, None),
                             Prepared::Image(Box::new(source), digest.ok_or(Error::File)?),
                         ],
-                    )
+                    }
                 } else {
-                    Action::NativeOffer(peer.addr, device, Box::new(source), digest)
+                    Direct::NativeOffer {
+                        device,
+                        source: Box::new(source),
+                        digest,
+                    }
                 }
             } else if peer.fingerprint.is_some() && caption.is_none() && self.files_enabled() {
-                Action::Offer(
-                    peer.addr,
-                    peer.user.clone(),
-                    peer.host.clone(),
-                    Box::new(source),
-                )
+                Direct::Offer {
+                    user: peer.user.clone(),
+                    host: peer.host.clone(),
+                    source: Box::new(source),
+                }
             } else {
                 return Err(Error::Offline);
             };
         self.expecting(peer.fingerprint.clone())
-            .request(action)
+            .direct(peer.addr, action)
             .await
     }
 
@@ -255,12 +252,14 @@ impl Handle {
                 None
             };
             handle
-                .request(Action::NativeOffer(
+                .direct(
                     peer.addr,
-                    device,
-                    Box::new(source),
-                    digest,
-                ))
+                    Direct::NativeOffer {
+                        device,
+                        source: Box::new(source),
+                        digest,
+                    },
+                )
                 .await
         } else if peer.discovery_only {
             Err(Error::Offline)

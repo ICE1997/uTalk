@@ -39,13 +39,20 @@ impl Pool {
 impl Handle {
     /// Retry an invitation previously stored by the local journal.
     pub async fn retry_group(&self, item: Transfer) -> Result<()> {
-        self.request(Action::RetryGroup(Box::new(item), false))
-            .await
+        self.request(Action::RetryGroup {
+            item: Box::new(item),
+            to_direct: false,
+        })
+        .await
     }
 
     /// Explicitly change just one interrupted group share to a direct offer.
     pub async fn retry_group_as_direct(&self, item: Transfer) -> Result<()> {
-        self.request(Action::RetryGroup(Box::new(item), true)).await
+        self.request(Action::RetryGroup {
+            item: Box::new(item),
+            to_direct: true,
+        })
+        .await
     }
 }
 impl Engine {

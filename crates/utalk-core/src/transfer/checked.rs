@@ -179,22 +179,20 @@ impl CheckedOffer {
             Content::File(source) => {
                 let sender = handle.expecting(peer.fingerprint.clone());
                 let action = if peer.fingerprint.is_some() {
-                    Action::Offer(
-                        peer.addr,
-                        peer.user.clone(),
-                        peer.host.clone(),
-                        Box::new(source),
-                    )
+                    Direct::Offer {
+                        user: peer.user.clone(),
+                        host: peer.host.clone(),
+                        source: Box::new(source),
+                    }
                 } else {
                     // A queued Classic attachment must never fall back to IPMsg.
-                    Action::NativeOffer(
-                        peer.addr,
-                        peer.nwt_uid.clone().ok_or(Error::Offline)?,
-                        Box::new(source),
-                        None,
-                    )
+                    Direct::NativeOffer {
+                        device: peer.nwt_uid.clone().ok_or(Error::Offline)?,
+                        source: Box::new(source),
+                        digest: None,
+                    }
                 };
-                sender.request(action).await
+                sender.direct(peer.addr, action).await
             }
         }
     }
