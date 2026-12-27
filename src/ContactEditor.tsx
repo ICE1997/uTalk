@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { UserRoundPen, Pin, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,14 +11,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
-  department,
   displayEndpoint,
   nativeStatus,
   useSession,
   type Contact,
   type Details,
-  categories,
 } from "./session";
+import { categories, department, directoryContacts } from "./contactDirectory";
 
 const empty: Details = {
   alias: "",
@@ -81,12 +80,25 @@ function ProfilePhoto({ person }: { person: Contact }) {
     </div>
   );
 }
+// Do not walk the full directory when this dialog is closed or on every
+// keystroke in an unrelated input.
+const CategorySuggestions = memo(function CategorySuggestions() {
+  const peers = useSession((s) => s.peers);
+  return (
+    <datalist id="categories">
+      {categories(directoryContacts(peers)).map((name) => (
+        <option value={name} key={name} />
+      ))}
+    </datalist>
+  );
+});
+
 export function ContactEditor({ person }: { person: Contact }) {
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState(empty);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const { edit, peers } = useSession();
+  const edit = useSession((s) => s.edit);
   const status = nativeStatus(person);
   const info = person.native_info;
   const hasPhoto =
@@ -205,11 +217,7 @@ export function ContactEditor({ person }: { person: Contact }) {
                 setValues({ ...values, category: e.target.value })
               }
             />
-            <datalist id="categories">
-              {categories(peers).map((name) => (
-                <option value={name} key={name} />
-              ))}
-            </datalist>
+            <CategorySuggestions />
             <div className="flex gap-2 mt-2">
               <Button
                 type="button"

@@ -1,7 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { WindowedRows } from "./WindowedRows";
 import { ChevronRight } from "lucide-react";
-import { department, type Contact } from "./session";
+import type { Contact } from "./session";
+import { groupPath } from "./contactDirectory";
 
 type Branch = {
   name: string;
@@ -15,12 +16,7 @@ type Branch = {
 function tree(people: Contact[]) {
   const roots = new Map<string, Branch>();
   for (const person of people) {
-    const manual = person.details?.category.trim();
-    const parts = manual
-      ? [manual]
-      : (department(person) || "未分组").split("/");
-    // Cap nesting even for legacy clients with arbitrary group strings.
-    if (parts.length > 3) parts.push(parts.splice(2).join("/"));
+    const { parts } = groupPath(person);
     let nodes = roots;
     for (let i = 0; i < parts.length; i++) {
       const name = parts[i];

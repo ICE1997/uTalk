@@ -27,7 +27,7 @@ function entry(contact: Contact) {
   return item;
 }
 
-function phonetic(item: Entry, romanize: Romanize) {
+function phonetic(item: Entry, romanize: Romanize, cache: Map<string, string>) {
   if (item.phonetic !== undefined) return item.phonetic;
   const variants: string[] = [];
   for (const field of item.fields) {
@@ -35,18 +35,21 @@ function phonetic(item: Entry, romanize: Romanize) {
       variants.push(compact(field));
       continue;
     }
-    const parts = romanize(field, {
-      toneType: "none",
-      type: "array",
-      nonZh: "consecutive",
-      v: true,
-    });
-    variants.push(
-      compact(parts.join("")),
-      compact(
-        parts.map((part) => (/^[a-z]+$/i.test(part) ? part[0] : part)).join(""),
-      ),
-    );
+    let spelling = cache.get(field);
+    if (spelling === undefined) {
+      const parts = romanize(field, {
+        toneType: "none",
+        type: "array",
+        nonZh: "consecutive",
+        v: true,
+      });
+      const initials = parts.map((part) =>
+        /^[a-z]+$/i.test(part) ? part[0] : part,
+      );
+      spelling = compact(parts.join("")) + "\n" + compact(initials.join(""));
+      cache.set(field, spelling);
+    }
+    variants.push(spelling);
   }
   item.phonetic = variants.join("\n");
   return item.phonetic;
@@ -67,22 +70,30 @@ export function useContactSearch(query: string, recent: boolean) {
     };
   }, [needsPinyin, module]);
   return useMemo(() => {
-    const words = term.split(/\s+/);
-    return (contact: Contact) => {
-      if (!term) return true;
-      const item = entry(contact);
-      let last: string | undefined;
-      return words.every((word) => {
-        if (item.direct.includes(word)) return true;
-        if (recent && contact.last) {
-          last ??= contact.last.text.toLowerCase();
-          if (last.includes(word)) return true;
-        }
-        return (
-          !!module &&
-          /[a-z]/.test(word) &&
-          phonetic(item, module.pinyin).includes(compact(word))
-        );
+    const words = term.split(/\s+/).map((word) => ({
+      word,
+      spelling: /[a-z]/.test(word) ? compact(word) : "",
+    }));
+    return (contacts: Contact[]) => {
+      if (!term) return contacts;
+      // Departments are shared by many people. Reuse each spelling during
+      // this scan only, so there is no unbounded cache of former names.
+      const cache = new Map<string, string>();
+      return contacts.filter((contact) => {
+        const item = entry(contact);
+        let last: string | undefined;
+        return words.every(({ word, spelling }) => {
+          if (item.direct.includes(word)) return true;
+          if (recent && contact.last) {
+            last ??= contact.last.text.toLowerCase();
+            if (last.includes(word)) return true;
+          }
+          return (
+            !!module &&
+            !!spelling &&
+            phonetic(item, module.pinyin, cache).includes(spelling)
+          );
+        });
       });
     };
   }, [term, module, recent]);

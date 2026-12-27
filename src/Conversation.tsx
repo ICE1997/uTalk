@@ -10,6 +10,7 @@ import { RecoveryHint, ContactHint, useQueuedItems } from "./TransferActivity";
 import { QueuedMessage } from "./QueuedTexts";
 import { MoveHint } from "./Relocation";
 import { windowHistory } from "./HistoryWindow";
+import { department } from "./contactDirectory";
 import { DeviceBadge } from "./DeviceBadge";
 import {
   PanelRight,
@@ -85,7 +86,6 @@ import { Input } from "@/components/ui/input";
 import {
   useSession,
   charset,
-  department,
   displayEndpoint,
   discoveryLabel,
   directDocument,

@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "desktop": "tauri dev",
-    "test:ui": "node --test tests/chat.test.mjs"
+    "test:ui": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",

@@ -1,4 +1,5 @@
 import { refreshMarks } from "./personal";
+import { department } from "./contactDirectory";
 import {
   asRoom,
   refreshRooms,
@@ -260,51 +261,6 @@ export function discoveryLabel(p: Peer) {
   if (p.native_file_port && p.native_chat) return "原生图文与文件";
   if (p.native_chat) return "原生文字";
   return p.native_profile ? "在线 · 仅名片" : "仅发现";
-}
-export function department(p: Contact) {
-  const value = p.group?.trim();
-  if (!value || ["内网通联系人", "内网通", "uTalk", "未分组"].includes(value))
-    return "";
-  return value
-    .split("/")
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .join("/");
-}
-export const contactGroup = (p: Contact) =>
-  p.details?.category.trim() || department(p) || "未分组";
-export function belongsToGroup(p: Contact, name: string) {
-  const path = department(p);
-  return (
-    contactGroup(p) === name || path === name || path.startsWith(name + "/")
-  );
-}
-// Keep address-scoped history and local notes intact. A previous address
-// with a saved profile must not appear as a second device in the directory.
-export function directoryContacts(peers: Record<string, Contact>) {
-  const rows = Object.values(peers).filter(
-    (p) => !p.seat && (p.online || p.details || p.remembered),
-  );
-  const devices = new Set(
-    rows.filter((p) => p.online || p.remembered).map((p) => p.nwt_uid),
-  );
-  return rows.filter(
-    (p) => p.online || p.remembered || !p.nwt_uid || !devices.has(p.nwt_uid),
-  );
-}
-export function categories(peers: Record<string, Contact>) {
-  const result = new Set<string>();
-  for (const p of directoryContacts(peers)) {
-    if (p.details?.category) result.add(p.details.category);
-    const path = department(p);
-    if (path) {
-      const parts = path.split("/");
-      for (let i = 1; i <= Math.min(3, parts.length); i++)
-        result.add(parts.slice(0, i).join("/"));
-      result.add(path);
-    }
-  }
-  return Array.from(result).sort((a, b) => a.localeCompare(b, "zh"));
 }
 type Page = { messages: Message[]; more: boolean };
 type Notice =

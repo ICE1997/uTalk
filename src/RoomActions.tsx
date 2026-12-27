@@ -1,4 +1,5 @@
 import { Select } from "./components/ui/select";
+import { contactGroup as group } from "./contactDirectory";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { MessageRetries } from "./RoomTextTasks";
 import { invoke } from "@tauri-apps/api/core";
@@ -36,7 +37,6 @@ import {
   canText,
   canFiles,
   inProgress,
-  contactGroup as group,
   type Contact,
   type Message,
 } from "./session";
