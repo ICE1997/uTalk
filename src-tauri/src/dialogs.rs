@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub enum Picker {
     Files,
     Folder,
+    AttachmentRoot,
     Save(String),
     ConfirmSave(String),
     SkipSave(String),
@@ -93,6 +94,10 @@ fn native(owner: isize, kind: Picker) -> windows::core::Result<Vec<PathBuf>> {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let (title, flags) = match kind {
             Picker::Folder => ("选择默认接收目录", FOS_PICKFOLDERS),
+            Picker::AttachmentRoot => (
+                "选择允许 MCP 创建附件草稿的目录",
+                FOS_PICKFOLDERS | FOS_NODEREFERENCELINKS,
+            ),
             Picker::Restore => (
                 "选择本机的 uTalk 备份",
                 FOS_FILEMUSTEXIST | FOS_NODEREFERENCELINKS,

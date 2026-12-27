@@ -10,7 +10,9 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::windows::named_pipe::{NamedPipeServer, ServerOptions},
+    sync::{Semaphore, SemaphorePermit},
     task::{JoinHandle, JoinSet},
+    time::Instant,
 };
 use windows::core::PCWSTR;
 use windows_sys::Win32::{
@@ -137,15 +139,32 @@ fn server(name: &str, sddl: &[u16], first: bool) -> io::Result<NamedPipeServer> 
     }
 }
 
+const WORKERS: usize = 8;
+
+// At most half the connections can wait for attachment hashing. The desktop
+// separately limits blocking file reads, including any still finishing on timeout.
+fn reserve<'a>(slots: &'a Semaphore, tool: &str) -> Result<Option<SemaphorePermit<'a>>, String> {
+    if tool == query::ATTACHMENT {
+        Ok(Some(
+            slots
+                .try_acquire()
+                .map_err(|_| "附件校验繁忙，请稍后再试")?,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
 pub(super) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<()>> {
     let name = format!(r"\\.\pipe\utalk.mcp.v1.{endpoint}");
     let acl = descriptor()?;
     let mut listener = server(&name, &acl, true)?;
     Ok(tokio::spawn(async move {
         let mut workers = JoinSet::new();
+        let attachments = Arc::new(Semaphore::new(WORKERS / 2));
         loop {
             while workers.try_join_next().is_some() {}
-            if workers.len() >= 8 {
+            if workers.len() >= WORKERS {
                 workers.join_next().await;
             }
             if listener.connect().await.is_err() {
@@ -157,9 +176,9 @@ pub(super) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<
             };
             let client = std::mem::replace(&mut listener, next);
             let owner = store.clone();
+            let slots = attachments.clone();
             workers.spawn(async move {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(9), exchange(client, &owner)).await;
+                let _ = exchange(client, &owner, &slots).await;
             });
         }
         let mut live = store.live.lock().unwrap();
@@ -167,7 +186,8 @@ pub(super) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<
     }))
 }
 
-async fn exchange(mut pipe: NamedPipeServer, store: &Store) -> io::Result<()> {
+async fn exchange(mut pipe: NamedPipeServer, store: &Store, slots: &Semaphore) -> io::Result<()> {
+    let start = Instant::now();
     let mut line = Zeroizing::new(Vec::new());
     tokio::time::timeout(
         Duration::from_secs(2),
@@ -180,14 +200,32 @@ async fn exchange(mut pipe: NamedPipeServer, store: &Store) -> io::Result<()> {
     if line.len() > 16384 || line.last() != Some(&b'\n') {
         return Ok(());
     }
-    let result = match serde_json::from_slice::<query::Request>(&line) {
-        Ok(request) => match register(&pipe, store, &request) {
+    let request = serde_json::from_slice::<query::Request>(&line)
+        .map_err(|_| BAD_QUERY.to_owned())
+        .and_then(|req| {
+            register(&pipe, store, &req)?;
+            let permit = reserve(slots, &req.tool)?;
+            Ok((req, permit))
+        });
+    drop(line);
+    // The original 9 s covers 2 s for reading, 6 s for dispatch and 1 s
+    // for replying. Only admitted attachment requests extend that deadline.
+    let budget = request
+        .as_ref()
+        .map_or(query::QUERY_TIMEOUT, |(r, _)| r.timeout());
+    tokio::time::timeout_at(start + budget + Duration::from_secs(3), async {
+        let result = match request {
             Err(e) => Err(e),
-            Ok(()) if request.tool == "_session" => Ok(json!({})),
-            Ok(()) => store.dispatch(request).await,
-        },
-        Err(_) => Err(BAD_QUERY.into()),
-    };
+            Ok((r, _)) if r.tool == "_session" => Ok(json!({})),
+            Ok((r, _permit)) => store.dispatch(r).await,
+        };
+        respond(&mut pipe, result).await
+    })
+    .await
+    .map_err(|_| io::ErrorKind::TimedOut)?
+}
+
+async fn respond(pipe: &mut NamedPipeServer, result: Result<Value, String>) -> io::Result<()> {
     let reply = match result {
         Ok(data) => json!({"ok":true,"data":data}),
         Err(error) => json!({"ok":false,"error":error}),
@@ -199,4 +237,32 @@ async fn exchange(mut pipe: NamedPipeServer, store: &Store) -> io::Result<()> {
     bytes.push(b'\n');
     pipe.write_all(&bytes).await?;
     pipe.flush().await
+}
+
+#[test]
+fn attachment_deadlines_and_slots_leave_regular_requests_available() {
+    let slots = Semaphore::new(WORKERS / 2);
+    let permits: Vec<_> = (0..WORKERS / 2)
+        .map(|_| reserve(&slots, "draft_attachment").unwrap().unwrap())
+        .collect();
+    assert!(reserve(&slots, "draft_attachment").is_err());
+    let mut request = query::Request {
+        token: String::new(),
+        tool: "draft_attachment".into(),
+        args: json!({}),
+    };
+    assert_eq!(request.timeout(), Duration::from_secs(45));
+    for tool in [
+        "get_messages",
+        "draft_message",
+        "list_attachment_roots",
+        "list_drafts",
+        "_session",
+    ] {
+        request.tool = tool.into();
+        assert_eq!(request.timeout(), Duration::from_secs(6));
+        assert!(reserve(&slots, tool).unwrap().is_none());
+    }
+    drop(permits);
+    assert!(reserve(&slots, "draft_attachment").unwrap().is_some());
 }

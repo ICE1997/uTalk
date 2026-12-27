@@ -535,7 +535,11 @@ fn main() {
             Ok(())
         })
         .invoke_handler(security::guard(tauri::generate_handler![
+            mcp::attachments::mcp_pick_root,
             mcp::drafts::mcp_drafts,
+            mcp::drafts::mcp_preview,
+            mcp::drafts::mcp_reject_many,
+            mcp::drafts::mcp_retry,
             mcp::drafts::mcp_reject,
             mcp::drafts::mcp_approve,
             mcp::mcp_status,

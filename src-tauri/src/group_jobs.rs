@@ -193,6 +193,9 @@ impl Ready {
             let _guard = disk.lock().await;
             let db = app.state::<History>();
             let emit = |notice| {
+                if let Some(mcp) = app.try_state::<crate::mcp::Bridge>() {
+                    mcp.observe(&notice);
+                }
                 let _ = app.emit("utalk-event", &notice);
             };
             let jobs = match db
@@ -232,6 +235,9 @@ pub(super) async fn retry_group_batch(
     let mut prepared = None;
     let mut last = String::from("暂无可以重试的成员");
     let notify = |n| {
+        if let Some(mcp) = app.try_state::<crate::mcp::Bridge>() {
+            mcp.observe(&n);
+        }
         let _ = app.emit("utalk-event", &n);
     };
     for job in db
@@ -276,6 +282,9 @@ pub(super) async fn cancel_group_job(
         let _ = h.cancel(recipient.clone()).await;
     }
     failed(&db, &recipient, "cancelled", &|n| {
+        if let Some(mcp) = app.try_state::<crate::mcp::Bridge>() {
+            mcp.observe(&n);
+        }
         let _ = app.emit("utalk-event", &n);
     })
     .await

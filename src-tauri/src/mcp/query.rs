@@ -1,4 +1,8 @@
 use super::*;
+use std::time::Duration;
+
+pub(super) const ATTACHMENT: &str = "draft_attachment";
+pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(6);
 
 const TOOLS: [&str; 6] = [
     "list_contacts",
@@ -30,6 +34,16 @@ pub(super) struct Request {
     pub token: String,
     pub tool: String,
     pub args: Value,
+}
+impl Request {
+    pub(super) fn timeout(&self) -> Duration {
+        // Local files up to 1 GiB must be read in full before a draft can exist.
+        if self.tool == ATTACHMENT {
+            Duration::from_secs(45)
+        } else {
+            QUERY_TIMEOUT
+        }
+    }
 }
 impl Drop for Request {
     fn drop(&mut self) {
@@ -218,7 +232,9 @@ impl Store {
         let answer = if epoch.is_none() {
             Err(DENIED.into())
         } else if valid {
-            tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            // Keep draft insertion in this future. A detached blocking hash can
+            // finish after timeout, but its result can no longer create a draft.
+            tokio::time::timeout(request.timeout(), async {
                 if draft {
                     self.draft_command(&client, &request, epoch.ok_or(DENIED)?, version)
                         .await
@@ -227,7 +243,14 @@ impl Store {
                 }
             })
             .await
-            .unwrap_or_else(|_| Err("查询超时，请缩小范围".into()))
+            .unwrap_or_else(|_| {
+                Err(if request.tool == ATTACHMENT {
+                    "附件校验超时，请先核对草稿列表，重试时复用原 request_id"
+                } else {
+                    "查询超时，请缩小范围"
+                }
+                .into())
+            })
         } else {
             Err(BAD_QUERY.into())
         };

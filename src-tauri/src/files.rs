@@ -7,7 +7,7 @@ use utalk_core::Stage;
 use utalk_storage::{History, TransferRecord};
 use uuid::Uuid;
 
-const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
 
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -579,7 +579,7 @@ pub(crate) async fn preview_path(path: PathBuf) -> Result<String, String> {
     ))
 }
 
-fn preview_type(data: &[u8]) -> Option<&'static str> {
+pub(crate) fn preview_type(data: &[u8]) -> Option<&'static str> {
     use imagesize::ImageType;
     if data.len() > IMAGE_LIMIT {
         return None;

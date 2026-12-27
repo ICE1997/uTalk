@@ -4,7 +4,17 @@ use super::*;
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use utalk_core::{Handle, Quote};
+mod group;
+mod progress;
+mod send;
+use attachments::Attachment;
+use group::{Group, PERMISSION, ROOM_CHANGED};
+use progress::Progress;
 
+#[cfg(all(test, windows))]
+mod attachment_tests;
+#[cfg(all(test, windows))]
+mod group_tests;
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -12,7 +22,11 @@ const TTL: Duration = Duration::from_secs(15 * 60);
 const INVALID: &str = "草稿不存在、已处理或已失效";
 const RECIPIENT: &str = "仅支持已授权的在线 uTalk 安全单聊和内网通原生单聊，请核实接收人";
 const SOURCE: &str = "原消息已变化、不可引用或超出授权范围";
-pub(super) const TOOLS: [&str; 5] = [
+pub(super) const TOOLS: [&str; 9] = [
+    "list_group_members",
+    "draft_group_message",
+    "list_attachment_roots",
+    "draft_attachment",
     "draft_message",
     "draft_reply",
     "get_draft_status",
@@ -28,6 +42,7 @@ enum Status {
     Sent,
     Delivered,
     Failed,
+    Partial,
     Cancelled,
     Rejected,
     Expired,
@@ -41,6 +56,11 @@ pub(super) struct Draft {
     scope: Scope,
     peer: Peer,
     text: String,
+    group: Option<Group>,
+    attachment: Option<Attachment>,
+    actions: Vec<Value>,
+    progress: Progress,
+    error: Option<String>,
     quote: Option<Quote>,
     request: Option<String>,
     digest: [u8; 32],
@@ -60,6 +80,9 @@ impl Draft {
         self.quote.as_ref().and_then(|q| q.local)
     }
     fn summary(&self) -> Value {
+        self.describe(true)
+    }
+    fn describe(&self, details: bool) -> Value {
         let mut data = json!({
             "draft_id": self.id, "conversation_id": self.scope.id, "status": self.status,
             "created_at": self.created_at, "expires_at": self.expires()
@@ -67,26 +90,58 @@ impl Draft {
         if let Some(id) = self.source() {
             data["reference"] = json!(format!("utalk:{}:{id}", self.scope.id));
         }
+        if details && !self.progress.stale && self.group.as_ref().is_some_and(|g| g.visible) {
+            data["deliveries"] = json!(self.progress.visible(false));
+        }
         data
     }
+    fn record(&mut self, action: &str) {
+        self.actions.push(json!({"at":now(),"action":action}));
+        if self.actions.len() > 32 {
+            self.actions.remove(0);
+        }
+    }
     fn desktop(&self) -> Value {
-        let protocol = if self.peer.native_chat {
-            "内网通原生"
-        } else {
-            "uTalk 安全连接"
+        let (protocol, address) = match &self.group {
+            Some(g) => (
+                if g.seat.native.is_some() {
+                    "内网通原生群"
+                } else {
+                    "uTalk 群聊"
+                },
+                String::new(),
+            ),
+            None => (
+                if self.peer.native_chat {
+                    "内网通原生"
+                } else {
+                    "uTalk 安全连接"
+                },
+                self.peer.addr.to_string(),
+            ),
         };
-        json!({
+        let mut data = json!({
             "id": self.id, "client": self.client, "key": self.scope.key, "name": self.peer.nick,
-            "address": self.peer.addr.to_string(), "protocol": protocol,
+            "address": address, "protocol": protocol, "actions": self.actions, "error":self.error,
             "text": self.text, "quote": self.quote.as_ref().map(|q| &q.excerpt), "source": self.source(),
-            "created_at": self.created_at, "expires_at": self.expires(), "status": self.status
-        })
+            "created_at": self.created_at, "expires_at": self.expires(), "status": self.status,
+            "group":self.group.is_some(), "attachment":self.attachment.as_ref().map(|f|json!({
+                "name":f.name,"size":f.size,"kind":f.kind,"path":f.path()
+            }))
+        });
+        if let Some(group) = &self.group {
+            data["member_count"] = json!(group.recipients.len());
+            data["mentions"] = json!(group.mentions());
+            data["deliveries"] = json!(self.progress.visible(true));
+        }
+        data
     }
     fn active(&self) -> bool {
-        matches!(
-            self.status,
-            Status::Pending | Status::Sending | Status::Sent
-        )
+        self.status == Status::Pending || self.progress.active()
+    }
+    fn cancel(&mut self, reason: &str) {
+        self.status = Status::Cancelled;
+        self.record(reason);
     }
     fn matches_peer(&self, p: &Peer) -> bool {
         !p.changed
@@ -134,14 +189,23 @@ fn validate(text: &str) -> Result<(), String> {
 struct Proposal {
     conversation_id: Option<String>,
     reference: Option<String>,
+    #[serde(default)]
     text: String,
     request_id: Option<String>,
+    #[serde(default)]
+    mentions: Vec<String>,
+    root_id: Option<String>,
+    path: Option<String>,
+    kind: Option<String>,
 }
 
 impl Proposal {
     fn parse(client: &Grant, req: &query::Request) -> Result<(Self, Scope, Option<i64>), String> {
         let p: Self = serde_json::from_value(req.args.clone()).map_err(|_| BAD_QUERY)?;
-        validate(&p.text)?;
+        let attachment = req.tool == "draft_attachment";
+        if !attachment || !p.text.is_empty() {
+            validate(&p.text)?;
+        }
         if let Some(key) = &p.request_id
             && (key.is_empty()
                 || key.len() > 64
@@ -151,8 +215,22 @@ impl Proposal {
         {
             return Err(BAD_QUERY.into());
         }
+        if attachment {
+            if !client.rights.can_attach
+                || p.root_id.is_none()
+                || p.path.is_none()
+                || !matches!(p.kind.as_deref(), Some("file" | "image"))
+                || req.args.get("mentions").is_some()
+            {
+                return Err(PERMISSION.into());
+            }
+        } else if p.root_id.is_some() || p.path.is_some() || p.kind.is_some() {
+            return Err(BAD_QUERY.into());
+        }
         let (id, source) = match (&*req.tool, &p.conversation_id, &p.reference) {
-            ("draft_message", Some(id), None) => (id.as_str(), None),
+            ("draft_message" | "draft_group_message" | "draft_attachment", Some(id), None) => {
+                (id.as_str(), None)
+            }
             ("draft_reply", None, Some(r)) => {
                 let (id, n) = r
                     .strip_prefix("utalk:")
@@ -170,10 +248,55 @@ impl Proposal {
         let scope = client
             .scopes
             .iter()
-            .find(|s| s.id == id && !s.key.starts_with("room:"))
+            .find(|s| s.id == id)
             .ok_or(BAD_QUERY)?
             .clone();
+        if scope.key.starts_with("room:") {
+            if !client.rights.can_group || req.tool == "draft_message" {
+                return Err(PERMISSION.into());
+            }
+        } else if !client.can_draft
+            || req.tool == "draft_group_message"
+            || req.args.get("mentions").is_some()
+        {
+            return Err(PERMISSION.into());
+        }
         Ok((p, scope, source))
+    }
+    async fn attachment(&self, client: &Grant) -> Result<Option<Attachment>, String> {
+        let Some(id) = &self.root_id else {
+            return Ok(None);
+        };
+        let root = client
+            .rights
+            .roots
+            .iter()
+            .find(|r| r.id == *id)
+            .ok_or(PERMISSION)?;
+        Attachment::inspect(
+            root,
+            self.path.as_deref().ok_or(BAD_QUERY)?,
+            self.kind.as_deref().ok_or(BAD_QUERY)?,
+        )
+        .await
+        .map(Some)
+    }
+    fn digest(&self, file: &Option<Attachment>) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(
+            serde_json::to_vec(&(
+                &self.text,
+                &self.mentions,
+                &self.root_id,
+                &self.path,
+                &self.kind,
+            ))
+            .unwrap(),
+        );
+        if let Some(f) = file {
+            h.update(f.digest);
+        }
+        h.finalize().into()
     }
 }
 
@@ -193,7 +316,11 @@ impl Live {
         let mut cancelled = false;
         for d in &mut self.drafts {
             if d.status == Status::Pending {
-                d.status = Status::Cancelled;
+                d.cancel("网络已断开");
+                cancelled = true;
+            } else if d.progress.interrupt() {
+                d.status = d.progress.status();
+                d.record("网络已断开，未完成的发送已中断");
                 cancelled = true;
             }
         }
@@ -204,6 +331,7 @@ impl Live {
         for d in &mut self.drafts {
             if d.status == Status::Pending && d.timed_out() {
                 d.status = Status::Expired;
+                d.record("待审已过期");
                 changed = true;
             }
         }
@@ -238,7 +366,34 @@ impl Live {
                 changed = true;
                 return false;
             }
+            if let Notice::Room { seat } = notice
+                && let Some(g) = &d.group
+                && seat.room.id == g.seat.room.id
+                && !g.matches(seat)
+            {
+                if d.status == Status::Pending {
+                    d.cancel(ROOM_CHANGED);
+                }
+                d.progress.stale = true;
+                changed = true;
+            }
+            let group_author = d.group.as_ref().map(|g| g.seat.me.as_str());
+            if d.progress.observe(notice, &d.scope.key, group_author) {
+                let next = d.progress.status();
+                if next != d.status && !d.progress.busy && !d.progress.active() {
+                    d.record(match next {
+                        Status::Delivered => "已送达",
+                        Status::Partial => "部分失败",
+                        Status::Failed => "发送失败",
+                        Status::Cancelled => "已撤回，停止补发",
+                        _ => "已发出",
+                    });
+                }
+                d.status = next;
+                changed = true;
+            }
             if d.status == Status::Pending
+                && d.group.is_none()
                 && match notice {
                     Notice::Online { key, peer }
                         if key == &d.scope.key || peer.addr == d.peer.addr =>
@@ -249,7 +404,7 @@ impl Live {
                     _ => false,
                 }
             {
-                d.status = Status::Cancelled;
+                d.cancel("接收人已下线或身份有变");
                 changed = true;
             }
             true
@@ -299,21 +454,34 @@ impl Store {
         epoch: u64,
         version: u64,
     ) -> Result<Value, String> {
-        if !client.can_draft {
-            return Err("此客户端没有创建草稿的权限，请在 uTalk 中单独授权".into());
+        if matches!(&*req.tool, "list_attachment_roots" | "list_group_members") {
+            return self.directory_tool(client, req).await;
         }
-        let creation = if matches!(&*req.tool, "draft_message" | "draft_reply") {
+        if !client.can_draft && !client.rights.can_group {
+            return Err(PERMISSION.into());
+        }
+        let creation = if matches!(
+            &*req.tool,
+            "draft_message" | "draft_reply" | "draft_group_message" | "draft_attachment"
+        ) {
             let (proposal, scope, source) = Proposal::parse(client, req)?;
-            {
+            let group = if scope.key.starts_with("room:") {
+                Some(self.group(client, &scope, &proposal.mentions).await?)
+            } else {
                 let l = self.live.lock().unwrap();
                 let (access, policy) = (self.access)().ok_or(DENIED)?;
                 if access != epoch || l.version != version || !l.registry.enabled {
                     return Err(DENIED.into());
                 }
-                recipient(&l, &policy, &scope)?;
-            }
+                let p = recipient(&l, &policy, &scope)?;
+                if proposal.root_id.is_some() && p.native_chat && p.native_file_port.is_none() {
+                    return Err("原生文件通道不可用".into());
+                }
+                None
+            };
             let quote = self.draft_quote(&scope.key, source, client.days).await?;
-            Some((proposal, scope, quote))
+            let file = proposal.attachment(client).await?;
+            Some((proposal, scope, quote, group, file))
         } else {
             None
         };
@@ -326,9 +494,13 @@ impl Store {
         if l.prune() {
             self.draft_signal.notify_one();
         }
-        if let Some((p, scope, quote)) = creation {
-            let peer = recipient(&l, &policy, &scope)?.clone();
-            let digest: [u8; 32] = Sha256::digest(p.text.as_bytes()).into();
+        if let Some((p, scope, quote, group, file)) = creation {
+            let peer = if let Some(g) = &group {
+                g.seat.peer()
+            } else {
+                recipient(&l, &policy, &scope)?.clone()
+            };
+            let digest = p.digest(&file);
             let mut pending = 0;
             let mut mine = 0;
             for d in &l.drafts {
@@ -372,6 +544,11 @@ impl Store {
                 scope,
                 peer,
                 text: p.text,
+                group,
+                attachment: file,
+                progress: Progress::default(),
+                actions: vec![json!({"at":now(),"action":"提交审批"})],
+                error: None,
                 quote,
                 request: p.request_id,
                 digest,
@@ -404,7 +581,7 @@ impl Store {
                     .drafts
                     .iter()
                     .filter(|d| permitted(d))
-                    .map(Draft::summary)
+                    .map(|d| d.describe(false))
                     .collect();
                 Ok(json!({"items":items}))
             }
@@ -421,7 +598,7 @@ impl Store {
                     if d.status != Status::Pending {
                         return Err(INVALID.into());
                     }
-                    d.status = Status::Cancelled;
+                    d.cancel("客户端取消");
                     self.draft_signal.notify_one();
                 }
                 Ok(d.summary())
@@ -430,12 +607,9 @@ impl Store {
         }
     }
 
-    fn mark(&self, id: &str, status: Status) {
-        let mut l = self.live.lock().unwrap();
-        if let Ok(d) = l.find_draft(id)
-            && matches!(d.status, Status::Sending | Status::Sent)
-        {
-            d.status = status;
+    fn update(&self, id: &str, change: impl FnOnce(&mut Draft)) {
+        if let Ok(d) = self.live.lock().unwrap().find_draft(id) {
+            change(d);
             self.draft_signal.notify_one();
         }
     }
@@ -492,94 +666,258 @@ impl Bridge {
         Ok(l.drafts.iter().map(Draft::desktop).collect())
     }
     pub(super) fn reject(&self, id: &str) -> Result<(), String> {
+        self.reject_many(&[id.to_owned()]).map(|_| ())
+    }
+    fn reject_many(&self, ids: &[String]) -> Result<usize, String> {
+        if ids.is_empty() || ids.len() > 32 || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+        {
+            return Err(INVALID.into());
+        }
         let mut l = self.store.live.lock().unwrap();
         (self.store.access)().ok_or(DENIED)?;
         l.prune();
-        let d = l.find_draft(id)?;
-        if d.status != Status::Pending {
+        if !ids.iter().all(|id| {
+            l.drafts
+                .iter()
+                .any(|d| d.id == *id && d.status == Status::Pending)
+        }) {
             return Err(INVALID.into());
         }
-        d.status = Status::Rejected;
+        for d in l.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
+            d.status = Status::Rejected;
+            d.record("已拒绝");
+        }
         self.store.draft_signal.notify_one();
-        Ok(())
+        Ok(ids.len())
     }
-
+    #[cfg(test)]
     pub(super) async fn approve(
         &self,
         handle: &Handle,
         id: String,
         text: String,
     ) -> Result<(), String> {
-        validate(&text)?;
-        let _guard = self.changes.lock().await;
+        self.review(handle, None, id, Some(text), None).await
+    }
+    async fn review(
+        &self,
+        handle: &Handle,
+        app: Option<&tauri::AppHandle>,
+        id: String,
+        edit: Option<String>,
+        selection: Option<Vec<String>>,
+    ) -> Result<(), String> {
         let (proposal, days, epoch) = {
             let mut l = self.store.live.lock().unwrap();
             let (epoch, _) = (self.store.access)().ok_or(DENIED)?;
             l.prune();
             let d = l.find_draft(&id)?.clone();
-            if d.status != Status::Pending {
+            if selection.is_none() != (d.status == Status::Pending)
+                || d.progress.busy
+                || d.progress.stale
+            {
                 return Err(INVALID.into());
             }
             let grant = l
                 .registry
                 .grants
                 .iter()
-                .find(|g| g.can_draft && g.id == d.owner && g.scopes.contains(&d.scope))
+                .find(|g| g.id == d.owner && g.scopes.contains(&d.scope))
                 .ok_or(DENIED)?;
             (d, grant.days, epoch)
         };
+        let mut text = edit.unwrap_or_else(|| proposal.text.clone());
+        if proposal.attachment.is_some() && text.trim().is_empty() {
+            text.clear()
+        } else {
+            validate(&text)?;
+        }
+        // Re-open and hash without preventing the owner from revoking access.
+        let needs_file = proposal.progress.needs_file(selection.as_deref());
+        let file = match proposal.attachment.as_ref().filter(|_| needs_file) {
+            Some(f) => match f.verified().await {
+                Ok(file) => Some(file),
+                Err(e) => {
+                    let mut l = self.store.live.lock().unwrap();
+                    if let Ok(d) = l.find_draft(&id)
+                        && d.status == Status::Pending
+                    {
+                        d.cancel("文件变化或不可用");
+                        d.error = Some(e.clone());
+                        self.store.draft_signal.notify_one();
+                    }
+                    return Err(e);
+                }
+            },
+            None => None,
+        };
+        let durable = proposal
+            .group
+            .as_ref()
+            .is_some_and(|g| g.seat.native.is_some())
+            && proposal
+                .attachment
+                .as_ref()
+                .is_some_and(|a| a.kind == "file");
+        let checked = if durable && needs_file && proposal.progress.card.is_none() {
+            let offer = utalk_core::CheckedOffer::inspect(file.as_ref().ok_or(INVALID)?.path())
+                .await
+                .map_err(|_| "无法核实群附件")?;
+            if offer.snapshot().digest != proposal.attachment.as_ref().ok_or(INVALID)?.digest {
+                return Err("附件内容已变更".into());
+            }
+            Some(offer)
+        } else {
+            None
+        };
+        let _guard = self.changes.lock().await;
         let original = self
             .store
             .draft_quote(&proposal.scope.key, proposal.source(), days)
             .await;
-        // An authenticated MCP client may cancel while the desktop is checking the
-        // source. This is the single commit point. Only the reviewed body can change.
-        {
+        let mut post = None;
+        if let Some(g) = &proposal.group {
+            let room = &g.seat.room;
+            let book = self.store.db.book().await.map_err(|_| STORAGE)?;
+            if !book.seats.get(&room.id).is_some_and(|s| g.matches(s)) {
+                return Err(ROOM_CHANGED.into());
+            }
+            let target = crate::rooms::Target {
+                id: room.id.clone(),
+                version: room.version,
+            };
+            post = Some(
+                crate::rooms::compose_post(
+                    &self.store.db,
+                    target,
+                    g.text(&text),
+                    proposal.source(),
+                    g.mentions.clone(),
+                )
+                .await?,
+            );
+        }
+        let (batch, progress) = {
             let mut l = self.store.live.lock().unwrap();
             let (access, policy) = (self.store.access)().ok_or(DENIED)?;
-            if epoch != access || !l.registry.enabled {
+            if access != epoch || !l.registry.enabled {
                 return Err(DENIED.into());
             }
             l.prune();
-            let matches =
-                recipient(&l, &policy, &proposal.scope).is_ok_and(|p| proposal.matches_peer(p));
+            let matches = proposal.group.is_some()
+                || recipient(&l, &policy, &proposal.scope).is_ok_and(|p| proposal.matches_peer(p));
             let d = l.find_draft(&id)?;
-            if d.status != Status::Pending {
+            if selection.is_none() != (d.status == Status::Pending)
+                || d.progress.busy
+                || d.progress.stale
+            {
                 return Err(INVALID.into());
             }
             if !matches || original.as_ref() != Ok(&proposal.quote) {
-                d.status = Status::Cancelled;
+                if selection.is_none() {
+                    d.cancel("接收人或引用已变化");
+                }
                 self.store.draft_signal.notify_one();
                 return Err(if matches { SOURCE } else { RECIPIENT }.into());
             }
+            let inline = proposal.group.is_none()
+                && proposal.peer.native_chat
+                && proposal
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|a| a.kind == "image");
+            // Late receipts can change the failed parts during file verification.
+            // Never turn an approved text-only retry into an attachment send.
+            if needs_file != d.progress.needs_file(selection.as_deref()) {
+                return Err(INVALID.into());
+            }
+            let mut batch = d.progress.begin(
+                d.group.as_ref(),
+                !text.is_empty() && !inline,
+                file.is_some(),
+                selection.as_deref(),
+            )?;
+            if d.group.as_ref().is_some_and(|g| g.seat.native.is_some())
+                && d.attachment.as_ref().is_some_and(|a| a.kind == "image")
+            {
+                d.progress.merge_inline(&mut batch);
+            }
+            d.record(if selection.is_some() {
+                "确认重试所选失败成员"
+            } else if text != d.text {
+                "编辑并确认发送"
+            } else {
+                "确认发送"
+            });
             d.status = Status::Sending;
             d.text = text.clone();
+            d.error = None;
             self.store.draft_signal.notify_one();
-        }
-        let receipt = handle
-            .tracked_text_for(&proposal.peer, text, proposal.quote)
-            .await
-            .map_err(|e| {
-                self.store.mark(&id, Status::Failed);
-                e.to_string()
-            })?;
-        self.store.mark(&id, Status::Sent);
-        let store = Arc::downgrade(&self.store);
-        tokio::spawn(async move {
-            let delivered = receipt.await.is_ok();
-            if let Some(store) = store.upgrade() {
-                store.mark(
-                    &id,
-                    if delivered {
-                        Status::Delivered
-                    } else {
-                        Status::Failed
-                    },
-                );
+            (batch, d.progress.clone())
+        };
+        let dispatch = send::Dispatch {
+            owner: &self.store,
+            handle,
+            app,
+            proposal: &proposal,
+            batch,
+            file,
+            checked,
+            card: progress.card,
+            post,
+            text,
+        };
+        let result = dispatch.run().await;
+        self.store.update(&id, |d| {
+            d.progress.busy = false;
+            if let Err(e) = &result {
+                d.error = Some(e.clone());
+                d.record("部分或全部提交失败");
             }
+            d.status = d.progress.status();
         });
-        Ok(())
+        result
     }
+}
+
+#[tauri::command]
+pub(crate) fn mcp_reject_many(
+    bridge: State<'_, Bridge>,
+    ids: Vec<String>,
+) -> Result<usize, String> {
+    bridge.reject_many(&ids)
+}
+#[tauri::command]
+pub(crate) async fn mcp_preview(bridge: State<'_, Bridge>, id: String) -> Result<String, String> {
+    let read = || {
+        let mut l = bridge.store.live.lock().unwrap();
+        let (epoch, policy) = (bridge.store.access)().ok_or(DENIED)?;
+        l.prune();
+        let d = l.find_draft(&id)?;
+        if d.status != Status::Pending || policy.blocked(&d.peer) || policy.changed(&d.peer) {
+            return Err(INVALID.to_owned());
+        }
+        Ok((d.attachment.clone().ok_or(INVALID)?, epoch))
+    };
+    let (a, epoch) = read()?;
+    let data = a.preview().await?;
+    if read()?.1 != epoch {
+        return Err(DENIED.into());
+    }
+    Ok(data)
+}
+#[tauri::command]
+pub(crate) async fn mcp_retry(
+    app: tauri::AppHandle,
+    bridge: State<'_, Bridge>,
+    state: State<'_, crate::Connection>,
+    id: String,
+    members: Vec<String>,
+) -> Result<(), String> {
+    let handle = crate::node(&state).await?;
+    bridge
+        .review(&handle, Some(&app), id, None, Some(members))
+        .await
 }
 
 #[tauri::command]
@@ -592,13 +930,16 @@ pub(crate) fn mcp_reject(bridge: State<'_, Bridge>, id: String) -> Result<(), St
 }
 #[tauri::command]
 pub(crate) async fn mcp_approve(
+    app: tauri::AppHandle,
     bridge: State<'_, Bridge>,
     state: State<'_, crate::Connection>,
     id: String,
     text: String,
 ) -> Result<(), String> {
     let handle = crate::node(&state).await?;
-    bridge.approve(&handle, id, text).await
+    bridge
+        .review(&handle, Some(&app), id, Some(text), None)
+        .await
 }
 
 // A coalesced event carries no private content. Each reader goes through the lock guard.

@@ -1,6 +1,6 @@
 //! Offline, opt-in integration test. Only the real Codex MCP client runs, never a model turn.
 //! Build utalk-mcp, then run cargo test -p utalk real_codex -- --ignored --nocapture.
-use super::{Bridge, History, Vault, tests};
+use super::{Bridge, History, Rights, Root, Vault, tests};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -173,7 +173,7 @@ env = {{ UTALK_MCP_TOKEN = {} }}
         let entry = &list["result"]["data"][0];
         assert_eq!(entry["name"], c.server);
         let tools = entry["tools"].as_object().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 15);
         assert!(!tools.contains_key("send_message"));
         c
     }
@@ -362,6 +362,41 @@ async fn real_codex_stdio() {
     );
     sender.stop().await.unwrap();
     receiver.stop().await.unwrap();
+    let seat = tests::room(&bridge).await;
+    let files = dir.path().join("samples");
+    fs::create_dir(&files).unwrap();
+    fs::write(files.join("合成文件.txt"), "测试附件").unwrap();
+    let rights = Rights {
+        can_group: true,
+        can_attach: true,
+        can_members: true,
+        roots: vec![Root::new(files).unwrap()],
+    };
+    bridge
+        .authorize(
+            Some(client.clone()),
+            "Codex 测试".into(),
+            vec![seat.key()],
+            7,
+            false,
+            rights,
+        )
+        .await
+        .unwrap();
+    let room = codex.tool("list_group_members", json!({}))["items"][0]["conversation_id"].clone();
+    let members = codex.tool("list_group_members", json!({"conversation_id":room}));
+    assert_eq!(members["items"].as_array().unwrap().len(), 2);
+    let draft=codex.tool("draft_group_message",json!({"conversation_id":room,"text":"测试草稿","mentions":[members["items"][0]["member_id"]]}));
+    assert_eq!(draft["status"], "pending");
+    let roots = codex.tool("list_attachment_roots", json!({}));
+    assert!(!roots.to_string().contains("Temp"));
+    let file=codex.tool("draft_attachment",json!({"conversation_id":room,"root_id":roots["items"][0]["root_id"],"path":"合成文件.txt","kind":"file","text":"测试草稿"}));
+    assert_eq!(file["status"], "pending");
+    assert!(!file.to_string().contains("合成文件"));
+    assert_eq!(
+        bridge.desktop_drafts().unwrap()[0]["attachment"]["name"],
+        "合成文件.txt"
+    );
     bridge.change(&client, false).unwrap();
     assert_eq!(
         codex.call("list_contacts", json!({}))["result"]["isError"],

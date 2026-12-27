@@ -60,8 +60,8 @@ pub(super) async fn seed(bridge: &Bridge, port: u16, name: &str, text: &str) -> 
 }
 
 // Two fresh secure identities bound to OS-assigned loopback ports. No broadcast.
-type Events = tokio::sync::mpsc::UnboundedReceiver<Event>;
-async fn launch(cfg: crate::Config) -> (crate::Handle, Events) {
+pub(super) type Events = tokio::sync::mpsc::UnboundedReceiver<Event>;
+pub(super) async fn launch(cfg: crate::Config) -> (crate::Handle, Events) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let node = crate::secure::start(
         cfg,
@@ -134,6 +134,40 @@ pub(super) async fn expect_reply(events: &mut Events, body: &str) {
     .unwrap();
 }
 
+pub(super) async fn room(bridge: &Bridge) -> utalk_core::rooms::Seat {
+    use utalk_core::rooms::*;
+    let db = bridge.store.db.clone();
+    let me = db.book().await.unwrap().me;
+    let room = Room {
+        id: new_id(),
+        version: 1,
+        name: "测试项目组".into(),
+        owner: me.clone(),
+        announcement: String::new(),
+        members: ["甲", "乙", "丙"]
+            .into_iter()
+            .map(|nick| Member {
+                id: if nick == "甲" { me.clone() } else { new_id() },
+                nick: nick.into(),
+                joined: true,
+            })
+            .collect(),
+    };
+    let seat = Seat {
+        me,
+        room,
+        state: State::Active,
+        native: None,
+    };
+    let mut journal = Journal::new(db, None);
+    let n = journal
+        .push(Event::Space(Box::new(Update::Roster(seat.clone()))))
+        .await
+        .unwrap()
+        .unwrap();
+    bridge.observe(&n);
+    seat
+}
 pub(super) fn config(result: &Value) -> Value {
     let config: Value = serde_json::from_str(result["config"].as_str().unwrap()).unwrap();
     config["mcpServers"]
@@ -498,7 +532,7 @@ async fn installed_stdio_pair() {
             .as_array()
             .unwrap()
             .len(),
-        11
+        15
     );
     let contacts = child.tool(3, "list_contacts", json!({}));
     let target = &contacts["structuredContent"]["items"][0];
@@ -542,6 +576,74 @@ async fn installed_stdio_pair() {
     bridge.shutdown();
     db.close().await;
 }
+#[test]
+#[ignore = "needs a built utalk-mcp.exe and an 11 s delay to cross all three old deadlines"]
+fn installed_stdio_slow_attachment() {
+    if run_installed_host("mcp::tests::installed_stdio_slow_attachment") {
+        return;
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(slow_attachment());
+}
+
+async fn slow_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("approved");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("sample.bin"), b"synthetic").unwrap();
+    let db = History::open(&dir.path().join("db")).await.unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    let bridge = Bridge::open(dir.path(), db.clone(), &vault);
+    let key = seed(&bridge, 4091, "测试员", "").await;
+    bridge.toggle(true).await.unwrap();
+    let root = Root::new(source).unwrap();
+    let rights = Rights {
+        can_attach: true,
+        roots: vec![root.clone()],
+        ..Default::default()
+    };
+    let grant = bridge
+        .authorize(None, "测试".into(), vec![key], 7, true, rights)
+        .await
+        .unwrap();
+    let mut child = ClientProcess::start(&config(&grant));
+    child.request(1,"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}));
+    child.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let contacts = child.tool(2, "list_contacts", json!({}));
+    let args = json!({
+        "conversation_id":contacts["structuredContent"]["items"][0]["conversation_id"],
+        "root_id":root.id, "path":"sample.bin", "kind":"file", "request_id":"slow_1"
+    });
+    // Queue the real hash behind a slow worker, independent of disk and CPU speed.
+    let start = std::time::Instant::now();
+    let blocker = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(11)));
+    let first = child.tool(3, "draft_attachment", args.clone());
+    assert_eq!(first["structuredContent"]["status"], "pending", "{first}");
+    assert!(start.elapsed() >= Duration::from_secs(10));
+    blocker.await.unwrap();
+    let repeated = child.tool(4, "draft_attachment", args);
+    assert_eq!(
+        first["structuredContent"]["draft_id"],
+        repeated["structuredContent"]["draft_id"]
+    );
+    let drafts = child.tool(5, "list_drafts", json!({}));
+    assert_eq!(
+        drafts["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(child);
+    bridge.shutdown();
+    db.close().await;
+}
+
 #[tokio::test]
 async fn missing_bridge_on_restart_disables_saved_listener_until_explicit_enable() {
     let dir = tempfile::tempdir().unwrap();

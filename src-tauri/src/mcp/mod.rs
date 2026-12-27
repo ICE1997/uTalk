@@ -16,6 +16,7 @@ use utalk_core::{Peer, secure::Policy};
 use utalk_storage::{History, journal::Notice};
 use zeroize::Zeroizing;
 
+pub(crate) mod attachments;
 #[cfg(all(test, windows))]
 mod codex_tests;
 pub(crate) mod drafts;
@@ -48,7 +49,24 @@ struct Scope {
     id: String,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Root {
+    identity: [u8; 32],
+    id: String,
+    path: PathBuf,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Rights {
+    can_group: bool,
+    can_members: bool,
+    can_attach: bool,
+    roots: Vec<Root>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Grant {
+    #[serde(default)]
+    rights: Rights,
     id: String,
     name: String,
     days: u32,
@@ -351,6 +369,8 @@ impl Bridge {
                 json!({
                     "id":client.id, "name":client.name, "days":client.days, "keys":keys,
                     "can_draft":client.can_draft,
+                    "can_group":client.rights.can_group, "can_members":client.rights.can_members,
+                    "can_attach":client.rights.can_attach, "roots":client.rights.roots.iter().map(|r|json!({"id":r.id,"path":r.path})).collect::<Vec<_>>(),
                     "last_used":l.recent.get(&client.id), "connected":l.connected(&client.id)
                 })
             })
@@ -360,6 +380,7 @@ impl Bridge {
             "clients":clients, "path":self.store.exe, "logs":l.logs, "warning":l.warning
         })
     }
+    #[cfg(test)]
     async fn grant(
         &self,
         id: Option<String>,
@@ -367,6 +388,18 @@ impl Bridge {
         keys: Vec<String>,
         days: u32,
         can_draft: bool,
+    ) -> Result<Value, String> {
+        self.authorize(id, name, keys, days, can_draft, Rights::default())
+            .await
+    }
+    async fn authorize(
+        &self,
+        id: Option<String>,
+        name: String,
+        keys: Vec<String>,
+        days: u32,
+        can_draft: bool,
+        mut rights: Rights,
     ) -> Result<Value, String> {
         let _guard = self.changes.lock().await;
         let name = name.trim();
@@ -383,6 +416,18 @@ impl Bridge {
         }
         if can_draft && keys.iter().all(|k| k.starts_with("room:")) {
             return Err("草稿权限需要至少选择一个单聊会话".into());
+        }
+        if (rights.can_group || rights.can_members) && !keys.iter().any(|k| k.starts_with("room:"))
+        {
+            return Err("请至少选择一个群聊".into());
+        }
+        if rights.can_attach
+            && (!(can_draft || rights.can_group) || !(1..=8).contains(&rights.roots.len()))
+        {
+            return Err("请先允许单聊或群聊草稿，并选择 1–8 个目录".into());
+        }
+        if !rights.can_attach {
+            rights.roots.clear();
         }
         let known = self.store.directory(&keys).await?;
         if keys.iter().any(|k| !known.contains_key(k)) {
@@ -417,12 +462,24 @@ impl Bridge {
                 days,
                 scopes: vec![],
                 can_draft,
+                rights: Rights::default(),
                 digest: [0; 32],
             }
         };
         client.name = name.into();
         client.days = days;
         client.can_draft = can_draft;
+        for root in &mut rights.roots {
+            if let Some(old) = client
+                .rights
+                .roots
+                .iter()
+                .find(|r| r.path == root.path && r.identity == root.identity)
+            {
+                root.id.clone_from(&old.id);
+            }
+        }
+        client.rights = rights;
         client.scopes = keys
             .into_iter()
             .map(|key| {
@@ -523,6 +580,7 @@ pub async fn mcp_toggle(bridge: State<'_, Bridge>, enabled: bool) -> Result<(), 
     bridge.toggle(enabled).await
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn mcp_grant(
     bridge: State<'_, Bridge>,
     id: Option<String>,
@@ -530,9 +588,40 @@ pub async fn mcp_grant(
     keys: Vec<String>,
     days: u32,
     can_draft: Option<bool>,
+    can_group: Option<bool>,
+    can_members: Option<bool>,
+    can_attach: Option<bool>,
+    roots: Option<Vec<PathBuf>>,
 ) -> Result<Value, String> {
+    let mut rights = Rights {
+        can_group: can_group.unwrap_or(false),
+        can_members: can_members.unwrap_or(false),
+        can_attach: can_attach.unwrap_or(false),
+        roots: vec![],
+    };
+    if rights.can_attach {
+        let paths = roots.unwrap_or_default();
+        if paths.len() > 8 {
+            return Err("最多允许 8 个目录".into());
+        }
+        rights.roots = tokio::task::spawn_blocking(move || {
+            let mut seen = HashSet::new();
+            paths
+                .into_iter()
+                .map(|path| {
+                    let root = Root::new(path)?;
+                    if !seen.insert(root.path.to_string_lossy().to_lowercase()) {
+                        return Err("目录重复".into());
+                    }
+                    Ok(root)
+                })
+                .collect::<Result<Vec<Root>, String>>()
+        })
+        .await
+        .map_err(|_| "目录校验失败")??;
+    }
     bridge
-        .grant(id, name, keys, days, can_draft.unwrap_or(false))
+        .authorize(id, name, keys, days, can_draft.unwrap_or(false), rights)
         .await
 }
 #[tauri::command]
