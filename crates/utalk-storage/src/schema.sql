@@ -200,6 +200,30 @@ WHEN OLD.state='sending' AND NEW.state IN ('waiting','failed') BEGIN
             SELECT 1 FROM message_details WHERE thread=NEW.thread AND id=c.reply AND recalled=0));
 END;
 
+-- Forwarding is a snapshot, but each unsent row still depends on the original
+-- local messages. Do not cascade when the original disappears during a claim.
+CREATE TABLE IF NOT EXISTS outbox_forwards (
+    id INTEGER NOT NULL REFERENCES outbox(id) ON DELETE CASCADE,
+    source INTEGER NOT NULL,
+    PRIMARY KEY(id,source)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS forward_sources ON outbox_forwards(source);
+CREATE TRIGGER IF NOT EXISTS invalidate_deleted_forward AFTER DELETE ON messages BEGIN
+    UPDATE outbox SET state='changed' WHERE id IN (SELECT id FROM outbox_forwards WHERE source=OLD.id)
+        AND state IN ('waiting','manual','failed');
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_recalled_forward AFTER UPDATE OF recalled ON message_context
+WHEN NEW.recalled=1 BEGIN
+    UPDATE outbox SET state='changed' WHERE id IN (SELECT id FROM outbox_forwards WHERE source=NEW.id)
+        AND state IN ('waiting','manual','failed');
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_released_forward AFTER UPDATE OF state ON outbox
+WHEN OLD.state='sending' AND NEW.state IN ('waiting','failed') BEGIN
+    UPDATE outbox SET state='changed' WHERE id=NEW.id AND EXISTS (
+        SELECT 1 FROM outbox_forwards f WHERE f.id=NEW.id AND NOT EXISTS (
+            SELECT 1 FROM message_details WHERE id=f.source AND recalled=0));
+END;
+
 -- Local-only send authorizations. Never exported or restored from archives.
 CREATE TABLE IF NOT EXISTS group_sources (
     message_id INTEGER PRIMARY KEY REFERENCES attachments(message_id) ON DELETE CASCADE,

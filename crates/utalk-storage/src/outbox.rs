@@ -33,6 +33,7 @@ pub struct FileInfo {
 #[derive(Debug, Serialize)]
 pub struct Queued {
     pub id: i64,
+    pub forwarded: bool,
     pub key: String,
     pub mcp: bool,
     pub file: Option<FileInfo>,
@@ -50,6 +51,7 @@ pub(super) const EXPIRE: &str = "UPDATE outbox SET state='expired'
     WHERE state IN ('waiting','manual','failed') AND expires<=unixepoch()";
 const MAX_PENDING: usize = 32;
 const QUEUED: &str = "SELECT o.id,thread,body,state,expires,attempts,identity GLOB 'mcp:*' AS mcp,
+    EXISTS(SELECT 1 FROM outbox_forwards WHERE id=o.id) AS forwarded,
     c.reply, coalesce(c.images,0) AS images,
     CASE WHEN c.reply IS NOT NULL AND c.images=0 AND o.state IN ('waiting','manual')
               AND o.identity GLOB 'content:classic:*'
@@ -71,6 +73,7 @@ impl sqlx::FromRow<'_, SqliteRow> for Queued {
         };
         Ok(Self {
             id: row.try_get("id")?,
+            forwarded: row.try_get("forwarded")?,
             key: row.try_get("thread")?,
             mcp: row.try_get("mcp")?,
             reply: row.try_get("reply")?,

@@ -48,6 +48,89 @@ async fn stored_images(db: &History) -> Result<i64> {
 }
 
 #[tokio::test]
+async fn forwarding_links_are_atomic_and_invalidate_only_affected_rows() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("forward.sqlite");
+    let db = History::open(&path).await?;
+    let peer = classic();
+    let key = peer_key(&peer)?;
+    let a = db
+        .append("source", &peer, 1, "one".into(), false, None)
+        .await?
+        .id;
+    let b = db
+        .append("source", &peer, 2, "two".into(), false, None)
+        .await?
+        .id;
+    let jobs = [
+        text(None),
+        rich(None),
+        Entry::File(snapshot(tmp.path().join("private.bin"), 7, None)),
+    ];
+    for (origin, sources) in [
+        ("wrong", [vec![a], vec![a, b], vec![b]]),
+        ("source", [vec![a], vec![a, b], vec![b + 1]]),
+    ] {
+        assert!(
+            db.schedule_forward(&key, &peer, &jobs, origin, &sources)
+                .await
+                .is_err()
+        );
+        assert!(db.queued_texts(&key).await?.is_empty());
+        assert_eq!(stored_images(&db).await?, 0);
+    }
+    let ids = db
+        .schedule_forward(
+            &key,
+            &peer,
+            &jobs,
+            "source",
+            &[vec![a], vec![a, b], vec![b]],
+        )
+        .await?;
+    db.close().await;
+    let db = History::open(&path).await?;
+    let rows = db.queued_texts(&key).await?;
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r.forwarded && r.expires.is_some()));
+    assert_eq!(db.claim_text(&key, &peer).await?.unwrap().0, ids[0]);
+    sqlx::query("INSERT OR IGNORE INTO message_context(id) VALUES(?)")
+        .bind(a)
+        .execute(&db.0)
+        .await?;
+    sqlx::query("UPDATE message_context SET recalled=1 WHERE id=?")
+        .bind(a)
+        .execute(&db.0)
+        .await?;
+    let rows = db.queued_texts(&key).await?;
+    assert_eq!(
+        rows.iter().map(|r| r.state.as_str()).collect::<Vec<_>>(),
+        ["sending", "changed", "waiting"]
+    );
+    assert_eq!(stored_images(&db).await?, 0);
+    db.release_unsubmitted_text(ids[0]).await?;
+    sqlx::query("DELETE FROM messages WHERE id=?")
+        .bind(b)
+        .execute(&db.0)
+        .await?;
+    assert!(
+        db.queued_texts(&key)
+            .await?
+            .iter()
+            .all(|r| r.state == "changed")
+    );
+    assert!(db.claim_text(&key, &peer).await?.is_none());
+    for id in ids {
+        db.cancel_text(&key, id).await?;
+    }
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_forwards")
+        .fetch_one(&db.0)
+        .await?;
+    assert_eq!(links, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn ordered_composition_survives_restart_without_exposing_images_or_paths() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("ordered.sqlite");
@@ -490,7 +573,9 @@ async fn automatic_selection_respects_manual_edits_identity_mcp_and_retry_channe
         .await?;
     assert!(db.claim_content(&key, &peer, mcp, Manual).await?.is_none());
     assert!(db.claim_waiting_text(&key, &peer, mcp).await?.is_none());
-    assert!(!db.has_pending(&key).await?);
+    assert!(db.has_pending(&key).await?);
+    assert_eq!(db.next_pending(&key, &peer, (false, false)).await?, Some((mcp, Next::Mcp)));
+    assert!(db.cancel_mcp_text(&"b".repeat(32)).await?);
     let file = snapshot(tmp.path().join("ordinary"), 4, None);
     let folder = snapshot(tmp.path().join("folder"), 7, Some(3));
     let files = db

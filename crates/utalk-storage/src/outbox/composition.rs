@@ -117,6 +117,36 @@ impl History {
         peer: &Peer,
         entries: &[Entry],
     ) -> Result<Vec<i64>> {
+        self.insert_composition(key, peer, entries, None).await
+    }
+
+    /// Each forwarded item refers to one source message or to all messages
+    /// in a merged transcript. Validate them under the same lock as insertion.
+    pub async fn schedule_forward(
+        &self,
+        key: &str,
+        peer: &Peer,
+        entries: &[Entry],
+        source: &str,
+        origins: &[Vec<i64>],
+    ) -> Result<Vec<i64>> {
+        if key == source
+            || origins.len() != entries.len()
+            || origins.iter().any(|ids| !(1..=20).contains(&ids.len()))
+        {
+            return Err(Error::InvalidPending);
+        }
+        self.insert_composition(key, peer, entries, Some((source, origins)))
+            .await
+    }
+
+    async fn insert_composition(
+        &self,
+        key: &str,
+        peer: &Peer,
+        entries: &[Entry],
+        forward: Option<(&str, &[Vec<i64>])>,
+    ) -> Result<Vec<i64>> {
         let target = text_identity(key, peer)?.ok_or(Error::InvalidPending)?;
         let content = format!("content:{target}");
         let previews = prepare(entries)?;
@@ -163,6 +193,22 @@ impl History {
             )
             .bind(key).bind(identity).bind(body).bind(expires)
             .fetch_one(&mut *tx).await?;
+            if let Some((source, origins)) = forward {
+                for original in &origins[ids.len()] {
+                    let linked = sqlx::query(
+                        "INSERT OR IGNORE INTO outbox_forwards(id,source)
+                         SELECT ?,id FROM message_details WHERE thread=? AND id=? AND recalled=0",
+                    )
+                    .bind(id)
+                    .bind(source)
+                    .bind(original)
+                    .execute(&mut *tx)
+                    .await?;
+                    if linked.rows_affected() != 1 {
+                        return Err(Error::Missing);
+                    }
+                }
+            }
             if let Entry::File(file) = entry {
                 store_snapshot(&mut tx, id, file, true).await?;
             } else if reply.is_some() || images > 0 {
