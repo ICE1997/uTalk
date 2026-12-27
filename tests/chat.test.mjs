@@ -14,6 +14,7 @@ import "./ui/forwarding.cases.mjs";
 import "./ui/groups.cases.mjs";
 import "./ui/native-groups.cases.mjs";
 import "./ui/outbox.cases.mjs";
+import "./ui/queued-actions.cases.mjs";
 import "./ui/folders.cases.mjs";
 import "./ui/transfers.cases.mjs";
 import "./ui/mcp-grants.cases.mjs";

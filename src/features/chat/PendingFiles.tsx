@@ -13,8 +13,16 @@ import {
   DialogHeader,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { useSession, displayName, peerInfo } from "@/stores/session";
-import { describe, ready, type Item } from "./QueuedTexts";
+import { useSession, displayName } from "@/stores/session";
+import type { Item } from "@/types/outbox";
+import {
+  describe,
+  canSubmit,
+  nextRefresh,
+  orderedItems,
+  submitItem,
+  waiting as waitingToSend,
+} from "./queueItems";
 import { formatSize } from "@/features/transfers/Transfers";
 
 type Filter = {
@@ -25,9 +33,6 @@ type Filter = {
   query: string;
 };
 
-const waitingToSend = (i: Item) =>
-  i.state === "waiting" || i.state === "manual";
-
 export function usePendingFiles(f: Filter) {
   const [rows, set] = useState<Item[]>([]);
   const [error, report] = useState("");
@@ -37,7 +42,11 @@ export function usePendingFiles(f: Filter) {
     try {
       const data = await outboxApi.files();
       if (serial.current === id) {
-        set(data);
+        set(
+          orderedItems(
+            data.filter((item) => !!item.file && item.state !== "sending"),
+          ),
+        );
         report("");
       }
     } catch (e) {
@@ -75,15 +84,9 @@ export function usePendingFiles(f: Filter) {
   }, [enabled, load]);
   useEffect(() => {
     if (!enabled) return;
-    let deadline = Infinity;
-    for (const item of rows)
-      if (waitingToSend(item) && item.expires)
-        deadline = Math.min(deadline, item.expires);
-    if (!Number.isFinite(deadline)) return;
-    const id = window.setTimeout(
-      () => void load(),
-      Math.min(2147483647, Math.max(1000, deadline * 1000 - Date.now() + 100)),
-    );
+    const delay = nextRefresh(rows);
+    if (delay == null) return;
+    const id = window.setTimeout(() => void load(), delay);
     return () => clearTimeout(id);
   }, [enabled, load, rows]);
   const items = useMemo(() => {
@@ -114,24 +117,23 @@ export const PendingFiles = memo(function PendingFiles({
   const focus = useDialogFocus();
   const [confirm, ask] = useState<Item[]>([]);
   const [busy, lock] = useState(false);
+  const running = useRef(false);
   const [error, report] = useState("");
   const waiting = useMemo(
     () => queue.items.filter(waitingToSend),
     [queue.items],
   );
   async function run(items: Item[], send = false) {
+    if (running.current) return;
+    running.current = true;
     lock(true);
     report("");
     try {
       for (const i of items) {
         if (send) {
-          const p = useSession.getState().peers[i.key];
-          if (!p || !ready(p, i)) throw Error("联系人状态已变化，请重新确认");
-          await outboxApi.submit({
-            key: i.key,
-            id: i.id,
-            peer: peerInfo(p),
-          });
+          const person = peers[i.key];
+          if (!person) throw Error("联系人不可用");
+          await submitItem(person, i);
         } else await outboxApi.cancel({ key: i.key, id: i.id });
       }
     } catch (e) {
@@ -139,6 +141,7 @@ export const PendingFiles = memo(function PendingFiles({
     } finally {
       ask([]);
       await queue.load();
+      running.current = false;
       lock(false);
     }
   }
@@ -188,17 +191,16 @@ export const PendingFiles = memo(function PendingFiles({
                     {formatSize(i.file!.size)} · {describe(p, i)}
                   </small>
                 </div>
-                {ready(p, i) &&
-                  ["waiting", "manual", "failed"].includes(i.state) && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void run([i], true)}
-                    >
-                      立即发送
-                    </Button>
-                  )}
+                {canSubmit(p, i) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void run([i], true)}
+                  >
+                    立即发送
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="sm"

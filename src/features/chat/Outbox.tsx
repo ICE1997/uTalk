@@ -7,6 +7,7 @@ import {
   Pencil,
   Send,
   FileText,
+  ImageIcon,
   Folder,
   MessageSquareText,
 } from "lucide-react";
@@ -21,10 +22,21 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import type { Contact } from "@/types/session";
-import { displayName, peerInfo } from "@/stores/session";
-import "@/outbox.css";
-import { describe, ready, FileSize, type Item, McpOrigin } from "./QueuedTexts";
-export { describe, ready, type Item } from "./QueuedTexts";
+import { displayName } from "@/stores/session";
+import { QueueBody, FileSize, type Item, McpOrigin } from "./QueuedTexts";
+import {
+  canEdit,
+  canSubmit,
+  describe,
+  nextRefresh,
+  orderedItems,
+  saveText,
+  submitItem,
+  validBody,
+  waiting as isWaiting,
+} from "./queueItems";
+export { describe, ready } from "./queueItems";
+export type { Item } from "@/types/outbox";
 
 // An older queue can outlive its contact. Its thread key permits cancellation
 // only and must never be used to reconstruct a recipient for sending.
@@ -44,16 +56,16 @@ export default function Outbox({
   const [busy, setBusy] = useState(false);
   const [editing, edit] = useState<number | null>(null);
   const [cancel, setCancel] = useState<number[]>([]);
-  const waiting = items.filter(
-    (i) => i.state === "waiting" || i.state === "manual",
-  );
-  const edited = waiting.find((i) => i.id === editing && !i.mcp && !i.file);
+  const waiting = items.filter(isWaiting);
+  const edited = items.find((i) => i.id === editing && canEdit(person, i));
+  const working = useRef(false);
   const serial = useRef(0);
   const load = useCallback(async () => {
     const request = ++serial.current;
     try {
       const rows = await outboxApi.texts({ key });
-      if (request === serial.current) setItems(rows);
+      if (request === serial.current)
+        setItems(orderedItems(rows.filter((i) => i.key === key)));
     } catch (e) {
       if (request === serial.current) setError(String(e));
     }
@@ -69,12 +81,9 @@ export default function Outbox({
     };
   }, [key, load]);
   useEffect(() => {
-    const times = waiting.map((i) => i.expires).filter((x): x is number => !!x);
-    if (!times.length) return;
-    const id = window.setTimeout(
-      () => void load(),
-      Math.max(1000, Math.min(...times) * 1000 - Date.now() + 100),
-    );
+    const delay = nextRefresh(items);
+    if (delay == null) return;
+    const id = window.setTimeout(() => void load(), delay);
     return () => window.clearTimeout(id);
   }, [items, load]);
   function start(item?: Item) {
@@ -84,6 +93,8 @@ export default function Outbox({
     setCancel([]);
   }
   async function update(submit: () => Promise<unknown>, reset = true) {
+    if (working.current) return;
+    working.current = true;
     setError("");
     setBusy(true);
     try {
@@ -94,6 +105,7 @@ export default function Outbox({
       setError(String(e));
     } finally {
       await load();
+      working.current = false;
       setBusy(false);
     }
   }
@@ -133,14 +145,22 @@ export default function Outbox({
                 ? item.file.items
                   ? Folder
                   : FileText
-                : MessageSquareText;
+                : item.images
+                  ? ImageIcon
+                  : MessageSquareText;
               return (
-                <li key={item.id} className="queue-row">
+                <li
+                  key={item.id}
+                  className="queue-row"
+                  data-queued-id={item.id}
+                >
                   <span className="queue-kind">
                     <Icon />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="queue-name">{item.body}</div>
+                    <div className="queue-name">
+                      <QueueBody item={item} />
+                    </div>
                     <small
                       className={
                         ["changed", "failed", "unknown"].includes(item.state)
@@ -156,62 +176,43 @@ export default function Outbox({
                       {item.mcp && <McpOrigin />}
                       {describe(person, item)}
                       {item.expires &&
-                      !["expired", "sending"].includes(item.state)
+                      ["waiting", "manual", "failed"].includes(item.state)
                         ? " · " +
                           new Date(item.expires * 1000).toLocaleString() +
                           " 到期"
                         : ""}
                     </small>
                   </div>
-                  {person &&
-                    !item.mcp &&
-                    !item.file &&
-                    ["manual", "waiting"].includes(item.state) &&
-                    !person.changed && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label="编辑待发送"
-                        disabled={busy}
-                        onClick={() => start(item)}
-                      >
-                        <Pencil />
-                      </Button>
-                    )}
-                  {person &&
-                    !item.mcp &&
-                    ready(person, item) &&
-                    ["manual", "waiting", "failed"].includes(item.state) && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        disabled={busy || !!edited}
-                        aria-label="立即发送"
-                        title="立即发送"
-                        onClick={() =>
-                          void update(
-                            () =>
-                              outboxApi.submit({
-                                key,
-                                peer: peerInfo(person),
-                                id: item.id,
-                              }),
-                            item.id === editing,
-                          )
-                        }
-                      >
-                        <Send />
-                      </Button>
-                    )}
+                  {canEdit(person, item) && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="编辑待发送"
+                      disabled={busy}
+                      onClick={() => start(item)}
+                    >
+                      <Pencil />
+                    </Button>
+                  )}
+                  {person && canSubmit(person, item) && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      disabled={busy || !!edited}
+                      aria-label="立即发送"
+                      title="立即发送"
+                      onClick={() =>
+                        void update(() => submitItem(person, item))
+                      }
+                    >
+                      <Send />
+                    </Button>
+                  )}
                   <Button
                     size="icon"
                     variant="ghost"
                     disabled={busy || item.state === "sending"}
-                    aria-label={
-                      ["waiting", "manual"].includes(item.state)
-                        ? "取消待发送"
-                        : "移除记录"
-                    }
+                    aria-label={isWaiting(item) ? "取消待发送" : "移除记录"}
                     onClick={() =>
                       void update(
                         () => outboxApi.cancel({ key, id: item.id }),
@@ -249,14 +250,14 @@ export default function Outbox({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={busy}
+                disabled={busy || !!edited}
                 onClick={() => setCancel(waiting.map((i) => i.id))}
               >
                 批量取消待发送（{waiting.length}）
               </Button>
             )
           ))}
-        {person && edited && !person.changed && (
+        {person && edited && (
           <Textarea
             aria-label="待发送文字"
             value={body}
@@ -273,28 +274,15 @@ export default function Outbox({
           <Button variant="outline" onClick={close}>
             关闭
           </Button>
-          {person && edited && !person.changed && (
+          {person && edited && (
             <>
               <Button variant="outline" disabled={busy} onClick={() => start()}>
                 取消编辑
               </Button>
               <Button
-                disabled={
-                  busy || !body.trim() || Array.from(body).length > 4096
-                }
+                disabled={busy || !validBody(body)}
                 onClick={() =>
-                  void update(() =>
-                    outboxApi.enqueueText({
-                      key,
-                      peer: peerInfo(person),
-                      text: body,
-                      schedule: {
-                        id: edited.id,
-                        manual: edited.state === "manual",
-                        ttl: null,
-                      },
-                    }),
-                  )
+                  void update(() => saveText(person, edited, body))
                 }
               >
                 保存修改

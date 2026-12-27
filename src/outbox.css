@@ -1,3 +1,29 @@
+/* 气泡和会话列表共用同一引用摘要。 */
+.queue-quote {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: min(28rem, 100%);
+  margin-block-end: 0.2rem;
+  color: var(--color-muted-foreground);
+  font-size: 0.82rem;
+}
+.queue-quote svg {
+  flex: none;
+}
+.queued-line .bubble[data-editing="true"] {
+  width: min(28rem, 82%);
+  padding: 0.5rem;
+}
+.queued-line textarea {
+  min-height: 4.3rem;
+  max-height: min(10rem, 25dvh);
+  overflow-y: auto;
+  background: var(--color-background);
+}
+.queued-line .retry-message {
+  white-space: nowrap;
+}
 .outbox-dialog[data-slot] {
   max-width: min(35rem, calc(100vw - 1.5rem));
   display: flex;

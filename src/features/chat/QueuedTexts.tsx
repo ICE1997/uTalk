@@ -1,46 +1,31 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import {
+  CircleAlert,
+  Clock,
+  FileText,
+  Folder,
+  LoaderCircle,
+  Reply,
+} from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 import { outboxApi } from "@/api/outbox";
-export type { Attachment, Item } from "@/types/outbox";
-import type { Attachment, Item } from "@/types/outbox";
-import { useState } from "react";
-import { Clock, FileText, Folder } from "lucide-react";
 import { formatSize } from "@/features/transfers/Transfers";
 import { Portrait } from "@/features/settings/OwnCard";
+import type { Attachment, Item } from "@/types/outbox";
 import type { Contact } from "@/types/session";
-import { canFolders, useSession } from "@/stores/session";
+import { useSession } from "@/stores/session";
+import {
+  canEdit,
+  canSubmit,
+  describe,
+  saveText,
+  submitItem,
+  validBody,
+  waiting,
+} from "./queueItems";
+import "@/outbox.css";
 
-const statuses = {
-  waiting: "等待上线",
-  changed: "源文件已变更或不可用，请重新选择",
-  manual: "等我手动发送",
-  expired: "已过期，不会发送",
-  sending: "正在提交",
-  failed: "提交失败，已停止",
-  unknown: "上次提交结果未知，请核对聊天记录",
-};
-
-export function ready(p: Contact | undefined, item: Item) {
-  if (!p?.online || p.changed) return false;
-  if (!item.file) return !!p.fingerprint || !!p.native_chat;
-  if (item.file.items) return canFolders(p);
-  return !!p.fingerprint || !!p.native_file_port;
-}
-export function describe(p: Contact | undefined, item: Item) {
-  if (item.file && item.state === "sending")
-    return "已提交 · 进度见文件传输中心";
-  if (item.state !== "waiting" && item.state !== "manual")
-    return statuses[item.state];
-  if (p?.changed) return "设备身份已变化，已停止投递";
-  if (!p) return "未找到原联系人";
-  if (p.online && !ready(p, item))
-    return item.file
-      ? item.file.items
-        ? "等待文件夹通道"
-        : "等待文件通道"
-      : "等待文字通道";
-  if (item.state === "manual") return statuses.manual;
-  if (item.file?.attempts) return "上次传输中断 · 等待重新邀请";
-  return p.online ? "等待发送" : statuses.waiting;
-}
+export type { Attachment, Item } from "@/types/outbox";
 
 export function McpOrigin() {
   return (
@@ -63,6 +48,49 @@ export function FileSize({
   );
 }
 
+function ReplyPreview({ item }: { item: Item }) {
+  const original = useSession((s) =>
+    s.selected === item.key
+      ? s.page.messages.find((message) => message.id === item.reply)
+      : undefined,
+  );
+  // 引用可能不在当前页。不要查其它会话，也不要在原消息撤回后回显旧摘录。
+  const text =
+    original && !original.recalled && item.state !== "changed"
+      ? original.transfer?.file.name || original.text
+      : "";
+  return (
+    <span className="queue-quote" aria-label="引用消息">
+      <Reply size={14} aria-hidden />
+      <span className="truncate">{text || "引用消息"}</span>
+    </span>
+  );
+}
+
+export function QueueBody({ item }: { item: Item }) {
+  return (
+    <>
+      {item.reply != null && <ReplyPreview item={item} />}
+      <span>{item.body || (item.images ? "[图片]" : "")}</span>
+    </>
+  );
+}
+
+function BubbleBody({ item }: { item: Item }) {
+  if (!item.file) return <QueueBody item={item} />;
+  return (
+    <div className="flex items-center gap-2">
+      {item.file.items ? <Folder size={19} /> : <FileText size={19} />}
+      <div className="min-w-0">
+        <div>{item.body}</div>
+        <span className="text-xs text-muted-foreground">
+          <FileSize file={item.file} />
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function QueuedMessage({
   item,
   person,
@@ -72,56 +100,148 @@ export function QueuedMessage({
   person: Contact;
   open: () => void;
 }) {
+  const [body, edit] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  async function cancel() {
+  const running = useRef(false);
+  const row = useRef<HTMLDivElement>(null);
+  const editable = canEdit(person, item);
+  const editing = editable && body !== null;
+  const manual = item.state === "manual";
+  const retry = (manual || item.state === "failed") && canSubmit(person, item);
+  const issue = ["failed", "unknown", "changed"].includes(item.state);
+  const Status = issue
+    ? CircleAlert
+    : item.state === "sending"
+      ? LoaderCircle
+      : Clock;
+
+  // 窄窗口展开编辑器后，保证保存和取消按钮也在滚动区域内。
+  useLayoutEffect(() => {
+    if (editing) row.current?.scrollIntoView({ block: "nearest" });
+  }, [editing]);
+
+  async function run(action: () => Promise<void>) {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
     try {
-      await outboxApi.cancel({ key: person.key, id: item.id });
+      await action();
+      edit(null);
     } catch (error) {
       useSession.setState({ error: String(error) });
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
+
   return (
-    <div className="line queued-line" data-mine="true">
+    <div
+      ref={row}
+      className="line queued-line"
+      data-mine="true"
+      data-queued-id={item.id}
+    >
       <span aria-hidden="true" className="message-face" data-tone="self">
         <Portrait />
       </span>
-      <div className="bubble">
-        {item.file ? (
-          <div className="flex items-center gap-2">
-            {item.file.items ? <Folder size={19} /> : <FileText size={19} />}
-            <div className="min-w-0">
-              <div>{item.body}</div>
-              <span className="text-xs text-muted-foreground">
-                <FileSize file={item.file} />
-              </span>
-            </div>
-          </div>
+      <div className="bubble" data-editing={editing}>
+        {editing ? (
+          <>
+            {item.reply != null && <ReplyPreview item={item} />}
+            <Textarea
+              autoFocus
+              aria-label="编辑待发文字"
+              value={body}
+              rows={2}
+              disabled={busy}
+              onChange={(e) => edit(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                  e.stopPropagation();
+                  edit(null);
+                }
+              }}
+            />
+          </>
         ) : (
-          item.body
+          <BubbleBody item={item} />
         )}
       </div>
       <small className="flex-wrap justify-end">
-        <Clock size={14} />
+        <Status
+          size={14}
+          aria-hidden
+          className={issue ? "text-destructive" : undefined}
+        />
         {item.mcp && <McpOrigin />}
-        <span>{describe(person, item)}</span>
-        {item.state === "waiting" || item.state === "manual" ? (
-          <button
-            className="retry-message"
-            aria-label={item.file ? "取消待发附件" : "取消待发消息"}
-            disabled={busy}
-            onClick={cancel}
-          >
-            取消
-          </button>
-        ) : (
-          item.state !== "sending" && (
-            <button className="retry-message" onClick={open}>
-              查看
+        <span className={issue ? "text-destructive" : undefined}>
+          {describe(person, item)}
+        </span>
+        {editing ? (
+          <>
+            <button
+              className="retry-message"
+              disabled={busy}
+              onClick={() => edit(null)}
+            >
+              取消编辑
             </button>
-          )
+            <button
+              className="retry-message"
+              disabled={busy || !validBody(body)}
+              onClick={() => void run(() => saveText(person, item, body))}
+            >
+              保存修改
+            </button>
+          </>
+        ) : (
+          <>
+            {editable && (
+              <button
+                className="retry-message"
+                aria-label="编辑待发消息"
+                disabled={busy}
+                onClick={() => edit(item.body)}
+              >
+                编辑
+              </button>
+            )}
+            {retry && (
+              <button
+                className="retry-message"
+                disabled={busy}
+                aria-label={manual ? "发送待发消息" : "重试待发消息"}
+                onClick={() => void run(() => submitItem(person, item))}
+              >
+                {manual ? "发送" : "重试"}
+              </button>
+            )}
+            {waiting(item) ? (
+              <button
+                className="retry-message"
+                aria-label={item.file ? "取消待发附件" : "取消待发消息"}
+                disabled={busy}
+                onClick={() =>
+                  void run(() =>
+                    outboxApi.cancel({ key: item.key, id: item.id }),
+                  )
+                }
+              >
+                取消
+              </button>
+            ) : (
+              item.state !== "sending" && (
+                <button
+                  className="retry-message"
+                  disabled={busy}
+                  onClick={open}
+                >
+                  查看
+                </button>
+              )
+            )}
+          </>
         )}
       </small>
     </div>

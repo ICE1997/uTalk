@@ -1,7 +1,8 @@
 import { outboxApi } from "@/api/outbox";
 import { desktopEvents } from "@/api/events";
 import { useEffect, useState } from "react";
-import type { Item } from "@/features/chat/Outbox";
+import type { Item } from "@/types/outbox";
+import { nextRefresh, orderedItems } from "@/features/chat/queueItems";
 import { ArrowUpRight, ArrowDownLeft, History, Clock3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Contact } from "@/types/session";
@@ -110,7 +111,10 @@ export function Traffic({ thread }: { thread: string }) {
 export function useQueuedItems(key?: string) {
   const [items, setItems] = useState<Item[]>([]);
   useEffect(() => {
-    if (!key) return;
+    if (!key) {
+      setItems([]);
+      return;
+    }
     let serial = 0;
     let active = true;
     let timer: number | undefined;
@@ -119,18 +123,11 @@ export function useQueuedItems(key?: string) {
       const id = ++serial;
       const rows = await outboxApi.texts({ key }).catch(() => []);
       if (serial !== id) return;
-      setItems(rows);
+      const items = orderedItems(rows.filter((row) => row.key === key));
+      setItems(items);
       window.clearTimeout(timer);
-      const next = Math.min(
-        ...rows
-          .filter((i) => ["manual", "waiting", "failed"].includes(i.state))
-          .map((i) => i.expires ?? Infinity),
-      );
-      if (Number.isFinite(next))
-        timer = window.setTimeout(
-          load,
-          Math.max(1000, next * 1000 - Date.now() + 100),
-        );
+      const delay = nextRefresh(items);
+      if (delay != null) timer = window.setTimeout(load, delay);
     };
     const sub = desktopEvents.outbox((e) => {
       if (active && e.payload === key) void load();
@@ -167,7 +164,9 @@ export function ContactHint({
         <Clock3 size={16} />
         <span className="truncate">
           {issue?.state === "changed"
-            ? "待发附件已变更或无法读取"
+            ? issue.reply != null
+              ? "待发引用或附件已失效"
+              : "待发附件已变更或无法读取"
             : issue
               ? "有待发任务需要核对"
               : attention.length + " 项待手动发送"}
