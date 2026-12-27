@@ -83,78 +83,7 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-/// Self-reported Classic metadata. It never grants online or sending capabilities.
-#[derive(Clone, Debug, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct NativeInfo {
-    pub signature: String,
-    #[serde(skip_deserializing)]
-    pub folder_port: Option<u16>,
-    // A dual-stack peer keeps encrypted direct messaging. Its Classic
-    // transfer endpoints are usable only within a validated group.
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub group_port: Option<u16>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub group_folder_port: Option<u16>,
-    pub groups: bool,
-    pub status: Option<NativeStatus>,
-    pub custom_avatar: bool,
-    #[serde(skip)]
-    pub(crate) avatar: Option<(u64, [u8; 16])>,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum NativeStatus {
-    Available,
-    Busy,
-    Meeting,
-    Away,
-}
-
-#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct Peer {
-    #[serde(default)]
-    pub discovery_only: bool,
-    /// Unverified, for the local address book only. Never a trust or routing key.
-    #[serde(default)]
-    pub nwt_uid: Option<String>,
-    #[serde(default)]
-    pub native_profile: bool,
-    #[serde(default)]
-    pub native_info: NativeInfo,
-    /// The live ENet session advertised direct text. Do not infer file support.
-    #[serde(default)]
-    pub native_chat: bool,
-    /// Live Classic TCP capability. The engine always resolves this from its own session.
-    #[serde(default)]
-    pub native_file_port: Option<u16>,
-    /// The journal selected the native thread key before IPMsg was available.
-    #[serde(default)]
-    pub nwt_thread: bool,
-    pub addr: Addr,
-    pub nick: String,
-    pub host: String,
-    pub user: String,
-    pub group: String,
-    pub client: Client,
-    pub charset: Charset,
-    #[serde(default)]
-    pub clipboard: bool,
-    #[serde(default)]
-    pub replies: bool,
-    #[serde(default)]
-    pub folders: bool,
-    #[serde(default)]
-    pub resume: bool,
-    #[serde(default)]
-    pub node: Option<String>,
-    #[serde(default)]
-    pub fingerprint: Option<String>,
-    #[serde(default)]
-    pub changed: bool,
-}
-
+pub use utalk_domain::{NativeInfo, NativeStatus, Peer};
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {

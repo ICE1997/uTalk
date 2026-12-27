@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+utalk-service.workspace = true
 utalk-core.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 clap = {version = "4", features = ["derive"]}

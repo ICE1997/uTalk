@@ -1,0 +1,141 @@
+//! Transport-independent file metadata and transfer snapshots.
+//! Plan is an in-memory dispatch capability, never stored or sent.
+use serde::{Deserialize, Serialize};
+use std::{net::SocketAddrV4 as Addr, path::PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidFileName;
+impl std::fmt::Display for InvalidFileName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("文件名不安全、过长或文件大小不受支持")
+    }
+}
+impl std::error::Error for InvalidFileName {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileMeta {
+    pub id: u32,
+    pub name: String,
+    pub size: u64,
+    pub modified: u64,
+    pub image: bool,
+}
+
+impl FileMeta {
+    pub fn validate(&self) -> Result<(), InvalidFileName> {
+        let name = &self.name;
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        let device = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                suffix.chars().count() == 1 && "0123456789¹²³".contains(suffix)
+            })
+        });
+        if name.trim().is_empty()
+            || name.ends_with([' ', '.'])
+            || name.encode_utf16().count() > 240
+            || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+            || name.chars().any(|c| {
+                c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+            || device
+            || self.size > 9_007_199_254_740_991
+        {
+            return Err(InvalidFileName);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Stage {
+    Queued,
+    Waiting,
+    Transferring,
+    Completed,
+    Cancelled,
+    Rejected,
+    Failed,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(bound = "")]
+pub struct GroupShare<Plan> {
+    #[serde(default)]
+    pub durable: bool,
+    #[serde(default)]
+    pub auto_until: i64,
+    #[serde(skip)]
+    pub plan: Option<Box<Plan>>,
+    #[serde(default)]
+    pub repeated: bool,
+    pub room: String,
+    pub member: String,
+    /// Classic 3011 share ID. A locally grouped 1009 invitation has no share ticket.
+    pub ticket: Option<String>,
+    pub post: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(bound = "")]
+pub struct Transfer<Plan> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_share: Option<Box<GroupShare<Plan>>>,
+    /// Document UUID for a single Classic group attachment (not a share ticket).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classic_document: Option<String>,
+    pub uid: String,
+    pub addr: Addr,
+    pub packet: u64,
+    pub file: FileMeta,
+    #[serde(default)]
+    pub folder: bool,
+    pub outgoing: bool,
+    /// 1005 confirms the inline message. A cached image may never be pulled.
+    #[serde(default)]
+    pub image_acknowledged: bool,
+    pub done: u64,
+    #[serde(default)]
+    pub resumed: u64,
+    #[serde(default)]
+    pub retained: u64,
+    #[serde(default)]
+    pub bps: u64,
+    #[serde(default)]
+    pub rate_kib: u32,
+    /// Time spent in a worker, excluding the queue and explicit pauses.
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub interrupted: bool,
+    #[serde(default)]
+    pub items: u64,
+    #[serde(default)]
+    pub items_done: u64,
+    pub stage: Stage,
+    pub detail: Option<String>,
+    pub path: Option<PathBuf>,
+}
+
+impl<Plan> Transfer<Plan> {
+    /// Classic clients may display a cached inline image without a TCP pull.
+    /// Never infer transferred bytes or a read receipt from this state.
+    pub fn image_sent_without_download(&self) -> bool {
+        self.outgoing
+            && self.file.image
+            && self.done == 0
+            && (self.image_acknowledged || self.classic_document.is_some())
+            && (matches!(self.stage, Stage::Waiting | Stage::Expired)
+                || (self.stage == Stage::Cancelled && self.interrupted))
+    }
+}

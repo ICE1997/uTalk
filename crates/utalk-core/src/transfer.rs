@@ -7,13 +7,13 @@ pub(super) mod native;
 mod share;
 pub(super) const FOLDER_MARKER: &str = "uTalk/folder/1";
 use super::*;
-use serde::Deserialize;
 use std::{collections::VecDeque, path::PathBuf, pin::Pin};
 use tokio::{
     fs::File,
     net::{TcpListener, TcpStream},
     task::{AbortHandle, JoinSet},
 };
+pub use utalk_domain::Stage;
 use utalk_protocol::FileMeta;
 use uuid::Uuid;
 
@@ -21,90 +21,14 @@ const INVITATIONS_PER_PEER: usize = 3;
 const MAX_OFFERS: usize = 128;
 const TTL: Duration = Duration::from_secs(600);
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum Stage {
-    Queued,
-    Waiting,
-    Transferring,
-    Completed,
-    Cancelled,
-    Rejected,
-    Failed,
-    Expired,
-}
+pub type Transfer = utalk_domain::Transfer<GroupPlan>;
+pub type GroupShare = utalk_domain::GroupShare<GroupPlan>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GroupShare {
-    #[serde(default)]
-    pub durable: bool,
-    #[serde(default)]
-    pub auto_until: i64,
-    #[serde(skip)]
-    pub plan: Option<Box<GroupPlan>>,
-    #[serde(default)]
-    pub repeated: bool,
-    pub room: String,
-    pub member: String,
-    /// Classic 3011 share ID. A locally grouped 1009 invitation has no share ticket.
-    pub ticket: Option<String>,
-    pub post: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Transfer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_share: Option<Box<GroupShare>>,
-    /// Document UUID for a single Classic group attachment (not a share ticket).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub classic_document: Option<String>,
-    pub uid: String,
-    pub addr: Addr,
-    pub packet: u64,
-    pub file: FileMeta,
-    #[serde(default)]
-    pub folder: bool,
-    pub outgoing: bool,
-    /// 1005 confirms the inline message. A cached image may never be pulled.
-    #[serde(default)]
-    pub image_acknowledged: bool,
-    pub done: u64,
-    #[serde(default)]
-    pub resumed: u64,
-    #[serde(default)]
-    pub retained: u64,
-    #[serde(default)]
-    pub bps: u64,
-    #[serde(default)]
-    pub rate_kib: u32,
-    /// Time spent in a worker, excluding the queue and explicit pauses.
-    #[serde(default)]
-    pub elapsed_ms: u64,
-    #[serde(default)]
-    pub paused: bool,
-    #[serde(default)]
-    pub interrupted: bool,
-    #[serde(default)]
-    pub items: u64,
-    #[serde(default)]
-    pub items_done: u64,
-    pub stage: Stage,
-    pub detail: Option<String>,
-    pub path: Option<PathBuf>,
-}
-
-impl Transfer {
-    /// Classic clients may display a cached inline image without a TCP pull.
-    /// Never infer transferred bytes or a read receipt from this state.
-    pub fn image_sent_without_download(&self) -> bool {
-        self.outgoing
-            && self.file.image
-            && self.done == 0
-            && (self.image_acknowledged || self.classic_document.is_some())
-            && (matches!(self.stage, Stage::Waiting | Stage::Expired)
-                || (self.stage == Stage::Cancelled && self.interrupted))
+impl From<utalk_domain::InvalidFileName> for Error {
+    fn from(_: utalk_domain::InvalidFileName) -> Self {
+        Self::Wire(utalk_protocol::Error::FileName)
     }
 }
-
 pub(super) struct Source {
     uid: Uuid,
     file: File,

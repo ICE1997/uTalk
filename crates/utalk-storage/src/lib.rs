@@ -74,50 +74,10 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Message {
-    pub device: Option<String>,
-    pub details: Option<Box<utalk_core::rooms::Details>>,
-    pub recalled: bool,
-    pub id: i64,
-    pub packet: String,
-    pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub original_text: Option<String>,
-    pub starred: bool,
-    pub quote: Option<ReplyRef>,
-    pub at: i64,
-    pub status: Option<String>,
-    pub transfer: Option<Box<Transfer>>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TransferRecord {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<utalk_core::rooms::Details>,
-    pub id: i64,
-    pub key: String,
-    pub at: i64,
-    pub item: Transfer,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Thread {
-    pub key: String,
-    pub peer: Peer,
-    pub last: Message,
-    pub unread: i64,
-    pub first_unread: Option<i64>,
-    pub mentioned: bool,
-    pub hidden: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Page {
-    pub messages: Vec<Message>,
-    pub more: bool,
-}
-
+pub type Message = utalk_domain::Message<utalk_core::GroupPlan>;
+pub type TransferRecord = utalk_domain::TransferRecord<utalk_core::GroupPlan>;
+pub type Thread = utalk_domain::Thread<utalk_core::GroupPlan>;
+pub type Page = utalk_domain::Page<utalk_core::GroupPlan>;
 #[derive(Clone)]
 pub struct History(SqlitePool, bool);
 

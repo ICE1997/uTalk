@@ -553,7 +553,10 @@ fn status(node: Node) -> Option<NativeStatus> {
     })
 }
 
-impl NativeInfo {
+trait ProfileUpdate {
+    fn update(&mut self, info: Node);
+}
+impl ProfileUpdate for NativeInfo {
     fn update(&mut self, info: Node) {
         if child(info, "STATUS").is_some() {
             self.status = status(info);

@@ -285,59 +285,6 @@ impl Discovery {
         }
     }
 }
-impl Peer {
-    fn companion_id(&self) -> Option<&str> {
-        if self.client != Client::IpMsg
-            || self.fingerprint.is_none()
-            || self.changed
-            || self.discovery_only
-            || self.native_chat
-            || self.nwt_uid.is_some()
-        {
-            return None;
-        }
-        self.node.as_deref()
-    }
-
-    /// Installation identifier of a live Classic group endpoint. This does
-    /// not grant direct messaging, file access, or permission to send.
-    pub fn classic_group_uid(&self) -> Option<&str> {
-        if self.changed || !self.native_info.groups {
-            return None;
-        }
-        if self.client == Client::Nwt && self.native_chat && self.fingerprint.is_none() {
-            return self.nwt_uid.as_deref();
-        }
-        self.companion_id()
-    }
-
-    pub fn nwt_device(addr: Addr) -> Self {
-        Self {
-            addr,
-            nick: addr.ip().to_string(),
-            user: String::new(),
-            host: String::new(),
-            group: String::new(),
-            client: Client::Nwt,
-            charset: Charset::Gbk,
-            clipboard: false,
-            replies: false,
-            folders: false,
-            resume: false,
-            node: None,
-            fingerprint: None,
-            changed: false,
-            discovery_only: true,
-            nwt_uid: None,
-            native_profile: false,
-            native_info: Default::default(),
-            native_chat: false,
-            native_file_port: None,
-            nwt_thread: false,
-        }
-    }
-}
-
 #[derive(PartialEq)]
 pub(super) struct AvatarSource {
     bind: Ipv4Addr,

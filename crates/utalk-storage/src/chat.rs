@@ -16,13 +16,7 @@ pub(crate) enum Extra {
     ),
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct ReplyRef {
-    pub target: Option<i64>,
-    pub mine: bool,
-    pub excerpt: String,
-}
-
+pub use utalk_domain::ReplyRef;
 #[derive(Debug, Serialize)]
 pub struct Hit {
     pub key: String,

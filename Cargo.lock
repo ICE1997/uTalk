@@ -4802,6 +4802,8 @@ dependencies = [
  "time",
  "tokio",
  "utalk-core",
+ "utalk-domain",
+ "utalk-service",
  "utalk-storage",
  "uuid",
  "windows",
@@ -4817,6 +4819,7 @@ dependencies = [
  "clap",
  "tokio",
  "utalk-core",
+ "utalk-service",
 ]
 
 [[package]]
@@ -4836,10 +4839,19 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "utalk-domain",
  "utalk-protocol",
  "uuid",
  "xtea",
  "zeroize",
+]
+
+[[package]]
+name = "utalk-domain"
+version = "1.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4862,6 +4874,19 @@ dependencies = [
  "encoding_rs",
  "serde",
  "thiserror 2.0.24",
+ "utalk-domain",
+]
+
+[[package]]
+name = "utalk-service"
+version = "1.2.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "utalk-core",
+ "utalk-domain",
+ "utalk-storage",
 ]
 
 [[package]]
@@ -4875,6 +4900,7 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "utalk-core",
+ "utalk-domain",
 ]
 
 [[package]]

@@ -3,9 +3,14 @@
 mod files;
 pub mod nwt;
 use encoding_rs::GBK;
-pub use files::FileMeta;
-use serde::Serialize;
+pub use utalk_domain::FileMeta;
+impl From<utalk_domain::InvalidFileName> for Error {
+    fn from(_: utalk_domain::InvalidFileName) -> Self {
+        Self::FileName
+    }
+}
 use thiserror::Error;
+pub use utalk_domain::{Charset, Client, Quote, valid_id};
 
 pub const MAX_PACKET: usize = 8192;
 const SEND_CHECK: u32 = 0x100;
@@ -32,43 +37,11 @@ pub enum Error {
     FileName,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
-pub enum Client {
-    #[serde(rename = "IPMsg")]
-    IpMsg,
-    #[serde(rename = "内网通")]
-    Nwt,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
-pub enum Charset {
-    Gbk,
-    Utf8,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presence {
     Entry,
     Answer,
     Absence,
-}
-
-/// Direction is relative to the local endpoint. Never transmit a SQLite id.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Quote {
-    pub packet: u64,
-    pub mine: bool,
-    pub excerpt: String,
-    #[serde(skip)]
-    pub local: Option<i64>,
-}
-impl Quote {
-    pub fn excerpt(text: &str) -> String {
-        text.replace(['\r', '\n'], " ").chars().take(120).collect()
-    }
-    pub fn plain(&self, body: &str) -> String {
-        format!("> {}\n{}", self.excerpt, body)
-    }
 }
 
 pub fn encodable(text: &str, charset: Charset) -> bool {
@@ -173,12 +146,6 @@ fn legacy(s: &str) -> Result<Vec<u8>, Error> {
         return Err(Error::Encoding);
     }
     Ok(bytes.into_owned())
-}
-
-pub fn valid_id(s: &str) -> bool {
-    s.len() == 32
-        && s.bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 fn field(s: &str) -> bool {
@@ -329,7 +296,7 @@ impl Codec for IpMsg {
                 let file = match extra.next() {
                     None | Some([]) => None,
                     Some(raw) => {
-                        let mut files = FileMeta::parse(raw, Charset::Utf8)?;
+                        let mut files = files::parse(raw, Charset::Utf8)?;
                         if files.len() != 1 {
                             return Err(Error::Invalid);
                         }
@@ -370,7 +337,7 @@ impl Codec for IpMsg {
             }
             32 if cmd & (ENCRYPT | ATTACH | SECRET) == ATTACH => Body::Files {
                 content: decode_text(first, encoding)?,
-                files: FileMeta::parse(extra.next().ok_or(Error::Invalid)?, encoding)?,
+                files: files::parse(extra.next().ok_or(Error::Invalid)?, encoding)?,
                 receipt: cmd & SEND_CHECK != 0,
             },
             96 if cmd & ENCRYPT == 0 => {
@@ -480,7 +447,7 @@ impl Codec for IpMsg {
                 };
                 data.push(0);
                 for file in files {
-                    data.extend(file.encode(charset)?);
+                    data.extend(files::encode(file, charset)?);
                 }
                 let flags = if charset == Charset::Utf8 { UTF8 } else { 0 };
                 (
@@ -495,7 +462,7 @@ impl Codec for IpMsg {
                 let mut buf = format!("UT8:{data}").into_bytes();
                 if let Some(f) = file {
                     buf.push(0);
-                    buf.extend(f.encode(charset)?);
+                    buf.extend(files::encode(f, charset)?);
                 }
                 (246 | UTF8 | SEND_CHECK, buf)
             }

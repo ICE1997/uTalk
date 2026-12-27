@@ -1,7 +1,15 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "src-tauri"]
-default-members = ["crates/utalk-cli", "crates/utalk-mcp", "crates/utalk-protocol", "crates/utalk-core", "crates/utalk-storage"]
+default-members = [
+    "crates/utalk-domain",
+    "crates/utalk-protocol",
+    "crates/utalk-core",
+    "crates/utalk-storage",
+    "crates/utalk-service",
+    "crates/utalk-cli",
+    "crates/utalk-mcp",
+]
 
 [workspace.package]
 version = "1.2.0"
@@ -9,6 +17,8 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+utalk-domain = { path = "crates/utalk-domain" }
+utalk-service = { path = "crates/utalk-service" }
 utalk-storage = { path = "crates/utalk-storage" }
 utalk-protocol = { path = "crates/utalk-protocol" }
 utalk-core = { path = "crates/utalk-core" }

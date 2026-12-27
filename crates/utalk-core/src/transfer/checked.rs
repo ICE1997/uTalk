@@ -1,5 +1,6 @@
 //! Local commitments for deferred direct transfers. No protocol fields change.
 use super::*;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::SystemTime};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
