@@ -3,7 +3,7 @@
 use super::*;
 use utalk_core::rooms::{Member, Seat, State as Membership};
 
-pub(super) const ROOM_CHANGED: &str = "群成员或群资料已变化，请重新创建草稿";
+pub(super) const ROOM_CHANGED: &str = "群成员或群资料已变化，请核实后重新提交";
 pub(super) const PERMISSION: &str = "未授权该操作，请在 uTalk 中检查会话和客户端权限";
 
 #[derive(Clone)]

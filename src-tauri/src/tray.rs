@@ -20,7 +20,6 @@ use windows_sys::{
 
 const UNREAD: u8 = 0;
 const REMINDER: u8 = 1;
-const APPROVAL: u8 = 2;
 
 const CALLBACK: u32 = WM_APP + 146;
 const ICON_ID: u32 = 1;
@@ -163,20 +162,6 @@ pub fn reminder(app: &AppHandle) {
         "uTalk · 稍后提醒",
         "有消息到了提醒时间，请打开 uTalk 查看。",
     );
-}
-
-pub fn approval(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if !handle.state::<crate::security::Vault>().locked() {
-            notify_action(
-                &handle,
-                APPROVAL,
-                "uTalk · AI 审批",
-                "有新的消息或待办草稿，点击核对并处理。",
-            );
-        }
-    });
 }
 
 fn notify_action(app: &AppHandle, kind: u8, title: &str, body: &str) {
@@ -354,10 +339,6 @@ unsafe extern "system" fn subclass(
                             REMINDER => {
                                 show(&app);
                                 let _ = app.emit("utalk-open-reminders", ());
-                            }
-                            APPROVAL => {
-                                show(&app);
-                                let _ = app.emit("mcp-open-drafts", ());
                             }
                             _ => open_unread(&app),
                         }

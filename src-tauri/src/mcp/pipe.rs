@@ -144,7 +144,7 @@ const WORKERS: usize = 8;
 // At most half the connections can wait for file hashing or subscriptions. The desktop
 // separately limits blocking file reads, including any still finishing on timeout.
 fn reserve<'a>(slots: &'a Semaphore, tool: &str) -> Result<Option<SemaphorePermit<'a>>, String> {
-    if matches!(tool, query::ATTACHMENT | query::WAIT) {
+    if matches!(tool, query::ATTACHMENT | "retry_send" | query::WAIT) {
         Ok(Some(
             slots
                 .try_acquire()
@@ -186,7 +186,11 @@ pub(super) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<
     }))
 }
 
-async fn exchange(mut pipe: NamedPipeServer, store: &Store, slots: &Semaphore) -> io::Result<()> {
+async fn exchange(
+    mut pipe: NamedPipeServer,
+    store: &Arc<Store>,
+    slots: &Semaphore,
+) -> io::Result<()> {
     let start = Instant::now();
     let mut line = Zeroizing::new(Vec::new());
     tokio::time::timeout(
@@ -243,21 +247,24 @@ async fn respond(pipe: &mut NamedPipeServer, result: Result<Value, String>) -> i
 fn attachment_deadlines_and_slots_leave_regular_requests_available() {
     let slots = Semaphore::new(WORKERS / 2);
     let permits: Vec<_> = (0..WORKERS / 2)
-        .map(|_| reserve(&slots, "draft_attachment").unwrap().unwrap())
+        .map(|_| reserve(&slots, "send_attachment").unwrap().unwrap())
         .collect();
-    assert!(reserve(&slots, "draft_attachment").is_err());
+    assert!(reserve(&slots, "send_attachment").is_err());
     assert!(reserve(&slots, "wait_for_events").is_err());
+    assert!(reserve(&slots, "retry_send").is_err());
     let mut request = query::Request {
         token: String::new(),
-        tool: "draft_attachment".into(),
+        tool: "send_attachment".into(),
         args: json!({}),
     };
     assert_eq!(request.timeout(), Duration::from_secs(45));
+    request.tool = "retry_send".into();
+    assert_eq!(request.timeout(), Duration::from_secs(45));
     for tool in [
         "get_messages",
-        "draft_message",
+        "send_message",
         "list_attachment_roots",
-        "list_drafts",
+        "list_sends",
         "_session",
     ] {
         request.tool = tool.into();
@@ -265,5 +272,5 @@ fn attachment_deadlines_and_slots_leave_regular_requests_available() {
         assert!(reserve(&slots, tool).unwrap().is_none());
     }
     drop(permits);
-    assert!(reserve(&slots, "draft_attachment").unwrap().is_some());
+    assert!(reserve(&slots, "send_attachment").unwrap().is_some());
 }

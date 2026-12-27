@@ -1,4 +1,4 @@
-//! The desktop controls local access. MCP cannot submit messages or make approval decisions.
+//! The desktop controls local access. Only clients with direct execution grants can write.
 use crate::{protection, security::Vault};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,8 @@ struct Grant {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Registry {
+    #[serde(default)]
+    direct: bool,
     endpoint: String,
     enabled: bool,
     grants: Vec<Grant>,
@@ -93,6 +95,7 @@ struct Registry {
 impl Default for Registry {
     fn default() -> Self {
         Self {
+            direct: true,
             endpoint: identifier(),
             enabled: false,
             grants: vec![],
@@ -116,7 +119,9 @@ struct Live {
     active_transfers: HashMap<String, transfers::Snapshot>,
     feeds: HashMap<String, events::Feed>,
     drafts: VecDeque<drafts::Draft>,
-    announce_draft: bool,
+    handle: Option<utalk_core::Handle>,
+    actions_changed: bool,
+    desktop: std::sync::Weak<tauri::AppHandle>,
     registry: Registry,
     version: u64,
     logs: VecDeque<Log>,
@@ -134,12 +139,11 @@ struct Store {
     exe: PathBuf,
     live: Mutex<Live>,
     draft_signal: tokio::sync::Notify,
+    changes: tokio::sync::Mutex<()>,
 }
 pub struct Bridge {
     store: Arc<Store>,
     listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    // Never issue a new grant midway through an archive restore or history merge.
-    changes: tokio::sync::Mutex<()>,
 }
 
 impl Live {
@@ -165,6 +169,52 @@ impl Live {
     }
 }
 impl Store {
+    fn observe(&self, notice: &Notice) {
+        let mut live = self.live.lock().unwrap();
+        live.publish(notice);
+        if live.registry.enabled {
+            live.track(notice);
+            if let Notice::Message { key, message } = notice
+                && let Some((epoch, _)) = (self.access)()
+                && live.match_rule(key, message, epoch)
+            {
+                self.draft_signal.notify_one();
+            }
+        }
+        if live.on_notice(notice) {
+            self.draft_signal.notify_one();
+        }
+        match notice {
+            Notice::Room { seat } => {
+                let key = seat.key();
+                if live
+                    .registry
+                    .grants
+                    .iter()
+                    .any(|g| g.scopes.iter().any(|s| s.key == key))
+                {
+                    live.version = live.version.wrapping_add(1);
+                }
+            }
+            Notice::Online { key, peer } => {
+                let l = &mut *live;
+                if !l.registry.grants.is_empty()
+                    && (peer.changed
+                        || l.online.get(key).is_some_and(|old| {
+                            old.fingerprint != peer.fingerprint || old.nwt_uid != peer.nwt_uid
+                        }))
+                {
+                    l.version = l.version.wrapping_add(1);
+                }
+                l.online.retain(|_, p| p.addr != peer.addr);
+                l.online.insert(key.clone(), peer.clone());
+            }
+            Notice::Offline { key, .. } => {
+                live.online.remove(key);
+            }
+            _ => {}
+        }
+    }
     fn failed(&self, live: &mut Live, reason: String) {
         let mut saved = live.registry.clone();
         saved.enabled = false;
@@ -233,6 +283,7 @@ impl Bridge {
     ) -> Self {
         let file = dir.join("mcp.dat");
         let mut live = Live::default();
+        let mut migrated = false;
         if file.exists() {
             let loaded = std::fs::read(&file)
                 .and_then(|bytes| protection::crypt(&bytes, DOMAIN, false))
@@ -240,7 +291,26 @@ impl Bridge {
                     serde_json::from_slice::<Registry>(&bytes).map_err(std::io::Error::other)
                 });
             match loaded {
-                Ok(saved) => live.registry = saved,
+                Ok(mut saved) => {
+                    if !saved.direct {
+                        migrated = true;
+                        // Draft access was never authorization to submit. Keep
+                        // credentials, scope aliases and read-only permissions.
+                        for client in &mut saved.grants {
+                            client.can_draft = false;
+                            let r = &mut client.rights;
+                            r.can_group = false;
+                            r.can_attach = false;
+                            r.roots.clear();
+                            r.action_keyword = None;
+                            if let Some(tools) = &mut r.tools {
+                                tools.retain(|tool| query::read_tool(tool));
+                            }
+                        }
+                        saved.direct = true;
+                    }
+                    live.registry = saved;
+                }
                 Err(_) => {
                     live.warning =
                         Some("本机授权无法解密，已关闭 MCP。重新启用会重置旧授权。".into())
@@ -255,11 +325,18 @@ impl Bridge {
                 exe,
                 live: Mutex::new(live),
                 draft_signal: Default::default(),
+                changes: Default::default(),
             }),
             listener: Mutex::default(),
-            changes: Default::default(),
         };
         let mut live = bridge.store.live.lock().unwrap();
+        if migrated {
+            let registry = live.registry.clone();
+            if let Err(e) = bridge.store.persist(&mut live, registry) {
+                // The same restrictive migration will run again at next launch.
+                live.warning = Some(format!("{e}。旧授权已限制为只读。"));
+            }
+        }
         if live.registry.enabled
             && let Err(e) = bridge.listen(&live.registry.endpoint)
         {
@@ -301,7 +378,7 @@ impl Bridge {
         self.stop();
     }
     async fn toggle(&self, enabled: bool) -> Result<(), String> {
-        let _guard = self.changes.lock().await;
+        let _guard = self.store.changes.lock().await;
         self.set_enabled(enabled)?;
         if !enabled {
             let waiting = self.listener.lock().unwrap().take();
@@ -336,53 +413,17 @@ impl Bridge {
         Ok(())
     }
     pub fn observe(&self, notice: &Notice) {
+        self.store.observe(notice);
+    }
+    pub fn bind_handle(&self, handle: utalk_core::Handle) {
         let mut live = self.store.live.lock().unwrap();
-        live.publish(notice);
-        if live.registry.enabled {
-            live.track(notice);
-            if let Notice::Message { key, message } = notice
-                && let Some((epoch, _)) = (self.store.access)()
-                && live.match_rule(key, message, epoch)
-            {
-                self.store.draft_signal.notify_one();
-            }
-        }
-        if live.on_notice(notice) {
-            self.store.draft_signal.notify_one();
-        }
-        match notice {
-            Notice::Room { seat } => {
-                let key = seat.key();
-                if live
-                    .registry
-                    .grants
-                    .iter()
-                    .any(|g| g.scopes.iter().any(|s| s.key == key))
-                {
-                    live.version = live.version.wrapping_add(1);
-                }
-            }
-            Notice::Online { key, peer } => {
-                let l = &mut *live;
-                if !l.registry.grants.is_empty()
-                    && (peer.changed
-                        || l.online.get(key).is_some_and(|old| {
-                            old.fingerprint != peer.fingerprint || old.nwt_uid != peer.nwt_uid
-                        }))
-                {
-                    l.version = l.version.wrapping_add(1);
-                }
-                l.online.retain(|_, p| p.addr != peer.addr);
-                l.online.insert(key.clone(), peer.clone());
-            }
-            Notice::Offline { key, .. } => {
-                live.online.remove(key);
-            }
-            _ => {}
-        }
+        live.handle = Some(handle);
+        live.version = live.version.wrapping_add(1);
     }
     pub fn offline(&self) {
         let mut live = self.store.live.lock().unwrap();
+        live.handle = None;
+        live.version = live.version.wrapping_add(1);
         live.online.clear();
         live.active_transfers.clear();
         if live.cancel_pending() {
@@ -432,7 +473,7 @@ impl Bridge {
         can_draft: bool,
         mut rights: Rights,
     ) -> Result<Value, String> {
-        let _guard = self.changes.lock().await;
+        let _guard = self.store.changes.lock().await;
         let name = name.trim();
         if name.is_empty()
             || name.chars().count() > 32
@@ -462,7 +503,7 @@ impl Bridge {
         }
         workflow::validate(&mut rights)?;
         if can_draft && keys.iter().all(|k| k.starts_with("room:")) {
-            return Err("草稿权限需要至少选择一个单聊会话".into());
+            return Err("单聊发送权限需要至少选择一个单聊会话".into());
         }
         if (rights.can_group || rights.can_members) && !keys.iter().any(|k| k.starts_with("room:"))
         {
@@ -471,7 +512,7 @@ impl Bridge {
         if rights.can_attach
             && (!(can_draft || rights.can_group) || !(1..=8).contains(&rights.roots.len()))
         {
-            return Err("请先允许单聊或群聊草稿，并选择 1–8 个目录".into());
+            return Err("请先允许单聊或群聊发送，并选择 1–8 个目录".into());
         }
         if !rights.can_attach {
             rights.roots.clear();
@@ -573,7 +614,7 @@ impl Bridge {
         keys: &[String],
         operation: impl Future<Output = Result<T, utalk_storage::Error>>,
     ) -> Result<T, String> {
-        let _guard = self.changes.lock().await;
+        let _guard = self.store.changes.lock().await;
         let previous = {
             let mut l = self.store.live.lock().unwrap();
             let old = l.registry.clone();

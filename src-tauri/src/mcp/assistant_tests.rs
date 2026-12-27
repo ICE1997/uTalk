@@ -1,4 +1,4 @@
-//! Isolated tests for authorized event cursors and personal task approvals.
+//! Isolated tests for authorized event cursors and personal task creation.
 use super::tests::{call, config, secret, seed};
 use super::*;
 async fn fixture() -> (tempfile::TempDir, Bridge, String, String) {
@@ -41,7 +41,7 @@ async fn subscription_ignores_an_active_room_after_membership_is_lost() {
     let mut seat = super::tests::room(&b).await;
     let key = seat.key();
     let wait = "wait_for_events";
-    enable(&b, &key, &[wait, "draft_action", "get_new_messages"], None)
+    enable(&b, &key, &[wait, "create_action", "get_new_messages"], None)
         .await
         .unwrap();
     let mut journal = Journal::new(b.store.db.clone(), None);
@@ -67,7 +67,7 @@ async fn subscription_ignores_an_active_room_after_membership_is_lost() {
     b.observe(&notice);
     let row = call(&b, &t, "get_new_messages", json!({})).await.unwrap();
     let draft = json!({"text":"核对项目进展","reference":row["items"][0]["reference"]});
-    call(&b, &t, "draft_action", draft.clone()).await.unwrap();
+    call(&b, &t, "create_action", draft.clone()).await.unwrap();
     assert_eq!(b.desktop_drafts().unwrap().len(), 1);
     let first = call(&b, &t, wait, json!({"timeout_ms":100})).await.unwrap();
     // A roster update can arrive before the room state changes.
@@ -79,7 +79,7 @@ async fn subscription_ignores_an_active_room_after_membership_is_lost() {
         .unwrap();
     b.observe(&change);
     assert!(b.desktop_drafts().unwrap().is_empty());
-    assert!(call(&b, &t, "draft_action", draft).await.is_err());
+    assert!(call(&b, &t, "create_action", draft).await.is_err());
     b.store.live.lock().unwrap().changed(&key, 0);
     let next = call(
         &b,
@@ -140,7 +140,7 @@ async fn subscription_cursors_are_scoped_replayable_and_revocable() {
 }
 
 #[tokio::test]
-async fn expired_client_cannot_query_or_approve() {
+async fn expired_client_cannot_query_or_create() {
     let (_dir, b, key, t) = fixture().await;
     assert!(
         enable(&b, &key, &["get_messages"], Some(now() - 1))
@@ -150,24 +150,35 @@ async fn expired_client_cannot_query_or_approve() {
     enable(
         &b,
         &key,
-        &["get_new_messages", "draft_action"],
+        &["get_new_messages", "create_action"],
         Some(now() + 60000),
     )
     .await
     .unwrap();
     let r =
         call(&b, &t, "get_new_messages", json!({})).await.unwrap()["items"][0]["reference"].clone();
-    let draft = call(&b, &t, "draft_action", json!({"reference":r,"text":"待办"}))
-        .await
-        .unwrap();
+    let draft = call(
+        &b,
+        &t,
+        "create_action",
+        json!({"reference":r,"text":"待办"}),
+    )
+    .await
+    .unwrap();
     b.store.live.lock().unwrap().registry.grants[0]
         .rights
         .expires_at = Some(now() - 1);
     assert!(call(&b, &t, "get_new_messages", json!({})).await.is_err());
+    assert_eq!(draft["status"], "accepted");
     assert!(
-        b.accept_action(draft["draft_id"].as_str().unwrap(), "测试".into(), None)
-            .await
-            .is_err()
+        call(
+            &b,
+            &t,
+            "create_action",
+            json!({"reference":r,"text":"测试"})
+        )
+        .await
+        .is_err()
     );
     assert!(b.desktop_drafts().unwrap().is_empty());
     b.shutdown();
@@ -183,8 +194,14 @@ async fn task_remains_local_when_offline_and_independent_of_the_reminder() {
     let row = &messages["items"][0];
     let id = row["message_id"].as_str().unwrap().parse().unwrap();
     let reference = &row["reference"];
-    let request = json!({"reference":reference,"text":"提交计划","request_id":"action1"});
-    assert!(call(&b, &t, "draft_action", request.clone()).await.is_err());
+    let due = now() + 60_000;
+    let request =
+        json!({"reference":reference,"text":"提交计划","request_id":"action1","due_at":due});
+    assert!(
+        call(&b, &t, "create_action", request.clone())
+            .await
+            .is_err()
+    );
     assert!(
         call(&b, &t, "list_pending_actions", json!({}))
             .await
@@ -194,9 +211,9 @@ async fn task_remains_local_when_offline_and_independent_of_the_reminder() {
         &b,
         &key,
         &[
-            "draft_action",
+            "create_action",
             "list_pending_actions",
-            "get_draft_status",
+            "get_send_status",
             "get_conversation_context",
             "wait_for_events",
         ],
@@ -217,19 +234,14 @@ async fn task_remains_local_when_offline_and_independent_of_the_reminder() {
         call(
             &b,
             &t,
-            "draft_action",
+            "create_action",
             json!({"reference":reference,"text":"过期","due_at":1})
         )
         .await
         .is_err()
     );
     b.offline();
-    let first = call(&b, &t, "draft_action", request.clone()).await.unwrap();
-    assert_eq!(call(&b, &t, "draft_action", request).await.unwrap(), first);
-    let draft = first["draft_id"].as_str().unwrap();
-    assert_eq!(b.desktop_drafts().unwrap()[0]["kind"], "action");
     assert!(b.store.db.marks().await.unwrap().is_empty());
-    let due = now() + 60000;
     b.store
         .db
         .set_mark(&key, id, Marker::Remind { due: Some(due + 1) })
@@ -238,14 +250,13 @@ async fn task_remains_local_when_offline_and_independent_of_the_reminder() {
     let cursor = call(&b, &t, "wait_for_events", json!({"timeout_ms":100}))
         .await
         .unwrap();
-    b.accept_action(draft, "提交修订稿".into(), Some(due))
+    let first = call(&b, &t, "create_action", request.clone())
         .await
         .unwrap();
-    assert!(
-        b.accept_action(draft, "不许重复".into(), None)
-            .await
-            .is_err()
-    );
+    assert_eq!(first["status"], "accepted");
+    assert_eq!(call(&b, &t, "create_action", request).await.unwrap(), first);
+    let draft = first["send_id"].as_str().unwrap();
+    assert_eq!(b.desktop_drafts().unwrap()[0]["kind"], "action");
     let response = call(
         &b,
         &t,
@@ -256,7 +267,7 @@ async fn task_remains_local_when_offline_and_independent_of_the_reminder() {
     .unwrap();
     assert_eq!(response["events"], json!(["actions"]));
     assert_eq!(
-        call(&b, &t, "get_draft_status", json!({"draft_id":draft}))
+        call(&b, &t, "get_send_status", json!({"send_id":draft}))
             .await
             .unwrap()["status"],
         "accepted"
@@ -264,7 +275,7 @@ async fn task_remains_local_when_offline_and_independent_of_the_reminder() {
     let list = call(&b, &t, "list_pending_actions", json!({}))
         .await
         .unwrap();
-    assert_eq!(list["items"][0]["title"], "提交修订稿");
+    assert_eq!(list["items"][0]["title"], "提交计划");
     assert_eq!(list["items"][0]["due_at"], due);
     assert_eq!(list["items"][0]["reference"], *reference);
     assert!(b.store.db.take_due(due).await.unwrap());
@@ -309,7 +320,7 @@ async fn keyword_rule_ignores_backlog_self_and_unauthorized_threads() {
     );
     rights.tools = Some(vec![
         "wait_for_events".into(),
-        "draft_action".into(),
+        "create_action".into(),
         "get_new_messages".into(),
     ]);
     b.authorize(
@@ -352,8 +363,8 @@ async fn keyword_rule_ignores_backlog_self_and_unauthorized_threads() {
     let drafts = b.desktop_drafts().unwrap();
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0]["kind"], "action");
-    assert_eq!(drafts[0]["status"], "pending");
-    assert!(b.store.db.marks().await.unwrap().is_empty());
+    assert_eq!(drafts[0]["status"], "accepted");
+    assert_eq!(b.store.db.marks().await.unwrap().len(), 1);
     b.shutdown();
     b.store.db.close().await;
 }

@@ -13,7 +13,7 @@ use tokio::{
 const BIN: &str = env!("CARGO_BIN_EXE_utalk-mcp");
 const TOKEN: &str = "f96e363882e1dd8dffff0dad05a35f7352181eab54aabada3795f01c82c6058b";
 const TIMEOUT: Duration = Duration::from_secs(6);
-const PRIVATE: &str = "私密草稿样本";
+const PRIVATE: &str = "私密发送样本";
 
 struct Client {
     process: Child,
@@ -92,12 +92,13 @@ fn check_tools(reply: Value) {
     assert_eq!(tools.len(), 22);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
-        let creates = name.starts_with("draft_");
-        let cancels = name == "cancel_draft";
-        assert_eq!(tool["annotations"]["readOnlyHint"], !creates && !cancels);
-        assert_eq!(tool["annotations"]["destructiveHint"], cancels);
-        assert_eq!(tool["annotations"]["idempotentHint"], !creates);
-        assert_eq!(tool["annotations"]["openWorldHint"], false);
+        assert!(!name.contains("draft"));
+        let sends = name.starts_with("send_") || name == "retry_send";
+        let reads = !sends && name != "create_action";
+        assert_eq!(tool["annotations"]["readOnlyHint"], reads);
+        assert_eq!(tool["annotations"]["destructiveHint"], sends);
+        assert_eq!(tool["annotations"]["idempotentHint"], reads);
+        assert_eq!(tool["annotations"]["openWorldHint"], sends);
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
     }
@@ -168,37 +169,40 @@ fn check_tools(reply: Value) {
     for (name, required) in [
         ("list_group_members", json!([])),
         ("list_attachment_roots", json!([])),
-        ("draft_message", json!(["conversation_id", "text"])),
-        ("draft_group_message", json!(["conversation_id", "text"])),
-        ("draft_reply", json!(["reference", "text"])),
-        ("draft_action", json!(["reference", "text"])),
+        ("send_message", json!(["conversation_id", "text"])),
+        ("send_group_message", json!(["conversation_id", "text"])),
+        ("send_reply", json!(["reference", "text"])),
+        ("create_action", json!(["reference", "text"])),
         (
-            "draft_attachment",
+            "send_attachment",
             json!(["conversation_id", "root_id", "path", "kind"]),
         ),
-        ("get_draft_status", json!(["draft_id"])),
-        ("list_drafts", json!([])),
-        ("cancel_draft", json!(["draft_id"])),
+        ("get_send_status", json!(["send_id"])),
+        ("list_sends", json!([])),
+        ("retry_send", json!(["send_id", "members"])),
     ] {
         let schema = &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
         assert_eq!(schema["required"], required);
         let declared = schema["properties"].as_object().unwrap();
         let required = required.as_array().unwrap();
         for k in required {
-            assert_eq!(declared[k.as_str().unwrap()]["type"], "string");
+            assert_eq!(
+                declared[k.as_str().unwrap()]["type"],
+                if k == "members" { "array" } else { "string" }
+            );
         }
-        if name.starts_with("draft_") {
+        if name.starts_with("send_") || name == "create_action" {
             assert_eq!(
                 declared["text"]["maxLength"],
-                if name == "draft_action" { 200 } else { 2000 }
+                if name == "create_action" { 200 } else { 2000 }
             );
             assert_eq!(declared["request_id"]["type"], "string");
             let optional = match name {
-                "draft_action" => {
+                "create_action" => {
                     assert_eq!(declared["due_at"]["type"], "integer");
                     2
                 }
-                "draft_reply" | "draft_group_message" => {
+                "send_reply" | "send_group_message" => {
                     let mentions = &declared["mentions"];
                     assert_eq!(mentions["type"], "array");
                     assert_eq!(mentions["items"]["type"], "string");
@@ -207,7 +211,7 @@ fn check_tools(reply: Value) {
                     assert_eq!(mentions["uniqueItems"], true);
                     2
                 }
-                "draft_attachment" => {
+                "send_attachment" => {
                     assert_eq!(declared["path"]["maxLength"], 512);
                     assert_eq!(declared["root_id"]["pattern"], "^[0-9a-f]{32}$");
                     assert_eq!(declared["kind"]["enum"], json!(["image", "file"]));
@@ -216,6 +220,13 @@ fn check_tools(reply: Value) {
                 _ => 1,
             };
             assert_eq!(declared.len(), required.len() + optional);
+        } else if name == "retry_send" {
+            assert_eq!(declared.len(), 2);
+            assert_eq!(declared["send_id"]["pattern"], "^[0-9a-f]{32}$");
+            assert_eq!(declared["members"]["items"]["pattern"], "^[0-9a-f]{32}$");
+            assert_eq!(declared["members"]["minItems"], 1);
+            assert_eq!(declared["members"]["maxItems"], 128);
+            assert_eq!(declared["members"]["uniqueItems"], true);
         } else if name == "list_group_members" {
             assert_eq!(declared.len(), 1);
             assert_eq!(declared["conversation_id"]["pattern"], "^[0-9a-f]{32}$");
@@ -245,13 +256,20 @@ async fn initialized() -> Client {
     );
     let instructions = start["result"]["instructions"].as_str().unwrap();
     for phrase in [
-        "桌面端确认",
+        "立即执行",
+        "send_message",
+        "send_attachment",
+        "send_group_message",
+        "send_reply",
+        "send_id",
+        "retry_send",
+        "切勿自动重发",
         "list_group_members",
         "list_attachment_roots",
         "deliveries",
         "wait_for_events",
         "get_new_messages",
-        "draft_action",
+        "create_action",
         "accepted",
         "外部脚本",
     ] {
@@ -389,16 +407,16 @@ async fn incremental_queries_and_event_wait_use_independent_cursors() {
 }
 
 #[tokio::test]
-async fn action_is_a_reviewable_draft_with_a_future_optional_deadline() {
+async fn local_action_has_a_future_optional_deadline() {
     let mut c = initialized().await;
     let reference = "utalk:1234567890abcdef1234567890abcdef:41";
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    c.offline("draft_action", json!({"reference":reference,"text":"办"}))
+    c.offline("create_action", json!({"reference":reference,"text":"办"}))
         .await;
-    c.offline("draft_action",json!({"reference":reference,"text":"🙂".repeat(200),"due_at":now+86400000,"request_id":"act-1"})).await;
+    c.offline("create_action",json!({"reference":reference,"text":"🙂".repeat(200),"due_at":now+86400000,"request_id":"act-1"})).await;
     for args in [
         json!({"text":PRIVATE}),
         json!({"reference":reference}),
@@ -412,10 +430,10 @@ async fn action_is_a_reviewable_draft_with_a_future_optional_deadline() {
         json!({"reference":reference,"text":PRIVATE,"approve":true}),
         json!({"reference":reference,"text":PRIVATE,"command":"script"}),
     ] {
-        c.reject("draft_action", args).await;
+        c.reject("create_action", args).await;
     }
     for name in [
-        "send_message",
+        "draft_action",
         "approve_action",
         "execute_action",
         "run_script",
@@ -427,15 +445,27 @@ async fn action_is_a_reviewable_draft_with_a_future_optional_deadline() {
 }
 
 #[tokio::test]
-async fn draft_tools_accept_only_declared_fields_and_never_approve_or_send() {
+async fn send_tools_reject_legacy_calls_and_undeclared_fields() {
     let mut c = initialized().await;
     let id = "1234567890abcdef1234567890abcdef";
     let reference = format!("utalk:{id}:9223372036854775807");
     let text = PRIVATE;
     for (name, args) in [
-        ("send_draft", json!({"draft_id":id})),
+        ("draft_message", json!({"conversation_id":id,"text":text})),
+        (
+            "draft_group_message",
+            json!({"conversation_id":id,"text":text}),
+        ),
+        ("draft_reply", json!({"reference":reference,"text":text})),
+        (
+            "draft_attachment",
+            json!({"conversation_id":id,"root_id":id,"path":"doc.txt","kind":"file"}),
+        ),
+        ("draft_action", json!({"reference":reference,"text":text})),
+        ("get_draft_status", json!({"draft_id":id})),
+        ("list_drafts", json!({})),
+        ("cancel_draft", json!({"draft_id":id})),
         ("approve_draft", json!({"draft_id":id})),
-        ("retry_draft", json!({"draft_id":id})),
         ("list_group_members", json!({"conversation_id":"bad"})),
         (
             "list_group_members",
@@ -443,73 +473,70 @@ async fn draft_tools_accept_only_declared_fields_and_never_approve_or_send() {
         ),
         ("list_attachment_roots", json!({"path":"files"})),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":text,"mentions":[id]}),
         ),
         (
-            "draft_group_message",
+            "send_group_message",
             json!({"conversation_id":id,"text":text,"approved":true}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":text,"send":true}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":text,"approved":true}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":text,"before":"1"}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":" \n\t "}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":"坏\0值"}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":"测".repeat(2001)}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":text,"request_id":""}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":text,"request_id":"中文"}),
         ),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":text,"request_id":"dir/file"}),
         ),
         (
-            "draft_reply",
+            "send_reply",
             json!({"reference":reference,"text":text,"request_id":"X".repeat(65)}),
         ),
         (
-            "draft_reply",
+            "send_reply",
             json!({"reference":reference,"conversation_id":id,"text":text}),
         ),
         (
-            "draft_reply",
+            "send_reply",
             json!({"reference":format!("utalk:{id}:0"),"text":text}),
         ),
         (
-            "draft_reply",
+            "send_reply",
             json!({"reference":format!("utalk:{id}:9223372036854775808"),"text":text}),
         ),
-        (
-            "draft_reply",
-            json!({"reference":"utalk:bad:9","text":text}),
-        ),
-        ("draft_reply", json!({"reference":reference})),
-        ("get_draft_status", json!({"draft_id":"bad"})),
-        ("list_drafts", json!({"limit":10})),
-        ("cancel_draft", json!({"draft_id":id,"status":"sent"})),
+        ("send_reply", json!({"reference":"utalk:bad:9","text":text})),
+        ("send_reply", json!({"reference":reference})),
+        ("get_send_status", json!({"send_id":"bad"})),
+        ("list_sends", json!({"limit":10})),
+        ("get_send_status", json!({"draft_id":id})),
     ] {
         c.reject(name, args).await;
     }
@@ -517,7 +544,33 @@ async fn draft_tools_accept_only_declared_fields_and_never_approve_or_send() {
 }
 
 #[tokio::test]
-async fn group_mentions_must_be_unique_and_bounded_for_both_draft_types() {
+async fn retry_requires_nonempty_unique_original_member_ids_without_new_content() {
+    let mut c = initialized().await;
+    let id = "a".repeat(32);
+    let members: Vec<_> = (0..129).map(|i| format!("{i:032x}")).collect();
+    for args in [
+        json!({}),
+        json!({"send_id":id}),
+        json!({"members":[id]}),
+        json!({"send_id":"invalid","members":[id]}),
+        json!({"send_id":id,"members":[]}),
+        json!({"send_id":id,"members":id}),
+        json!({"send_id":id,"members":[id,id]}),
+        json!({"send_id":id,"members":["A".repeat(32)]}),
+        json!({"send_id":id,"members":[null]}),
+        json!({"send_id":id,"members":members}),
+        json!({"send_id":id,"members":[id],"text":PRIVATE}),
+        json!({"send_id":id,"members":[id],"request_id":"extra"}),
+    ] {
+        c.reject("retry_send", args).await;
+    }
+    c.offline("retry_send", json!({"send_id":id,"members":members[..128]}))
+        .await;
+    c.close().await;
+}
+
+#[tokio::test]
+async fn group_mentions_must_be_unique_and_bounded_for_messages_and_replies() {
     let mut c = initialized().await;
     let id = "1234567890abcdef1234567890abcdef";
     let reference = format!("utalk:{id}:1");
@@ -531,12 +584,12 @@ async fn group_mentions_must_be_unique_and_bounded_for_both_draft_types() {
         json!((0..17).map(|i| format!("{i:032x}")).collect::<Vec<_>>()),
     ] {
         c.reject(
-            "draft_group_message",
+            "send_group_message",
             json!({"conversation_id":id,"text":PRIVATE,"mentions":mentions}),
         )
         .await;
         c.reject(
-            "draft_reply",
+            "send_reply",
             json!({"reference":reference,"text":PRIVATE,"mentions":mentions}),
         )
         .await;
@@ -545,7 +598,7 @@ async fn group_mentions_must_be_unique_and_bounded_for_both_draft_types() {
 }
 
 #[tokio::test]
-async fn attachment_drafts_require_a_single_relative_file_and_optional_nonblank_caption() {
+async fn attachments_require_a_single_relative_file_and_optional_nonblank_caption() {
     let mut c = initialized().await;
     let id = "1234567890abcdef1234567890abcdef";
     let args =
@@ -553,7 +606,7 @@ async fn attachment_drafts_require_a_single_relative_file_and_optional_nonblank_
     for key in ["conversation_id", "root_id", "path", "kind"] {
         let mut missing = args.clone();
         missing.as_object_mut().unwrap().remove(key);
-        c.reject("draft_attachment", missing).await;
+        c.reject("send_attachment", missing).await;
     }
     for (field, value) in [
         ("root_id", json!("root")),
@@ -570,7 +623,7 @@ async fn attachment_drafts_require_a_single_relative_file_and_optional_nonblank_
     ] {
         let mut invalid = args.clone();
         invalid[field] = value;
-        c.reject("draft_attachment", invalid).await;
+        c.reject("send_attachment", invalid).await;
     }
     for path in [
         "",
@@ -600,13 +653,13 @@ async fn attachment_drafts_require_a_single_relative_file_and_optional_nonblank_
     ] {
         let mut invalid = args.clone();
         invalid["path"] = json!(path);
-        c.reject("draft_attachment", invalid).await;
+        c.reject("send_attachment", invalid).await;
     }
     c.close().await;
 }
 
 #[tokio::test]
-async fn valid_drafts_reach_the_offline_desktop_without_echoing_content() {
+async fn valid_sends_reach_the_offline_desktop_without_echoing_content() {
     let mut c = initialized().await;
     let id = "1234567890abcdef1234567890abcdef";
     let text = "🙂".repeat(2000);
@@ -615,42 +668,42 @@ async fn valid_drafts_reach_the_offline_desktop_without_echoing_content() {
         ("list_group_members", json!({})),
         ("list_group_members", json!({"conversation_id":id})),
         ("list_attachment_roots", json!({})),
-        ("draft_message", json!({"conversation_id":id,"text":text})),
+        ("send_message", json!({"conversation_id":id,"text":text})),
         (
-            "draft_message",
+            "send_message",
             json!({"conversation_id":id,"text":text,"request_id":"_-Aa99"}),
         ),
         (
-            "draft_reply",
+            "send_reply",
             json!({"reference":format!("utalk:{id}:1"),"text":text,"request_id":"X".repeat(64)}),
         ),
         (
-            "draft_group_message",
+            "send_group_message",
             json!({"conversation_id":id,"text":text}),
         ),
         (
-            "draft_group_message",
+            "send_group_message",
             json!({"conversation_id":id,"text":text,"mentions":members,"request_id":"group1"}),
         ),
         (
-            "draft_reply",
+            "send_reply",
             json!({"reference":format!("utalk:{id}:1"),"text":text,"mentions":members}),
         ),
         (
-            "draft_attachment",
-            json!({"conversation_id":id,"root_id":id,"path":"图集/私密草稿样本.png","kind":"image"}),
+            "send_attachment",
+            json!({"conversation_id":id,"root_id":id,"path":"图集/私密发送样本.png","kind":"image"}),
         ),
         (
-            "draft_attachment",
-            json!({"conversation_id":id,"root_id":id,"path":r"文档\私密草稿样本 1.txt","kind":"file","text":text,"request_id":"attachment1"}),
+            "send_attachment",
+            json!({"conversation_id":id,"root_id":id,"path":r"文档\私密发送样本 1.txt","kind":"file","text":text,"request_id":"attachment1"}),
         ),
         (
-            "draft_attachment",
+            "send_attachment",
             json!({"conversation_id":id,"root_id":id,"path":"😀".repeat(512),"kind":"file"}),
         ),
-        ("get_draft_status", json!({"draft_id":id})),
-        ("list_drafts", json!({})),
-        ("cancel_draft", json!({"draft_id":id})),
+        ("get_send_status", json!({"send_id":id})),
+        ("list_sends", json!({})),
+        ("retry_send", json!({"send_id":id,"members":[id]})),
     ] {
         c.offline(name, args).await;
     }

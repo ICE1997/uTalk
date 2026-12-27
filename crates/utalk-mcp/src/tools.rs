@@ -21,8 +21,8 @@ pub struct Definition {
 #[derive(Clone, Copy, PartialEq)]
 enum Effect {
     Read,
-    CreateDraft,
-    CancelDraft,
+    LocalAction,
+    Send,
 }
 
 const DIRECTORY: &[&str] = &["query", "limit", "before"];
@@ -30,9 +30,10 @@ const WINDOW: &[&str] = &["conversation_id", "since", "until", "limit", "before"
 const STATUS: [&str; 5] = ["active", "waiting", "completed", "failed", "sent"];
 const ATTACHMENT_KINDS: [&str; 2] = ["image", "file"];
 const MAX_MENTIONS: usize = 16;
+const MAX_RETRY: usize = 128;
 const MAX_PATH_CHARS: usize = 512;
 const ID_PATTERN: &str = "^[0-9a-f]{32}$";
-const ACTION: &str = "draft_action";
+const ACTION: &str = "create_action";
 pub const WAIT: &str = "wait_for_events";
 const CURSOR_LEN: usize = 128;
 const MIN_WAIT_MS: u64 = 100;
@@ -125,7 +126,7 @@ pub const ALL: &[Definition] = &[
     },
     Definition {
         name: "list_pending_actions",
-        description: "分页列出授权范围内尚未完成的本地待办。待审批的草稿请用 list_drafts 查询。",
+        description: "分页列出授权范围内尚未完成的本地待办。",
         fields: &["conversation_id", "before", "limit"],
         required: &[],
         effect: Effect::Read,
@@ -139,42 +140,42 @@ pub const ALL: &[Definition] = &[
     },
     Definition {
         name: "list_group_members",
-        description: "省略 conversation_id 时列出允许提交群聊草稿或查询成员的授权群聊，含无历史消息的群。指定 conversation_id 时须具备成员查询权限，可获取本群 member_id 用于提及。",
+        description: "省略 conversation_id 时列出允许群聊发送或查询成员的授权群聊，含无历史消息的群。指定 conversation_id 时须具备成员查询权限，可获取本群 member_id 用于提及。",
         fields: &["conversation_id"],
         required: &[],
         effect: Effect::Read,
     },
     Definition {
         name: "list_attachment_roots",
-        description: "列出允许创建附件草稿的目录，仅返回 root_id 和名称，不提供本机路径或文件列表。",
+        description: "列出允许发送附件的目录，仅返回 root_id 和名称，不提供本机路径或文件列表。",
         fields: &[],
         required: &[],
         effect: Effect::Read,
     },
     Definition {
-        name: "draft_message",
-        description: "为已授权的单聊创建文字草稿。仅在用户明确要求时使用。须由用户在 uTalk 桌面端审核并确认发送。",
+        name: "send_message",
+        description: "立即向授权单聊发送文字。仅在用户明确要求时使用，核对 conversation_id 与正文后调用。",
         fields: &["conversation_id", "text", "request_id"],
         required: &["conversation_id", "text"],
-        effect: Effect::CreateDraft,
+        effect: Effect::Send,
     },
     Definition {
-        name: "draft_group_message",
-        description: "为已授权的群聊创建文字草稿，可提及本群成员。仅在用户明确要求时使用。须由用户在 uTalk 桌面端审核并确认发送。",
+        name: "send_group_message",
+        description: "立即向授权群聊发送文字，可提及本群成员。仅在用户明确要求时使用，核对群聊、正文和提及对象后调用。",
         fields: &["conversation_id", "text", "mentions", "request_id"],
         required: &["conversation_id", "text"],
-        effect: Effect::CreateDraft,
+        effect: Effect::Send,
     },
     Definition {
-        name: "draft_reply",
-        description: "根据单聊或群聊原消息的完整 reference 创建引用回复草稿。仅群聊可提及成员。须由用户在 uTalk 桌面端审核并确认发送。",
+        name: "send_reply",
+        description: "使用原消息的完整 reference 立即发送引用回复。仅在用户明确要求时使用。单聊和群聊均可回复，仅群聊可提及成员。",
         fields: &["reference", "text", "mentions", "request_id"],
         required: &["reference", "text"],
-        effect: Effect::CreateDraft,
+        effect: Effect::Send,
     },
     Definition {
-        name: "draft_attachment",
-        description: "为已授权的单聊或群聊创建一张图片或一个文件的草稿，可附说明。仅使用用户指定的附件，须由用户在 uTalk 桌面端审核并确认发送。",
+        name: "send_attachment",
+        description: "立即向授权单聊或群聊发送一张图片或一个文件，可附说明。只发送用户明确指定的附件，调用前核对接收者与相对路径。",
         fields: &[
             "conversation_id",
             "root_id",
@@ -184,40 +185,44 @@ pub const ALL: &[Definition] = &[
             "request_id",
         ],
         required: &["conversation_id", "root_id", "path", "kind"],
-        effect: Effect::CreateDraft,
+        effect: Effect::Send,
     },
     Definition {
         name: ACTION,
-        description: "仅在用户明确要求时，依据一条已授权消息创建待办草稿。用户在 uTalk 桌面端确认后才生成本地待办。不会发送消息或执行脚本。",
+        description: "仅在用户明确要求时，依据一条授权消息立即创建本地待办。不会发送消息或执行脚本。",
         fields: &["reference", "text", "due_at", "request_id"],
         required: &["reference", "text"],
-        effect: Effect::CreateDraft,
+        effect: Effect::LocalAction,
     },
     Definition {
-        name: "get_draft_status",
-        description: "查询本客户端的草稿状态。pending 表示等待审核，accepted 表示已创建本地待办。消息的 sent 表示已发出，delivered 表示已送达。群聊可查看 deliveries 中各成员的投递状态。",
-        fields: &["draft_id"],
-        required: &["draft_id"],
+        name: "get_send_status",
+        description: "根据 send_id 查询本客户端的操作状态。accepted 表示已创建本地待办。消息的 sent 表示已发出，delivered 表示已送达。群聊可查看 deliveries 中各成员的投递状态。",
+        fields: &["send_id"],
+        required: &["send_id"],
         effect: Effect::Read,
     },
     Definition {
-        name: "list_drafts",
-        description: "列出本客户端最近 50 条草稿的标识和状态信息，不返回草稿正文。",
+        name: "list_sends",
+        description: "列出本客户端最近 50 条发送及创建待办记录的标识和状态信息，不返回正文。",
         fields: &[],
         required: &[],
         effect: Effect::Read,
     },
     Definition {
-        name: "cancel_draft",
-        description: "取消本客户端尚待用户审核的草稿。仅在用户明确要求时使用。无法撤回已发送的消息。",
-        fields: &["draft_id"],
-        required: &["draft_id"],
-        effect: Effect::CancelDraft,
+        name: "retry_send",
+        description: "立即向指定群成员补发原消息或附件。仅在用户明确要求时调用，先用 get_send_status 核对，限原投递失败、离线或中断的成员。不能变更内容或增加接收者。",
+        fields: &["send_id", "members"],
+        required: &["send_id", "members"],
+        effect: Effect::Send,
     },
 ];
 
 pub fn find(name: &str) -> Option<&'static Definition> {
     ALL.iter().find(|t| t.name == name)
+}
+
+pub fn writes(name: &str) -> bool {
+    find(name).is_some_and(|d| d.effect != Effect::Read)
 }
 
 fn positive_id(s: &str) -> bool {
@@ -237,8 +242,8 @@ pub fn valid_event_cursor(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= CURSOR_LEN && !s.chars().any(char::is_control)
 }
 
-fn valid_mentions(members: &[Value]) -> bool {
-    members.len() <= MAX_MENTIONS
+fn valid_members(members: &[Value], limit: usize) -> bool {
+    members.len() <= limit
         && members.iter().enumerate().all(|(i, member)| {
             member.as_str().is_some_and(|s| is_hex(s, 32)) && !members[..i].contains(member)
         })
@@ -301,7 +306,7 @@ impl Definition {
                     let description = if self.name == ACTION {
                         "本地待办内容，最多 200 字，不能全为空白"
                     } else {
-                        "草稿正文或附件说明，最多 2000 字，不能全为空白"
+                        "消息正文或附件说明，最多 2000 字，不能全为空白"
                     };
                     json!({"type":"string","minLength":1,"maxLength":self.text_limit(),"description":description})
                 }
@@ -313,6 +318,9 @@ impl Definition {
                 }
                 "mentions" => {
                     json!({"type":"array","items":{"type":"string","pattern":ID_PATTERN},"maxItems":MAX_MENTIONS,"uniqueItems":true,"description":"仅群聊可用。填写 list_group_members 返回的本群 member_id，最多 16 个，不可重复。"})
+                }
+                "members" => {
+                    json!({"type":"array","items":{"type":"string","pattern":ID_PATTERN},"minItems":1,"maxItems":MAX_RETRY,"uniqueItems":true,"description":"get_send_status 返回的 deliveries 中要补发的原 member_id，限失败、离线或中断的成员，不能重复。"})
                 }
                 "root_id" => {
                     json!({"type":"string","pattern":ID_PATTERN,"description":"list_attachment_roots 返回的授权目录标识"})
@@ -326,8 +334,8 @@ impl Definition {
                 "request_id" => {
                     json!({"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"本次请求的唯一标识。重试同一请求时请原样复用。"})
                 }
-                "draft_id" => {
-                    json!({"type":"string","pattern":ID_PATTERN,"description":"创建或列出草稿时返回的 draft_id"})
+                "send_id" => {
+                    json!({"type":"string","pattern":ID_PATTERN,"description":"首次操作或 list_sends 返回的 send_id"})
                 }
                 _ => unreachable!(),
             };
@@ -341,9 +349,11 @@ impl Definition {
         Tool::new(self.name, self.description, schema).with_annotations(
             ToolAnnotations::new()
                 .read_only(self.effect == Effect::Read)
-                .destructive(self.effect == Effect::CancelDraft)
-                .idempotent(self.effect != Effect::CreateDraft)
-                .open_world(false),
+                // Sending immediately discloses content to another device.
+                // request_id is optional, so a repeated call can send twice.
+                .destructive(self.effect == Effect::Send)
+                .idempotent(self.effect == Effect::Read)
+                .open_world(self.effect == Effect::Send),
         )
     }
 
@@ -373,11 +383,16 @@ impl Definition {
             "query" => value.as_str().is_some_and(|s| {
                 !s.trim().is_empty() && s.chars().count() <= 256 && !s.contains('\0')
             }),
-            "conversation_id" | "draft_id" | "root_id" => {
+            "conversation_id" | "send_id" | "root_id" => {
                 value.as_str().is_some_and(|s| is_hex(s, 32))
             }
             "reference" => value.as_str().is_some_and(valid_reference),
-            "mentions" => value.as_array().is_some_and(|a| valid_mentions(a)),
+            "mentions" => value
+                .as_array()
+                .is_some_and(|a| valid_members(a, MAX_MENTIONS)),
+            "members" => value
+                .as_array()
+                .is_some_and(|a| !a.is_empty() && valid_members(a, MAX_RETRY)),
             "path" => value.as_str().is_some_and(valid_path),
             "kind" => value
                 .as_str()

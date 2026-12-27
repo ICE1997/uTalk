@@ -2,7 +2,7 @@
 //! under the original grant and lock epoch. There is no network send path here.
 use super::*;
 
-const REQUIRES: [&str; 3] = [query::WAIT, "get_new_messages", "draft_action"];
+const REQUIRES: [&str; 3] = [query::WAIT, "get_new_messages", "create_action"];
 pub(super) fn validate(r: &mut Rights) -> Result<(), String> {
     let Some(pattern) = r.action_keyword.take() else {
         return Ok(());
@@ -18,7 +18,7 @@ pub(super) fn validate(r: &mut Rights) -> Result<(), String> {
             .as_ref()
             .is_some_and(|tools| REQUIRES.iter().all(|name| tools.iter().any(|t| t == name)))
     {
-        return Err("请为关键词规则授权事件订阅、增量查询和待办草稿，并填写 1–32 字关键词".into());
+        return Err("请为关键词规则授权事件订阅、增量查询和创建待办，并填写 1–32 字关键词".into());
     }
     r.action_keyword = Some(pattern.into());
     Ok(())
@@ -72,14 +72,14 @@ impl Live {
 }
 
 impl Store {
-    pub(super) async fn run_rules(&self) {
+    pub(super) async fn run_rules(self: &Arc<Self>) {
         let jobs = std::mem::take(&mut self.live.lock().unwrap().rules);
         for job in jobs {
             let _ = self.propose(job).await;
         }
     }
 
-    async fn propose(&self, job: Candidate) -> Result<(), String> {
+    async fn propose(self: &Arc<Self>, job: Candidate) -> Result<(), String> {
         let client = {
             let l = self.live.lock().unwrap();
             if l.version != job.version
@@ -114,7 +114,7 @@ impl Store {
             .collect();
         let request = query::Request {
             token: String::new(),
-            tool: "draft_action".into(),
+            tool: "create_action".into(),
             args: json!({
                 "reference":format!("utalk:{}:{}",job.scope.id,job.id),
                 "request_id":format!("rule_{}_{}",job.scope.id,job.id),
@@ -122,9 +122,9 @@ impl Store {
             }),
         };
         let created = self
-            .draft_command(&client, &request, job.epoch, job.version)
+            .send_command(&client, &request, job.epoch, job.version)
             .await?;
-        if let Some(id) = created["draft_id"].as_str() {
+        if let Some(id) = created["send_id"].as_str() {
             self.live.lock().unwrap().note_rule(id);
         }
         Ok(())

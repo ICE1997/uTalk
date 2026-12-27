@@ -91,7 +91,7 @@ async fn hashed_content_guard_and_modified_time_are_independently_checked() {
     assert_eq!(file.name, "测试.txt");
     assert_eq!(file.size, 6);
     assert_eq!(file.digest, <[u8; 32]>::from(Sha256::digest(b"before")));
-    assert!(file.preview().await.is_err());
+
     let guard = file.verified().await.unwrap();
     assert_eq!(guard.path(), path);
     assert_eq!(fs::read(guard.path()).unwrap(), b"before");
@@ -185,7 +185,7 @@ async fn junctions_cannot_authorize_or_redirect_an_attachment() {
 }
 
 #[tokio::test]
-async fn only_bounded_verified_raster_images_can_be_previewed() {
+async fn only_bounded_verified_raster_images_can_be_sent() {
     let (_dir, root) = fixture();
     let mut png = include_bytes!("../../../icons/icon.png").to_vec();
     let path = root.path.join("real.PNG");
@@ -193,10 +193,7 @@ async fn only_bounded_verified_raster_images_can_be_previewed() {
     let a = Attachment::inspect(&root, "real.PNG", "image")
         .await
         .unwrap();
-    assert_eq!(
-        a.preview().await.unwrap(),
-        format!("data:image/png;base64,{}", STANDARD.encode(&png))
-    );
+    assert!(a.verified().await.is_ok());
     fs::write(root.path.join("mislabelled.jpg"), &png).unwrap();
     assert!(
         Attachment::inspect(&root, "mislabelled.jpg", "image")
@@ -205,7 +202,7 @@ async fn only_bounded_verified_raster_images_can_be_previewed() {
     );
     png[16..20].copy_from_slice(&40000u32.to_be_bytes());
     fs::write(&path, png).unwrap();
-    assert!(a.preview().await.is_err());
+    assert!(a.verified().await.is_err());
     assert!(
         Attachment::inspect(&root, "real.PNG", "image")
             .await

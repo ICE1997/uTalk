@@ -17,6 +17,7 @@ mod outbox;
 mod personal;
 #[cfg(windows)]
 mod placement;
+mod room_text;
 mod selection;
 mod settings;
 #[cfg(windows)]
@@ -206,8 +207,12 @@ async fn write_events(
 ) -> Result<(), String> {
     #[cfg(windows)]
     let mut previous_document = None;
+    if let Some(bridge) = app.try_state::<mcp::Bridge>() {
+        bridge.bind_handle(handle.clone());
+    }
     let mut ready = outbox::Ready::default();
     let mut groups = group_jobs::Ready::default();
+    let mut texts = room_text::Ready::default();
     while let Some(event) = rx.recv().await {
         let notice = match journal.push(event).await {
             Ok(Some(notice)) => notice,
@@ -262,6 +267,7 @@ async fn write_events(
         }
         let _ = app.emit("utalk-event", &notice);
         groups.observe(&app, &handle, &notice);
+        texts.observe(&app, &handle, &notice);
         if let Notice::Online { key, peer } = &notice {
             outbox::flush(&app, &handle, key, peer).await;
             let notify = app.clone();
@@ -536,12 +542,8 @@ fn main() {
         })
         .invoke_handler(security::guard(tauri::generate_handler![
             mcp::attachments::mcp_pick_root,
-            mcp::drafts::mcp_drafts,
-            mcp::drafts::mcp_preview,
-            mcp::drafts::mcp_reject_many,
-            mcp::drafts::mcp_retry,
-            mcp::drafts::mcp_reject,
-            mcp::drafts::mcp_approve,
+            mcp::drafts::mcp_sends,
+            mcp::drafts::mcp_retry_send,
             mcp::mcp_status,
             mcp::mcp_toggle,
             mcp::mcp_grant,
@@ -584,6 +586,11 @@ fn main() {
             chat::reply_message,
             chat::search_messages,
             chat::around_message,
+            chat::history_day,
+            chat::history_after,
+            room_text::room_text_tasks,
+            room_text::retry_room_text,
+            room_text::cancel_room_text,
             chat::manage_messages,
             chat::muted_threads,
             chat::can_encode,

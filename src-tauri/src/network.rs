@@ -54,7 +54,7 @@ pub struct Info {
 }
 
 // Don't tear down active transfers when a DHCP/VPN change reports a
-// temporary empty adapter list. Manual refreshes and wake events bypass this.
+// temporary empty adapter list. A manual refresh always uses the latest plan.
 fn defer_change(pending: &mut bool, old: Option<&Plan>, next: &Result<Plan, String>) -> bool {
     let Some(old) = old else { return false };
     let changed = !next
@@ -135,19 +135,25 @@ impl Link {
 
     async fn check(&mut self, app: &AppHandle, wake: bool, manual: bool) {
         let Some((_, prefs)) = &self.lan else { return };
-        let retry = self.session.is_some() && !wake && !manual;
+        let retry = self.session.is_some() && !manual;
         let plan = match poll_adapters(retry, adapters).await {
             Ok(list) => prefs.plan(&list),
             Err(e) => Err(e),
         };
         if retry
+            && (!wake || plan.is_err())
             && !self.session.as_ref().is_some_and(|s| s.node.needs_rebind())
             && defer_change(&mut self.pending_change, self.plan.as_ref(), &plan)
         {
+            if wake {
+                self.recovery.wakes = self.recovery.wakes.saturating_add(1);
+            }
             return;
         }
-        self.pending_change = false;
-        self.reconcile(app, plan, wake, manual).await;
+        // DHCP or a VPN may briefly drop the interface then return on exactly
+        // the same IP. Keep live transfers but refresh stale discovery state.
+        let resumed = std::mem::take(&mut self.pending_change) && plan.is_ok();
+        self.reconcile(app, plan, wake, manual || resumed).await;
     }
 
     fn publish_status(&mut self, app: &AppHandle, rebound: bool) {
@@ -185,11 +191,13 @@ impl Link {
             && !session.node.needs_rebind()
             && old.local == plan.local
             && old.nwt == plan.nwt
-            && old.department == plan.department
             && old.bind == plan.bind
         {
-            let result = if old.targets != plan.targets {
-                session.node.set_targets(plan.targets.clone()).await
+            let result = if old.targets != plan.targets || old.department != plan.department {
+                session
+                    .node
+                    .set_discovery(plan.targets.clone(), plan.department.clone())
+                    .await
             } else if manual || wake {
                 // Healthy sockets on the same network can retain live transfers.
                 session.node.discover().await
@@ -297,12 +305,8 @@ pub async fn configure_network(
     prefs.validate(&interfaces)?;
     let mut slot = state.lock().await;
     let old = db.network().await.map_err(|e| e.to_string())?;
-    if slot.lan.is_some()
-        && (prefs.native_only != old.native_only
-            || prefs.nwt != old.nwt
-            || prefs.department != old.department)
-    {
-        return Err("修改连接模式、内网通发现或部门前请断开局域网".into());
+    if slot.lan.is_some() && (prefs.native_only != old.native_only || prefs.nwt != old.nwt) {
+        return Err("修改连接模式或内网通发现前请断开局域网".into());
     }
     if prefs.adapter != old.adapter {
         if slot.lan.is_some() {

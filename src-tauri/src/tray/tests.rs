@@ -337,6 +337,7 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
         None,
         vec![],
         Some(source(&received.key, received.id)),
+        None,
     )
     .await?;
     loop {

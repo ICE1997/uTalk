@@ -1,4 +1,4 @@
-//! Shared by one desktop approval and subsequent, separately confirmed member retries.
+//! Shared by the initial submission and subsequent explicit member retries.
 use super::*;
 use utalk_core::{
     CheckedOffer,
@@ -10,7 +10,6 @@ use uuid::Uuid;
 pub(super) struct Dispatch<'a> {
     pub owner: &'a Arc<Store>,
     pub handle: &'a Handle,
-    pub app: Option<&'a tauri::AppHandle>,
     pub proposal: &'a Draft,
     pub batch: progress::Batch,
     pub file: Option<attachments::Verified>,
@@ -18,6 +17,16 @@ pub(super) struct Dispatch<'a> {
     pub card: Option<String>,
     pub post: Option<Post>,
     pub text: String,
+}
+
+impl Store {
+    pub(super) fn retry_notice(&self, notice: Notice) {
+        self.observe(&notice);
+        let desktop = self.live.lock().unwrap().desktop.upgrade();
+        if let Some(app) = desktop {
+            let _ = app.emit("utalk-event", &notice);
+        }
+    }
 }
 
 impl Dispatch<'_> {
@@ -33,12 +42,7 @@ impl Dispatch<'_> {
             .map_err(|_| STORAGE)?;
         let mut prepared = None;
         let mut started = HashSet::new();
-        let notify = |notice: Notice| {
-            if let Some(app) = self.app {
-                app.state::<Bridge>().observe(&notice);
-                let _ = app.emit("utalk-event", &notice);
-            }
-        };
+        let notify = |notice: Notice| self.owner.retry_notice(notice);
         for job in jobs {
             let uid = job.target.uid.clone();
             if self.batch.retries.contains(&uid)

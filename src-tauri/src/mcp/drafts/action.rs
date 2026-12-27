@@ -1,4 +1,4 @@
-//! Local tasks go through a desktop-only command. No transport handle is used.
+//! Authorized local tasks never enter a network transport.
 use super::*;
 
 pub(super) fn validate_action(text: &str, due: Option<i64>) -> Result<(), String> {
@@ -40,21 +40,25 @@ impl Store {
     }
 }
 
-impl Bridge {
+impl Store {
     pub(in crate::mcp) async fn accept_action(
         &self,
         id: &str,
-        text: String,
-        due: Option<i64>,
+        epoch: u64,
+        version: u64,
     ) -> Result<(), String> {
-        validate_action(&text, due)?;
         let _guard = self.changes.lock().await;
-        let (proposal, epoch, days, version) = {
-            let mut l = self.store.live.lock().unwrap();
-            let (epoch, _) = (self.store.access)().ok_or(DENIED)?;
+        let (proposal, days) = {
+            let mut l = self.live.lock().unwrap();
+            if (self.access)().map(|a| a.0) != Some(epoch)
+                || version != l.version
+                || !l.registry.enabled
+            {
+                return Err(DENIED.into());
+            }
             l.prune();
             let d = l.find_draft(id)?.clone();
-            if d.status != Status::Pending || !d.action {
+            if d.status != Status::Preparing || !d.action {
                 return Err(INVALID.into());
             }
             let grant = l
@@ -64,19 +68,22 @@ impl Bridge {
                 .find(|g| {
                     g.id == d.owner
                         && g.active()
-                        && g.allows("draft_action")
+                        && g.allows("create_action")
                         && g.scopes.contains(&d.scope)
                 })
                 .ok_or(DENIED)?;
-            (d, epoch, grant.days, l.version)
+            (d, grant.days)
         };
+        let text = proposal.text.clone();
+        let due = proposal.due_at;
+        validate_action(&text, due)?;
         let key = &proposal.scope.key;
         let source = proposal.source().ok_or(SOURCE)?;
-        let peer = self.store.action_peer(key).await?;
-        let quote = self.store.draft_quote(key, Some(source), days).await?;
+        let peer = self.action_peer(key).await?;
+        let quote = self.draft_quote(key, Some(source), days).await?;
         {
-            let mut l = self.store.live.lock().unwrap();
-            let (current, policy) = (self.store.access)().ok_or(DENIED)?;
+            let mut l = self.live.lock().unwrap();
+            let (current, policy) = (self.access)().ok_or(DENIED)?;
             if epoch != current
                 || l.version != version
                 || !l.registry.enabled
@@ -87,13 +94,13 @@ impl Bridge {
             }
             l.prune();
             let d = l.find_draft(id)?;
-            if d.status != Status::Pending || !d.action || quote != d.quote {
+            if d.status != Status::Preparing || !d.action || quote != d.quote {
                 return Err(INVALID.into());
             }
             d.status = Status::Sending;
         }
-        let result = self.store.db.add_action(key, source, &text, due).await;
-        self.store.update(id, |d| {
+        let result = self.db.add_action(key, source, &text, due).await;
+        self.update(id, |d| {
             if result.is_ok() {
                 d.status = Status::Accepted;
                 d.due_at = due;
@@ -105,7 +112,10 @@ impl Bridge {
             }
         });
         result.map_err(|_| "未创建待办，请检查原消息是否有效或已有待办")?;
-        self.action_changed(key);
+        let mut l = self.live.lock().unwrap();
+        l.actions_changed = true;
+        l.changed(key, 3);
+        self.draft_signal.notify_one();
         Ok(())
     }
 }

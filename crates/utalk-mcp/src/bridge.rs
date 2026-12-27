@@ -1,6 +1,6 @@
 //! One authenticated request per connection. Opening the database here would bypass
 //! the desktop lock, permission checks and revocation.
-use crate::tools::{WAIT, is_hex, valid_event_cursor};
+use crate::tools::{WAIT, is_hex, valid_event_cursor, writes};
 use rmcp::model::JsonObject;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,7 +40,9 @@ struct Wakeup {
 
 const MAX_REPLY: usize = 1024 * 1024;
 const SESSION: &str = "_session";
-const ATTACHMENT: &str = "draft_attachment";
+const ATTACHMENT: &str = "send_attachment";
+const RETRY: &str = "retry_send";
+const UNKNOWN: &str = "操作结果未知，请先用 list_sends 或 get_send_status 核对，切勿自动重发";
 const INVALID: &str = "uTalk 返回的数据无效";
 const OFFLINE: &str = "无法连接桌面端，请确认 uTalk 已启动并开启 MCP 服务";
 
@@ -48,7 +50,7 @@ fn call_timeout(tool: &str) -> Duration {
     Duration::from_secs(match tool {
         SESSION => 2,
         // The desktop allows 45 s for file verification plus 3 s for pipe I/O.
-        ATTACHMENT => 55,
+        ATTACHMENT | RETRY => 55,
         // Up to 20 s of polling, plus connection and desktop IPC overhead.
         WAIT => 30,
         _ => 10,
@@ -80,7 +82,7 @@ impl Bridge {
             let connection = connect(&self.pipe, tool != SESSION);
             // Leave the full desktop deadline available after connecting. Once
             // submitted a request is never replayed, even on a broken pipe.
-            let stream = if matches!(tool, ATTACHMENT | WAIT) {
+            let stream = if matches!(tool, ATTACHMENT | RETRY | WAIT) {
                 tokio::time::timeout(Duration::from_secs(5), connection)
                     .await
                     .map_err(|_| "uTalk 连接繁忙，请求尚未提交")??
@@ -97,7 +99,8 @@ impl Bridge {
         .await
         .map_err(|_| match tool {
             WAIT => "uTalk 事件连接超时，请核对最新消息后继续等待",
-            _ => "uTalk 请求超时，操作结果未知。如涉及草稿，请先核对草稿状态。",
+            _ if writes(tool) => UNKNOWN,
+            _ => "uTalk 查询超时，请稍后重试",
         })?
     }
 }
@@ -106,24 +109,29 @@ async fn exchange(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     request: &Request<'_>,
 ) -> Result<Value, String> {
-    // The largest draft can expand to 12,000 bytes with JSON escaping.
+    // The longest message can expand to 12,000 bytes with JSON escaping.
     // Reserve the full request limit to avoid moving the token into a new buffer.
     let mut bytes = Zeroizing::new(Vec::with_capacity(16 * 1024));
     serde_json::to_writer(&mut *bytes, request).map_err(|_| "请求参数无法序列化")?;
     bytes.push(b'\n');
-    stream.write_all(&bytes).await.map_err(|_| OFFLINE)?;
-    stream.flush().await.map_err(|_| OFFLINE)?;
+    // Once submission begins, losing the response doesn't prove that the
+    // operation failed. Never replay it on a new connection.
+    let write = writes(request.tool);
+    let lost = if write { UNKNOWN } else { OFFLINE };
+    let malformed = if write { UNKNOWN } else { INVALID };
+    stream.write_all(&bytes).await.map_err(|_| lost)?;
+    stream.flush().await.map_err(|_| lost)?;
     drop(bytes);
     let mut buf = Vec::new();
     BufReader::new(stream)
         .take(MAX_REPLY as u64 + 1)
         .read_until(b'\n', &mut buf)
         .await
-        .map_err(|_| OFFLINE)?;
+        .map_err(|_| lost)?;
     if buf.len() > MAX_REPLY || buf.last() != Some(&b'\n') {
-        return Err(INVALID.into());
+        return Err(malformed.into());
     }
-    let reply: Reply = serde_json::from_slice(&buf).map_err(|_| INVALID)?;
+    let reply: Reply = serde_json::from_slice(&buf).map_err(|_| malformed)?;
     match (reply.ok, reply.data, reply.error) {
         (true, Some(data), None) if request.tool == WAIT => {
             let wakeup: Wakeup = serde_json::from_value(data).map_err(|_| INVALID)?;
@@ -134,7 +142,7 @@ async fn exchange(
         }
         (true, Some(data @ Value::Object(_)), None) => Ok(data),
         (false, None, Some(reason)) => Err(reason),
-        _ => Err(INVALID.into()),
+        _ => Err(malformed.into()),
     }
 }
 
@@ -223,7 +231,7 @@ mod tests {
         assert_eq!(call_timeout(SESSION), Duration::from_secs(2));
         for tool in crate::tools::ALL {
             let seconds = match tool.name {
-                "draft_attachment" => 55,
+                "send_attachment" | "retry_send" => 55,
                 "wait_for_events" => 30,
                 _ => 10,
             };
@@ -280,6 +288,37 @@ mod tests {
                 .unwrap_err(),
             INVALID
         );
+    }
+
+    #[tokio::test]
+    async fn lost_write_replies_are_ambiguous_and_explicit_errors_are_preserved() {
+        for name in [
+            "send_message",
+            "send_group_message",
+            "send_reply",
+            "send_attachment",
+            "retry_send",
+            "create_action",
+        ] {
+            for partial in [b"".as_slice(), b"{", b"{}\n"] {
+                assert_eq!(
+                    answer_for(name, JsonObject::new(), partial)
+                        .await
+                        .unwrap_err(),
+                    UNKNOWN
+                );
+            }
+            assert_eq!(
+                answer_for(
+                    name,
+                    JsonObject::new(),
+                    b"{\"ok\":false,\"error\":\"denied\"}\n"
+                )
+                .await
+                .unwrap_err(),
+                "denied"
+            );
+        }
     }
 
     #[tokio::test]

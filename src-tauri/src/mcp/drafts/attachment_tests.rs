@@ -30,7 +30,7 @@ async fn incoming(rx: &mut Events, stage: Stage) -> Transfer {
 }
 
 async fn status(b: &Bridge, token: &str, id: &str) -> Value {
-    let result = call(b, token, "get_draft_status", json!({"draft_id":id}))
+    let result = call(b, token, "get_send_status", json!({"send_id":id}))
         .await
         .unwrap();
     assert!(!result.to_string().contains("private-"));
@@ -39,7 +39,7 @@ async fn status(b: &Bridge, token: &str, id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn secure_attachment_approval_and_delivery() {
+async fn secure_attachment_submission_and_delivery() {
     tokio::time::timeout(Duration::from_secs(30), run())
         .await
         .expect("secure loopback timeout");
@@ -61,10 +61,11 @@ async fn run() {
     );
     b.toggle(true).await.unwrap();
     let (peer, mut receiver) = launch(Config::local("接收测试".into())).await;
-    let mut cfg = Config::local("审批测试".into());
+    let mut cfg = Config::local("发送测试".into());
     cfg.targets.push(peer.addr());
     let (host, mut sender) = launch(cfg).await;
     assert!(host.addr().ip().is_loopback() && peer.addr().ip().is_loopback());
+    b.bind_handle(host.clone());
     host.discover().await.unwrap();
     while !matches!(receiver.recv().await.unwrap(), Event::Online { .. }) {}
     let mut journal = Journal::new(db.clone(), None);
@@ -78,7 +79,7 @@ async fn run() {
         }
     };
 
-    // Permission to draft text does not grant access to local files.
+    // Permission to send text does not grant access to local files.
     let read = b
         .grant(None, "仅文字".into(), vec![key.clone()], 7, true)
         .await
@@ -113,7 +114,7 @@ async fn run() {
     fs::write(&original, b"first").unwrap();
     let mut denied = args("private-change.bin", "file");
     denied["conversation_id"] = json!(restricted);
-    assert!(call(&b, &read, "draft_attachment", denied).await.is_err());
+    assert!(call(&b, &read, "send_attachment", denied).await.is_err());
     let mut wrong = args("private-change.bin", "file");
     wrong["root_id"] = json!(identifier());
     for request in [
@@ -121,7 +122,7 @@ async fn run() {
         args(original.to_str().unwrap(), "file"),
         args("../private-change.bin", "file"),
     ] {
-        let err = call(&b, &token, "draft_attachment", request)
+        let err = call(&b, &token, "send_attachment", request)
             .await
             .unwrap_err();
         assert!(!err.contains("private-"));
@@ -130,10 +131,10 @@ async fn run() {
     for (name, expire) in [("private-change.bin", false), ("private-expire.bin", true)] {
         let file = src.join(name);
         fs::write(&file, b"first").unwrap();
-        let draft = call(&b, &token, "draft_attachment", args(name, "file"))
+        let draft = stage(&b, &token, "send_attachment", args(name, "file"))
             .await
             .unwrap();
-        let id = draft["draft_id"].as_str().unwrap();
+        let id = draft["send_id"].as_str().unwrap();
         if expire {
             b.store
                 .live
@@ -152,7 +153,8 @@ async fn run() {
                 .set_modified(mtime)
                 .unwrap();
         }
-        assert!(b.approve(&host, id.into(), String::new()).await.is_err());
+        let (_, version) = b.store.authenticate(&token).unwrap();
+        assert!(b.store.submit(id, None, 0, version).await.is_err());
         assert_eq!(
             status(&b, &token, id).await,
             if expire { "expired" } else { "cancelled" }
@@ -169,12 +171,12 @@ async fn run() {
     ] {
         let source = src.join(name);
         fs::write(&source, &bytes).unwrap();
-        let draft = call(&b, &token, "draft_attachment", args(name, kind))
+        let draft = call(&b, &token, "send_attachment", args(name, kind))
             .await
             .unwrap();
-        assert_eq!(draft["status"], "pending");
+        assert_eq!(draft["status"], "sent");
         assert!(!draft.to_string().contains("private-"));
-        let id = draft["draft_id"].as_str().unwrap();
+        let id = draft["send_id"].as_str().unwrap();
         let pending = b
             .desktop_drafts()
             .unwrap()
@@ -183,24 +185,16 @@ async fn run() {
             .unwrap();
         assert_eq!(pending["attachment"]["path"], json!(source));
         assert_eq!(pending["attachment"]["size"], bytes.len());
-        let request = json!({"draft_id":id});
+        let request = json!({"send_id":id});
         for tool in ["mcp_approve", "mcp_preview", "send_file"] {
             assert!(call(&b, &token, tool, request.clone()).await.is_err());
         }
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(75),
-                incoming(&mut receiver, Stage::Waiting),
-            )
-            .await
-            .is_err()
-        );
-        b.approve(&host, id.into(), String::new()).await.unwrap();
+
         assert_eq!(status(&b, &token, id).await, "sent");
         let item = incoming(&mut receiver, Stage::Waiting).await;
         assert_eq!(item.file.name, name);
         assert_eq!(item.file.image, kind == "image");
-        // The transfer queue must still own a read-only handle after approval.
+        // The transfer queue must still own a read-only handle after submission.
         assert!(fs::OpenOptions::new().write(true).open(&source).is_err());
         peer.accept(item.uid, dst.clone()).await.unwrap();
         let saved = incoming(&mut receiver, Stage::Completed).await;
@@ -217,9 +211,14 @@ async fn run() {
             }
         }
         assert_eq!(status(&b, &token, id).await, "delivered");
-        assert!(b.approve(&host, id.into(), String::new()).await.is_err());
+        assert_eq!(
+            call(&b, &token, "send_attachment", args(name, kind))
+                .await
+                .unwrap()["send_id"],
+            id
+        );
     }
-    let list = call(&b, &token, "list_drafts", json!({})).await.unwrap();
+    let list = call(&b, &token, "list_sends", json!({})).await.unwrap();
     assert!(!list.to_string().contains("private-"));
     host.stop().await.unwrap();
     peer.stop().await.unwrap();

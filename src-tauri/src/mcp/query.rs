@@ -1,12 +1,17 @@
 use super::*;
 use std::time::Duration;
 
-pub(super) const ATTACHMENT: &str = "draft_attachment";
+pub(super) const ATTACHMENT: &str = "send_attachment";
 pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub(super) const WAIT: &str = "wait_for_events";
 pub(super) fn known(tool: &str) -> bool {
-    tool == WAIT || TOOLS.contains(&tool) || drafts::TOOLS.contains(&tool)
+    read_tool(tool) || drafts::TOOLS.contains(&tool)
+}
+pub(super) fn read_tool(tool: &str) -> bool {
+    tool == WAIT
+        || TOOLS.contains(&tool)
+        || matches!(tool, "list_group_members" | "list_attachment_roots")
 }
 impl Grant {
     pub(super) fn active(&self) -> bool {
@@ -14,7 +19,7 @@ impl Grant {
     }
     pub(super) fn allows(&self, tool: &str) -> bool {
         self.rights.tools.as_ref().map_or(
-            !matches!(tool, "list_pending_actions" | "draft_action" | WAIT),
+            !matches!(tool, "list_pending_actions" | "create_action" | WAIT),
             |list| list.iter().any(|t| t == tool),
         )
     }
@@ -57,8 +62,8 @@ pub(super) struct Request {
 }
 impl Request {
     pub(super) fn timeout(&self) -> Duration {
-        // Local files up to 1 GiB must be read in full before a draft can exist.
-        if self.tool == ATTACHMENT {
+        // Local files up to 1 GiB must be read in full before transmission.
+        if matches!(self.tool.as_str(), ATTACHMENT | "retry_send") {
             Duration::from_secs(45)
         } else if self.tool == WAIT {
             Duration::from_secs(21)
@@ -264,7 +269,7 @@ impl Store {
         Ok(data)
     }
 
-    pub(super) async fn dispatch(&self, request: Request) -> Result<Value, String> {
+    pub(super) async fn dispatch(self: &Arc<Self>, request: Request) -> Result<Value, String> {
         let (client, version) = self.authenticate(&request.token)?;
         let epoch = (self.access)().map(|(epoch, _)| epoch);
         let draft = drafts::TOOLS.contains(&request.tool.as_str());
@@ -275,14 +280,14 @@ impl Store {
         } else if valid && !client.allows(&request.tool) {
             Err("此工具未获授权".into())
         } else if valid {
-            // Keep draft insertion in this future. A detached blocking hash can
-            // finish after timeout, but its result can no longer create a draft.
+            // Keep submission in this future. A detached blocking hash can
+            // finish after timeout, but its result can no longer start a send.
             tokio::time::timeout(request.timeout(), async {
                 if request.tool == WAIT {
                     self.wait_for_events(&client, &request.args, epoch.ok_or(DENIED)?, version)
                         .await
                 } else if draft {
-                    self.draft_command(&client, &request, epoch.ok_or(DENIED)?, version)
+                    self.send_command(&client, &request, epoch.ok_or(DENIED)?, version)
                         .await
                 } else {
                     self.query(&client, &request).await
@@ -290,8 +295,10 @@ impl Store {
             })
             .await
             .unwrap_or_else(|_| {
-                Err(if request.tool == ATTACHMENT {
-                    "附件校验超时，请先核对草稿列表，重试时复用原 request_id"
+                Err(if request.tool == "retry_send" {
+                    "重试请求超时，请先用 send_id 查询发送状态并核实接收情况"
+                } else if draft {
+                    "请求超时，请查询发送状态，重试时复用原 request_id"
                 } else {
                     "查询超时，请缩小范围"
                 }

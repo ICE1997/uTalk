@@ -82,7 +82,7 @@ pub(super) async fn launch(cfg: crate::Config) -> (crate::Handle, Events) {
 
 pub(super) async fn pair(bridge: &Bridge) -> (String, crate::Handle, crate::Handle, Events) {
     let (b, mut rb) = launch(crate::Config::local("本机测试员".into())).await;
-    let mut cfg = crate::Config::local("审批测试".into());
+    let mut cfg = crate::Config::local("发送测试".into());
     cfg.targets.push(b.addr());
     let (a, mut ra) = launch(cfg).await;
     let mut journal = Journal::new(bridge.store.db.clone(), None);
@@ -593,13 +593,14 @@ fn installed_stdio_slow_attachment() {
 
 async fn slow_attachment() {
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("approved");
+    let source = dir.path().join("authorized");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("sample.bin"), b"synthetic").unwrap();
     let db = History::open(&dir.path().join("db")).await.unwrap();
     let vault = Vault::open(dir.path()).unwrap();
     let bridge = Bridge::open(dir.path(), db.clone(), &vault);
-    let key = seed(&bridge, 4091, "测试员", "").await;
+    let (key, sender, receiver, _rx) = pair(&bridge).await;
+    bridge.bind_handle(sender.clone());
     bridge.toggle(true).await.unwrap();
     let root = Root::new(source).unwrap();
     let rights = Rights {
@@ -622,16 +623,16 @@ async fn slow_attachment() {
     // Queue the real hash behind a slow worker, independent of disk and CPU speed.
     let start = std::time::Instant::now();
     let blocker = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(11)));
-    let first = child.tool(3, "draft_attachment", args.clone());
-    assert_eq!(first["structuredContent"]["status"], "pending", "{first}");
+    let first = child.tool(3, "send_attachment", args.clone());
+    assert_eq!(first["structuredContent"]["status"], "sent", "{first}");
     assert!(start.elapsed() >= Duration::from_secs(10));
     blocker.await.unwrap();
-    let repeated = child.tool(4, "draft_attachment", args);
+    let repeated = child.tool(4, "send_attachment", args);
     assert_eq!(
-        first["structuredContent"]["draft_id"],
-        repeated["structuredContent"]["draft_id"]
+        first["structuredContent"]["send_id"],
+        repeated["structuredContent"]["send_id"]
     );
-    let drafts = child.tool(5, "list_drafts", json!({}));
+    let drafts = child.tool(5, "list_sends", json!({}));
     assert_eq!(
         drafts["structuredContent"]["items"]
             .as_array()
@@ -640,6 +641,8 @@ async fn slow_attachment() {
         1
     );
     drop(child);
+    sender.stop().await.unwrap();
+    receiver.stop().await.unwrap();
     bridge.shutdown();
     db.close().await;
 }
@@ -658,5 +661,144 @@ async fn missing_bridge_on_restart_disables_saved_listener_until_explicit_enable
     assert_eq!(unavailable.status()["enabled"], false);
     assert!(unavailable.status()["warning"].is_string());
     assert_eq!(load(exe).status()["enabled"], false);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn legacy_credentials_keep_read_scopes_but_never_inherit_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("history")).await.unwrap();
+    let load = || {
+        Bridge::load(
+            dir.path(),
+            db.clone(),
+            std::env::current_exe().unwrap(),
+            || Some((0, Policy::default())),
+        )
+    };
+    let b = load();
+    let key = seed(&b, 4410, "历史测试", "原消息").await;
+    b.toggle(true).await.unwrap();
+    let token = secret(&config(
+        &b.grant(None, "旧客户端".into(), vec![key.clone()], 7, true)
+            .await
+            .unwrap(),
+    ));
+    let id = b.store.authenticate(&token).unwrap().0.scopes[0].id.clone();
+    let restricted = secret(&config(
+        &b.grant(None, "仅旧写入".into(), vec![key.clone()], 7, true)
+            .await
+            .unwrap(),
+    ));
+    b.toggle(false).await.unwrap();
+    let mut registry = b.store.live.lock().unwrap().registry.clone();
+    registry.grants[1].rights.tools = Some(vec!["draft_message".into()]);
+    let grant = &mut registry.grants[0];
+    grant.rights = Rights {
+        tools: Some(
+            [
+                "list_contacts",
+                "get_messages",
+                "draft_message",
+                "draft_attachment",
+                "get_draft_status",
+                "draft_action",
+                "wait_for_events",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        ),
+        can_group: true,
+        can_attach: true,
+        can_members: true,
+        roots: vec![Root::new(dir.path().to_owned()).unwrap()],
+        action_keyword: Some("历史".into()),
+        ..Default::default()
+    };
+    let mut legacy = serde_json::to_value(&registry).unwrap();
+    legacy.as_object_mut().unwrap().remove("direct");
+    let sealed = protection::crypt(&serde_json::to_vec(&legacy).unwrap(), DOMAIN, true).unwrap();
+    protection::save(&b.store.file, &sealed, true).unwrap();
+    drop(b);
+    let b = load();
+    let migrated: Registry = serde_json::from_slice(
+        &protection::crypt(&std::fs::read(&b.store.file).unwrap(), DOMAIN, false).unwrap(),
+    )
+    .unwrap();
+    assert!(migrated.direct);
+    let grant = &migrated.grants[0];
+    assert!(!grant.can_draft && !grant.rights.can_group && !grant.rights.can_attach);
+    assert!(grant.rights.roots.is_empty() && grant.rights.action_keyword.is_none());
+    assert!(grant.rights.can_members);
+    assert_eq!(
+        migrated.grants[1].rights.tools.as_deref(),
+        Some([].as_slice())
+    );
+    assert_eq!(
+        grant.rights.tools.as_ref().unwrap(),
+        &["list_contacts", "get_messages", "wait_for_events"]
+    );
+    b.toggle(true).await.unwrap();
+    assert!(
+        call(&b, &restricted, "list_contacts", json!({}))
+            .await
+            .is_err()
+    );
+    let restricted_id = migrated.grants[1].id.clone();
+    let rights = Rights {
+        tools: Some(vec!["list_contacts".into()]),
+        ..Default::default()
+    };
+    b.authorize(
+        Some(restricted_id),
+        "仅新读取".into(),
+        vec![key],
+        7,
+        true,
+        rights,
+    )
+    .await
+    .unwrap();
+    let scope = call(&b, &restricted, "list_contacts", json!({}))
+        .await
+        .unwrap()["items"][0]["conversation_id"]
+        .clone();
+    assert_eq!(
+        call(
+            &b,
+            &restricted,
+            "send_message",
+            json!({"conversation_id":scope,"text":"未授权"})
+        )
+        .await
+        .unwrap_err(),
+        "此工具未获授权"
+    );
+    assert_eq!(
+        call(&b, &token, "list_contacts", json!({})).await.unwrap()["items"][0]["conversation_id"],
+        id
+    );
+    for tool in [
+        "draft_message",
+        "cancel_draft",
+        "send_message",
+        "send_group_message",
+        "send_attachment",
+        "create_action",
+        "retry_send",
+    ] {
+        assert!(
+            call(
+                &b,
+                &token,
+                tool,
+                json!({"conversation_id":id,"text":"不可发送"})
+            )
+            .await
+            .is_err()
+        );
+    }
+    b.shutdown();
     db.close().await;
 }

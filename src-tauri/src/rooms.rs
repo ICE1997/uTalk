@@ -39,6 +39,7 @@ pub async fn edit_room(state: State<'_, Connection>, edit: Edit) -> Result<(), S
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn post_room(
     state: State<'_, Connection>,
     db: State<'_, History>,
@@ -47,12 +48,21 @@ pub async fn post_room(
     reply: Option<i64>,
     mentions: Vec<String>,
     source: Option<crate::chat::ForwardSource>,
+    automatic: Option<bool>,
 ) -> Result<(), String> {
+    let forwarded = source.is_some();
     if let Some(source) = source {
         source.check(&db).await?;
     }
     let post = compose_post(&db, room, text, reply, mentions).await?;
-    node(&state).await?.post(post, None).await.map_err(err)
+    let h = node(&state).await?;
+    if forwarded {
+        h.post(post, None).await.map_err(err)
+    } else {
+        h.post_room_text(post, automatic.unwrap_or(false))
+            .await
+            .map_err(err)
+    }
 }
 
 pub(crate) async fn compose_post(
@@ -91,6 +101,17 @@ pub async fn recall_message(
     key: String,
     id: i64,
 ) -> Result<(), String> {
+    // The owner task can accept a retry just before its receipt is journaled.
+    // Do not omit that recipient from an immediate withdrawal.
+    let _guard = if key.starts_with("room:") {
+        let guard = crate::room_text::HANDOFF.lock().await;
+        if db.room_text_submitting(id).await.map_err(err)? {
+            return Err("群文字正在提交，请稍后再撤回".into());
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let message = db.get_message(&key, id).await.map_err(err)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -156,7 +177,11 @@ pub async fn recall_message(
         .await?
         .recall(room, target, peers)
         .await
-        .map_err(err)
+        .map_err(err)?;
+    if key.starts_with("room:") {
+        db.stop_room_text(&key, id).await.map_err(err)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]

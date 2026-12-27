@@ -1,11 +1,10 @@
-//! A draft only keeps metadata. Each read walks and locks the local path again,
+//! A send record only keeps metadata. Each read walks and locks the local path again,
 //! validates the file by handle, and hashes the exact bytes that will be used.
 use super::{Digest, Path, PathBuf, Root, Sha256, SystemTime, identifier};
 use crate::{
     dialogs,
     files::{IMAGE_LIMIT, preview_type},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     fs::File,
     io::{Read, Seek},
@@ -17,10 +16,10 @@ mod tests;
 
 const FILE_LIMIT: u64 = 1024 * 1024 * 1024;
 const INVALID: &str = "附件不可用，请检查授权目录、文件类型和大小";
-const CHANGED: &str = "附件已变化或不可用，请重新创建草稿";
+const CHANGED: &str = "附件已变化或不可用，请核实后重新提交";
 const DIRECTORY: &str = "请选择本机磁盘上的普通目录，不能包含链接或重解析点";
 
-// Keep one client's large files from occupying every worker or delaying approval.
+// Keep one client's large files from occupying every worker or delaying submission.
 static REQUESTS: Semaphore = Semaphore::const_new(2);
 static DESKTOP: Semaphore = Semaphore::const_new(2);
 
@@ -299,11 +298,7 @@ impl Verified {
         &self.path
     }
 
-    fn hash(
-        &mut self,
-        image: bool,
-        expected: Option<&Stamp>,
-    ) -> Option<(Stamp, [u8; 32], Vec<u8>)> {
+    fn hash(&mut self, image: bool, expected: Option<&Stamp>) -> Option<(Stamp, [u8; 32])> {
         let stamp = local::stamp(&self.file)?;
         let max = if image {
             IMAGE_LIMIT as u64
@@ -314,9 +309,8 @@ impl Verified {
             return None;
         }
         let mut hasher = Sha256::new();
-        let mut data = Vec::new();
         if image {
-            data.resize(stamp.size as usize, 0);
+            let mut data = vec![0; stamp.size as usize];
             self.file.read_exact(&mut data).ok()?;
             hasher.update(&data);
             let ext = self.path.extension()?.to_str()?.to_ascii_lowercase();
@@ -340,7 +334,7 @@ impl Verified {
             return None;
         }
         self.file.rewind().ok()?;
-        Some((stamp, hasher.finalize().into(), data))
+        Some((stamp, hasher.finalize().into()))
     }
 }
 
@@ -365,7 +359,7 @@ impl Attachment {
             if name.encode_utf16().count() > 240 {
                 return None;
             }
-            let (stamp, digest, _) = file.hash(kind == "image", None)?;
+            let (stamp, digest) = file.hash(kind == "image", None)?;
             Some(Self {
                 name,
                 kind,
@@ -379,33 +373,17 @@ impl Attachment {
         .await
     }
 
-    fn check(&self) -> Option<(Verified, Vec<u8>)> {
+    fn check(&self) -> Option<Verified> {
         let mut file = local::open(&self.path, Some((self.path.parent()?, self.parents)))?;
         if file.path != self.path {
             return None;
         }
-        let (_, digest, data) = file.hash(self.kind == "image", Some(&self.stamp))?;
-        (digest == self.digest).then_some((file, data))
+        let (_, digest) = file.hash(self.kind == "image", Some(&self.stamp))?;
+        (digest == self.digest).then_some(file)
     }
 
     pub(super) async fn verified(&self) -> Result<Verified, String> {
         let a = self.clone();
-        worker(&DESKTOP, CHANGED, move || Some(a.check()?.0)).await
-    }
-
-    pub(super) async fn preview(&self) -> Result<String, String> {
-        if self.kind != "image" {
-            return Err(INVALID.into());
-        }
-        let a = self.clone();
-        worker(&DESKTOP, CHANGED, move || {
-            let (_, data) = a.check()?;
-            let mime = preview_type(&data)?;
-            Some(format!(
-                "data:image/{mime};base64,{}",
-                STANDARD.encode(data)
-            ))
-        })
-        .await
+        worker(&DESKTOP, CHANGED, move || a.check()).await
     }
 }

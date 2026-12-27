@@ -21,6 +21,24 @@ pub async fn search_messages(db: State<'_, History>, filter: Search) -> Result<V
     db.search(filter).await.map_err(err)
 }
 #[tauri::command]
+pub async fn history_day(
+    db: State<'_, History>,
+    key: String,
+    start: i64,
+    end: i64,
+) -> Result<serde_json::Value, String> {
+    let (first, count, previous, next) = db.history_day(&key, start, end).await.map_err(err)?;
+    Ok(serde_json::json!({"first":first,"count":count,"previous":previous,"next":next}))
+}
+#[tauri::command]
+pub async fn history_after(
+    db: State<'_, History>,
+    key: String,
+    after: i64,
+) -> Result<Page, String> {
+    db.history_after(&key, after).await.map_err(err)
+}
+#[tauri::command]
 pub async fn around_message(db: State<'_, History>, key: String, id: i64) -> Result<Page, String> {
     db.around(&key, id).await.map_err(err)
 }

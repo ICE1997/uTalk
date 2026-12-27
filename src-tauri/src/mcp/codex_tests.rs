@@ -12,6 +12,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use utalk_core::{
+    Config, Event, Handle, Stage,
+    rooms::{self, Book, Seat, Update},
+};
+use utalk_storage::journal::{Journal, Notice};
 
 struct Codex {
     child: Child,
@@ -174,7 +179,19 @@ env = {{ UTALK_MCP_TOKEN = {} }}
         assert_eq!(entry["name"], c.server);
         let tools = entry["tools"].as_object().unwrap();
         assert_eq!(tools.len(), 22);
-        assert!(!tools.contains_key("send_message"));
+        for name in [
+            "send_message",
+            "send_reply",
+            "send_group_message",
+            "send_attachment",
+            "get_send_status",
+            "list_sends",
+            "retry_send",
+            "create_action",
+        ] {
+            assert!(tools.contains_key(name), "missing Codex tool {name}");
+        }
+        assert!(tools.keys().all(|name| !name.contains("draft")));
         c
     }
 
@@ -209,7 +226,8 @@ env = {{ UTALK_MCP_TOKEN = {} }}
     fn tool(&mut self, tool: &str, args: Value) -> Value {
         let response = self.call(tool, args);
         let raw = response.to_string();
-        for hidden in ["私密", "测试草稿", "合成回复"] {
+        for hidden in ["私密", "合成直发", "合成回复", "合成群消息", "合成文件.txt"]
+        {
             assert!(!raw.contains(hidden), "{tool} returned protected text");
         }
         let result = &response["result"];
@@ -248,6 +266,8 @@ async fn real_codex_stdio() {
     let vault = Vault::open(dir.path()).unwrap();
     let bridge = Bridge::open(dir.path(), db.clone(), &vault);
     let (key, sender, receiver, mut events) = tests::pair(&bridge).await;
+    assert!(sender.addr().ip().is_loopback() && receiver.addr().ip().is_loopback());
+    bridge.bind_handle(sender.clone());
     tests::seed(&bridge, 4052, "私密联系人", "本机私密消息").await;
     bridge.toggle(true).await.unwrap();
     let grant = bridge
@@ -291,19 +311,14 @@ async fn real_codex_stdio() {
     assert_eq!(codex.tool("list_mentions", json!({}))["items"], json!([]));
     assert_eq!(
         codex.call(
-            "draft_action",
+            "create_action",
             json!({"reference":reference,"text":"确认本机待办"})
         )["result"]["isError"],
         true
     );
-    let blocked = codex.call(
-        "send_message",
-        json!({"conversation_id":id,"text":"不可发送"}),
-    );
-    assert!(blocked["error"].is_object() || blocked["result"]["isError"] == true);
-    let args = json!({"conversation_id":id,"text":"测试草稿","request_id":"codex-1"});
+    let args = json!({"conversation_id":id,"text":"合成直发","request_id":"codex-1"});
     assert_eq!(
-        codex.call("draft_message", args.clone())["result"]["isError"],
+        codex.call("send_message", args.clone())["result"]["isError"],
         true
     );
     // Keep the same client connection for the permission upgrade and revocation.
@@ -321,71 +336,52 @@ async fn real_codex_stdio() {
         )
         .await
         .unwrap();
-    let message = codex.tool("draft_message", args.clone());
-    let retry = codex.tool("draft_message", args);
-    assert_eq!(retry["draft_id"], message["draft_id"]);
-    let reply = codex.tool(
-        "draft_reply",
-        json!({"reference":reference,"text":"合成回复"}),
-    );
-    assert_eq!(reply["reference"], *reference);
-    let drafts = codex.tool("list_drafts", json!({}));
-    assert_eq!(drafts["items"].as_array().unwrap().len(), 2);
-    for draft in [message, reply] {
-        assert_eq!(draft["status"], "pending");
-        assert_eq!(draft["conversation_id"], *id);
-        let args = json!({"draft_id":draft["draft_id"]});
-        assert_eq!(
-            codex.tool("get_draft_status", args.clone())["status"],
-            "pending"
-        );
-        assert_eq!(
-            codex.tool("cancel_draft", args.clone())["status"],
-            "cancelled"
-        );
-        assert_eq!(codex.tool("get_draft_status", args)["status"], "cancelled");
-    }
-    assert_eq!(db.unread_total().await.unwrap(), 2);
-    // A real Codex draft cannot select the final text or approve its own send.
-    let proposal = codex.tool(
-        "draft_reply",
-        json!({"reference":reference,"text":"测试草稿","request_id":"reviewed"}),
-    );
-    let draft_id = proposal["draft_id"].as_str().unwrap().to_string();
-    assert_eq!(bridge.desktop_drafts().unwrap()[0]["quote"], "本机合成消息");
-    assert_eq!(
-        codex.tool("get_draft_status", json!({"draft_id":draft_id}))["status"],
-        "pending"
-    );
-    bridge
-        .approve(&sender, draft_id.clone(), "桌面审核后的文字".into())
-        .await
-        .unwrap();
-    tests::expect_reply(&mut events, "桌面审核后的文字").await;
-    let status = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let status = codex.tool("get_draft_status", json!({"draft_id":draft_id}));
-            if status["status"] != "sent" {
-                break status;
+    let message = codex.tool("send_message", args.clone());
+    let retry = codex.tool("send_message", args);
+    assert!(message["send_id"].is_string());
+    assert_eq!(retry["send_id"], message["send_id"]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.recv().await {
+            if let Event::Incoming { text, .. } = event {
+                assert_eq!(text, "合成直发");
+                return;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        panic!("loopback peer stopped");
     })
     .await
     .unwrap();
-    assert_eq!(status["status"], "delivered");
-    assert!(!status.to_string().contains("桌面审核"));
-    assert!(
-        bridge
-            .approve(&sender, draft_id.clone(), "再次发送".into())
-            .await
-            .is_err()
+    let reply = codex.tool(
+        "send_reply",
+        json!({"reference":reference,"text":"合成回复"}),
     );
+    assert_eq!(reply["reference"], *reference);
+    // This also fails if the duplicate request generated another message.
+    tests::expect_reply(&mut events, "合成回复").await;
+    let sends = codex.tool("list_sends", json!({}));
+    assert_eq!(sends["items"].as_array().unwrap().len(), 2);
+    for send in [message, reply] {
+        assert_eq!(send["conversation_id"], *id);
+        assert!(matches!(
+            send["status"].as_str(),
+            Some("sent" | "sending" | "delivered")
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = codex.tool("get_send_status", json!({"send_id":send["send_id"]}));
+            if status["status"] == "delivered" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing loopback receipt");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+    assert_eq!(db.unread_total().await.unwrap(), 2);
     let rights = Rights {
         tools: Some(
             [
-                "draft_action",
-                "get_draft_status",
+                "create_action",
+                "get_send_status",
                 "list_pending_actions",
                 "wait_for_events",
             ]
@@ -408,18 +404,10 @@ async fn real_codex_stdio() {
         .unwrap();
     let watch = codex.tool("wait_for_events", json!({"timeout_ms":150}));
     let action = codex.tool(
-        "draft_action",
+        "create_action",
         json!({"reference":reference,"text":"确认本机待办"}),
     );
-    assert_eq!(action["status"], "pending");
-    bridge
-        .accept_action(
-            action["draft_id"].as_str().unwrap(),
-            "本机已核对".into(),
-            None,
-        )
-        .await
-        .unwrap();
+    assert_eq!(action["status"], "accepted");
     assert_eq!(
         codex.tool(
             "wait_for_events",
@@ -429,16 +417,92 @@ async fn real_codex_stdio() {
     );
     assert_eq!(
         codex.tool("list_pending_actions", json!({}))["items"][0]["title"],
-        "本机已核对"
+        "确认本机待办"
     );
     assert_eq!(
-        codex.tool("get_draft_status", json!({"draft_id":action["draft_id"]}))["status"],
+        codex.tool("get_send_status", json!({"send_id":action["send_id"]}))["status"],
         "accepted"
     );
     sender.stop().await.unwrap();
     receiver.stop().await.unwrap();
-    let seat = tests::room(&bridge).await;
-    let files = dir.path().join("samples");
+    bridge.offline();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        group_sends(&bridge, &db, &mut codex, &client, dir.path()),
+    )
+    .await
+    .expect("Codex loopback group timeout");
+    bridge.change(&client, false).unwrap();
+    assert_eq!(
+        codex.call("list_contacts", json!({}))["result"]["isError"],
+        true
+    );
+    drop(codex);
+    bridge.shutdown();
+    db.close().await;
+}
+
+// Every group endpoint uses a new in-memory identity and loopback-only UDP/TCP.
+async fn group_member(seat: &Seat, index: usize) -> (Handle, tests::Events) {
+    let mut local = seat.clone();
+    let member = &seat.room.members[index];
+    local.me = member.id.clone();
+    let book = Book {
+        me: local.me.clone(),
+        seats: [(seat.room.id.clone(), local)].into(),
+    };
+    let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+    let handle = rooms::start(Config::local(member.nick.clone()), book, move |e| {
+        let _ = tx.send(e);
+    })
+    .await
+    .unwrap();
+    assert!(handle.addr().ip().is_loopback());
+    (handle, events)
+}
+
+async fn observe_until(
+    bridge: &Bridge,
+    journal: &mut Journal,
+    events: &mut tests::Events,
+    done: impl Fn(&Notice) -> bool,
+) {
+    loop {
+        if let Some(notice) = journal.push(events.recv().await.unwrap()).await.unwrap() {
+            bridge.observe(&notice);
+            if done(&notice) {
+                return;
+            }
+        }
+    }
+}
+
+async fn next_message(events: &mut tests::Events) -> Update {
+    loop {
+        if let Event::Space(update) = events.recv().await.unwrap()
+            && matches!(*update, Update::Message { .. })
+        {
+            return *update;
+        }
+    }
+}
+
+async fn group_sends(bridge: &Bridge, db: &History, codex: &mut Codex, client: &str, dir: &Path) {
+    let seat = tests::room(bridge).await;
+    let (host, mut outgoing) = group_member(&seat, 0).await;
+    let (first, mut early) = group_member(&seat, 1).await;
+    bridge.bind_handle(host.clone());
+    let mut journal = Journal::new(db.clone(), None);
+    host.set_targets(vec![first.addr()]).await.unwrap();
+    observe_until(
+        bridge,
+        &mut journal,
+        &mut outgoing,
+        |n| matches!(n, Notice::Online {peer,..} if peer.addr == first.addr()),
+    )
+    .await;
+    while !matches!(early.recv().await.unwrap(), Event::Online { .. }) {}
+    let files = dir.join("samples");
     fs::create_dir(&files).unwrap();
     fs::write(files.join("合成文件.txt"), "测试附件").unwrap();
     let rights = Rights {
@@ -450,7 +514,7 @@ async fn real_codex_stdio() {
     };
     bridge
         .authorize(
-            Some(client.clone()),
+            Some(client.to_owned()),
             "Codex 测试".into(),
             vec![seat.key()],
             7,
@@ -462,23 +526,110 @@ async fn real_codex_stdio() {
     let room = codex.tool("list_group_members", json!({}))["items"][0]["conversation_id"].clone();
     let members = codex.tool("list_group_members", json!({"conversation_id":room}));
     assert_eq!(members["items"].as_array().unwrap().len(), 2);
-    let draft=codex.tool("draft_group_message",json!({"conversation_id":room,"text":"测试草稿","mentions":[members["items"][0]["member_id"]]}));
-    assert_eq!(draft["status"], "pending");
-    let roots = codex.tool("list_attachment_roots", json!({}));
-    assert!(!roots.to_string().contains("Temp"));
-    let file=codex.tool("draft_attachment",json!({"conversation_id":room,"root_id":roots["items"][0]["root_id"],"path":"合成文件.txt","kind":"file","text":"测试草稿"}));
-    assert_eq!(file["status"], "pending");
-    assert!(!file.to_string().contains("合成文件"));
-    assert_eq!(
-        bridge.desktop_drafts().unwrap()[0]["attachment"]["name"],
-        "合成文件.txt"
+    let mention = &members["items"][0]["member_id"];
+    let group = codex.tool(
+        "send_group_message",
+        json!({"conversation_id":room,"text":"合成群消息","mentions":[mention]}),
     );
-    bridge.change(&client, false).unwrap();
+    let Update::Message { text, details, .. } = next_message(&mut early).await else {
+        unreachable!()
+    };
+    assert_eq!(text, "@乙 合成群消息");
+    assert_eq!(details.mentions[0], seat.room.members[1].id);
+    observe_until(bridge, &mut journal, &mut outgoing, |n| {
+        matches!(n, Notice::Revised { .. })
+    })
+    .await;
+    let send_id = &group["send_id"];
+    let status = codex.tool("get_send_status", json!({"send_id":send_id}));
+    assert_eq!(status["status"], "partial");
+    let deliveries = &status["deliveries"];
+    assert_eq!(deliveries[0]["status"], "delivered");
+    assert_eq!(deliveries[1]["status"], "offline");
     assert_eq!(
-        codex.call("list_contacts", json!({}))["result"]["isError"],
+        codex.call("retry_send", json!({"send_id":send_id,"members":[mention]}))["result"]["isError"],
         true
     );
-    drop(codex);
-    bridge.shutdown();
-    db.close().await;
+
+    let (late, mut joined) = group_member(&seat, 2).await;
+    host.set_targets(vec![first.addr(), late.addr()])
+        .await
+        .unwrap();
+    observe_until(
+        bridge,
+        &mut journal,
+        &mut outgoing,
+        |n| matches!(n, Notice::Online {peer,..} if peer.addr == late.addr()),
+    )
+    .await;
+    while !matches!(joined.recv().await.unwrap(), Event::Online { .. }) {}
+    let retry = codex.tool(
+        "retry_send",
+        json!({"send_id":send_id,"members":[deliveries[1]["member_id"]]}),
+    );
+    assert_eq!(retry["send_id"], *send_id);
+    assert!(matches!(next_message(&mut joined).await, Update::Message {text: t,..} if t == text));
+    observe_until(bridge, &mut journal, &mut outgoing, |n| {
+        matches!(n, Notice::Revised { .. })
+    })
+    .await;
+    assert_eq!(
+        codex.tool("get_send_status", json!({"send_id":send_id}))["status"],
+        "delivered"
+    );
+    let roots = codex.tool("list_attachment_roots", json!({}));
+    assert!(!roots.to_string().contains("Temp"));
+    let file = codex.tool(
+        "send_attachment",
+        json!({
+            "conversation_id":room, "root_id":roots["items"][0]["root_id"],
+            "path":"合成文件.txt", "kind":"file"
+        }),
+    );
+    assert!(file["send_id"].is_string());
+    // The previously delivered member must receive only the attachment,
+    // never a second copy of the text after the selective retry.
+    for (receiver, events, folder) in [(&first, &mut early, "first"), (&late, &mut joined, "late")]
+    {
+        let Update::Message {
+            file: Some(offer), ..
+        } = next_message(events).await
+        else {
+            panic!("expected a single group attachment")
+        };
+        assert_eq!(offer.file.name, "合成文件.txt");
+        let dst = dir.join(folder);
+        fs::create_dir(&dst).unwrap();
+        receiver.accept(offer.uid, dst).await.unwrap();
+        loop {
+            if let Event::Transfer { item } = events.recv().await.unwrap() {
+                assert!(!matches!(
+                    item.stage,
+                    Stage::Failed | Stage::Cancelled | Stage::Rejected
+                ));
+                if item.stage == Stage::Completed {
+                    assert_eq!(fs::read_to_string(item.path.unwrap()).unwrap(), "测试附件");
+                    break;
+                }
+            }
+        }
+    }
+    observe_until(bridge, &mut journal, &mut outgoing, |n| {
+        matches!(n, Notice::Revised {message,..} if message.transfer.is_some()
+            && message.details.as_ref().is_some_and(|d| d.deliveries.len() == 2
+                && d.deliveries.iter().all(|recipient| recipient.status == "delivered")))
+    })
+    .await;
+    let sent = codex.tool("get_send_status", json!({"send_id":file["send_id"]}));
+    assert_eq!(sent["status"], "delivered");
+    let files = codex.tool("list_transfers", json!({"conversation_id":room}));
+    let card = codex.tool(
+        "get_transfer_status",
+        json!({"reference": files["items"][0]["reference"]}),
+    );
+    assert_eq!(card["items"][0]["status"], "completed");
+    assert_eq!(card["items"][0]["recipients"]["completed"], 2);
+    for h in [host, first, late] {
+        h.stop().await.unwrap();
+    }
 }

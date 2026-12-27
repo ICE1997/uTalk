@@ -1,4 +1,4 @@
-//! Drafts are local, short-lived proposals. Only desktop commands can submit one.
+//! MCP write requests execute under a desktop grant. History is bounded and local.
 //! The MCP response never includes edits, message text, device addresses or credentials.
 use super::*;
 use std::time::{Duration, Instant};
@@ -20,33 +20,33 @@ mod group_tests;
 mod tests;
 
 const TTL: Duration = Duration::from_secs(15 * 60);
-const INVALID: &str = "草稿不存在、已处理或已失效";
+const INVALID: &str = "发送记录不存在、已处理或已失效";
 const RECIPIENT: &str = "仅支持已授权的在线 uTalk 安全单聊和内网通原生单聊，请核实接收人";
 const SOURCE: &str = "原消息已变化、不可引用或超出授权范围";
 pub(super) const TOOLS: [&str; 10] = [
-    "draft_action",
+    "create_action",
     "list_group_members",
-    "draft_group_message",
+    "send_group_message",
     "list_attachment_roots",
-    "draft_attachment",
-    "draft_message",
-    "draft_reply",
-    "get_draft_status",
-    "list_drafts",
-    "cancel_draft",
+    "send_attachment",
+    "send_message",
+    "send_reply",
+    "get_send_status",
+    "list_sends",
+    "retry_send",
 ];
 
 #[derive(Serialize, PartialEq, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
 enum Status {
-    Pending,
+    #[serde(rename = "sending")]
+    Preparing,
     Sending,
     Sent,
     Delivered,
     Failed,
     Partial,
     Cancelled,
-    Rejected,
     Expired,
     Accepted,
 }
@@ -72,6 +72,8 @@ pub(super) struct Draft {
     created_at: i64,
     created: Instant,
     status: Status,
+    attempt: u64,
+    tool: String,
 }
 
 impl Draft {
@@ -89,7 +91,7 @@ impl Draft {
     }
     fn describe(&self, details: bool) -> Value {
         let mut data = json!({
-            "draft_id": self.id, "conversation_id": self.scope.id, "status": self.status,
+            "send_id": self.id, "conversation_id": self.scope.id, "status": self.status,
             "created_at": self.created_at, "expires_at": self.expires()
         });
         if self.action {
@@ -129,7 +131,7 @@ impl Draft {
             ),
         };
         let mut data = json!({
-            "id": self.id, "client": self.client, "key": self.scope.key, "name": self.peer.nick,
+            "id": self.id, "send_id": self.id, "client": self.client, "key": self.scope.key, "name": self.peer.nick,
             "address": address, "protocol": protocol, "actions": self.actions, "error":self.error,
             "text": self.text, "quote": self.quote.as_ref().map(|q| &q.excerpt), "source": self.source(),
             "created_at": self.created_at, "expires_at": self.expires(), "status": self.status,
@@ -151,7 +153,7 @@ impl Draft {
         data
     }
     fn active(&self) -> bool {
-        self.status == Status::Pending || self.progress.active()
+        self.status == Status::Preparing || self.progress.active()
     }
     fn cancel(&mut self, reason: &str) {
         self.status = Status::Cancelled;
@@ -217,16 +219,16 @@ struct Proposal {
 impl Proposal {
     fn parse(client: &Grant, req: &query::Request) -> Result<(Self, Scope, Option<i64>), String> {
         let p: Self = serde_json::from_value(req.args.clone()).map_err(|_| BAD_QUERY)?;
-        let action = req.tool == "draft_action";
+        let action = req.tool == "create_action";
         if action {
-            if req.args.get("mentions").is_some() || !client.allows("draft_action") {
+            if req.args.get("mentions").is_some() || !client.allows("create_action") {
                 return Err(PERMISSION.into());
             }
             action::validate_action(&p.text, p.due_at)?;
         } else if req.args.get("due_at").is_some() {
             return Err(BAD_QUERY.into());
         }
-        let attachment = req.tool == "draft_attachment";
+        let attachment = req.tool == "send_attachment";
         if !attachment || !p.text.is_empty() {
             validate(&p.text)?;
         }
@@ -252,10 +254,10 @@ impl Proposal {
             return Err(BAD_QUERY.into());
         }
         let (id, source) = match (&*req.tool, &p.conversation_id, &p.reference) {
-            ("draft_message" | "draft_group_message" | "draft_attachment", Some(id), None) => {
+            ("send_message" | "send_group_message" | "send_attachment", Some(id), None) => {
                 (id.as_str(), None)
             }
-            ("draft_reply" | "draft_action", None, Some(r)) => {
+            ("send_reply" | "create_action", None, Some(r)) => {
                 let (id, n) = r
                     .strip_prefix("utalk:")
                     .and_then(|s| s.split_once(':'))
@@ -279,11 +281,11 @@ impl Proposal {
             return Ok((p, scope, source));
         }
         if scope.key.starts_with("room:") {
-            if !client.rights.can_group || req.tool == "draft_message" {
+            if !client.rights.can_group || req.tool == "send_message" {
                 return Err(PERMISSION.into());
             }
         } else if !client.can_draft
-            || req.tool == "draft_group_message"
+            || req.tool == "send_group_message"
             || req.args.get("mentions").is_some()
         {
             return Err(PERMISSION.into());
@@ -344,7 +346,7 @@ impl Live {
     pub(super) fn cancel_pending(&mut self) -> bool {
         let mut cancelled = false;
         for d in &mut self.drafts {
-            if d.status == Status::Pending && !d.action {
+            if d.status == Status::Preparing && !d.action {
                 d.cancel("网络已断开");
                 cancelled = true;
             } else if d.progress.interrupt() {
@@ -367,9 +369,9 @@ impl Live {
         self.feeds.retain(|id, _| valid(id));
         let mut changed = n != self.drafts.len();
         for d in &mut self.drafts {
-            if d.status == Status::Pending && d.timed_out() {
+            if d.status == Status::Preparing && d.timed_out() {
                 d.status = Status::Expired;
-                d.record("待审已过期");
+                d.record("提交超时");
                 changed = true;
             }
         }
@@ -378,9 +380,9 @@ impl Live {
             .retain(|d| d.active() || d.created.elapsed() < Duration::from_secs(3600));
         changed || n != self.drafts.len()
     }
-    // Invalidate pending approvals even if the same address comes online again.
+    // Invalidate incomplete submissions even if the same address comes online again.
     pub(super) fn on_notice(&mut self, notice: &Notice) -> bool {
-        // Even a request that has not yet inserted its draft must not restore a
+        // Even a request that has not yet created its record must not restore a
         // just-recalled excerpt after awaiting SQLite.
         if match notice {
             Notice::Revised { message, .. } => message.recalled,
@@ -412,8 +414,11 @@ impl Live {
                 && seat.room.id == g.seat.room.id
                 && !g.matches(seat)
             {
-                if d.status == Status::Pending {
+                if d.status == Status::Preparing {
                     d.cancel(ROOM_CHANGED);
+                } else if d.progress.interrupt() {
+                    d.status = d.progress.status();
+                    d.record(ROOM_CHANGED);
                 }
                 d.progress.stale = true;
                 changed = true;
@@ -433,7 +438,7 @@ impl Live {
                 d.status = next;
                 changed = true;
             }
-            if d.status == Status::Pending
+            if d.status == Status::Preparing
                 && !d.action
                 && d.group.is_none()
                 && match notice {
@@ -456,8 +461,11 @@ impl Live {
     pub(super) fn note_rule(&mut self, id: &str) {
         if let Ok(d) = self.find_draft(id)
             && d.action
-            && d.status == Status::Pending
-            && d.actions.len() == 1
+            && d.status == Status::Accepted
+            && !d
+                .actions
+                .iter()
+                .any(|a| a["action"] == "本机关键词规则匹配")
         {
             d.record("本机关键词规则匹配");
         }
@@ -470,7 +478,101 @@ impl Live {
     }
 }
 
+#[cfg(all(test, windows))]
+async fn stage(b: &Bridge, token: &str, tool: &str, args: Value) -> Result<Value, String> {
+    let (client, version) = b.store.authenticate(token)?;
+    let epoch = (b.store.access)().ok_or(DENIED)?.0;
+    let request = query::Request {
+        token: token.into(),
+        tool: tool.into(),
+        args,
+    };
+    if !client.allows(tool) {
+        return Err(DENIED.into());
+    }
+    match b.store.prepare(&client, &request, epoch, version).await? {
+        Work::Submit(id) => Ok(b.store.live.lock().unwrap().find_draft(&id)?.summary()),
+        Work::Reply(v) => Ok(v),
+        Work::Retry(_, _) => Err(INVALID.into()),
+    }
+}
+
+enum Work {
+    Reply(Value),
+    Submit(String),
+    Retry(String, Vec<String>),
+}
+
+// Cancelling a timed-out pipe request never starts another dispatch. If it
+// reached the transport, treat its outcome as unknown and retain the ID.
+struct InFlight<'a> {
+    owner: &'a Store,
+    id: &'a str,
+    armed: bool,
+}
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.owner.update(self.id, |d| {
+                if d.status == Status::Preparing
+                    || d.progress.busy
+                    || (d.action && d.status == Status::Sending)
+                {
+                    d.progress.busy = false;
+                    d.progress.interrupt();
+                    d.progress.stale = true;
+                    d.status = Status::Failed;
+                    d.record("请求未完成，请先核实结果");
+                }
+            });
+        }
+    }
+}
+
 impl Store {
+    pub(super) async fn send_command(
+        self: &Arc<Self>,
+        client: &Grant,
+        req: &query::Request,
+        epoch: u64,
+        version: u64,
+    ) -> Result<Value, String> {
+        let (id, selection) = match self.prepare(client, req, epoch, version).await? {
+            Work::Reply(v) => return Ok(v),
+            Work::Submit(id) => (id, None),
+            Work::Retry(id, ids) => (id, Some(ids)),
+        };
+        let mut guard = InFlight {
+            owner: self,
+            id: &id,
+            armed: selection.is_none(),
+        };
+        let result = if req.tool == "create_action" {
+            self.accept_action(&id, epoch, version).await
+        } else {
+            self.submit(&id, selection, epoch, version).await
+        };
+        if let Err(e) = result {
+            let mut l = self.live.lock().unwrap();
+            let d = l.find_draft(&id)?;
+            if d.status == Status::Preparing {
+                d.status = Status::Failed;
+                d.record("未提交");
+            }
+            guard.armed = false;
+            if matches!(
+                e.as_str(),
+                DENIED | SOURCE | ROOM_CHANGED | INVALID | RECIPIENT | BAD_QUERY | PERMISSION
+            ) {
+                return Err(e);
+            }
+            return Err("提交失败，请查询发送记录并核实接收方、原消息或附件".into());
+        }
+        guard.armed = false;
+        let mut l = self.live.lock().unwrap();
+        Ok(l.find_draft(&id)?.summary())
+    }
+
     async fn draft_quote(
         &self,
         key: &str,
@@ -498,27 +600,27 @@ impl Store {
         Ok(Some(quote))
     }
 
-    pub(super) async fn draft_command(
+    async fn prepare(
         &self,
         client: &Grant,
         req: &query::Request,
         epoch: u64,
         version: u64,
-    ) -> Result<Value, String> {
+    ) -> Result<Work, String> {
         if matches!(&*req.tool, "list_attachment_roots" | "list_group_members") {
-            return self.directory_tool(client, req).await;
+            return self.directory_tool(client, req).await.map(Work::Reply);
         }
-        if !client.can_draft && !client.rights.can_group && !client.allows("draft_action") {
+        if !client.can_draft && !client.rights.can_group && !client.allows("create_action") {
             return Err(PERMISSION.into());
         }
-        let action = req.tool == "draft_action";
+        let action = req.tool == "create_action";
         let creation = if matches!(
             &*req.tool,
-            "draft_message"
-                | "draft_reply"
-                | "draft_group_message"
-                | "draft_attachment"
-                | "draft_action"
+            "send_message"
+                | "send_reply"
+                | "send_group_message"
+                | "send_attachment"
+                | "create_action"
         ) {
             let (proposal, scope, source) = Proposal::parse(client, req)?;
             let local = if action {
@@ -575,38 +677,38 @@ impl Store {
             let mut pending = 0;
             let mut mine = 0;
             for d in &l.drafts {
-                if d.status == Status::Pending {
+                if d.status == Status::Preparing {
                     pending += 1;
                 }
                 if d.owner != client.id {
                     continue;
                 }
-                if d.status == Status::Pending {
+                if d.status == Status::Preparing {
                     mine += 1;
                 }
                 let same = d.scope.id == scope.id && d.quote == quote && d.digest == digest;
                 if p.request_id.is_some() && p.request_id == d.request {
                     return if same {
-                        Ok(d.summary())
+                        Ok(Work::Reply(d.summary()))
                     } else {
-                        Err("request_id 已对应另一条草稿".into())
+                        Err("request_id 已对应另一条请求".into())
                     };
                 }
                 if same && !d.timed_out() && p.request_id.is_none() {
-                    return Ok(d.summary());
+                    return Ok(Work::Reply(d.summary()));
                 }
             }
             if l.drafts.iter().any(|d| {
                 d.owner == client.id
-                    && d.status == Status::Pending
+                    && d.status == Status::Preparing
                     && d.scope.id == scope.id
                     && d.quote == quote
                     && d.digest == digest
             }) {
-                return Err("已存在相同的待审草稿，请使用原 request_id 查询".into());
+                return Err("已存在相同的发送请求，请使用原 request_id 查询".into());
             }
             if mine >= 8 || pending >= 32 {
-                return Err("待审批草稿已满，请先在 uTalk 中处理".into());
+                return Err("并发提交过多，请稍后重试".into());
             }
             let draft = Draft {
                 id: identifier(),
@@ -620,28 +722,29 @@ impl Store {
                 group,
                 attachment: file,
                 progress: Progress::default(),
-                actions: vec![json!({"at":now(),"action":"提交审批"})],
+                actions: vec![json!({"at":now(),"action":"收到请求"})],
+                attempt: 0,
+                tool: req.tool.clone(),
                 error: None,
                 quote,
                 request: p.request_id,
                 digest,
                 created: Instant::now(),
                 created_at: now(),
-                status: Status::Pending,
+                status: Status::Preparing,
             };
-            let result = draft.summary();
+            let id = draft.id.clone();
             if l.drafts.iter().filter(|d| d.owner == client.id).count() >= 50 {
                 let pos = l
                     .drafts
                     .iter()
                     .rposition(|d| d.owner == client.id && !d.active())
-                    .ok_or("请等待草稿处理完成")?;
+                    .ok_or("请等待当前请求完成")?;
                 l.drafts.remove(pos);
             }
             l.drafts.push_front(draft);
-            l.announce_draft = true;
             self.draft_signal.notify_one();
-            return Ok(result);
+            return Ok(Work::Submit(id));
         }
 
         let args = req.args.as_object().ok_or(BAD_QUERY)?;
@@ -649,32 +752,50 @@ impl Store {
             d.owner == client.id && !policy.changed(&d.peer) && !policy.blocked(&d.peer)
         };
         match &*req.tool {
-            "list_drafts" if args.is_empty() => {
+            "list_sends" if args.is_empty() => {
                 let items: Vec<_> = l
                     .drafts
                     .iter()
                     .filter(|d| permitted(d))
                     .map(|d| d.describe(false))
                     .collect();
-                Ok(json!({"items":items}))
+                Ok(Work::Reply(json!({"items":items})))
             }
-            "get_draft_status" | "cancel_draft" if args.len() == 1 => {
+
+            "get_send_status" if args.len() == 1 => {
                 let id = args
-                    .get("draft_id")
+                    .get("send_id")
                     .and_then(Value::as_str)
                     .ok_or(BAD_QUERY)?;
                 let d = l.find_draft(id)?;
                 if !permitted(d) {
                     return Err(INVALID.into());
                 }
-                if req.tool == "cancel_draft" && d.status != Status::Cancelled {
-                    if d.status != Status::Pending {
-                        return Err(INVALID.into());
-                    }
-                    d.cancel("客户端取消");
-                    self.draft_signal.notify_one();
+                Ok(Work::Reply(d.summary()))
+            }
+            "retry_send" if args.len() == 2 => {
+                let id = args
+                    .get("send_id")
+                    .and_then(Value::as_str)
+                    .ok_or(BAD_QUERY)?;
+                let members: Vec<String> =
+                    serde_json::from_value(args.get("members").ok_or(BAD_QUERY)?.clone())
+                        .map_err(|_| BAD_QUERY)?;
+                let d = l.find_draft(id)?;
+                if !permitted(d)
+                    || !client.rights.can_group
+                    || !client.rights.can_members
+                    || !client.allows(&d.tool)
+                    || d.group.is_none()
+                    || d.action
+                    || !(1..=128).contains(&members.len())
+                    || d.progress.stale
+                    || d.progress.busy
+                    || d.attempt == 0
+                {
+                    return Err(INVALID.into());
                 }
-                Ok(d.summary())
+                Ok(Work::Retry(id.to_owned(), members))
             }
             _ => Err(BAD_QUERY.into()),
         }
@@ -690,7 +811,7 @@ impl Store {
 
 impl Bridge {
     // Serialize local deletion with the final check and submission of a reply.
-    // A failed delete leaves the original approval intact.
+    // A failed delete leaves the original request intact.
     pub(crate) async fn change_messages(
         &self,
         key: &str,
@@ -709,7 +830,7 @@ impl Bridge {
                     .map_err(|e| e.to_string());
             }
         };
-        let _guard = self.changes.lock().await;
+        let _guard = self.store.changes.lock().await;
         self.store
             .db
             .change(key, change)
@@ -738,55 +859,28 @@ impl Bridge {
             .retain(|d| !policy.changed(&d.peer) && !policy.blocked(&d.peer));
         Ok(l.drafts.iter().map(Draft::desktop).collect())
     }
-    pub(super) fn reject(&self, id: &str) -> Result<(), String> {
-        self.reject_many(&[id.to_owned()]).map(|_| ())
-    }
-    fn reject_many(&self, ids: &[String]) -> Result<usize, String> {
-        if ids.is_empty() || ids.len() > 32 || ids.iter().collect::<HashSet<_>>().len() != ids.len()
-        {
-            return Err(INVALID.into());
-        }
-        let mut l = self.store.live.lock().unwrap();
-        (self.store.access)().ok_or(DENIED)?;
-        l.prune();
-        if !ids.iter().all(|id| {
-            l.drafts
-                .iter()
-                .any(|d| d.id == *id && d.status == Status::Pending)
-        }) {
-            return Err(INVALID.into());
-        }
-        for d in l.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
-            d.status = Status::Rejected;
-            d.record("已拒绝");
-        }
-        self.store.draft_signal.notify_one();
-        Ok(ids.len())
-    }
-    #[cfg(test)]
-    pub(super) async fn approve(
-        &self,
-        handle: &Handle,
-        id: String,
-        text: String,
-    ) -> Result<(), String> {
-        self.review(handle, None, id, Some(text), None).await
-    }
-    async fn review(
-        &self,
-        handle: &Handle,
-        app: Option<&tauri::AppHandle>,
-        id: String,
-        edit: Option<String>,
+}
+
+impl Store {
+    async fn submit(
+        self: &Arc<Self>,
+        id: &str,
         selection: Option<Vec<String>>,
+        epoch: u64,
+        version: u64,
     ) -> Result<(), String> {
-        let (proposal, days, epoch) = {
-            let mut l = self.store.live.lock().unwrap();
-            let (epoch, _) = (self.store.access)().ok_or(DENIED)?;
+        let (proposal, days, handle) = {
+            let mut l = self.live.lock().unwrap();
+            if (self.access)().map(|a| a.0) != Some(epoch)
+                || l.version != version
+                || !l.registry.enabled
+            {
+                return Err(DENIED.into());
+            }
             l.prune();
-            let d = l.find_draft(&id)?.clone();
+            let d = l.find_draft(id)?.clone();
             if d.action
-                || selection.is_none() != (d.status == Status::Pending)
+                || selection.is_none() != (d.status == Status::Preparing)
                 || d.progress.busy
                 || d.progress.stale
             {
@@ -798,9 +892,9 @@ impl Bridge {
                 .iter()
                 .find(|g| g.id == d.owner && g.scopes.contains(&d.scope))
                 .ok_or(DENIED)?;
-            (d, grant.days, epoch)
+            (d, grant.days, l.handle.clone().ok_or(RECIPIENT)?)
         };
-        let mut text = edit.unwrap_or_else(|| proposal.text.clone());
+        let mut text = proposal.text.clone();
         if proposal.attachment.is_some() && text.trim().is_empty() {
             text.clear()
         } else {
@@ -812,13 +906,13 @@ impl Bridge {
             Some(f) => match f.verified().await {
                 Ok(file) => Some(file),
                 Err(e) => {
-                    let mut l = self.store.live.lock().unwrap();
-                    if let Ok(d) = l.find_draft(&id)
-                        && d.status == Status::Pending
+                    let mut l = self.live.lock().unwrap();
+                    if let Ok(d) = l.find_draft(id)
+                        && d.status == Status::Preparing
                     {
                         d.cancel("文件变化或不可用");
                         d.error = Some(e.clone());
-                        self.store.draft_signal.notify_one();
+                        self.draft_signal.notify_one();
                     }
                     return Err(e);
                 }
@@ -846,13 +940,12 @@ impl Bridge {
         };
         let _guard = self.changes.lock().await;
         let original = self
-            .store
             .draft_quote(&proposal.scope.key, proposal.source(), days)
             .await;
         let mut post = None;
         if let Some(g) = &proposal.group {
             let room = &g.seat.room;
-            let book = self.store.db.book().await.map_err(|_| STORAGE)?;
+            let book = self.db.book().await.map_err(|_| STORAGE)?;
             if !book.seats.get(&room.id).is_some_and(|s| g.matches(s)) {
                 return Err(ROOM_CHANGED.into());
             }
@@ -862,7 +955,7 @@ impl Bridge {
             };
             post = Some(
                 crate::rooms::compose_post(
-                    &self.store.db,
+                    &self.db,
                     target,
                     g.text(&text),
                     proposal.source(),
@@ -872,17 +965,18 @@ impl Bridge {
             );
         }
         let (batch, progress) = {
-            let mut l = self.store.live.lock().unwrap();
-            let (access, policy) = (self.store.access)().ok_or(DENIED)?;
-            if access != epoch || !l.registry.enabled {
+            let mut l = self.live.lock().unwrap();
+            let (access, policy) = (self.access)().ok_or(DENIED)?;
+            if access != epoch || l.version != version || !l.registry.enabled {
                 return Err(DENIED.into());
             }
             l.prune();
             let matches = proposal.group.is_some()
                 || recipient(&l, &policy, &proposal.scope).is_ok_and(|p| proposal.matches_peer(p));
-            let d = l.find_draft(&id)?;
-            if d.action
-                || selection.is_none() != (d.status == Status::Pending)
+            let d = l.find_draft(id)?;
+            if d.attempt != proposal.attempt
+                || d.action
+                || selection.is_none() != (d.status == Status::Preparing)
                 || d.progress.busy
                 || d.progress.stale
             {
@@ -892,7 +986,7 @@ impl Bridge {
                 if selection.is_none() {
                     d.cancel("接收人或引用已变化");
                 }
-                self.store.draft_signal.notify_one();
+                self.draft_signal.notify_one();
                 return Err(if matches { SOURCE } else { RECIPIENT }.into());
             }
             let inline = proposal.group.is_none()
@@ -902,7 +996,7 @@ impl Bridge {
                     .as_ref()
                     .is_some_and(|a| a.kind == "image");
             // Late receipts can change the failed parts during file verification.
-            // Never turn an approved text-only retry into an attachment send.
+            // Never turn a text-only retry into an attachment send.
             if needs_file != d.progress.needs_file(selection.as_deref()) {
                 return Err(INVALID.into());
             }
@@ -917,23 +1011,22 @@ impl Bridge {
             {
                 d.progress.merge_inline(&mut batch);
             }
+
+            d.attempt += 1;
             d.record(if selection.is_some() {
-                "确认重试所选失败成员"
-            } else if text != d.text {
-                "编辑并确认发送"
+                "重试所选失败成员"
             } else {
-                "确认发送"
+                "已授权发送"
             });
             d.status = Status::Sending;
             d.text = text.clone();
             d.error = None;
-            self.store.draft_signal.notify_one();
+            self.draft_signal.notify_one();
             (batch, d.progress.clone())
         };
         let dispatch = send::Dispatch {
-            owner: &self.store,
-            handle,
-            app,
+            owner: self,
+            handle: &handle,
             proposal: &proposal,
             batch,
             file,
@@ -942,8 +1035,14 @@ impl Bridge {
             post,
             text,
         };
+        let mut active = InFlight {
+            owner: self,
+            id,
+            armed: true,
+        };
         let result = dispatch.run().await;
-        self.store.update(&id, |d| {
+        active.armed = false;
+        self.update(id, |d| {
             d.progress.busy = false;
             if let Err(e) = &result {
                 d.error = Some(e.clone());
@@ -951,85 +1050,38 @@ impl Bridge {
             }
             d.status = d.progress.status();
         });
-        result
+
+        // Return the tracking ID even if the wire submission failed.
+        // Detailed OS errors stay in the desktop record.
+        Ok(())
     }
 }
 
 #[tauri::command]
-pub(crate) fn mcp_reject_many(
+pub(crate) async fn mcp_retry_send(
     bridge: State<'_, Bridge>,
-    ids: Vec<String>,
-) -> Result<usize, String> {
-    bridge.reject_many(&ids)
-}
-#[tauri::command]
-pub(crate) async fn mcp_preview(bridge: State<'_, Bridge>, id: String) -> Result<String, String> {
-    let read = || {
-        let mut l = bridge.store.live.lock().unwrap();
-        let (epoch, policy) = (bridge.store.access)().ok_or(DENIED)?;
-        l.prune();
-        let d = l.find_draft(&id)?;
-        if d.status != Status::Pending || policy.blocked(&d.peer) || policy.changed(&d.peer) {
-            return Err(INVALID.to_owned());
-        }
-        Ok((d.attachment.clone().ok_or(INVALID)?, epoch))
-    };
-    let (a, epoch) = read()?;
-    let data = a.preview().await?;
-    if read()?.1 != epoch {
-        return Err(DENIED.into());
-    }
-    Ok(data)
-}
-#[tauri::command]
-pub(crate) async fn mcp_retry(
-    app: tauri::AppHandle,
-    bridge: State<'_, Bridge>,
-    state: State<'_, crate::Connection>,
-    id: String,
+    send_id: String,
     members: Vec<String>,
 ) -> Result<(), String> {
-    let handle = crate::node(&state).await?;
+    let epoch = (bridge.store.access)().ok_or(DENIED)?.0;
+    let version = bridge.store.live.lock().unwrap().version;
     bridge
-        .review(&handle, Some(&app), id, None, Some(members))
+        .store
+        .submit(&send_id, Some(members), epoch, version)
         .await
 }
 
 #[tauri::command]
-pub(crate) fn mcp_drafts(bridge: State<'_, Bridge>) -> Result<Vec<Value>, String> {
+pub(crate) fn mcp_sends(bridge: State<'_, Bridge>) -> Result<Vec<Value>, String> {
     bridge.desktop_drafts()
 }
-#[tauri::command]
-pub(crate) fn mcp_reject(bridge: State<'_, Bridge>, id: String) -> Result<(), String> {
-    bridge.reject(&id)
-}
-#[tauri::command]
-pub(crate) async fn mcp_approve(
-    app: tauri::AppHandle,
-    bridge: State<'_, Bridge>,
-    state: State<'_, crate::Connection>,
-    id: String,
-    text: String,
-    due_at: Option<i64>,
-) -> Result<(), String> {
-    let action = bridge.store.live.lock().unwrap().find_draft(&id)?.action;
-    if action {
-        bridge.accept_action(&id, text, due_at).await?;
-        let _ = app.emit("utalk-reminder", ());
-        return Ok(());
-    }
-    if due_at.is_some() {
-        return Err(INVALID.into());
-    }
-    let handle = crate::node(&state).await?;
-    bridge
-        .review(&handle, Some(&app), id, Some(text), None)
-        .await
-}
 
-// A coalesced event carries no private content. Each reader goes through the lock guard.
 pub(crate) async fn monitor(app: tauri::AppHandle) {
+    let app = Arc::new(app);
     let bridge = app.state::<Bridge>();
+    // Let wire retries emit the same journal update as a desktop retry without
+    // retaining the application (which owns the bridge) inside the store.
+    bridge.store.live.lock().unwrap().desktop = Arc::downgrade(&app);
     loop {
         let signal = tokio::time::timeout(
             Duration::from_secs(15),
@@ -1038,19 +1090,15 @@ pub(crate) async fn monitor(app: tauri::AppHandle) {
         .await
         .is_ok();
         bridge.store.run_rules().await;
-        let (changed, announce) = {
+        let (changed, actions) = {
             let mut l = bridge.store.live.lock().unwrap();
-            let changed = l.prune();
-            let announce = std::mem::take(&mut l.announce_draft)
-                && l.drafts.iter().any(|d| d.status == Status::Pending);
-            (changed, announce)
+            (l.prune(), std::mem::take(&mut l.actions_changed))
         };
         if signal || changed {
-            let _ = app.emit("mcp-drafts", ());
+            let _ = app.emit("mcp-sends", ());
         }
-        if announce && (bridge.store.access)().is_some() {
-            #[cfg(windows)]
-            crate::tray::approval(&app);
+        if actions {
+            let _ = app.emit("utalk-reminder", ());
         }
     }
 }
