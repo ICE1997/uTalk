@@ -1,5 +1,5 @@
 //! Local read models. Runtime transfer plans are omitted on serialization.
-use crate::{Peer, Transfer, rooms};
+use crate::{DocumentId, Peer, Transfer, rooms};
 use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplyRef {
@@ -12,6 +12,9 @@ pub struct ReplyRef {
 #[serde(bound(serialize = ""))]
 pub struct Message<Plan> {
     pub device: Option<String>,
+    /// Classic direct text segments and inline images share this identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<DocumentId>,
     pub details: Option<Box<rooms::Details>>,
     pub recalled: bool,
     pub id: i64,

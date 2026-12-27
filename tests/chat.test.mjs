@@ -158,6 +158,7 @@ function desktop() {
         at: Date.now(),
         transfer: i === 1 ? photo : null,
         device: !mine && i === 2 ? device + ":t2" : device,
+        document_id: device,
       };
       (messages[key] ??= []).push(message);
       announce({ type: "message", key, message });
@@ -1021,9 +1022,9 @@ function desktop() {
         }
         case "recall_message": {
           const m = messages[key].find((m) => m.id === args.id);
-          if (m.device?.startsWith("nwt:")) {
+          if (m.document_id) {
             for (const sibling of messages[key].filter(
-              (v) => v.device === m.device,
+              (v) => v.document_id === m.document_id,
             )) {
               announce({
                 type: "revised",

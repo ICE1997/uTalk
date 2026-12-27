@@ -79,8 +79,7 @@ export function mayRecall(m: Message, nativeRoom = false) {
         m.transfer.file.image &&
         !m.transfer.folder &&
         !!m.transfer.classic_document &&
-        m.device?.startsWith("nwt:") &&
-        m.device.split(":")[2] === m.transfer.classic_document) ||
+        m.document_id?.endsWith(`:${m.transfer.classic_document}`)) ||
       (nativeRoom &&
         !!m.transfer.classic_document &&
         m.transfer.classic_document ===
@@ -494,7 +493,7 @@ export function ConfirmAction({
           <DialogTitle>{titles[action]}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {action === "recall"
-              ? items[0]?.device?.startsWith("nwt:") && !items[0]?.details
+              ? items[0]?.document_id && !items[0]?.details
                 ? "这条单聊消息中的文字和图片将一起撤回。对方已保存的副本仍会保留。"
                 : items[0]?.details?.document
                   ? "这段文字和图片属于同一条群图文，将一起撤回。已保存的文件和离线副本仍会保留。"

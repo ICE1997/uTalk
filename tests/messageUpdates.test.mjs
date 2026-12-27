@@ -77,8 +77,8 @@ test("相册最多九张，搜索、原生图文边界、未读和撤回定位�
   assert.deepEqual(sizes(timeline(images, { firstUnread: 4 })), [3, 7]);
   assert.equal(timeline(images, { searching: true }).length, 10);
   const doc = [
-    { ...photo(2), device: "nwt:abc:1:0" },
-    { ...message(3), device: "nwt:abc:1:1" },
+    { ...photo(2), document_id: "doc" },
+    { ...message(3), document_id: "doc" },
   ];
   assert.deepEqual(sizes(timeline([photo(1), ...doc, photo(4)])), [1, 2, 1]);
   const recalled = doc.map((m) => ({ ...m, recalled: true }));

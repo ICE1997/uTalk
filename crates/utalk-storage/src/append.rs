@@ -241,6 +241,7 @@ impl History {
             None => (content.text, None),
         };
         Ok(Message {
+            document_id: content.device.as_deref().and_then(DocumentId::parse),
             device: content.device,
             details: content.details,
             recalled: false,

@@ -39,6 +39,7 @@ async fn interleaved_documents_keep_legacy_segment_ids_and_replay_scope() {
     }
     let document = "Ab".repeat(16);
     let scope = DocumentId::from_parts(&uid, &document).unwrap();
+    let second = DocumentId::from_parts(b.nwt_uid.as_deref().unwrap(), &document).unwrap();
     let segment = |peer: &Peer, position| Event::Incoming {
         addr: peer.addr,
         id: 7,
@@ -54,11 +55,15 @@ async fn interleaved_documents_keep_legacy_segment_ids_and_replay_scope() {
         },
         segment(&a, u16::MAX),
     ];
-    for event in events {
-        assert!(matches!(
-            journal.push(event).await.unwrap(),
-            Some(Notice::Message { .. })
-        ));
+    for (event, expected) in events.into_iter().zip([&scope, &second, &scope, &scope]) {
+        let Some(Notice::Message { message, .. }) = journal.push(event).await.unwrap() else {
+            panic!("missing live segment");
+        };
+        assert_eq!(message.document_id.as_ref(), Some(expected));
+        assert_eq!(
+            serde_json::to_value(message).unwrap()["document_id"],
+            expected.as_str()
+        );
     }
     drop(journal);
     db.close().await;
@@ -71,7 +76,11 @@ async fn interleaved_documents_keep_legacy_segment_ids_and_replay_scope() {
     for (message, n) in messages.iter().zip([0, 0, u16::MAX]) {
         let device = message.device.as_deref().unwrap();
         assert_eq!(device, scope.segment(n));
-        assert_eq!(DocumentId::parse(device).as_ref(), Some(&scope));
+        assert_eq!(message.document_id.as_ref(), Some(&scope));
+        assert_eq!(
+            serde_json::to_value(message).unwrap()["document_id"],
+            scope.as_str()
+        );
     }
     let mut journal = Journal::new(db.clone(), None);
     journal
@@ -82,6 +91,48 @@ async fn interleaved_documents_keep_legacy_segment_ids_and_replay_scope() {
     assert_eq!(db.mark_read(&key, messages[1].id).await.unwrap(), 0);
     assert_eq!(db.mark_read(&key, messages[2].id).await.unwrap(), 1);
     assert_eq!(db.unread_total().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn ordinary_devices_do_not_export_document_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("events.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let mut sender = peer(1, &"a".repeat(32));
+    for node in [
+        None,
+        Some("b".repeat(32)),
+        Some("nwt:invalid:device".into()),
+    ] {
+        sender.node.clone_from(&node);
+        journal
+            .push(Event::Online {
+                peer: sender.clone(),
+            })
+            .await
+            .unwrap();
+        let event = Event::Incoming {
+            addr: sender.addr,
+            id: 7,
+            text: "无图文标识".into(),
+            document: None,
+            segment: 0,
+        };
+        let Some(Notice::Message { key, message }) = journal.push(event).await.unwrap() else {
+            panic!("missing ordinary message");
+        };
+        let stored = db.get_message(&key, message.id).await.unwrap();
+        for item in [message, stored] {
+            assert_eq!(item.device, node);
+            assert!(item.document_id.is_none());
+            assert!(
+                serde_json::to_value(item)
+                    .unwrap()
+                    .get("document_id")
+                    .is_none()
+            );
+        }
+    }
 }
 
 #[tokio::test]

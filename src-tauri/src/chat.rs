@@ -422,6 +422,7 @@ mod tests {
         };
         let m = Message {
             device: None,
+            document_id: None,
             details: None,
             recalled: false,
             id: 3,

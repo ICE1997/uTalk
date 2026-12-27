@@ -2,7 +2,7 @@
 use crate::{History, Message, PAGE_SIZE, Page, ReplyRef, Result, Thread};
 use sqlx::{Row, sqlite::SqliteRow};
 use utalk_core::Transfer;
-use utalk_domain::rooms::Details;
+use utalk_domain::{DocumentId, rooms::Details};
 
 pub(super) fn native_sent(details: Option<&Details>) -> bool {
     details.is_some_and(|d| d.deliveries.iter().any(|r| r.status == "sent"))
@@ -27,8 +27,10 @@ pub(super) fn message(row: &SqliteRow) -> Result<Message> {
     } else {
         row.try_get("status")?
     };
+    let device: Option<String> = row.try_get("device")?;
     Ok(Message {
-        device: row.try_get("device")?,
+        document_id: device.as_deref().and_then(DocumentId::parse),
+        device,
         recalled: row.try_get("recalled")?,
         details,
         id: row.try_get("id")?,

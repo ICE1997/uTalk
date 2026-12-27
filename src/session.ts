@@ -193,6 +193,7 @@ export function activeRecord(r: TransferRecord) {
 }
 export type Message = {
   device?: string | null;
+  document_id?: string;
   details?: PostDetails;
   recalled?: boolean;
   starred?: boolean;

@@ -15,8 +15,10 @@ fn member(name: &str) -> Member {
 
 fn seat(native: bool) -> Seat {
     let me = member("本机");
-    let mut classic = Classic::default();
-    classic.synced = true;
+    let classic = Classic {
+        synced: true,
+        ..Default::default()
+    };
     Seat {
         me: me.id.clone(),
         state: State::Active,

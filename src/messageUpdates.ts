@@ -1,9 +1,7 @@
 import type { Message, Session, Transfer } from "./session";
 
 export function directDocument(m: Message) {
-  return !m.details && m.device?.startsWith("nwt:")
-    ? m.device.split(":").slice(0, 3).join(":")
-    : undefined;
+  return m.details ? undefined : m.document_id;
 }
 
 export function mergeMessages(older: Message[], latest: Message[]) {

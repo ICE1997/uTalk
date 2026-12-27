@@ -349,6 +349,7 @@ mod tests {
     fn withdrawn(id: &str, document: Option<&str>) -> Message {
         Message {
             device: None,
+            document_id: None,
             details: Some(Box::new(Details {
                 document: document.map(str::to_owned),
                 id: id.into(),
