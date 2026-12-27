@@ -13,9 +13,9 @@ export type Appearance = {
 };
 export const defaults: Appearance = {
   theme: "system",
-  font: 16,
+  font: 14,
   compact: false,
-  width: 286,
+  width: 300,
 };
 const key = "utalk.appearance.v1";
 const orderKey = "utalk.pins.v1";

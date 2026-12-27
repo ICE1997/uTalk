@@ -6,6 +6,7 @@ import {
 import { type Item } from "./QueuedTexts";
 import { MoveHint } from "@/features/settings/Relocation";
 import { DeviceBadge } from "@/components/shared/DeviceBadge";
+import { avatarTone } from "@/stores/appearance";
 import {
   PanelRight,
   UsersRound,
@@ -75,6 +76,18 @@ export function ConversationHeader({
       >
         <ArrowLeft />
       </Button>
+      <span
+        className="avatar"
+        aria-hidden
+        data-tone={contact.seat ? "group" : avatarTone(displayName(contact))}
+      >
+        {contact.seat ? (
+          <UsersRound className="size-5" />
+        ) : (
+          Array.from(displayName(contact))[0]
+        )}
+        <i data-active={contact.online && canText(contact)} />
+      </span>
       <div className="min-w-0 flex-1">
         <h2 className="truncate" title={contact.nick}>
           {displayName(contact)}{" "}

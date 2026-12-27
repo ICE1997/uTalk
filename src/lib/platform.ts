@@ -9,3 +9,7 @@ export const mod = isMac ? "⌘" : "Ctrl";
 
 /** Where the background icon lives: the Windows tray or the macOS menu bar. */
 export const tray = isMac ? "菜单栏" : "托盘";
+
+// Platform-specific type and window chrome key off this attribute.
+if (typeof document !== "undefined")
+  document.documentElement.dataset.platform = isMac ? "mac" : "win";

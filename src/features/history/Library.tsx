@@ -13,11 +13,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
+import { DialogTitle } from "@/components/ui/dialog";
 import type { Message } from "@/types/session";
 import { displayName, displayEndpoint, useSession } from "@/stores/session";
 import { isImage } from "@/components/shared/ImagePreview";
@@ -118,6 +114,7 @@ function Results({
             <button
               key={p.key}
               className="result-row w-full"
+              data-result
               onClick={() => open(p.key)}
             >
               <span className="result-icon">
@@ -153,6 +150,7 @@ function Results({
           <div className="result-row" key={m.id}>
             <button
               className="flex flex-1 items-center gap-3 min-w-0 text-left"
+              data-result
               onClick={() => open(key, m.id)}
             >
               <span className="result-icon">
@@ -227,28 +225,53 @@ export function Library({
 }) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<Kind>("all");
-  const Icon = starred ? Star : Search;
+  const field = (
+    <Input
+      autoFocus
+      type="search"
+      aria-label={starred ? "搜索收藏" : "全局搜索"}
+      placeholder={starred ? "搜索" : "搜索联系人、消息、文件"}
+      value={query}
+      onChange={(e) => setQuery(e.target.value)}
+    />
+  );
   return (
-    <>
-      <DialogHeader className="pr-6">
-        <DialogTitle className="flex items-center gap-2">
-          <Icon className="size-5 text-primary" />
-          {starred ? "收藏夹" : "全局搜索"}
-        </DialogTitle>
-        <DialogDescription>
-          选择一条记录，查看原会话和前后消息。
-        </DialogDescription>
-      </DialogHeader>
-      <Input
-        autoFocus
-        type="search"
-        aria-label={starred ? "搜索收藏" : "全局搜索"}
-        placeholder={
-          starred ? "搜索收藏的消息和文件" : "搜索联系人、消息、文件…"
-        }
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
+    <div
+      className="palette"
+      data-kind={starred ? "stars" : "search"}
+      // ↑↓ walk the results from the field; Enter opens the focused one.
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        const rows = Array.from(
+          e.currentTarget.querySelectorAll<HTMLElement>("[data-result]"),
+        );
+        const field = e.currentTarget.querySelector<HTMLElement>("input");
+        const all = field ? [field, ...rows] : rows;
+        const at = all.indexOf(document.activeElement as HTMLElement);
+        const next = all[at + (e.key === "ArrowDown" ? 1 : -1)];
+        if (!next) return;
+        e.preventDefault();
+        next.focus();
+      }}
+    >
+      {starred ? (
+        <>
+          <div className="palette-title">
+            <DialogTitle>收藏夹</DialogTitle>
+          </div>
+          <label className="palette-field palette-filter">
+            <Search aria-hidden />
+            {field}
+          </label>
+        </>
+      ) : (
+        <label className="palette-field">
+          <DialogTitle className="sr-only">全局搜索</DialogTitle>
+          <Search aria-hidden />
+          {field}
+          <kbd>Esc</kbd>
+        </label>
+      )}
       <div className="task-toggle">
         {(Object.keys(kinds) as Kind[])
           .filter((k) => !starred || k !== "contacts")
@@ -269,6 +292,13 @@ export function Library({
         starred={starred}
         open={open}
       />
-    </>
+      {!starred && (
+        <footer className="palette-keys">
+          <span>↑↓ 选择</span>
+          <span>↵ 打开</span>
+          <span>支持拼音和首字母</span>
+        </footer>
+      )}
+    </div>
   );
 }

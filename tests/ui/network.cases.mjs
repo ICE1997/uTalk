@@ -21,7 +21,8 @@ test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可�
   await page.evaluate(() => window.loseNetwork());
   await welcome.getByText("网卡不可用").waitFor();
   await click("立即重试");
-  await welcome.getByText("局域网已连接").waitFor();
+  // Back online, a narrow window shows the list again.
+  await page.locator(".self-card").getByText("局域网已连接").waitFor();
   await click("设置");
   await click("网络与连接");
   const dialog = page.getByRole("dialog");
@@ -201,10 +202,10 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
 });
 
 test("启动后自动发现局域网，不停在连接页", async (t) => {
-  const { page } = await screen(t, 1, { auto: true });
-  await page.waitForFunction(() =>
-    window.calls.some((c) => c.cmd === "connect" && !c.args?.local),
-  );
+  const { page } = await screen(t);
+  await page.evaluate(() => localStorage.setItem("test-autostart", "yes"));
+  await page.reload({ waitUntil: "networkidle" });
+  await page.locator(".welcome").getByText("局域网已连接").waitFor();
   assert.equal(
     await page.getByRole("button", { name: "开始发现", exact: true }).count(),
     0,

@@ -319,7 +319,7 @@ mod tests {
             broadcast: false,
             ..Default::default()
         };
-        assert!(!prefs.auto_connect);
+        assert!(prefs.auto_connect);
         assert!(prefs.plan(&interfaces).is_err());
         for ip in [
             "0.0.0.0",

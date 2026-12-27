@@ -23,7 +23,8 @@ impl Default for Preferences {
             adapter: String::new(),
             manual: Vec::new(),
             broadcast: true,
-            auto_connect: false,
+            // Discover on launch; the connect page is for after a disconnect.
+            auto_connect: true,
         }
     }
 }

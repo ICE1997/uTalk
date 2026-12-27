@@ -5,6 +5,7 @@ import { screen } from "../support/screen.mjs";
 test("MCP 新客户端全部只读，无会话也能切换快捷授权，不选择成员和目录", async (t) => {
   const { page, click } = await screen(t);
   await page.setViewportSize({ width: 360, height: 640 });
+  await click("返回主页");
   await page.evaluate(() => localStorage.setItem("test-empty-threads", "1"));
   await page.reload({ waitUntil: "networkidle" });
   await page.evaluate(() => (window.mcp.enabled = true));
@@ -291,6 +292,7 @@ test("MCP 缺少程序时保持停用，排除变更身份和未加入的群，�
     window.mcp.path = "D:/tools/" + "uTalk/".repeat(15) + "utalk-mcp.exe";
   });
   await page.setViewportSize({ width: 390, height: 844 });
+  await click("返回主页");
   await click("设置");
   await click("AI 与 MCP");
   await modal.getByText(/找不到可用的 MCP 程序/).waitFor();
@@ -383,6 +385,7 @@ test("MCP 一键复制 Codex TOML 保留中文路径、空格和反斜线，重�
   const { page, click, shot } = await screen(t);
   const modal = page.getByRole("dialog");
   await page.setViewportSize({ width: 390, height: 844 });
+  await click("返回主页");
   await page.evaluate(() => {
     window.mcp.enabled = true;
     window.mcp.path = "C:\\工作软件\\uTalk Portable\\utalk-mcp.exe";

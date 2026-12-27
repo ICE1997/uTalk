@@ -24,13 +24,13 @@ import {
   Laptop,
   Network,
   FolderDown,
-  Settings2,
+  ChevronLeft,
   RotateCcw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DialogDescription,
-  DialogHeader,
+  DialogClose,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
@@ -313,15 +313,14 @@ export function Preferences({
   return (
     <SettingsNavigation.Provider value={setPending}>
       <div className="preferences-menu">
-        <DialogHeader>
-          <DialogTitle>
-            <Settings2 aria-hidden />
-            设置
-          </DialogTitle>
-          <DialogDescription className="sr-only">
-            个人资料、外观、桌面、网络、安全和 MCP
-          </DialogDescription>
-        </DialogHeader>
+        <DialogTitle className="sr-only">设置</DialogTitle>
+        <DialogDescription className="sr-only">
+          个人资料、外观、桌面、网络、安全和 MCP
+        </DialogDescription>
+        <DialogClose className="settings-back" disabled={pending}>
+          <ChevronLeft aria-hidden />
+          返回会话
+        </DialogClose>
         <div role="group" aria-label="设置分类">
           {(Object.keys(categories) as Category[]).map((key) => {
             const [label, Icon] = categories[key];

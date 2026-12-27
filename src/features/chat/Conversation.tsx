@@ -97,7 +97,7 @@ export function Conversation({
 
   return (
     <div className="timeline-shell">
-      <article className="conversation">
+      <article className="conversation" data-group={!!contact.seat}>
         <ConversationHeader
           contact={contact}
           panels={panels}

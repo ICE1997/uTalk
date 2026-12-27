@@ -30,8 +30,7 @@ after(async () => {
   await server?.close();
 });
 
-// Scenarios start disconnected; `auto` keeps the launch-time discovery.
-export async function screen(t, scale = 1, { auto = false } = {}) {
+export async function screen(t, scale = 1) {
   const page = await browser.newPage({
     viewport: { width: 1080, height: 720 },
     deviceScaleFactor: scale,
@@ -47,10 +46,6 @@ export async function screen(t, scale = 1, { auto = false } = {}) {
     await page.close();
     assert.deepEqual(errors, []);
   });
-  if (!auto)
-    await page.addInitScript(() =>
-      localStorage.setItem("utalk.autoConnect", "off"),
-    );
   await page.addInitScript(desktop);
   await page.goto(server.resolvedUrls.local[0], { waitUntil: "networkidle" });
   assert.ok(page.url().startsWith(server.resolvedUrls.local[0]));
@@ -70,7 +65,7 @@ export async function screen(t, scale = 1, { auto = false } = {}) {
       });
   };
   const open = async () => {
-    if (!auto) await click("开始发现");
+    await click("开始发现");
     await page.getByText("林清", { exact: true }).first().click();
     await page.getByLabel("输入消息").waitFor();
   };

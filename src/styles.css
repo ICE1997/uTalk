@@ -27,9 +27,13 @@
 @import "./styles/desktop/navigation.css";
 @import "./styles/desktop/timeline.css";
 @import "./styles/desktop/panels.css";
+@import "./styles/desktop/sidebar.css";
+@import "./styles/desktop/chat.css";
 
 /* 深色主题与设置。原生下拉框的兼容规则最后加载。 */
 @import "./styles/dark.css";
 @import "./styles/settings/preferences.css";
 @import "./styles/chat/personal.css";
 @import "./styles/select.css";
+@import "./styles/desktop/dialogs.css";
+@import "./styles/desktop/settings-page.css";

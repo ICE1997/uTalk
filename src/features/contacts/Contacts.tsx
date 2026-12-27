@@ -38,7 +38,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
+import { mod } from "@/lib/platform";
+import type { ReactNode } from "react";
 import type { Contact } from "@/types/session";
 import { displayName, useSession } from "@/stores/session";
 
@@ -91,40 +92,34 @@ const CategorySelect = memo(function CategorySelect({
 export function Contacts({
   open,
   onSelect,
-  onSettings,
   onAdd,
+  onSearch,
+  profile,
+  tabs,
+  tools,
 }: {
   open: boolean;
   onSelect: (key: string) => void;
-  onSettings: () => void;
   onAdd: () => void;
+  /** Opens the global search (⌘K) from the hint in the list filter. */
+  onSearch: () => void;
+  profile: ReactNode;
+  tabs: ReactNode;
+  tools: ReactNode;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("全部");
   const [favorite, setFavorite] = useState(false);
   const [presence, setPresence] = useState<"全部" | "在线" | "离线">("全部");
   const [category, setCategory] = useState("");
-  const {
-    customNick,
-    deviceNick,
-    mode,
-    busy,
-    peers,
-    tab,
-    selected,
-    refresh,
-    waiting,
-  } = useSession(
+  const { mode, busy, peers, tab, selected, refresh } = useSession(
     useShallow((s) => ({
-      customNick: s.customNick,
-      deviceNick: s.deviceNick,
       mode: s.mode,
       busy: s.busy,
       peers: s.peers,
       tab: s.tab,
       selected: s.selected,
       refresh: s.refresh,
-      waiting: s.waiting,
     })),
   );
   const rooms = tab === "rooms";
@@ -265,8 +260,27 @@ export function Contacts({
   }
   return (
     <aside data-open={open} data-list={tab}>
-      <header>
-        <h2>{rooms ? "群聊" : recent ? "会话" : "联系人"}</h2>
+      {profile}
+      <div className="side-search">
+        <label className="searchbox">
+          <Search />
+          <Input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索"
+            aria-label={hint}
+          />
+          <button
+            type="button"
+            className="search-key"
+            aria-label="全局搜索"
+            title="全局搜索"
+            onClick={onSearch}
+          >
+            {mod}K
+          </button>
+        </label>
         {rooms ? (
           <GroupButtons open={onSelect} />
         ) : recent ? (
@@ -311,20 +325,8 @@ export function Contacts({
             </Button>
           </div>
         )}
-      </header>
-      <label className="searchbox">
-        <Search />
-        <Input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={
-            rooms ? "搜索群聊、拼音或首字母" : "姓名、拼音、设备或部门"
-          }
-          title="支持拼音、首字母、设备名、部门、IP，空格组合多个条件"
-          aria-label={hint}
-        />
-      </label>
+      </div>
+      {tabs}
       {recent && (
         <div
           role="group"
@@ -454,24 +456,7 @@ export function Contacts({
           <Outbox missingKey={missingKey} close={() => review(undefined)} />
         </Suspense>
       )}
-      <Separator />
-      <button className="person profile" onClick={onSettings} title="连接设置">
-        <span className="identity min-w-0">
-          <strong className="truncate" title={customNick ?? deviceNick}>
-            {customNick ?? deviceNick}
-          </strong>
-          <small>
-            <i data-active={!!mode && !waiting} />
-            {waiting
-              ? "等待重连"
-              : mode === "local"
-                ? "本机测试"
-                : mode === "lan"
-                  ? "在线"
-                  : "未连接"}
-          </small>
-        </span>
-      </button>
+      {tools}
     </aside>
   );
 }

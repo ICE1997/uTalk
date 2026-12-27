@@ -48,7 +48,8 @@ test("个人资料在线一次保存头像、签名、状态和部门，切换�
   );
   const preview = await avatar.getAttribute("src");
   await signature.fill("正在测试名片");
-  await status.selectOption("2");
+  await status.click();
+  await page.getByRole("menuitemradio", { name: "开会中" }).click();
   await department.fill("总部 / 研发 / 平台");
   const writes = () =>
     page.evaluate(() =>
@@ -93,7 +94,7 @@ test("个人资料在线一次保存头像、签名、状态和部门，切换�
   assert.equal(await avatar.getAttribute("src"), preview);
   assert.equal(await department.inputValue(), "总部/研发/平台");
   assert.equal(await signature.inputValue(), "正在测试名片");
-  assert.equal(await status.inputValue(), "2");
+  assert.equal(await status.getAttribute("data-value"), "2");
   assert.ok(await nick.isDisabled());
   await click("移除头像");
   assert.equal(await avatar.count(), 0);

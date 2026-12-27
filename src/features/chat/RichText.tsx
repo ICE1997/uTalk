@@ -31,6 +31,7 @@ type Props = {
   ctrl: boolean;
   change: (parts: Block[]) => void;
   submit: () => void;
+  placeholder?: string;
   paste: (images: File[], files: boolean) => void;
 };
 function parts(doc: PMNode) {
@@ -338,7 +339,7 @@ export default function RichText(props: Props) {
           "aria-label": "输入消息",
           role: "textbox",
           "aria-multiline": "true",
-          "aria-placeholder": "输入消息…",
+          "aria-placeholder": latest.current.placeholder ?? "输入消息…",
           spellcheck: "false",
         },
         clipboardTextSerializer: (s) =>

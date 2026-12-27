@@ -9,7 +9,8 @@ test("小窗口不溢出", async (t) => {
     [390, 844],
   ]) {
     await page.setViewportSize({ width, height });
-    await click("全局搜索");
+    // Narrow windows hide the sidebar while a chat is open; ⌘K still works.
+    await page.keyboard.press("ControlOrMeta+K");
     await page.getByRole("searchbox", { name: "全局搜索" }).fill("周五");
     await page.locator(".result-row").waitFor();
     await shot("small" + width);
@@ -40,7 +41,7 @@ test("统一设置六个分类和 MCP 子页共用固定布局，窄屏下只滚
   const menu = dialog.getByRole("group", { name: "设置分类" });
   const content = dialog.locator(".preferences-content");
   const button = (name) => dialog.getByRole("button", { name, exact: true });
-  const close = button("关闭");
+  const close = button("返回会话");
   const pages = [
     ["个人资料", dialog.getByLabel("显示昵称")],
     ["外观与聊天", button("恢复默认外观")],

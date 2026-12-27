@@ -97,6 +97,7 @@ test("MCP 关闭或直接发送时无审批入口和浮层，输入中的消息�
     await page.evaluate(() => window.calls.some((c) => c.cmd === "mcp_sends")),
     false,
   );
+  await click("返回主页");
   await click("设置");
   await click("AI 与 MCP");
   await click("调用记录");
@@ -116,6 +117,7 @@ test("MCP 群聊和成员权限独立，附件需选目录，关闭发送权限�
     window.groupTransfer();
   });
   await page.setViewportSize({ width: 390, height: 844 });
+  await click("返回主页");
   await click("设置");
   await click("AI 与 MCP");
   await click("新增客户端");
@@ -272,6 +274,7 @@ test("MCP 直发同时受会话、权限开关和工具白名单约束，记录�
 test("MCP 工具白名单、临时有效期和自定义续期，旧授权保留原时间", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.setViewportSize({ width: 390, height: 844 });
+  await click("返回主页");
   await page.emulateMedia({ colorScheme: "dark" });
   await page.evaluate(() => {
     window.mcp.enabled = true;

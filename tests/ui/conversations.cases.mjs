@@ -130,6 +130,7 @@ test("会话增强：未读和提及筛选，待处理随单聊和群聊待发�
   await page.emulateMedia({ colorScheme: "dark" });
   await page.locator("html.dark").waitFor();
   await page.setViewportSize({ width: 390, height: 680 });
+  await click("返回主页");
   await click("会话");
   await click("全部会话");
   await recent.getByText("林清", { exact: true }).waitFor();
@@ -216,9 +217,9 @@ test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
   await page.mouse.down();
   await page.mouse.move(box.x + 54, 280, { steps: 3 });
   await page.mouse.up();
-  assert.equal(await page.locator("aside").evaluate((e) => e.offsetWidth), 336);
+  assert.equal(await page.locator("aside").evaluate((e) => e.offsetWidth), 350);
   await divider.press("ArrowLeft");
-  assert.equal(await page.locator("aside").evaluate((e) => e.offsetWidth), 324);
+  assert.equal(await page.locator("aside").evaluate((e) => e.offsetWidth), 338);
   await divider.press("Enter");
   await click("搜索聊天记录");
   const query = page.getByLabel("查找当前会话");

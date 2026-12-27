@@ -3,13 +3,10 @@ import { Portrait, loadPortrait } from "@/features/settings/OwnCard";
 import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import {
   Star,
-  Search,
   ArrowDownUp,
-  MessagesSquare,
   Radio,
   Settings,
   Terminal,
-  BookUser,
   Unplug,
   X,
 } from "lucide-react";
@@ -22,8 +19,6 @@ import {
   EmptyDescription,
   EmptyContent,
 } from "@/components/ui/empty";
-import { Separator } from "@/components/ui/separator";
-import { UsersRound as GroupIcon } from "lucide-react";
 import { Contacts } from "@/features/contacts/Contacts";
 import { ListDivider } from "@/components/shared/PaneControls";
 import { useSession } from "@/stores/session";
@@ -31,7 +26,6 @@ import { transferStatus } from "@/features/transfers/transferStatus";
 import { useTransferTime } from "@/features/transfers/useTransferTime";
 import { selectInvited, selectUnread } from "./navigation";
 import bubbles from "@/bubbles.svg";
-import { mod } from "@/lib/platform";
 
 const Conversation = lazy(async () => ({
   default: (await import("@/features/chat/Conversation")).Conversation,
@@ -44,25 +38,41 @@ const Library = lazy(async () => ({
 }));
 const Transfers = lazy(() => import("@/features/transfers/TransferCenter"));
 
-function SelfButton({ open }: { open: () => void }) {
+function SelfCard({ open }: { open: () => void }) {
   useEffect(loadPortrait, []);
-  const online = useSession((s) => !!s.mode && !s.waiting);
+  const mode = useSession((s) => s.mode);
+  const waiting = useSession((s) => s.waiting);
   const name = useSession((s) => s.customNick ?? s.deviceNick);
+  const online = !!mode && !waiting;
   return (
     <button
       type="button"
-      className="self-avatar"
+      className="self-card profile"
       onClick={open}
       title={name + " · 个人设置"}
       aria-label="个人设置"
     >
-      <Portrait />
-      <i data-active={online} />
+      <span className="self-avatar">
+        <Portrait />
+        <i data-active={online} />
+      </span>
+      <span className="identity">
+        <strong>{name}</strong>
+        <small>
+          {waiting
+            ? "等待重连"
+            : mode === "local"
+              ? "本机测试"
+              : mode === "lan"
+                ? "在线 · 局域网已连接"
+                : "未连接"}
+        </small>
+      </span>
     </button>
   );
 }
 
-function Welcome() {
+function Welcome({ settings }: { settings: () => void }) {
   const mode = useSession((s) => s.mode);
   const waiting = useSession((s) => s.waiting);
   const busy = useSession((s) => s.busy);
@@ -71,6 +81,17 @@ function Welcome() {
   const { connect, disconnect, refresh } = useSession.getState();
   return (
     <Empty className="welcome">
+      {/* Narrow windows hide the sidebar here, so settings stay reachable. */}
+      <Button
+        variant="ghost"
+        size="icon"
+        className="welcome-settings"
+        aria-label="设置"
+        title="设置"
+        onClick={settings}
+      >
+        <Settings />
+      </Button>
       <img src={bubbles} alt="" />
       <EmptyHeader>
         <EmptyTitle role="status">
@@ -165,12 +186,6 @@ export function App() {
   const tab = useSession((s) => s.tab);
   const unreadJump = useSession((s) => s.unreadJump);
   const error = useSession((s) => s.error);
-  // Discover on launch; the connect page is only for after a disconnect or a
-  // failure.
-  useEffect(() => {
-    if (localStorage.getItem("utalk.autoConnect") !== "off")
-      void useSession.getState().connect("lan");
-  }, []);
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -200,87 +215,14 @@ export function App() {
     useSession.getState().select(key);
     setDrawer(false);
   }
+  const linked = useSession((s) => !!s.mode && !s.waiting);
   return (
-    <div className="layout">
-      <nav aria-label="主菜单">
-        <SelfButton open={() => setModal("settings")} />
-        <Separator />
-
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="会话"
-          title="会话"
-          aria-pressed={tab === "recent" && !modal}
-          onClick={() => show("recent")}
-        >
-          <MessagesSquare />
-          <UnreadBadge />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="联系人"
-          title="联系人"
-          aria-pressed={tab === "contacts" && !modal}
-          onClick={() => show("contacts")}
-        >
-          <BookUser />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="群聊"
-          title="群聊与群发"
-          aria-pressed={tab === "rooms" && !modal}
-          onClick={() => show("rooms")}
-        >
-          <GroupIcon />
-          <InviteBadge />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="全局搜索"
-          title={`全局搜索 (${mod} + K)`}
-          aria-pressed={modal === "search"}
-          onClick={() => setModal("search")}
-        >
-          <Search />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="收藏夹"
-          title="收藏夹"
-          aria-pressed={modal === "stars"}
-          onClick={() => setModal("stars")}
-        >
-          <Star />
-        </Button>
-        <Reminders onJump={() => setDrawer(false)} />
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="文件传输"
-          title="文件传输"
-          aria-pressed={modal === "transfers"}
-          onClick={() => showTransfers("")}
-        >
-          <ArrowDownUp />
-          <TransferBadge />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="设置"
-          title="设置"
-          aria-pressed={settings}
-          onClick={() => setModal("settings")}
-        >
-          <Settings />
-        </Button>
-      </nav>
+    <div
+      className="layout"
+      // Narrow windows show one pane: the chat, the connection state while
+      // offline, otherwise the list.
+      data-view={contact ? "chat" : linked ? "list" : "home"}
+    >
       {drawer && (
         <button
           className="backdrop"
@@ -293,8 +235,73 @@ export function App() {
           key={tab + unreadJump}
           open={drawer}
           onSelect={choose}
-          onSettings={() => setModal("settings")}
           onAdd={() => setModal("addresses")}
+          onSearch={() => setModal("search")}
+          profile={<SelfCard open={() => setModal("settings")} />}
+          tabs={
+            <nav aria-label="主菜单" className="side-tabs">
+              <button
+                aria-label="会话"
+                aria-pressed={tab === "recent"}
+                onClick={() => show("recent")}
+              >
+                会话
+                <UnreadBadge />
+              </button>
+              <button
+                aria-label="联系人"
+                aria-pressed={tab === "contacts"}
+                onClick={() => show("contacts")}
+              >
+                联系人
+              </button>
+              <button
+                aria-label="群聊"
+                aria-pressed={tab === "rooms"}
+                title="群聊与群发"
+                onClick={() => show("rooms")}
+              >
+                群聊
+                <InviteBadge />
+              </button>
+            </nav>
+          }
+          tools={
+            <div className="side-tools" role="toolbar" aria-label="工具">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="收藏夹"
+                title="收藏夹"
+                aria-pressed={modal === "stars"}
+                onClick={() => setModal("stars")}
+              >
+                <Star />
+              </Button>
+              <Reminders onJump={() => setDrawer(false)} />
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="文件传输"
+                title="文件传输"
+                aria-pressed={modal === "transfers"}
+                onClick={() => showTransfers("")}
+              >
+                <ArrowDownUp />
+                <TransferBadge />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="设置"
+                title="设置"
+                aria-pressed={settings}
+                onClick={() => setModal("settings")}
+              >
+                <Settings />
+              </Button>
+            </div>
+          }
         />
         <ListDivider />
       </div>
@@ -321,7 +328,7 @@ export function App() {
         ) : (
           <>
             <h1>uTalk</h1>
-            <Welcome />
+            <Welcome settings={() => setModal("settings")} />
           </>
         )}
         {error && (
@@ -349,6 +356,8 @@ export function App() {
       >
         <DialogContent
           finalFocus={view === "transfers" ? fileOpener : undefined}
+          // The search palette closes with Esc; the others carry ×.
+          showCloseButton={view !== "search" && !settings}
           className={
             library
               ? "library-dialog"
