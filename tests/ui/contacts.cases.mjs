@@ -2,6 +2,116 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 
+test("全局、群发和建群按同一组拼音、备注、分组和 IP 组合查找，保留收件资格", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(async () => {
+    const { useSession } = await import("/src/stores/session.ts");
+    const { peers } = useSession.getState();
+    useSession.setState({
+      peers: {
+        ...peers,
+        a: { ...peers.a, details: { alias: "小林", category: "产品组" } },
+      },
+    });
+  });
+  const query = "ＬＱ xiaolin cpz 设 192.0.2.11";
+  const dialog = page.getByRole("dialog");
+  await page.keyboard.press("Control+k");
+  const global = dialog.getByLabel("全局搜索");
+  await global.fill(query);
+  const result = dialog
+    .locator("button.result-row")
+    .filter({ hasText: "小林" });
+  await result.waitFor();
+  await dialog.getByRole("button", { name: "联系人" }).click();
+  await result.waitFor();
+  await global.fill(query + " 研发");
+  await dialog.getByText("未找到匹配的内容").waitFor();
+  await page.keyboard.press("Escape");
+  await click("群聊");
+  await click("群发消息");
+  const field = dialog.getByLabel("搜索可选联系人");
+  const names = dialog.locator(".room-row strong");
+  await field.fill(query);
+  await names.getByText("小林").waitFor();
+  assert.deepEqual(await names.allTextContents(), ["小林"]);
+  await dialog.getByLabel("按分组选择").selectOption({ label: "研发" });
+  await dialog.getByText("暂无匹配的在线联系人").waitFor();
+  await field.fill("cs pc-b");
+  await names.getByText("陈松").waitFor();
+  await page.evaluate(() => window.peerOffline("b"));
+  await dialog.getByText("暂无匹配的在线联系人").waitFor();
+  await page.evaluate(() => window.peerOnline("b"));
+  await page.keyboard.press("Escape");
+  await click("创建群聊");
+  await field.fill(query);
+  await names.getByText("小林").waitFor();
+  // 普通 IPMsg 设备可以接收群发，不能加入 uTalk 或内网通原生群。
+  await field.fill("cs pc-b");
+  await dialog
+    .getByText(/暂无匹配的在线群聊联系人|暂无支持原生群聊的在线设备/)
+    .waitFor();
+});
+
+test("大部门里检索完整名单，中文输入法完成组词后按最终文字查找", async (t) => {
+  const { page } = await screen(t);
+  await page.evaluate(async () => {
+    const { useSession } = await import("/src/stores/session.ts");
+    const peers = { ...useSession.getState().peers };
+    for (let i = 0; i < 1200; i++) {
+      const key = "large-" + i;
+      peers[key] = {
+        ...peers.b,
+        key,
+        host: "unit-" + i,
+        group: "总公司/生产部",
+        nick: "职工" + i,
+        addr: "192.0." + Math.floor(i / 240) + "." + ((i % 240) + 1) + ":2425",
+      };
+    }
+    useSession.setState({ peers });
+  });
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "联系人" }).click();
+  const field = dialog.getByLabel("全局搜索");
+  await field.fill("scb zg1199 unit1199");
+  const result = dialog.locator("button.result-row");
+  await result.filter({ hasText: "职工1199" }).waitFor();
+  assert.equal(await result.count(), 1);
+  await field.clear();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", {
+    text: "linqing",
+    selectionStart: 7,
+    selectionEnd: 7,
+  });
+  await cdp.send("Input.insertText", { text: "林清" });
+  await cdp.detach();
+  await result.filter({ hasText: "林清" }).waitFor();
+  assert.equal(await field.inputValue(), "林清");
+  assert.equal(await result.count(), 1);
+});
+
+test("转发按拼音匹配在线好友和可用群，排除当前会话、离线好友和消息正文", async (t) => {
+  const { page, menu, entry } = await screen(t);
+  await page.evaluate(() => window.groupTransfer());
+  await menu(4);
+  await entry("转发");
+  const field = page.getByLabel("搜索收件人");
+  const rows = page.locator(".recipient-list");
+  await field.fill("lq pc-a");
+  await rows.getByText(/暂无匹配/).waitFor();
+  await field.fill("chensong yf pc-b");
+  await rows.getByText("陈松").waitFor();
+  await page.evaluate(() => window.peerOffline("b"));
+  await rows.getByText(/暂无匹配/).waitFor();
+  await field.fill("HTXZ");
+  await rows.getByText("绘图小组").waitFor();
+  await field.fill("项目资料.zip");
+  await rows.getByText(/暂无匹配/).waitFor();
+});
+
 test("仅发现的内网通设备不开放发送，收到有效名片才允许待发，互通后合并联系人并按上级部门筛选", async (t) => {
   const { page, click, shot } = await screen(t);
   const list = page.getByLabel("联系人列表");

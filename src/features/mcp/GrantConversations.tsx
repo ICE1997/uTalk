@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { displayName } from "@/stores/session";
 import type { Contact } from "@/types/session";
 import { groupType } from "@/features/groups/rooms";
+import { useContactSearch } from "@/features/contacts/contactSearch";
 import { eligible } from "./grantPolicy";
 
 export function GrantConversations({
@@ -39,17 +40,13 @@ export function GrantConversations({
     [peers],
   );
 
+  const match = useContactSearch(query);
+  const rows = useMemo(
+    () => match(pickedOnly ? people.filter((p) => keys.has(p.key)) : people),
+    [match, pickedOnly, people, keys],
+  );
   // 切换成全部会话时保留搜索和分页，下次返回自定义授权可继续选择。
   if (!peers) return null;
-  const q = query.trim().toLowerCase();
-  const rows = people.filter(
-    (p) =>
-      (!pickedOnly || keys.has(p.key)) &&
-      (!q ||
-        [displayName(p), p.nick, p.group, p.addr, p.details?.category].some(
-          (v) => v?.toLowerCase().includes(q),
-        )),
-  );
   function toggle(k: string) {
     select((prev) => {
       const next = new Set(prev);

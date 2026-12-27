@@ -13,6 +13,7 @@ import {
 import type { Contact, Message } from "@/types/session";
 import { displayName, useSession } from "@/stores/session";
 import { groupType } from "@/features/groups/rooms";
+import { useContactSearch } from "@/features/contacts/contactSearch";
 import { TranscriptRows } from "./TranscriptCard";
 import { entry, pages } from "./transcript";
 import {
@@ -64,14 +65,15 @@ export function ForwardDialog({
   );
   const files = ordered.filter((m) => m.transfer).length;
   const stale = to.some((p) => !unchanged(p, peers[p.key], files > 0));
-  const options = Object.values(peers).filter(
-    (p) =>
-      p.key !== person.key &&
-      eligible(p, files > 0) &&
-      [displayName(p), p.nick, p.addr, p.group].some((s) =>
-        s.toLowerCase().includes(query.trim().toLowerCase()),
+  const match = useContactSearch(query);
+  const candidates = useMemo(
+    () =>
+      Object.values(peers).filter(
+        (p) => p.key !== person.key && eligible(p, files > 0),
       ),
+    [peers, person.key, files],
   );
+  const options = useMemo(() => match(candidates), [match, candidates]);
   const total = to.length * (merged ? chunks.length + files : ordered.length);
   async function send() {
     if (busy) return;

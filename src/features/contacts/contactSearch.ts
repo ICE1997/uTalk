@@ -55,7 +55,8 @@ function phonetic(item: Entry, romanize: Romanize, cache: Map<string, string>) {
   return item.phonetic;
 }
 
-export function useContactSearch(query: string, recent: boolean) {
+// 调用方先按协议、在线状态及授权范围确定候选人。仅会话列表允许匹配最近消息。
+export function useContactSearch(query: string, recent = false) {
   const [module, load] = useState<typeof import("pinyin-pro")>();
   const term = fold(query.trim());
   const needsPinyin = /[a-z]/.test(term);

@@ -1,5 +1,6 @@
 import { Select } from "@/components/ui/select";
 import { contactGroup as group } from "@/features/contacts/contactDirectory";
+import { useContactSearch } from "@/features/contacts/contactSearch";
 import { useMemo, useState } from "react";
 import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -29,21 +30,17 @@ export function RoomRecipients({ selection, review, setError }: Props) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
 
-  const term = query.trim().toLowerCase();
+  const match = useContactSearch(query);
   const groupList = useMemo(
     () => Array.from(new Set(recipients.map(group))),
     [recipients],
   );
   const options = useMemo(
     () =>
-      recipients.filter(
-        (p) =>
-          (!category || group(p) === category) &&
-          [displayName(p), p.nick, p.addr].some((v) =>
-            v.toLowerCase().includes(term),
-          ),
+      match(
+        category ? recipients.filter((p) => group(p) === category) : recipients,
       ),
-    [recipients, category, term],
+    [recipients, category, match],
   );
 
   return (

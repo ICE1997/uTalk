@@ -195,10 +195,14 @@ test("MCP 管理按需加载、单独授权会话、配置只可复制一次、�
   await search.fill("绘图");
   const group = modal.getByRole("checkbox", { name: /绘图小组/ });
   await group.check();
+  await search.fill("htxz");
+  await group.waitFor();
+  assert.ok(await group.isChecked());
   await search.fill("李川");
   await modal.getByRole("checkbox", { name: /李川/ }).check();
-  await search.fill("");
+  await search.fill("LQ 设计 pc-a");
   await modal.getByRole("checkbox", { name: /林清/ }).check();
+  await search.fill("");
   await modal.getByLabel("最近天数").fill("91");
   assert.ok(await submit.isDisabled());
   await modal.getByLabel("最近天数").fill("30");

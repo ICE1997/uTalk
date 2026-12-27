@@ -1,5 +1,5 @@
 import { messageApi, type SearchHit } from "@/api/messages";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   Search,
@@ -21,6 +21,7 @@ import {
 import type { Message } from "@/types/session";
 import { displayName, displayEndpoint, useSession } from "@/stores/session";
 import { isImage } from "@/components/shared/ImagePreview";
+import { useContactSearch } from "@/features/contacts/contactSearch";
 
 const kinds = {
   all: "全部",
@@ -53,19 +54,13 @@ function Results({
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const contacts =
-    starred || kind === "text" || kind === "files"
-      ? []
-      : Object.values(peers).filter((p) =>
-          [
-            p.nick,
-            p.host,
-            p.addr,
-            p.details?.alias,
-            p.details?.category,
-            p.group,
-          ].some((s) => s?.toLowerCase().includes(query.toLowerCase())),
-        );
+  const contactQuery =
+    !starred && (kind === "all" || kind === "contacts") ? query : "";
+  const match = useContactSearch(contactQuery);
+  const contacts = useMemo(
+    () => (contactQuery ? match(Object.values(peers)) : []),
+    [contactQuery, match, peers],
+  );
   async function search(before?: number) {
     setBusy(true);
     setError("");
