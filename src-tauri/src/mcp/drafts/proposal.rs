@@ -70,7 +70,7 @@ impl Proposal {
             if !client.rights.can_group || req.tool == "send_message" {
                 return Err(PERMISSION.into());
             }
-        } else if !client.can_draft
+        } else if !client.can_send_direct
             || req.tool == "send_group_message"
             || req.args.get("mentions").is_some()
         {

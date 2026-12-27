@@ -1,6 +1,8 @@
 //! A dynamic grant stores a selector, never a persisted copy of the address book.
 //! Resolve opaque conversation IDs against the current directory on each call.
-use super::*;
+use super::{BAD_QUERY, Grant, STORAGE, Scope, Store, query};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 impl Grant {
     pub(super) fn includes(&self, key: &str) -> bool {
@@ -74,7 +76,7 @@ impl Store {
                     keys.push(key);
                 }
             }
-            "send_message" if client.can_draft => {
+            "send_message" if client.can_send_direct => {
                 // Offline peers are also valid destinations. Submission checks
                 // their saved identity and only auto-dispatches on an exact match.
                 keys.extend(
@@ -85,7 +87,7 @@ impl Store {
                 );
             }
             "send_reply" | "send_attachment" | "list_group_members" | "send_group_message" => {
-                if client.can_draft
+                if client.can_send_direct
                     && !matches!(
                         req.tool.as_str(),
                         "list_group_members" | "send_group_message"
@@ -122,8 +124,12 @@ impl Store {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::*;
     use crate::mcp::tests::{call, config, expect_reply, pair, room, secret, seed};
+    use crate::mcp::{Bridge, Rights};
+    use serde_json::json;
+    use std::collections::HashSet;
+    use utalk_core::secure::Policy;
+    use utalk_storage::History;
 
     fn quick() -> Rights {
         Rights {

@@ -1,10 +1,14 @@
 //! Per-grant change cursors. The journal is the source of truth, so a slow or
 //! disconnected consumer needs a bounded set of dirty flags, not a message queue.
-use super::*;
+use super::{BAD_QUERY, Bridge, DENIED, Grant, Live, Store, identifier};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use tokio::{
     sync::watch,
     time::{Duration, Instant},
 };
+use utalk_storage::journal::Notice;
 const KINDS: [&str; 4] = ["messages", "revisions", "transfers", "actions"];
 
 #[derive(Deserialize)]
@@ -170,6 +174,9 @@ impl Store {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use crate::mcp::Rights;
+    use utalk_core::secure::Policy;
+    use utalk_storage::History;
     #[tokio::test]
     async fn bursts_are_bounded_by_scope_count_not_event_count() {
         let dir = tempfile::tempdir().unwrap();

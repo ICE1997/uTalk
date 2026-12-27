@@ -1,6 +1,8 @@
 //! Per-installation Windows IPC. Reject remote opens and grant only the
 //! current Windows user access, independently of the per-client capability.
-use super::*;
+use super::{BAD_QUERY, DENIED, Store, query};
+use serde_json::{Value, json};
+use std::sync::Arc;
 use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -31,6 +33,7 @@ use windows_sys::Win32::{
         },
     },
 };
+use zeroize::Zeroizing;
 
 // A one-shot pipe connection may already be gone when the settings page
 // refreshes. A wait-only handle tracks the original process even if a PID is reused.

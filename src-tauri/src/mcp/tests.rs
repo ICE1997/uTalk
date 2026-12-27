@@ -335,7 +335,7 @@ async fn isolation_revoke_reopen_and_remove_grants_before_restore() {
         .await
         .is_err()
     );
-    let fresh = secret(&config(&reopened.change(&id, true).unwrap()));
+    let fresh = secret(&config(&reopened.reset_credentials(&id).unwrap()));
     assert!(
         call(&reopened, &token, "list_contacts", json!({}))
             .await
@@ -347,7 +347,7 @@ async fn isolation_revoke_reopen_and_remove_grants_before_restore() {
             .unwrap()["items"][0]["name"],
         "小李"
     );
-    reopened.change(&id, false).unwrap();
+    reopened.revoke(&id).unwrap();
     assert!(
         call(&reopened, &fresh, "list_contacts", json!({}))
             .await
@@ -581,7 +581,7 @@ async fn installed_stdio_pair() {
         .as_str()
         .unwrap()
         .to_string();
-    bridge.change(&client, false).unwrap();
+    bridge.revoke(&client).unwrap();
     assert_eq!(child.tool(9, "list_contacts", json!({}))["isError"], true);
     drop(child);
     bridge.shutdown();
@@ -739,7 +739,7 @@ async fn legacy_credentials_keep_read_scopes_but_never_inherit_execution() {
     .unwrap();
     assert!(migrated.direct);
     let grant = &migrated.grants[0];
-    assert!(!grant.can_draft && !grant.rights.can_group && !grant.rights.can_attach);
+    assert!(!grant.can_send_direct && !grant.rights.can_group && !grant.rights.can_attach);
     assert!(grant.rights.roots.is_empty() && grant.rights.action_keyword.is_none());
     assert!(grant.rights.can_members);
     assert_eq!(

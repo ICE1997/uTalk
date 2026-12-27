@@ -1,7 +1,9 @@
 //! Overlay in-flight counters after the history query has authorized the row.
 //! The cache does not contain filenames, recipient names, or message text.
-use super::*;
+use super::{DENIED, Live, STORAGE, Store};
+use serde_json::{Value, json};
 use utalk_core::Stage;
+use utalk_storage::journal::Notice;
 
 pub(super) struct Snapshot {
     key: String,

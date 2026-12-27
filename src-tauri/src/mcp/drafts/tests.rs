@@ -54,7 +54,11 @@ async fn grants_default_to_read_only_and_sends_never_cross_clients() {
     let mut legacy =
         serde_json::to_value(&b.store.live.lock().unwrap().registry.grants[0]).unwrap();
     legacy.as_object_mut().unwrap().remove("can_draft");
-    assert!(!serde_json::from_value::<Grant>(legacy).unwrap().can_draft);
+    assert!(
+        !serde_json::from_value::<Grant>(legacy)
+            .unwrap()
+            .can_send_direct
+    );
     let propose = json!({"conversation_id":scope,"text":"保密内容","request_id":"P1"});
     for args in [
         json!({"conversation_id":second,"text":"跨客户端"}),
@@ -129,7 +133,7 @@ async fn grants_default_to_read_only_and_sends_never_cross_clients() {
     stage(b, &token, "send_message", propose.clone())
         .await
         .unwrap();
-    b.change(&id, true).unwrap();
+    b.reset_credentials(&id).unwrap();
     assert!(b.desktop_drafts().unwrap().is_empty());
     assert!(call(b, &token, "send_message", propose).await.is_err());
     f.close().await;
@@ -331,7 +335,7 @@ async fn repeated_requests_send_one_authorized_body() {
         .await
         .is_err()
     );
-    b.change(&client, false).unwrap();
+    b.revoke(&client).unwrap();
     assert!(send().await.is_err());
     sender.stop().await.unwrap();
     receiver.stop().await.unwrap();

@@ -43,7 +43,7 @@ impl Store {
         ) {
             return self.directory_tool(client, req).await.map(Work::Reply);
         }
-        if !client.can_draft && !client.rights.can_group && !client.allows("create_action") {
+        if !client.can_send_direct && !client.rights.can_group && !client.allows("create_action") {
             return Err(PERMISSION.into());
         }
         let creation = match req.tool.as_str() {

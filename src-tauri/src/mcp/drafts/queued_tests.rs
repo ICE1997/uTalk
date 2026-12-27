@@ -218,7 +218,7 @@ async fn cancelled_or_revoked_offline_text_cannot_reach_a_reused_endpoint() {
     assert_eq!(f.status(&waiting).await, "queued");
     assert_eq!(b.store.db.mcp_waiting().await.unwrap().len(), 1);
     let grant = b.store.authenticate(&f.token).unwrap().0;
-    b.change(&grant.id, false).unwrap();
+    b.revoke(&grant.id).unwrap();
     f.online(f.peer.clone()).await;
     assert!(call(b, &f.token, "list_sends", json!({})).await.is_err());
     f.finish().await;
@@ -250,7 +250,7 @@ async fn revocation_during_handoff_stops_an_already_claimed_text() {
     let item = f.send("handoff").await;
     let grant = b.store.authenticate(&f.token).unwrap().0;
     f.during_handoff(&item, || {
-        b.change(&grant.id, false).unwrap();
+        b.revoke(&grant.id).unwrap();
     })
     .await;
     f.finish().await;

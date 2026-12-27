@@ -432,7 +432,7 @@ async fn real_codex_stdio() {
     )
     .await
     .expect("Codex loopback group timeout");
-    bridge.change(&client, false).unwrap();
+    bridge.revoke(&client).unwrap();
     assert_eq!(
         codex.call("list_contacts", json!({}))["result"]["isError"],
         true
