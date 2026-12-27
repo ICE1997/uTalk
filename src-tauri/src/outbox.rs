@@ -74,6 +74,7 @@ async fn prepare_choices(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileSnaps
 }
 #[tauri::command]
 pub(crate) async fn enqueue_files(
+    app: AppHandle,
     pool: State<'_, Choices>,
     db: State<'_, History>,
     key: String,
@@ -84,12 +85,33 @@ pub(crate) async fn enqueue_files(
     if tokens.is_empty() || tokens.len() > 32 {
         return Err("每批请选择 1 到 32 项".into());
     }
+    check_recipient(&app.state::<Vault>(), &key, &peer)?;
     let mut choices = pool.0.lock().await;
     let files = selected(&choices, &tokens)?;
-    db.schedule_files(&key, &peer, &files, schedule)
+    let ids = db
+        .schedule_files(&key, &peer, &files, schedule)
         .await
         .map_err(|e| e.to_string())?;
     choices.retain(|(t, _)| !tokens.contains(t));
+    drop(choices);
+    let _ = app.emit("utalk-outbox", &key);
+    // The peer can come online while the picker or the transaction is open.
+    // Only reconsider this batch, never older interrupted or manual offers.
+    if !schedule.manual
+        && let Some(live) = app.state::<mcp::Bridge>().online_peer(&key)
+        && check_recipient(&app.state::<Vault>(), &key, &live).is_ok()
+        && let Ok(handle) = node(&app.state::<Connection>()).await
+    {
+        let batch = ids
+            .into_iter()
+            .zip(files)
+            .filter(|(_, snapshot)| available(&live, snapshot.items.is_some()))
+            .collect();
+        let notify = app.clone();
+        dispatch_files(&db, &handle, &key, &live, batch, move |key| {
+            let _ = notify.emit("utalk-outbox", key);
+        });
+    }
     Ok(())
 }
 
@@ -188,6 +210,7 @@ pub(crate) async fn submit_queued(
     id: i64,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
+    check_recipient(&app.state::<Vault>(), &key, &peer)?;
     if key != ECHO_KEY
         && let Some((_, snapshot)) = db
             .pending_files(&key, &peer, Some(id))
@@ -199,7 +222,6 @@ pub(crate) async fn submit_queued(
         let _ = app.emit("utalk-outbox", &key);
         return result;
     }
-    check_recipient(&app.state::<Vault>(), &key, &peer)?;
     let (_, body) = db
         .claim_scheduled(&key, &peer, Some(id))
         .await
@@ -335,7 +357,6 @@ async fn dispatch(
 #[derive(Default)]
 pub(super) struct Ready {
     routes: std::collections::HashMap<String, (SocketAddrV4, bool, bool)>,
-    disk: std::sync::Arc<Mutex<()>>,
 }
 impl Ready {
     pub(super) fn offline(&mut self, key: &str) {
@@ -370,36 +391,42 @@ impl Ready {
             return;
         };
         files.retain(|(_, f)| if f.items.is_some() { folder } else { file });
-        if files.is_empty() {
-            return;
-        }
-        let (disk, db, handle, key, p) = (
-            self.disk.clone(),
-            db.clone(),
-            handle.clone(),
-            key.to_owned(),
-            p.clone(),
-        );
-        // Never block recording receipts, transfer completion or the next
-        // session on disk I/O. The engine checks the live recipient again.
-        tauri::async_runtime::spawn(async move {
-            let _guard = disk.lock().await;
-            for (id, snapshot) in files {
-                if handle.needs_rebind() {
-                    break;
-                }
-                if !db
-                    .pending_files(&key, &p, None)
-                    .await
-                    .is_ok_and(|v| v.iter().any(|(i, _)| *i == id))
-                {
-                    continue;
-                }
-                let _ = dispatch(&db, &handle, &key, &p, id, &snapshot, false).await;
-                notify(&key);
-            }
-        });
+        dispatch_files(db, handle, key, p, files, notify);
     }
+}
+
+fn dispatch_files(
+    db: &History,
+    handle: &Handle,
+    key: &str,
+    p: &Peer,
+    files: Vec<(i64, FileSnapshot)>,
+    notify: impl Fn(&str) + Send + 'static,
+) {
+    static DISK: Mutex<()> = Mutex::const_new(());
+    if files.is_empty() {
+        return;
+    }
+    let (db, handle, key, p) = (db.clone(), handle.clone(), key.to_owned(), p.clone());
+    // Never block recording receipts, transfer completion or the next
+    // session on disk I/O. The engine checks the live recipient again.
+    tauri::async_runtime::spawn(async move {
+        let _guard = DISK.lock().await;
+        for (id, snapshot) in files {
+            if handle.needs_rebind() {
+                break;
+            }
+            if !db
+                .pending_files(&key, &p, None)
+                .await
+                .is_ok_and(|v| v.iter().any(|(i, _)| *i == id))
+            {
+                continue;
+            }
+            let _ = dispatch(&db, &handle, &key, &p, id, &snapshot, false).await;
+            notify(&key);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -489,6 +516,63 @@ mod tests {
             }
             received.sort();
             assert_eq!(received, ["first", "second"]);
+            handle.stop().await.unwrap();
+            receiver.stop().await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn post_commit_offers_only_the_new_batch_once() {
+        tokio::time::timeout(Duration::from_secs(12), async {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("pending.bin");
+            fs::write(&file, b"synthetic").unwrap();
+            let db = History::open(&tmp.path().join("files.db")).await.unwrap();
+            let files = prepare_choices(vec![file]).await.unwrap();
+            let (receiver, _incoming) = launch(
+                Config::local("收件人".into()),
+                Identity::generate().unwrap(),
+            )
+            .await;
+            let (handle, _outgoing, peer) = connect(&receiver).await;
+            let key = peer_key(&peer).unwrap();
+            for manual in [false, true] {
+                db.schedule_files(
+                    &key,
+                    &peer,
+                    &files,
+                    Schedule {
+                        manual,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            let ids = db
+                .schedule_files(&key, &peer, &files, Schedule::default())
+                .await
+                .unwrap();
+            let batch: Vec<_> = ids.into_iter().zip(files).collect();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            for files in [batch.clone(), batch] {
+                let tx = tx.clone();
+                dispatch_files(&db, &handle, &key, &peer, files, move |_| {
+                    let _ = tx.send(());
+                });
+            }
+            drop(tx);
+            assert_eq!(rx.recv().await, Some(()));
+            assert_eq!(rx.recv().await, None);
+            let rows = db.queued_texts(&key).await.unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.state.as_str())
+                    .collect::<Vec<_>>(),
+                ["waiting", "manual", "sending"]
+            );
             handle.stop().await.unwrap();
             receiver.stop().await.unwrap();
         })

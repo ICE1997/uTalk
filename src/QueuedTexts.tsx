@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Clock } from "lucide-react";
+import { Clock, FileText, Folder } from "lucide-react";
+import { formatSize } from "./Transfers";
 import { Portrait } from "./OwnCard";
 import { canFolders, useSession, type Contact } from "./session";
 
@@ -59,7 +60,20 @@ export function McpOrigin() {
   );
 }
 
-export function QueuedText({
+export function FileSize({
+  file,
+}: {
+  file: Pick<Attachment, "items" | "size">;
+}) {
+  return (
+    <span className="whitespace-nowrap">
+      {file.items ? file.items + " 项 · " : null}
+      {formatSize(file.size)}
+    </span>
+  );
+}
+
+export function QueuedMessage({
   item,
   person,
   open,
@@ -84,7 +98,21 @@ export function QueuedText({
       <span aria-hidden="true" className="message-face" data-tone="self">
         <Portrait />
       </span>
-      <div className="bubble">{item.body}</div>
+      <div className="bubble">
+        {item.file ? (
+          <div className="flex items-center gap-2">
+            {item.file.items ? <Folder size={19} /> : <FileText size={19} />}
+            <div className="min-w-0">
+              <div>{item.body}</div>
+              <span className="text-xs text-muted-foreground">
+                <FileSize file={item.file} />
+              </span>
+            </div>
+          </div>
+        ) : (
+          item.body
+        )}
+      </div>
       <small className="flex-wrap justify-end">
         <Clock size={14} />
         {item.mcp && <McpOrigin />}
@@ -92,7 +120,7 @@ export function QueuedText({
         {item.state === "waiting" || item.state === "manual" ? (
           <button
             className="retry-message"
-            aria-label="取消待发消息"
+            aria-label={item.file ? "取消待发附件" : "取消待发消息"}
             disabled={busy}
             onClick={cancel}
           >

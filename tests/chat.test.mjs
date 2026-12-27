@@ -374,6 +374,39 @@ function desktop() {
     announce({ type: "message", key, message });
     return key;
   };
+  window.pendingGroup = () => {
+    window.invite(true);
+    const key = "room:" + seat.room.id;
+    const members = [lin, { id: "b".repeat(32), nick: "陈松", joined: true }];
+    seat = {
+      ...seat,
+      state: "active",
+      native: { synced: true, confirmed: true },
+      room: { ...seat.room, members: [me, ...members] },
+    };
+    announce({ type: "room", seat });
+    const message = msg(91, "测试版本", true);
+    const deliveries = members.map((member, i) => ({
+      member,
+      status: i ? "offline" : "failed",
+    }));
+    message.details = details("g91", me, deliveries);
+    message.status = "timeout";
+    messages[key].push(message);
+    window.roomTasks = deliveries.map(({ member, status }) => ({
+      key,
+      id: message.id,
+      member: member.id,
+      nick: member.nick,
+      room: seat.room.name,
+      text: message.text,
+      at: message.at,
+      status,
+      auto_until: 0,
+    }));
+    announce({ type: "message", key, message });
+    return key;
+  };
   window.roomFile = (individual = false, failed = false) => {
     const key = "room:" + seat.room.id;
     const message = {
@@ -750,12 +783,13 @@ function desktop() {
                 },
               ];
         case "enqueue_files":
+          if (window.failQueue) throw Error(window.failQueue);
           window.outbox ??= [];
           for (const token of args.tokens) {
             const folder = token === "tree-id";
             window.outbox.push({
               key: args.key,
-              id: window.outbox.length + 1,
+              id: Math.max(0, ...window.outbox.map((i) => i.id)) + 1,
               body: folder ? "设计素材" : "下周排期.xlsx",
               file: {
                 size: folder ? 24576 : 8192,
@@ -768,6 +802,7 @@ function desktop() {
                 : null,
             });
           }
+          window.queueChanged(args.key);
           return;
         case "enqueue_text":
           if (window.failQueue) throw Error(window.failQueue);
@@ -776,12 +811,17 @@ function desktop() {
           window.outbox ??= [];
           const next = {
             key: args.key,
-            id: args.schedule.id ?? window.outbox.length + 1,
+            id:
+              args.schedule.id ??
+              Math.max(0, ...window.outbox.map((i) => i.id)) + 1,
             state: args.schedule.manual ? "manual" : "waiting",
             body: args.text,
-            expires: args.schedule.ttl
-              ? Math.floor(Date.now() / 1000) + args.schedule.ttl
-              : null,
+            expires:
+              args.schedule.ttl === null
+                ? window.outbox.find((i) => i.id === args.schedule.id)?.expires
+                : args.schedule.ttl
+                  ? Math.floor(Date.now() / 1000) + args.schedule.ttl
+                  : null,
           };
           window.outbox = [
             ...window.outbox.filter((i) => i.id !== next.id),
@@ -2770,13 +2810,22 @@ test("原生图片预览支持滚轮、拖拽和双击复位", async (t) => {
   await page.getByText("80%", { exact: true }).waitFor();
 });
 
+async function offlineComposer(page) {
+  await page
+    .locator(".peer-security")
+    .getByText(/^离线 · /)
+    .waitFor();
+  await page.getByLabel("输入消息").waitFor();
+  assert.equal(await page.getByText(/上线后自动发送|待发设置/).count(), 0);
+}
+
 test("离线单聊直接回车入队，防连发，切换与重载后仍能取消", async (t) => {
   const { page, click, edit, open } = await screen(t);
   await page.evaluate(() => {
     window.pauseQueue = true;
     window.peerOffline();
   });
-  await page.getByText("上线后自动发送", { exact: true }).waitFor();
+  await offlineComposer(page);
   await edit.fill("等你回办公室再看");
   await edit.press("Enter");
   await page.waitForFunction(() => !!window.releaseQueue);
@@ -2839,7 +2888,7 @@ test("离线内网通用原生身份排队，入队失败保留草稿，送出�
     window.failQueue = "待发送队列已满";
     window.presence("gone");
   });
-  await page.getByText("上线后自动发送", { exact: true }).waitFor();
+  await offlineComposer(page);
   await edit.fill("明天见 👋");
   await click("发送");
   await page.getByText(/待发送队列已满/).waitFor();
@@ -2887,7 +2936,11 @@ test("本机回声离线可直接发送文字，MCP 待发只能取消", async (
   await page.evaluate(() => window.echoOnline());
   await page.getByLabel("联系人列表").getByText("回声助手").click();
   await page.evaluate(() => window.peerOffline("local:echo"));
-  await page.getByText("上线后自动发送", { exact: true }).waitFor();
+  await offlineComposer(page);
+  assert.equal(
+    await page.getByRole("button", { name: /^选择文件夹?$/ }).count(),
+    0,
+  );
   await edit.fill("本机测试");
   await click("发送");
   const queued = page.locator(".queued-line");
@@ -2925,17 +2978,29 @@ test("本机回声离线可直接发送文字，MCP 待发只能取消", async (
   await page.getByText("暂无待发送消息").waitFor();
 });
 
-test("离线单聊可选待发设置，可以取消", async (t) => {
-  const { page, click, shot } = await screen(t);
+test("离线单聊待发列表仅管理已排队的内容，编辑保留自动发送", async (t) => {
+  const { page, click, shot, edit } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.evaluate(() => window.presence("gone"));
-  await click("待发设置");
-  await page
-    .getByPlaceholder("写下对方上线后要发送的文字")
-    .fill("到办公室后请看下周排期");
-  await click("加入待发送");
-  await page.getByText("等待上线", { exact: true }).waitFor();
+  await offlineComposer(page);
+  await edit.fill("到办公室后请看下周排期");
+  await click("发送");
+  await page.locator(".queued-line").getByText("等待上线").waitFor();
+  await click("会话设置");
+  await page.getByRole("menuitem", { name: "待发送消息" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("等待上线", { exact: true }).waitFor();
+  assert.equal(await dialog.locator("textarea,select").count(), 0);
+  assert.equal(
+    await dialog.getByRole("button", { name: /加入待发送|添加文件/ }).count(),
+    0,
+  );
+  await click("编辑待发送");
+  await dialog.getByLabel("待发送文字").fill("上午请看下周排期");
+  await click("保存修改");
+  await dialog.getByText("上午请看下周排期", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.outbox[0].state), "waiting");
   await shot("outbox");
   await click("取消待发送");
   await page.getByText("暂无待发送消息").waitFor();
@@ -2947,32 +3012,83 @@ test("离线单聊可选待发设置，可以取消", async (t) => {
   );
 });
 
-test("待发送文字支持修改、手动提交、到期和批量取消", async (t) => {
+test("旧手动待发送文字保留有效期，可修改、手动提交和批量取消", async (t) => {
   const { page, click, shot } = await screen(t);
-  await page.evaluate(() => window.presence("media"));
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  await page.evaluate((expires) => {
+    window.outbox = [
+      {
+        key: "192.0.2.13:2425",
+        id: 1,
+        body: "第一版",
+        state: "manual",
+        expires,
+      },
+    ];
+    window.presence("media");
+  }, expires);
   await page.getByLabel("联系人列表").getByText("李川").click();
   await click("会话设置");
   await page.getByRole("menuitem", { name: "待发送消息" }).click();
-  const field = page.getByPlaceholder("写下对方上线后要发送的文字");
-  await field.fill("第一版");
-  await click("加入待发送");
   await click("编辑待发送");
-  await field.fill("更新后的排期");
-  await page.getByLabel("有效期").selectOption("3600");
+  await page.getByLabel("待发送文字").fill("更新后的排期");
   await click("保存修改");
-  await page.getByText("更新后的排期").waitFor();
+  await page.getByLabel("待发送列表").getByText("更新后的排期").waitFor();
+  const [item] = await page.evaluate(() => window.outbox);
+  assert.equal(item.state, "manual");
+  assert.equal(item.expires, expires);
   await page.getByText(/到期/).first().waitFor();
   await shot("scheduled");
   await click("立即发送");
   await page.getByText("暂无待发送消息").waitFor();
-  for (const s of ["一", "二"]) {
-    await field.fill(s);
-    await click("加入待发送");
-    await page.getByText(s, { exact: true }).waitFor();
-  }
+  await page.evaluate(() => {
+    const key = "192.0.2.13:2425";
+    window.outbox = [
+      { key, id: 2, body: "一", state: "manual" },
+      { key, id: 3, body: "二", state: "waiting" },
+    ];
+    window.queueChanged(key);
+  });
   await page.getByRole("button", { name: /批量取消待发送/ }).click();
   await click("确认取消");
   await page.getByText("暂无待发送消息").waitFor();
+});
+test("待处理会话保留失去联系人的旧任务，只能查看和取消该会话", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    window.outbox = [
+      { key: "orphan", id: 1, body: "旧会话草案", state: "manual" },
+      { key: "a", id: 2, body: "林清的消息", state: "waiting" },
+    ];
+  });
+  await click("会话");
+  const recent = page.getByLabel("最近会话");
+  await recent.getByText("[待发送]").waitFor();
+  const missing = recent.getByText("原联系人不可用");
+  assert.equal(await missing.count(), 0);
+  await click("只看待处理");
+  await missing.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("旧会话草案").waitFor();
+  assert.equal(await dialog.getByText("林清的消息").count(), 0);
+  assert.equal(
+    await dialog.getByRole("button", { name: /编辑待发送|立即发送/ }).count(),
+    0,
+  );
+  await click("取消待发送");
+  await dialog.getByText("暂无待发送消息").waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "cancel_queued").args,
+    ),
+    { key: "orphan", id: 1 },
+  );
+  await page.keyboard.press("Escape");
+  await missing.waitFor({ state: "detached" });
+  await recent.getByText("林清", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.outbox.map((i) => i.key)), [
+    "a",
+  ]);
 });
 test("内网通自动接收图片按会话和设备设置，默认关闭", async (t) => {
   const { page, click, shot } = await screen(t);
@@ -4444,48 +4560,62 @@ test("高 DPI 下的会话栏、快捷操作和窄窗口", async (t) => {
   assert.deepEqual(overflow, []);
 });
 
-test("离线附件单独确认、按令牌排队并跨会话管理", async (t) => {
-  const { page, click, shot } = await screen(t);
+test("离线附件按令牌自动排队，保留草稿并在原会话中取消", async (t) => {
+  const { page, click, shot, edit } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
   await page.evaluate(() => window.presence("gone"));
-  await click("待发设置");
-  await click("添加文件");
+  await offlineComposer(page);
+  await edit.fill("请查看附件");
+  await click("选择文件");
   await click("添加文件夹");
-  await page.getByText("已选 2 项").waitFor();
-  assert.equal(await page.getByLabel("发送方式").inputValue(), "manual");
-  assert.equal(await page.getByLabel("有效期").inputValue(), "86400");
+  const preview = page.getByLabel("待确认附件");
+  await preview.getByText("设计素材").waitFor();
+  await preview.getByText("下周排期.xlsx").waitFor();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/24 小时/).waitFor();
+  assert.equal(await dialog.locator("textarea,select").count(), 0);
   assert.equal(
     await page.evaluate(() =>
       window.calls.some((c) => c.cmd === "enqueue_files"),
     ),
     false,
   );
-  await page.getByLabel("发送方式").selectOption("auto");
   await shot("pending-preview");
-  await click("确认加入待发送");
-  const list = page.getByLabel("待发送列表");
-  await list.getByText("下周排期.xlsx").waitFor();
-  assert.deepEqual(
-    await page.evaluate(
-      () => window.calls.find((c) => c.cmd === "enqueue_files").args.tokens,
-    ),
-    ["file-id", "tree-id"],
+  await click("确认发送");
+  const rows = page.locator(".queued-line");
+  await rows.getByText("下周排期.xlsx").waitFor();
+  await rows.getByText("设计素材").waitFor();
+  assert.equal(await rows.getByText("等待上线").count(), 2);
+  const [call] = await page.evaluate(() =>
+    window.calls.filter((c) => c.cmd === "enqueue_files"),
   );
+  assert.deepEqual(call.args.tokens, ["file-id", "tree-id"]);
+  assert.deepEqual(call.args.schedule, { manual: false, ttl: 86400 });
+  assert.equal(call.args.key, "new-contact");
+  assert.equal(call.args.peer.nwt_uid, "a".repeat(32));
+  assert.equal((await edit.innerText()).trim(), "请查看附件");
   assert.equal(await page.getByRole("button", { name: "立即发送" }).count(), 0);
-  await page.getByPlaceholder("写下对方上线后要发送的文字").fill("请查看附件");
-  await click("加入待发送");
-  await list.getByText("请查看附件").waitFor();
-  await page.keyboard.press("Escape");
+  await click("发送");
+  await rows.getByText("请查看附件").waitFor();
   await click("文件传输");
-  await click("待发送中心");
+  await dialog.getByText("设计素材", { exact: true }).waitFor();
+  assert.equal(
+    await dialog.getByRole("button", { name: "待发送中心" }).count(),
+    0,
+  );
+  assert.equal(await dialog.getByText("请查看附件").count(), 0);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await click("会话设置");
+  await page.getByRole("menuitem", { name: "待发送消息" }).click();
+  const list = page.getByLabel("待发送列表");
   await list.getByText("设计素材").waitFor();
-  await shot("outbox-center");
-  await page.getByLabel("搜索待发送").fill("排期");
-  assert.equal(await list.locator("li").count(), 1);
-  await click("取消待发送");
-  await page.getByText("没有匹配的待发项目").waitFor();
-  await page.getByLabel("搜索待发送").clear();
+  assert.equal(await dialog.getByLabel("搜索待发送").count(), 0);
+  assert.equal(await list.locator("li").count(), 3);
+  const file = list.getByRole("listitem").filter({ hasText: "下周排期.xlsx" });
+  await file.getByRole("button", { name: "取消待发送" }).click();
+  await file.waitFor({ state: "detached" });
   assert.equal(await list.locator("li").count(), 2);
   await page.setViewportSize({ width: 390, height: 660 });
   await shot("outbox-narrow");
@@ -4503,15 +4633,70 @@ test("离线附件单独确认、按令牌排队并跨会话管理", async (t) =
     false,
   );
 });
-test("待发附件按文件通道显示等待原因和立即发送", async (t) => {
+test("离线附件可取消选择、排队失败后重试、直接从聊天取消，身份变化后不提交", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => window.peerOffline());
+  await offlineComposer(page);
+  await click("选择文件");
+  await click("取消");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.equal(
+    await page.evaluate(() =>
+      window.calls.some((c) => c.cmd === "enqueue_files"),
+    ),
+    false,
+  );
+  await page.evaluate(() => {
+    window.failQueue = "文件校验失败";
+  });
+  await click("选择文件夹");
+  await click("确认发送");
+  await page
+    .getByRole("dialog")
+    .getByText(/文件校验失败/)
+    .waitFor();
+  assert.equal(await page.locator(".queued-line").count(), 0);
+  await page.evaluate(() => {
+    window.failQueue = "";
+  });
+  await click("确认发送");
+  await page.locator(".queued-line").getByText("设计素材").waitFor();
+  await click("取消待发附件");
+  await page.locator(".queued-line").waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => window.outbox), []);
+  await click("选择文件");
+  await page.getByLabel("待确认附件").waitFor();
+  await page.evaluate(() => window.replaceDevice());
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.getByText(/设备身份有变/).waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "enqueue_files").length,
+    ),
+    2,
+  );
+});
+test("旧手动待发附件按文件通道显示等待原因和立即发送", async (t) => {
   const { page, click, shot } = await screen(t);
-  await page.evaluate(() => window.presence("chat"));
+  await page.evaluate(() => {
+    window.outbox = [
+      {
+        key: "192.0.2.13:2425",
+        id: 1,
+        body: "下周排期.xlsx",
+        state: "manual",
+        file: { size: 8192, items: null, attempts: 0 },
+      },
+    ];
+    window.presence("chat");
+  });
   await page.getByLabel("联系人列表").getByText("李川").click();
   await click("会话设置");
   await page.getByRole("menuitem", { name: "待发送消息" }).click();
-  await click("添加文件");
-  await click("确认加入待发送");
-  await page.getByText(/等待文件通道/).waitFor();
+  await page
+    .getByLabel("待发送列表")
+    .getByText(/等待文件通道/)
+    .waitFor();
   await page.evaluate(() => window.presence("media"));
   await page.getByRole("button", { name: "立即发送" }).waitFor();
   await shot("outbox-online");
@@ -4550,13 +4735,13 @@ test("传输中心逐人筛选、恢复、限速、优先传输和离线附件",
         body: "离线资料",
         file: { items: 4, size: 512, attempts: 0 },
       },
-      { key: "a", id: 79, state: "waiting", body: "只在待发中心显示的文字" },
+      { key: "a", id: 79, state: "waiting", body: "只在会话中显示的文字" },
     ];
   });
   await click("文件传输");
   const dialog = page.getByRole("dialog").first();
   await dialog.getByText("离线资料", { exact: true }).waitFor();
-  assert.equal(await dialog.getByText("只在待发中心显示的文字").count(), 0);
+  assert.equal(await dialog.getByText("只在会话中显示的文字").count(), 0);
   await dialog.getByText("1 人等待上线").waitFor();
   await dialog.getByText("发送 128 KB/s").waitFor();
   await shot("group-queue");
@@ -6001,33 +6186,29 @@ test("群文字按次开启自动补发，成员详情仅向勾选成员重试",
   assert.equal(await automatic.isChecked(), false);
 });
 
-test("待发送中心按群名筛选，未确认群文字手动停止，不影响单聊和其他成员", async (t) => {
+test("从待处理会话进入原生群，停止未确认文字补发，不影响单聊和其他成员", async (t) => {
   const { page, click } = await screen(t);
-  await page.evaluate(() => {
+  const key = await page.evaluate(() => {
     window.outbox = [{ key: "a", id: 91, body: "单聊任务", state: "manual" }];
-    window.roomTasks = ["林清", "陈松"].map((nick, i) => ({
-      key: "room:my",
-      id: 91,
-      member: "team" + i,
-      nick,
-      room: "开发组",
-      text: "测试版本",
-      at: Date.now(),
-      status: i ? "offline" : "failed",
-      auto_until: 0,
-    }));
+    return window.pendingGroup();
   });
-  await click("文件传输");
-  await click("待发送中心");
-  const list = page.getByLabel("待发送列表");
-  await list.getByText("单聊任务").waitFor();
-  await page.getByLabel("搜索待发送").fill("开发组");
+  await click("会话");
+  await click("只看待处理");
+  await page.getByLabel("最近会话").getByText("绘图小组").click();
+  await click("已发送 0/2");
+  const list = page.getByLabel("群文字补发");
   await list.getByText("未确认 · 仅手动重试").waitFor();
   assert.equal(await list.getByText("单聊任务").count(), 0);
   await list.getByLabel("选择补发成员 林清").check();
   await click("停止补发");
   await click("确认停止补发");
   await page.waitForFunction(() => window.roomTasks.length === 1);
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "cancel_room_text").args,
+    ),
+    { key, id: 91, members: ["a".repeat(32)] },
+  );
   assert.deepEqual(
     await page.evaluate(() => [
       window.roomTasks[0].nick,

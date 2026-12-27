@@ -4,43 +4,21 @@ import { listen } from "@tauri-apps/api/event";
 import { UsersRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export type RoomTask = {
+type RoomTask = {
   id: number;
   key: string;
-  text: string;
   nick: string;
   member: string;
-  room: string;
-  at: number;
   status: "offline" | "failed";
   auto_until: number;
 };
 
-export function groupTasks(rows: RoomTask[], needle: string) {
-  const groups = new Map<number, RoomTask[]>();
-  for (const task of rows) {
-    if (
-      needle &&
-      ![task.text, task.room, task.nick].some((value) =>
-        value.toLowerCase().includes(needle),
-      )
-    )
-      continue;
-    const group = groups.get(task.id);
-    if (group) group.push(task);
-    else groups.set(task.id, [task]);
-  }
-  return Array.from(groups.values());
-}
-
-export function RoomTextControls({
+function RoomTextControls({
   rows,
   refresh,
-  full = false,
 }: {
   rows: RoomTask[];
   refresh: () => void;
-  full?: boolean;
 }) {
   const [picked, select] = useState<string[]>([]);
   const [confirm, ask] = useState<"retry" | "cancel">();
@@ -59,7 +37,7 @@ export function RoomTextControls({
   if (!rows.length) return null;
   const selected = rows.filter((r) => picked.includes(r.member));
   const valid = selected.length > 0 && selected.length === picked.length;
-  const { key, id, room, text, at } = rows[0];
+  const { key, id } = rows[0];
   async function apply() {
     if (!valid || busy || !confirm) return;
     lock(true);
@@ -96,18 +74,8 @@ export function RoomTextControls({
     >
       <strong className="flex items-center gap-2 text-primary">
         <UsersRound className="size-4 shrink-0" />
-        <span className="truncate">{full ? room : "群文字补发"}</span>
-        {full && (
-          <small className="ml-auto whitespace-nowrap font-normal text-muted-foreground">
-            {new Date(at).toLocaleDateString()}
-          </small>
-        )}
+        群文字补发
       </strong>
-      {full && (
-        <p className="my-1 max-h-24 overflow-auto whitespace-pre-wrap wrap-anywhere">
-          {text}
-        </p>
-      )}
       <div className="my-2 grid gap-1">
         {rows.map((r) => (
           <label

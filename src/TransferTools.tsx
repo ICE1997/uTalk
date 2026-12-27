@@ -1,11 +1,10 @@
 import { Select } from "./components/ui/select";
 import { useDialogFocus } from "./useDialogFocus";
-import Outbox from "./Outbox";
+import { classicMemberId } from "./rooms";
 import { wasInterrupted } from "./recovery";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Clock3,
   Gauge,
   Download,
   ListChecks,
@@ -153,28 +152,16 @@ function LimitsForm({ close }: { close: () => void }) {
 }
 
 export function TransferTools() {
-  const [panel, open] = useState<"limits" | "outbox" | null>(null);
+  const [open, setOpen] = useState(false);
   return (
     <>
-      <div className="flex gap-1 flex-wrap">
-        <Button size="sm" variant="ghost" onClick={() => open("outbox")}>
-          <Clock3 />
-          待发送中心
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => open("limits")}>
-          <Gauge />
-          传输设置
-        </Button>
-      </div>
-      {panel === "outbox" && <Outbox close={() => open(null)} />}
-      <Dialog
-        open={panel === "limits"}
-        onOpenChange={(v) => {
-          if (!v) open(null);
-        }}
-      >
+      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+        <Gauge />
+        传输设置
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[94dvh] overflow-auto">
-          <LimitsForm close={() => open(null)} />
+          <LimitsForm close={() => setOpen(false)} />
         </DialogContent>
       </Dialog>
     </>
@@ -226,7 +213,7 @@ function eligible(
         (c) =>
           c.online &&
           !c.changed &&
-          c.nwt_uid === link.member &&
+          classicMemberId(c) === link.member &&
           (!t.addr || t.addr === c.addr),
       )
     );
@@ -251,9 +238,7 @@ function eligible(
   const sender = t.group_share.member;
   return (
     p.seat.room.members.some((m) => m.id === sender && m.joined) &&
-    Object.values(peers).some(
-      (c) => c.online && !c.changed && c.nwt_uid === sender,
-    )
+    Object.values(peers).some((c) => classicMemberId(c) === sender)
   );
 }
 

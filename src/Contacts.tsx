@@ -5,7 +5,14 @@ import { GroupButtons } from "./RoomActions";
 import { groupStatus, joined } from "./rooms";
 import { Monitor, UsersRound, CheckCheck } from "lucide-react";
 import { useDrafts, type Draft } from "./drafts";
-import { useDeferredValue, useLayoutEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useDeferredValue,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useContactSearch } from "./contactSearch";
 import { usePendingThreads, pendingReason } from "./pendingThreads";
@@ -14,6 +21,7 @@ import { DepartmentTree } from "./DepartmentTree";
 import "./contactList.css";
 import {
   BellOff,
+  Clock3,
   RefreshCw,
   Search,
   UserRoundPlus,
@@ -36,6 +44,7 @@ import {
   useSession,
 } from "./session";
 
+const Outbox = lazy(() => import("./Outbox"));
 const collate = new Intl.Collator("zh-CN", { numeric: true });
 const formatTime = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
@@ -121,6 +130,21 @@ export function Contacts({
   const hint = rooms ? "搜索群聊" : recent ? "搜索会话" : "搜索联系人或 IP";
   const term = useDeferredValue(query.trim());
   const matches = useContactSearch(term, recent);
+  // A queue with no previous messages or saved contact may be the only
+  // reference left after restart. Keep it out of the actual peer list.
+  const [missingKey, review] = useState<string>();
+  const missing = useMemo(
+    () =>
+      pending && !term
+        ? Array.from(reasons.keys()).filter(
+            (key) =>
+              reasons.get(key) === "待发送" &&
+              !peers[key] &&
+              !key.startsWith("room:"),
+          )
+        : [],
+    [pending, term, reasons, peers],
+  );
   useLayoutEffect(() => {
     if (viewport) viewport.scrollTop = 0;
   }, [viewport, term, filter, presence, favorite, selectedGroup]);
@@ -465,7 +489,7 @@ export function Contacts({
         ref={setViewport}
         aria-label={rooms ? "群聊列表" : recent ? "最近会话" : "联系人列表"}
       >
-        {!found.length ? (
+        {!found.length && !missing.length ? (
           <Empty>
             {rooms
               ? query
@@ -504,7 +528,25 @@ export function Contacts({
             row={row}
           />
         )}
+        {missing.map((key, index) => (
+          <button key={key} className="person" onClick={() => review(key)}>
+            <span className="avatar">
+              <Clock3 className="size-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <strong>
+                原联系人不可用{missing.length > 1 && " " + (index + 1)}
+              </strong>
+              <small className="truncate">查看或取消待发送消息</small>
+            </span>
+          </button>
+        ))}
       </section>
+      {missingKey && (
+        <Suspense fallback={null}>
+          <Outbox missingKey={missingKey} close={() => review(undefined)} />
+        </Suspense>
+      )}
       <Separator />
       <button className="person profile" onClick={onSettings} title="连接设置">
         <span className="identity min-w-0">

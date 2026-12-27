@@ -7,7 +7,7 @@ import { Portrait } from "./OwnCard";
 import { GroupRoster } from "./GroupRoster";
 import { avatarTone } from "./appearance";
 import { RecoveryHint, ContactHint, useQueuedItems } from "./TransferActivity";
-import { QueuedText } from "./QueuedTexts";
+import { QueuedMessage } from "./QueuedTexts";
 import { MoveHint } from "./Relocation";
 import { windowHistory } from "./HistoryWindow";
 import { DeviceBadge } from "./DeviceBadge";
@@ -448,8 +448,11 @@ export function Conversation({
   const queue = useQueuedItems(
     canQueue && !outbox && !covered ? p.key : undefined,
   );
-  const queuedTexts = queue.filter((item) => !item.file);
-  const lastQueued = queuedTexts.at(-1)?.id;
+  // Submitted offers already have a live file card in the timeline.
+  const pendingMessages = queue.filter(
+    (item) => !item.file || item.state !== "sending",
+  );
+  const lastQueued = pendingMessages.at(-1)?.id;
   const imageScope = p.seat?.native
     ? p.seat.room.id
     : p.seat
@@ -1283,7 +1286,7 @@ export function Conversation({
             </Button>
           )}
           {!page.messages.length &&
-            (!queuedTexts.length || query || anchor) && (
+            (!pendingMessages.length || query || anchor) && (
               <Empty>
                 {loading ? (
                   "正在读取记录…"
@@ -1329,8 +1332,8 @@ export function Conversation({
           {timeline}
           {!query &&
             !anchor &&
-            queuedTexts.map((item) => (
-              <QueuedText
+            pendingMessages.map((item) => (
+              <QueuedMessage
                 key={"queued-" + item.id}
                 item={item}
                 person={p}
@@ -1423,22 +1426,21 @@ export function Conversation({
                 submit={submit}
                 sending={sending}
                 canSend={canSend}
+                offlineFileSlots={
+                  offline && p.key !== "local:echo"
+                    ? 32 - queue.length
+                    : undefined
+                }
               >
-                {offline && (
+                {offline && (reply || draft?.parts || !mode) && (
                   <section className="flex flex-wrap gap-2 items-center px-1 pb-1 text-xs text-muted-foreground">
-                    <span>
-                      {reply
-                        ? "离线时请取消引用后发送"
-                        : draft?.parts
-                          ? "离线时请移除附件"
-                          : "上线后自动发送"}
-                    </span>
-                    <button
-                      className="retry-message"
-                      onClick={() => setOutbox(true)}
-                    >
-                      待发设置
-                    </button>
+                    {reply ? (
+                      <span>离线时请取消引用后发送</span>
+                    ) : (
+                      draft?.parts && (
+                        <span>草稿附件需重新选择或等待对方上线</span>
+                      )
+                    )}
                     {!mode && (
                       <button
                         className="retry-message"

@@ -314,7 +314,7 @@ impl History {
         p: &Peer,
         files: &[FileSnapshot],
         opts: Schedule,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let target = file_identity(key, p)?;
         if files.is_empty()
             || files.len() > 32
@@ -324,6 +324,7 @@ impl History {
             return Err(Error::InvalidPending);
         }
         let mut tx = self.0.begin().await?;
+        let mut ids = Vec::with_capacity(files.len());
         for f in files {
             let name = f
                 .path
@@ -355,9 +356,10 @@ impl History {
                 .bind(!opts.manual)
                 .execute(&mut *tx)
                 .await?;
+            ids.push(id);
         }
         tx.commit().await?;
-        Ok(())
+        Ok(ids)
     }
 
     // Do not claim during disk I/O. Expiry, cancellation and a concurrent submit

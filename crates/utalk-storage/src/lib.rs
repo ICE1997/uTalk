@@ -63,7 +63,7 @@ pub enum Error {
     InvalidDirectoryEntry,
     #[error("待发送消息过长、队列已满或设备标识无效")]
     InvalidPending,
-    #[error("还有待发送消息或附件，请在待发送中心处理或等待传输完成")]
+    #[error("还有待发送消息或附件，请在对应会话中处理或等待传输完成")]
     PendingTexts,
     #[error("还有待发送的群附件，请先在群消息的成员回执中取消补发或等待传输完成")]
     PendingGroup,

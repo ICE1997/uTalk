@@ -38,6 +38,7 @@ import {
 import { MemberPicker } from "./RoomActions";
 import { target, mentionsFor, utalkNodes } from "./rooms";
 import { Phrases } from "./Phrases";
+import { OfflineFiles } from "./OfflineFiles";
 import { Emoji } from "./Emoji";
 import { formatSize } from "./Transfers";
 import {
@@ -126,6 +127,7 @@ export default function Composer({
   submit,
   sending,
   jump,
+  offlineFileSlots,
 }: {
   contact: Contact;
   children: ReactNode;
@@ -133,6 +135,7 @@ export default function Composer({
   submit: () => Promise<void>;
   sending: boolean;
   jump: () => void;
+  offlineFileSlots?: number;
 }) {
   const editor = useRef<EditorControl>(null);
   const key = contact.key;
@@ -236,7 +239,7 @@ export default function Composer({
       report(
         contact.online
           ? "当前连接仅支持文字，对方未提供文件传输端口。"
-          : "离线时仅可发送文字。",
+          : "离线时不支持粘贴图片。",
       );
       return;
     }
@@ -504,6 +507,14 @@ export default function Composer({
             contact.online && !contact.native_chat && contact.charset === "Gbk"
           }
         />
+        {offlineFileSlots !== undefined && (
+          <OfflineFiles
+            person={contact}
+            slots={offlineFileSlots}
+            disabled={busy}
+            jump={jump}
+          />
+        )}
         {!textOnly && (
           <Button
             size="icon"
