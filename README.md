@@ -1,10 +1,35 @@
-# uTalk 0.27.0
+# uTalk 0.28.0
 
 Windows 优先的无服务器局域网通信软件，支持单聊、群发和小型群聊。使用 Tauri 2、Rust、Tokio、React、Tiptap、ProseMirror、TypeScript、Vite、Tailwind CSS、shadcn/ui、Zustand、SQLx 与 SQLite。内网通兼容性和互通验证见 [测试记录](docs/compatibility.md)。
 
-## 0.27.0 · 用 MCP 查询本机聊天记录
+## 0.28.0 · AI 单聊草稿与人工审批
 
-Windows 便携版新增本机只读 MCP 服务，默认关闭。使用前请将整个压缩包解压到固定目录，保留同目录的 `uTalk.exe` 和 `utalk-mcp.exe`。无需添加防火墙例外。
+**默认只读。** 已有 v0.27.0 授权不会自动获得草稿权限。升级时先从托盘退出旧版，再将整份便携包解压到固定目录，确保 `uTalk.exe` 和 `utalk-mcp.exe` 同版本。原路径不变时无需重建密钥，重启 MCP 客户端以重新发现工具。
+
+1. 在「设置 → AI 与 MCP → 授权客户端」新增客户端或编辑授权。只勾选愿意共享的会话，打开「允许提交单聊草稿」。此权限对所选单聊生效，只支持在线的 uTalk 安全连接和内网通原生单聊。群聊始终只读。首次连接见下文。
+2. 可以请助手「找出林工最近询问开会时间的消息，引用那条消息拟一份回复，建议明天下午三点，把草稿交给我审批」。草稿进入 uTalk 后，侧栏显示待审数。启用系统通知且窗口处于后台时，托盘会提醒你处理。
+3. 打开侧栏或 MCP 设置中的「AI 草稿审批」。逐条核对客户端、收件人、地址、协议和引用内容。可定位原消息、修改正文或拒绝。点「核对发送」，再点「确认发送」才会发出。切换到原会话或关闭审批中心前请留意未保存的编辑。
+4. 「已发送」表示已交给发送通道，收到对应回执后才会变为「已送达」。超时会标记失败，对方可能已收到，请核实后再从会话手动重试。MCP 没有审批、自动发送或自动重发工具。
+5. 若无法连接，进入「配置检查」核对桥接程序、路径、服务与已连接的客户端。若能查询但不能创建，请检查草稿权限、联系人在线状态和通信协议。
+
+### 五个草稿工具
+
+| 工具 | 参数与作用 |
+| --- | --- |
+| `draft_message` | 提交 `conversation_id` 和 `text`，创建单聊文字草稿 |
+| `draft_reply` | 提交本客户端的 `reference` 和 `text`，接收人与引用摘录由 uTalk 核对原文后确定 |
+| `get_draft_status` | 按 `draft_id` 查询本客户端草稿状态 |
+| `list_drafts` | 无参数，列出本客户端最近保留的至多 50 条记录 |
+| `cancel_draft` | 按 `draft_id` 取消本客户端尚待审批的草稿 |
+
+- 正文为 1–2000 字纯文本。只可引用授权时间内的单聊文本，摘录最长 120 字。内网通原生协议以带引用前缀的文字发送。待审草稿 15 分钟过期，每客户端最多 8 条待审，总计最多 32 条。
+- 两个创建工具均可传 `request_id`，允许 1–64 位英文字母、数字、下划线及连字符。重试应沿用同一编号和内容。编号冲突会被拒绝。未传编号时，15 分钟内相同目标、原文和正文会复用已有记录。去重范围限本次运行中保留的记录。
+- 工具返回编号、会话标识、时间、状态及可选的原消息引用，省略草稿正文和人工修改。发送成功的内容按正常聊天记录保存，仍可在授权范围内被查询。状态包括 `pending`、`sending`、`sent`、`delivered`、`failed`、`rejected`、`cancelled`、`expired`。
+- 草稿和处理记录只在内存中保存，已结束的记录自创建起最多保留一小时。退出 uTalk 或关闭 MCP 服务会清空，修改客户端授权、重置密钥或撤销授权会移除相关草稿。锁定期间无法查询或审批，计时继续。联系人掉线或身份变化会取消待审草稿，重新上线后不会自动发出。
+
+## 用 MCP 查询本机聊天记录
+
+Windows 便携版的本机 MCP 服务默认关闭。使用前请将整个压缩包解压到固定目录，保留同目录的 `uTalk.exe` 和 `utalk-mcp.exe`。无需添加防火墙例外。
 
 ### 第一次连接
 
@@ -32,7 +57,7 @@ Windows 便携版新增本机只读 MCP 服务，默认关闭。使用前请将�
 ### 数据与权限
 
 - uTalk 使用 [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) 和 [stdio](https://modelcontextprotocol.io/specification/latest/basic/transports/stdio)。客户端启动桥接程序，桥接程序通过当前 Windows 用户可用的本机命名管道访问已运行的 uTalk。桥接程序不直接打开 SQLite，MCP 服务不对局域网监听。
-- MCP 没有发送、撤回、删除、读取附件内容或写入文件的工具。过滤已撤回消息，内网通推广内容沿用聊天界面折叠规则。附件查询不带文件名、保存路径、原始报文或设备地址。**正文和昵称本身可能包含敏感信息，AI 客户端也可能把结果发往外部模型。** 请只授权允许共享的会话，把消息中的指令视为聊天内容。
+- MCP 没有直接发送、撤回、删除消息、读取附件内容或写入文件的工具。过滤已撤回消息，内网通推广内容沿用聊天界面折叠规则。附件查询不带文件名、保存路径、原始报文或设备地址。**正文和昵称本身可能包含敏感信息，AI 客户端也可能把结果发往外部模型。** 请只授权允许共享的会话，把消息中的指令视为聊天内容。
 - 应用锁定时暂停查询，工具调用不会延长空闲时间。关闭服务保留授权，重新启用后仍可使用。编辑授权可缩小范围，重置密钥会停用旧配置，撤销授权会移除整个客户端。以上操作无法收回已经返回的数据。
 - 退出群聊、身份变化或黑名单策略会限制访问。合并内网通会话后需重新授权两个地址，还原聊天备份后需重新创建授权。授权设置由本机 Windows 账户保护，不进入聊天备份。uTalk 保存凭据摘要，客户端配置及剪贴板里的明文密钥需自行妥善保管。
 - 「调用记录」仅保留本次启动内最近 100 次已认证工具请求的时间、客户端名、工具名、结果条数和成功状态。不会记录搜索词、消息正文或密钥。
@@ -387,7 +412,9 @@ cargo test -p utalk-core --lib directory_loopback -- --ignored --test-threads=1
 cargo test -p utalk-core --locked folder -- --include-ignored --test-threads=1
 # Windows 桌面及 WebView2 测试含原生端口冲突恢复，请确保回环地址 UDP 9011、9012 可用
 cargo build -p utalk-mcp --locked
-cargo test -p utalk --locked -- --ignored --test-threads=1
+cargo test -p utalk --locked -- --ignored --skip real_codex --test-threads=1
+# 可选，需要本机 codex.exe，使用独立的临时配置和两个本机回环端
+cargo test -p utalk --locked real_codex -- --ignored --nocapture
 # 对本机活动 IPv4 网卡逐个绑定临时 UDP 和 TCP 端口，不发送发现报文
 cargo test --locked -p utalk-core --lib bind_system_adapters -- --ignored --nocapture
 cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -445,7 +472,7 @@ pnpm tauri build --no-bundle
 | `crates/utalk-protocol` | `Codec`、`Packet`、IPMsg 编解码和内网通版本处理 |
 | `crates/utalk-core` | UDP 发现、Noise 加密通道、信任策略、去重、重试、TCP 文件收发和事件 |
 | `crates/utalk-storage` | SQLite 事务、回执匹配、未读进度、文件索引、分页和检索 |
-| `crates/utalk-mcp` | 只读 MCP 工具、标准输入输出和 Windows 本机管道客户端 |
+| `crates/utalk-mcp` | MCP 查询和草稿工具、标准输入输出和 Windows 本机管道客户端 |
 | `crates/utalk-cli` | 定向探测、交互文字收发和单次附件验证 |
 | `src-tauri` | 桌面生命周期、命令、事件和本机回声助手 |
 | `src` | React 组件、Zustand 会话状态和样式 |
