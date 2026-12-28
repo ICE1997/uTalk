@@ -50,7 +50,11 @@ export type Native = {
       | "fileAccessDenied"
       | "fileInvalid"
       | "fileCancelled"
-      | "fileRejected";
+      | "fileRejected"
+      | "reverseRequested"
+      | "reverseConnected"
+      | "reverseFailed"
+      | "reverseDialed";
     agoSeconds: number;
     count: number;
   }[];

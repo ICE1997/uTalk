@@ -36,6 +36,10 @@ const signals = {
   fileInvalid: "传输数据或文件信息校验失败",
   fileCancelled: "附件传输已取消",
   fileRejected: "文件邀请已拒绝",
+  reverseRequested: "已请求对方反向连接",
+  reverseConnected: "对方已反向连接",
+  reverseFailed: "反向连接失败",
+  reverseDialed: "已为对方反向连接",
 };
 
 // Routine signals stay in the exported report; only these surface in the UI.
@@ -54,6 +58,7 @@ const problems = new Set<keyof typeof signals>([
   "fileConnectionLost",
   "fileAccessDenied",
   "fileInvalid",
+  "reverseFailed",
 ]);
 
 function summary({ state, native: n }: Report) {
