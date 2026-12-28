@@ -1,48 +1,29 @@
-import { Select } from "@/components/ui/select";
 import { preloadable } from "@/lib/preload";
 import { usePinnedRows } from "@/components/shared/PaneControls";
-import { useAppearance } from "@/stores/appearance";
 import { ContactSummary } from "./ContactSummary";
 import { useDrafts, type Draft } from "@/stores/drafts";
 import {
-  memo,
   Suspense,
   useDeferredValue,
-  useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
-import { useShallow } from "zustand/react/shallow";
-import { useContactSearch } from "@/lib/contactSearch";
 import { usePendingThreads } from "@/hooks/usePendingThreads";
 import { WindowedRows } from "@/components/shared/WindowedRows";
 import { DepartmentTree } from "./DepartmentTree";
-import {
-  belongsToGroup,
-  categories,
-  directoryContacts,
-} from "@/lib/contactDirectory";
-import {
-  Check,
-  CheckCheck,
-  Clock3,
-  Mail,
-  Megaphone,
-  Plus,
-  RefreshCw,
-  UserRoundPlus,
-  X,
-} from "lucide-react";
+import { Clock3, Plus, X } from "lucide-react";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { mod } from "@/lib/platform";
-import { markUnread } from "@/lib/markUnread";
 import type { ReactNode } from "react";
 import type { Contact } from "@/types/session";
 import { requestComposeFocus } from "@/lib/composeIntent";
-import { displayName, useSession, useView } from "@/stores/session";
+import { useSession, useView } from "@/stores/session";
+import { filters, useListFilters } from "./listFilters";
+import { useListMenu } from "./useListMenu";
+import { useContactRows } from "./useContactRows";
+import { ListMenu } from "./ListMenu";
 
 const RoomForm = preloadable(
   async () => (await import("@/features/groups/RoomForm")).RoomForm,
@@ -50,48 +31,9 @@ const RoomForm = preloadable(
 const Outbox = preloadable(
   async () => (await import("@/features/chat/Outbox")).default,
 );
-const collate = new Intl.Collator("zh-CN", { numeric: true });
-const filters = [
-  ["全部", "全部会话"],
-  ["未读", "只看未读"],
-] as const;
-type Filter = (typeof filters)[number][0];
 const contactKey = (p: Contact) => p.key;
 const rowSize = () => 74;
 const noDrafts: Record<string, Draft> = {};
-function byName(a: Contact, b: Contact) {
-  return (
-    Number(!!b.details?.favorite) - Number(!!a.details?.favorite) ||
-    Number(b.online) - Number(a.online) ||
-    b.unread - a.unread ||
-    collate.compare(displayName(a), displayName(b))
-  );
-}
-
-const CategorySelect = memo(function CategorySelect({
-  groups,
-  value,
-  onChange,
-}: {
-  groups: string[];
-  value: string;
-  onChange: (category: string) => void;
-}) {
-  return (
-    <Select
-      aria-label="按分组筛选"
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-    >
-      <option value="">全部分组</option>
-      {groups.map((name) => (
-        <option key={name} value={name}>
-          {name}
-        </option>
-      ))}
-    </Select>
-  );
-});
 
 export function Contacts({
   open,
@@ -113,63 +55,10 @@ export function Contacts({
   tools: ReactNode;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("全部");
-  const [favorite, setFavorite] = useState(false);
-  const [presence, setPresence] = useState<"全部" | "在线" | "离线">("全部");
-  const [category, setCategory] = useState("");
-  const [menu, setMenu] = useState<{
-    x: number;
-    y: number;
-    /** Set when a row was right-clicked: that conversation's actions. */
-    key?: string;
-  } | null>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  // Where focus returns when the menu is dismissed with Escape.
-  const opener = useRef<HTMLElement | null>(null);
-  function openMenu(
-    from: HTMLElement,
-    at?: { x: number; y: number },
-    key?: string,
-  ) {
-    const box = from.getBoundingClientRect();
-    opener.current = from;
-    setMenu({ ...(at ?? { x: box.left + 16, y: box.bottom - 8 }), key });
-  }
-  // Focus moves in once per opening; the list re-renders on every presence
-  // or draft change and must not pull focus back or close an open select.
-  useLayoutEffect(() => {
-    const el = menuRef.current;
-    if (!menu || !el) return;
-    (el.querySelector<HTMLElement>("button:enabled, select") ?? el).focus();
-  }, [menu]);
-  useEffect(() => {
-    if (!menu) return;
-    const outside = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (!menuRef.current?.contains(target)) setMenu(null);
-    };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      setMenu(null);
-      opener.current?.focus();
-    };
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [menu]);
+  const f = useListFilters();
+  const { menu, menuRef, openMenu, closeMenu } = useListMenu();
   const [roomAction, setRoomAction] = useState<"batch" | "create" | null>(null);
-  const { mode, busy, peers, refresh } = useSession(
-    useShallow((s) => ({
-      mode: s.mode,
-      busy: s.busy,
-      peers: s.peers,
-      refresh: s.refresh,
-    })),
-  );
+  const peers = useSession((s) => s.peers);
   const tab = useView((s) => s.tab);
   const selected = useView((s) => s.selected);
   const rooms = tab === "rooms";
@@ -182,35 +71,24 @@ export function Contacts({
   // attached scroll element as state so the first measurement always runs.
   const [viewport, setViewport] = useState<HTMLElement | null>(null);
   const { reasons, warning } = usePendingThreads(recent);
-  // A search only removes rows. Keep directory collation, pin order and
-  // group options independent of the input so each keystroke can reuse them.
-  const entries = useMemo(() => {
-    if (grouped) return directoryContacts(peers).sort(byName);
-    const all = Object.values(peers);
-    return rooms ? all.filter((p) => p.seat).sort(byName) : all;
-  }, [peers, grouped, rooms]);
-  const groups = useMemo(
-    () => (grouped ? categories(entries) : []),
-    [grouped, entries],
-  );
-  const showCategory = useMemo(
-    () =>
-      grouped &&
-      (groups.length > 0 ||
-        favorite ||
-        Object.values(peers).some((p) => p.details?.favorite)),
-    [grouped, groups, favorite, peers],
-  );
-  const selectedGroup = groups.includes(category) ? category : "";
   const hint = rooms ? "搜索群聊" : recent ? "搜索会话" : "搜索联系人或 IP";
   const term = useDeferredValue(query.trim());
-  const search = useContactSearch(term, recent);
+  const {
+    entries,
+    groups,
+    showCategory,
+    selectedGroup,
+    candidates,
+    active,
+    found,
+    pinsInView,
+  } = useContactRows({ peers, tab, term, filters: f, drafts, reasons });
   // A queue with no previous messages or saved contact may be the only
   // reference left after restart. List it after the real conversations.
   const [missingKey, review] = useState<string>();
   const missing = useMemo(
     () =>
-      recent && !term && filter === "全部"
+      recent && !term && f.filter === "全部"
         ? Array.from(reasons.keys()).filter(
             (key) =>
               reasons.get(key) === "待发送" &&
@@ -218,68 +96,11 @@ export function Contacts({
               !key.startsWith("room:"),
           )
         : [],
-    [recent, term, filter, reasons, peers],
+    [recent, term, f.filter, reasons, peers],
   );
   useLayoutEffect(() => {
     if (viewport) viewport.scrollTop = 0;
-  }, [viewport, term, filter, presence, favorite, selectedGroup]);
-  const pins = useAppearance((s) => s.pins);
-  const ranks = useMemo(() => new Map(pins.map((key, i) => [key, i])), [pins]);
-  const ordered = useMemo(() => {
-    if (!recent) {
-      if (!favorite && !selectedGroup) return entries;
-      return entries.filter(
-        (p) =>
-          (!favorite || p.details?.favorite) &&
-          (!selectedGroup || belongsToGroup(p, selectedGroup)),
-      );
-    }
-    return entries
-      .filter(
-        (p) =>
-          !p.hidden &&
-          (p.last || drafts[p.key] || reasons.get(p.key) === "待发送") &&
-          (filter !== "未读" || p.unread > 0),
-      )
-      .sort(
-        (a, b) =>
-          Number(!!b.details?.pinned) - Number(!!a.details?.pinned) ||
-          (a.details?.pinned
-            ? (ranks.get(a.key) ?? -1) - (ranks.get(b.key) ?? -1)
-            : 0) ||
-          Math.max(b.last?.at ?? 0, drafts[b.key]?.at ?? 0) -
-            Math.max(a.last?.at ?? 0, drafts[a.key]?.at ?? 0) ||
-          (b.last?.id ?? 0) - (a.last?.id ?? 0),
-      );
-  }, [
-    entries,
-    recent,
-    favorite,
-    selectedGroup,
-    drafts,
-    reasons,
-    filter,
-    ranks,
-  ]);
-  const candidates = useMemo(() => search(ordered), [ordered, search]);
-  const active = useMemo(
-    () => (grouped ? candidates.reduce((n, p) => n + Number(p.online), 0) : 0),
-    [candidates, grouped],
-  );
-  const found = useMemo(
-    () =>
-      presence === "全部"
-        ? candidates
-        : candidates.filter((p) => p.online === (presence === "在线")),
-    [candidates, presence],
-  );
-  const pinsInView = useMemo(
-    () =>
-      recent && !term && filter === "全部"
-        ? found.filter((p) => p.details?.pinned).map((p) => p.key)
-        : [],
-    [recent, term, filter, found],
-  );
+  }, [viewport, term, f.filter, f.presence, f.favorite, selectedGroup]);
   const pinProps = usePinnedRows(pinsInView);
   const today = new Date().toDateString();
   function row(p: Contact) {
@@ -327,30 +148,20 @@ export function Contacts({
       </button>
     );
   }
-  const pick = (run: () => unknown) => () => {
-    setMenu(null);
-    void run();
-  };
   // Filters live in the tab menu; a chip shows the one in force.
   const activeFilter = recent
-    ? filter === "全部"
+    ? f.filter === "全部"
       ? ""
-      : filters.find(([label]) => label === filter)![1]
+      : filters.find(([label]) => label === f.filter)![1]
     : grouped
       ? [
-          presence === "全部" ? "" : presence,
-          favorite ? "收藏" : "",
+          f.presence === "全部" ? "" : f.presence,
+          f.favorite ? "收藏" : "",
           selectedGroup,
         ]
           .filter(Boolean)
           .join(" · ")
       : "";
-  function clearFilters() {
-    setFilter("全部");
-    setPresence("全部");
-    setFavorite(false);
-    setCategory("");
-  }
   return (
     <aside data-open={open} data-list={tab} data-tauri-drag-region>
       {profile}
@@ -385,133 +196,21 @@ export function Contacts({
         {tabs}
       </div>
       {menu && (
-        <div
-          className="list-menu"
-          role="group"
-          aria-label="列表选项"
-          style={{
-            left: Math.max(8, Math.min(menu.x, innerWidth - 248)),
-            top: Math.max(8, Math.min(menu.y, innerHeight - 320)),
-          }}
-          ref={menuRef}
-          tabIndex={-1}
-          onBlur={(e) => {
-            const next = e.relatedTarget;
-            if (!e.currentTarget.contains(next)) setMenu(null);
-          }}
-          // WebKit does not focus a clicked button; keep focus inside.
-          onMouseDown={(e) => {
-            if (!(e.target instanceof HTMLSelectElement)) e.preventDefault();
-          }}
-        >
-          {menu.key ? (
-            <button
-              disabled={!peers[menu.key]?.last}
-              onClick={pick(() =>
-                markUnread(menu.key!).catch((e) =>
-                  useSession.setState({ error: String(e) }),
-                ),
-              )}
-            >
-              <Mail />
-              标记未读
-            </button>
-          ) : rooms ? (
-            <>
-              <button onClick={pick(() => setRoomAction("create"))}>
-                <UserRoundPlus />
-                创建群聊
-              </button>
-              <button onClick={pick(() => setRoomAction("batch"))}>
-                <Megaphone />
-                群发消息
-              </button>
-            </>
-          ) : recent ? (
-            <>
-              <div role="group" aria-label="筛选会话">
-                {filters.map(([label, aria]) => (
-                  <button
-                    key={label}
-                    aria-label={aria}
-                    aria-pressed={filter === label}
-                    onClick={pick(() => setFilter(label))}
-                  >
-                    <Check aria-hidden />
-                    {aria}
-                  </button>
-                ))}
-              </div>
-              <hr />
-              <button
-                disabled={!entries.some((t) => t.last && t.unread)}
-                onClick={pick(async () => {
-                  const snapshot = Object.values(peers).filter(
-                    (t) => t.unread && t.last,
-                  );
-                  for (const t of snapshot)
-                    await useSession.getState().read(t.key, t.last!.id);
-                })}
-              >
-                <CheckCheck />
-                全部标为已读
-              </button>
-            </>
-          ) : (
-            <>
-              <div role="group" aria-label="按在线状态筛选">
-                {(["全部", "在线", "离线"] as const).map((label, i) => (
-                  <button
-                    key={label}
-                    aria-pressed={presence === label}
-                    onClick={pick(() => setPresence(label))}
-                  >
-                    <Check aria-hidden />
-                    {label}
-                    <span>
-                      {
-                        [candidates.length, active, candidates.length - active][
-                          i
-                        ]
-                      }
-                    </span>
-                  </button>
-                ))}
-              </div>
-              <button
-                aria-pressed={favorite}
-                aria-label="只看收藏"
-                onClick={pick(() => setFavorite((v) => !v))}
-              >
-                <Check aria-hidden />
-                只看收藏
-              </button>
-              {showCategory && (
-                <CategorySelect
-                  groups={groups}
-                  value={selectedGroup}
-                  onChange={(v) => {
-                    setCategory(v);
-                    setMenu(null);
-                  }}
-                />
-              )}
-              <hr />
-              <button aria-label="添加联系人" onClick={pick(onAdd)}>
-                <UserRoundPlus />
-                通过 IP 添加
-              </button>
-              <button
-                aria-label="刷新联系人"
-                disabled={busy}
-                onClick={pick(refresh)}
-              >
-                <RefreshCw />
-                {mode ? "刷新联系人" : "开始发现"}
-              </button>
-            </>
-          )}
-        </div>
+        <ListMenu
+          menu={menu}
+          menuRef={menuRef}
+          close={closeMenu}
+          tab={tab}
+          filters={f}
+          entries={entries}
+          candidates={candidates}
+          active={active}
+          groups={groups}
+          selectedGroup={selectedGroup}
+          showCategory={showCategory}
+          onAdd={onAdd}
+          onRoomAction={setRoomAction}
+        />
       )}
       {roomAction && (
         <Suspense fallback={null}>
@@ -535,7 +234,7 @@ export function Contacts({
       {activeFilter && (
         <div className="filter-chip">
           <span>{activeFilter}</span>
-          <button aria-label="清除筛选" onClick={clearFilters}>
+          <button aria-label="清除筛选" onClick={f.clear}>
             <X />
           </button>
         </div>
@@ -561,10 +260,10 @@ export function Contacts({
                     ? "未找到会话"
                     : "未找到联系人"
                   : recent
-                    ? filter === "未读"
+                    ? f.filter === "未读"
                       ? "没有未读消息"
                       : "暂无会话"
-                    : favorite || selectedGroup || presence !== "全部"
+                    : f.favorite || selectedGroup || f.presence !== "全部"
                       ? "没有符合条件的联系人"
                       : "暂无联系人，可刷新或手动添加"}
             </Empty>

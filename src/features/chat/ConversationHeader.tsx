@@ -17,7 +17,8 @@ import {
 } from "lucide-react";
 import { RoomPanel } from "@/features/groups/RoomActions";
 import { joined, groupType, groupStatus } from "@/lib/rooms";
-import { Popup, ConfirmAction } from "./ChatActions";
+import { Popup } from "./ChatActions";
+import { ConfirmAction } from "./ConfirmAction";
 import { Suspense, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
