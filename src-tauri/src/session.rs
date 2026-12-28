@@ -1,35 +1,13 @@
 //! Desktop session lifetime. A connection owns one engine, event writer and dispatcher.
-use crate::{events::write_events, loopback::loopback, network, outbox, rooms, security};
+use crate::{events, loopback::loopback, network, outbox, rooms, security};
 use tauri::{AppHandle, Manager, State};
-use tokio::{
-    sync::{Mutex, mpsc},
-    task::JoinHandle,
-};
-use utalk_core::{Config, Handle, secure};
-use utalk_service::Delivery;
-use utalk_storage::{History, journal::Journal};
+use tokio::sync::Mutex;
+use utalk_core::{Config, Handle};
+use utalk_service::session::{Echo, Options, Transport};
+use utalk_storage::History;
 
-pub(super) struct Session {
-    pub(super) node: Handle,
-    pub(super) echo: Option<Handle>,
-    pub(super) delivery: Delivery,
-    writer: JoinHandle<Result<(), String>>,
-}
+pub(super) use utalk_service::Session;
 pub(super) type Connection = Mutex<network::Link>;
-
-impl Session {
-    pub(super) async fn close(self) -> Result<(), String> {
-        self.delivery.stop();
-        let result = self.node.stop().await;
-        if let Some(bot) = self.echo {
-            let _ = bot.stop().await;
-        }
-        // Stopping the network drops the last sender. Drain all queued messages
-        // before another session opens or the runtime exits.
-        self.writer.await.map_err(|e| e.to_string())??;
-        result.map_err(|e| e.to_string())
-    }
-}
 
 pub(super) async fn shutdown(state: &Connection) -> Result<(), String> {
     let mut slot = state.lock().await;
@@ -69,81 +47,46 @@ pub(super) enum SessionMode {
     NativeOnly,
 }
 
+/// Adapts the desktop state to a service session: the room book for this
+/// mode, the vault's identities and policy, and the window and MCP sinks.
 pub(super) async fn start_session(
     app: &AppHandle,
-    mut cfg: Config,
+    config: Config,
     mode: SessionMode,
 ) -> Result<Session, String> {
     let local = matches!(mode, SessionMode::Local);
-    let mut book = app
-        .state::<History>()
-        .book()
-        .await
-        .map_err(|e| e.to_string())?;
+    let history = app.state::<History>().inner().clone();
+    let mut book = history.book().await.map_err(|e| e.to_string())?;
     book.seats
         .retain(|_, s| (s.native.is_none() && s.room.member(rooms::BOT).is_some()) == local);
-    let roster = utalk_service::Roster::from(&book);
     let vault = app.state::<security::Vault>();
-    let (echo, origin) = if local {
-        let (bot, origin) = loopback(&book, vault.bot.clone())
+    let echo = if local {
+        let (handle, ready) = loopback(&book, vault.bot.clone())
             .await
             .map_err(|e| e.to_string())?;
-        cfg.targets.push(bot.addr());
-        (Some(bot), Some(origin))
+        Some(Echo { handle, ready })
     } else {
-        (None, None)
+        None
     };
-    let (tx, rx) = mpsc::unbounded_channel();
-    let emit = move |event| {
-        let _ = tx.send(event);
-    };
-    let result = if matches!(mode, SessionMode::NativeOnly) {
-        utalk_core::start_native_only(cfg, book, vault.policy(), emit).await
+    let transport = if matches!(mode, SessionMode::NativeOnly) {
+        Transport::NativeOnly
     } else {
-        secure::start(cfg, book, vault.device.clone(), vault.policy(), emit).await
+        Transport::Secure(vault.device.clone())
     };
-    let node = match result {
-        Ok(node) => node,
-        Err(e) => {
-            if let Some(bot) = echo {
-                let _ = bot.stop().await;
-            }
-            return Err(e.to_string());
-        }
-    };
-    if let Ok(limits) = app.state::<History>().transfer_limits().await {
-        let _ = node.set_transfer_limits(limits).await;
-    }
-    if !local && let Ok((status, sign, photo)) = app.state::<History>().own_card().await {
-        let _ = node.update_card(status, sign, photo).await;
-    }
-    let addr = node.addr();
-    if let Some(origin) = origin {
-        let _ = origin.send(addr);
-    }
-    let journal = Journal::new(
-        app.state::<History>().inner().clone(),
-        echo.as_ref().map(Handle::addr),
-    );
-    let delivery = outbox::start(app, &node, roster);
-    let writer = tokio::spawn(write_events(
-        app.clone(),
-        node.clone(),
-        journal,
-        rx,
-        delivery.clone(),
-    ));
-    let session = Session {
-        node,
+    let options = Options {
+        config,
+        transport,
+        book,
+        policy: vault.policy(),
+        bot: vault.bot.fingerprint(),
         echo,
-        writer,
-        delivery,
+        publish_card: !local,
+        handoffs: app.state::<utalk_service::Handoffs>().inner().clone(),
     };
-    if let Err(e) = session.node.discover().await {
-        let _ = session.close().await;
-        return Err(e.to_string());
-    }
-    Ok(session)
+    let sink = (events::Ui::new(app.clone()), events::Mcp(app.clone()));
+    Session::start(options, history, outbox::Desktop(app.clone()), sink)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub(super) async fn node(state: &Connection) -> Result<Handle, String> {
@@ -152,7 +95,7 @@ pub(super) async fn node(state: &Connection) -> Result<Handle, String> {
         .await
         .session
         .as_ref()
-        .map(|s| s.node.clone())
+        .map(|s| s.node().clone())
         .ok_or_else(|| "未连接".into())
 }
 #[tauri::command]

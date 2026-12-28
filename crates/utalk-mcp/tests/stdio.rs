@@ -670,10 +670,12 @@ async fn attachments_require_one_unambiguous_file_and_optional_nonblank_caption(
         invalid["path"] = json!(path);
         c.reject("send_attachment", invalid).await;
     }
+    // Absolute paths use a drive letter on Windows and start at `/` elsewhere.
+    let foreign = if cfg!(windows) { "/foo" } else { r"C:\foo" };
     for path in [
         "",
         "foo.txt",
-        "/foo",
+        foreign,
         r"\foo",
         r"\\host\share\foo",
         r"\\?\C:\foo",
@@ -690,12 +692,26 @@ async fn attachments_require_one_unambiguous_file_and_optional_nonblank_caption(
         "C:/foo.",
         "C:/foo ",
         "C:/foo\n.txt",
+        "//foo",
+        "/a/../b",
+        "/a/b:stream",
+        "/foo.",
+        "/foo\n.txt",
     ] {
         let invalid = json!({"conversation_id":id,"path":path,"kind":"file"});
         c.reject("send_attachment", invalid).await;
     }
     c.close().await;
 }
+
+#[cfg(windows)]
+const ABSOLUTE_FILE: &str = r"D:\文档\私密发送样本 1.txt";
+#[cfg(windows)]
+const ABSOLUTE_IMAGE: &str = "c:/图集/私密发送样本.png";
+#[cfg(not(windows))]
+const ABSOLUTE_FILE: &str = "/Users/测试/文档/私密发送样本 1.txt";
+#[cfg(not(windows))]
+const ABSOLUTE_IMAGE: &str = "/Volumes/资料/图集/私密发送样本.png";
 
 #[tokio::test]
 async fn valid_sends_reach_the_offline_desktop_without_echoing_content() {
@@ -742,11 +758,11 @@ async fn valid_sends_reach_the_offline_desktop_without_echoing_content() {
         ),
         (
             "send_attachment",
-            json!({"conversation_id":id,"path":r"D:\文档\私密发送样本 1.txt","kind":"file"}),
+            json!({"conversation_id":id,"path":ABSOLUTE_FILE,"kind":"file"}),
         ),
         (
             "send_attachment",
-            json!({"conversation_id":id,"path":"c:/图集/私密发送样本.png","kind":"image","text":text}),
+            json!({"conversation_id":id,"path":ABSOLUTE_IMAGE,"kind":"image","text":text}),
         ),
         ("get_send_status", json!({"send_id":id})),
         ("list_sends", json!({})),

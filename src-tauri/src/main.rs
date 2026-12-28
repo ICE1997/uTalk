@@ -42,8 +42,8 @@ fn open_data(dir: &Path) -> Result<(History, security::Vault), String> {
         .map_err(|e| {
             format!("无法打开聊天记录（history.sqlite3）。{e}\n请确认磁盘空间充足，且没有其他程序占用该文件。")
         })?;
-    let vault = protection::prepare(dir)
-        .and_then(|()| security::Vault::open(dir))
+    let vault = protection::Protection::prepare(dir)
+        .and_then(|protection| security::Vault::open(dir, protection))
         .map_err(|e| {
             format!(
                 "无法读取本机加密数据。{e}\n\n\
@@ -106,6 +106,7 @@ fn main() {
         )
         .manage(tray::Tray::default())
         .manage(Connection::default())
+        .manage(utalk_service::Handoffs::default())
         .manage(selection::DropSlot::default())
         .manage(outbox::Choices::default())
         .on_window_event(|window, event| {
@@ -121,7 +122,12 @@ fn main() {
                 }
             };
             app.manage(tauri::async_runtime::block_on(async {
-                mcp::Bridge::open(&dir, db.clone(), &vault)
+                mcp::open(
+                    &dir,
+                    db.clone(),
+                    &vault,
+                    app.state::<utalk_service::Handoffs>().inner().clone(),
+                )
             }));
             app.manage(vault);
             app.manage(db);
@@ -131,15 +137,15 @@ fn main() {
             app.state::<tray::Tray>().configure(close, notify);
             tray::install(app.handle())?;
             tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
-            tauri::async_runtime::spawn(mcp::drafts::monitor(app.handle().clone()));
+            tauri::async_runtime::spawn(mcp::monitor(app.handle().clone()));
             tauri::async_runtime::spawn(personal::monitor(app.handle().clone()));
             tauri::async_runtime::spawn(outbox::monitor(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(security::guard(tauri::generate_handler![
-            mcp::attachments::mcp_pick_root,
-            mcp::drafts::mcp_sends,
-            mcp::drafts::mcp_retry_send,
+            mcp::mcp_pick_root,
+            mcp::mcp_sends,
+            mcp::mcp_retry_send,
             mcp::mcp_status,
             mcp::mcp_toggle,
             mcp::mcp_grant,

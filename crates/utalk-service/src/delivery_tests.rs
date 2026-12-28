@@ -105,6 +105,7 @@ async fn offline_and_shutdown_invalidate_buffered_wakes_without_losing_waiting_i
             handle.clone(),
             String::new(),
             Default::default(),
+            Default::default(),
             Local,
         );
         // The current-thread runtime cannot run a worker until the next await.
@@ -127,6 +128,7 @@ async fn offline_and_shutdown_invalidate_buffered_wakes_without_losing_waiting_i
             handle.clone(),
             String::new(),
             Default::default(),
+            Default::default(),
             Revoked {
                 allowed: AtomicBool::new(true),
                 peer: peer.clone(),
@@ -140,6 +142,7 @@ async fn offline_and_shutdown_invalidate_buffered_wakes_without_losing_waiting_i
             db.clone(),
             handle.clone(),
             String::new(),
+            Default::default(),
             Default::default(),
             Local,
         );
@@ -172,11 +175,12 @@ async fn offline_and_shutdown_invalidate_buffered_wakes_without_losing_waiting_i
 #[tokio::test]
 async fn unrelated_room_posts_do_not_wait_for_another_recall() {
     use crate::room_text::handoff;
-    let held = handoff(1).await;
-    let other = tokio::time::timeout(Duration::from_secs(1), handoff(2))
+    let handoffs = crate::Handoffs::default();
+    let held = handoff(&handoffs, 1).await;
+    let other = tokio::time::timeout(Duration::from_secs(1), handoff(&handoffs, 2))
         .await
         .unwrap();
-    let pending = handoff(1);
+    let pending = handoff(&handoffs, 1);
     tokio::pin!(pending);
     assert!(
         tokio::time::timeout(Duration::from_millis(15), &mut pending)
@@ -225,6 +229,7 @@ async fn presence_and_post_commit_flush_send_once_to_the_original_echo_identity(
             db.clone(),
             handle.clone(),
             bot.fingerprint(),
+            Default::default(),
             Default::default(),
             Local,
         );
@@ -294,13 +299,14 @@ async fn live_text_joins_the_backlog_but_forwarding_and_other_peers_do_not() {
             handle.clone(),
             String::new(),
             Default::default(),
+            Default::default(),
             Local,
         );
         db.enqueue_text(&key, &peer, "离线文字").await.unwrap();
         let batch =
             crate::attachments::Broadcast::new(vec![peer.clone()], "越过队首".into(), false)
                 .unwrap();
-        let reports = batch.submit(&db, &handle, &[]).await;
+        let reports = batch.submit(&db, &Default::default(), &handle, &[]).await;
         assert!(reports[0].submitted.is_empty());
         assert_eq!(reports[0].failures.len(), 1);
         assert!(
@@ -318,9 +324,9 @@ async fn live_text_joins_the_backlog_but_forwarding_and_other_peers_do_not() {
             waiting.iter().map(|v| v.body.as_str()).collect::<Vec<_>>(),
             ["离线文字", "刚上线"]
         );
-        let turn = crate::outbox::sequence(&key).await;
+        let turn = delivery.handoffs().direct(&key).await;
         online(&delivery, &key, &peer);
-        let other = crate::outbox::sequence("another").await;
+        let other = delivery.handoffs().direct("another").await;
         drop(other);
         drop(turn);
         delivery.idle().await;
@@ -385,7 +391,7 @@ async fn desktop_retry_and_broker_respect_a_folder_waiting_for_its_channel() {
         }
 
         let signal = std::sync::Arc::new(AtomicBool::new(false));
-        let delivery = Delivery::start(db.clone(), handle.clone(), String::new(), Default::default(), Wake(signal.clone()));
+        let delivery = Delivery::start(db.clone(), handle.clone(), String::new(), Default::default(), Default::default(), Wake(signal.clone()));
         let choices = prepare_choices(vec![folder]).await.unwrap();
         let first = db.schedule_files(&key, &peer, &choices, Schedule::default()).await.unwrap()[0];
         let send_id = "e".repeat(32);
@@ -396,7 +402,7 @@ async fn desktop_retry_and_broker_respect_a_folder_waiting_for_its_channel() {
         delivery.idle().await;
         assert!(!signal.load(Ordering::SeqCst));
         assert!(db.claim_mcp_text(&key, &peer, &send_id).await.unwrap().is_none());
-        assert!(matches!(retry(&db, &handle, &key, &uid, None).await, Err(crate::Error::Invalid(_))));
+        assert!(matches!(retry(delivery.handoffs(), &db, &handle, &key, &uid, None).await, Err(crate::Error::Invalid(_))));
 
         db.cancel_text(&key, first).await.unwrap();
         delivery.text_committed(&key);
@@ -405,14 +411,14 @@ async fn desktop_retry_and_broker_respect_a_folder_waiting_for_its_channel() {
         delivery.send_direct(&key, &peer, "after".into(), None, true).await.unwrap();
         delivery.idle().await;
         assert_eq!(db.queued_texts(&key).await.unwrap().len(), 2);
-        assert!(matches!(retry(&db, &handle, &key, &uid, None).await, Err(crate::Error::Invalid(_))));
+        assert!(matches!(retry(delivery.handoffs(), &db, &handle, &key, &uid, None).await, Err(crate::Error::Invalid(_))));
         assert_eq!(mcp, db.claim_mcp_text(&key, &peer, &send_id).await.unwrap().unwrap().0);
         db.finish_queued(mcp, TextSubmission::Accepted).await.unwrap();
         delivery.text_committed(&key);
         delivery.text_committed(&key);
         delivery.idle().await;
         assert!(db.queued_texts(&key).await.unwrap().is_empty());
-        retry(&db, &handle, &key, &uid, None).await.unwrap();
+        retry(delivery.handoffs(), &db, &handle, &key, &uid, None).await.unwrap();
         let mut sent = vec![];
         loop {
             match events.recv().await.unwrap() {
@@ -450,6 +456,7 @@ async fn post_commit_drains_preceding_automatic_offers_once_but_skips_manual() {
             db.clone(),
             handle.clone(),
             String::new(),
+            Default::default(),
             Default::default(),
             Local,
         );
@@ -551,6 +558,7 @@ async fn round_trip() {
             db.clone(),
             a.clone(),
             String::new(),
+            Default::default(),
             Default::default(),
             Local,
         );

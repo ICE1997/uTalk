@@ -5400,8 +5400,6 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "subtle",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -5415,6 +5413,7 @@ dependencies = [
  "tokio",
  "utalk-core",
  "utalk-domain",
+ "utalk-mcp-host",
  "utalk-service",
  "utalk-storage",
  "uuid",
@@ -5460,7 +5459,6 @@ dependencies = [
 name = "utalk-domain"
 version = "1.8.0"
 dependencies = [
- "libc",
  "serde",
  "serde_json",
 ]
@@ -5475,7 +5473,38 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "utalk-domain",
+ "utalk-mcp-contract",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "utalk-mcp-contract"
+version = "1.8.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "utalk-mcp-host"
+version = "1.8.0"
+dependencies = [
+ "libc",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "utalk-core",
+ "utalk-mcp-contract",
+ "utalk-service",
+ "utalk-storage",
+ "uuid",
+ "windows",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -5500,6 +5529,7 @@ name = "utalk-service"
 version = "1.8.0"
 dependencies = [
  "futures-util",
+ "imagesize",
  "serde",
  "tempfile",
  "thiserror 2.0.24",

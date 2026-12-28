@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 // Static schemas are shared by rmcp via Arc. No client data is cached here.
 static CATALOG: LazyLock<Vec<Tool>> =
-    LazyLock::new(|| tools::ALL.iter().map(tools::Definition::describe).collect());
+    LazyLock::new(|| tools::ALL.iter().map(tools::describe).collect());
 
 #[derive(Parser)]
 #[command(

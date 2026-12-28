@@ -59,17 +59,24 @@
 
 ## 依赖方向
 
-下图的箭头指向编译时依赖。MCP 进程与桌面端之间的虚线表示本机管道调用。
+下图的箭头指向编译时依赖。MCP 进程与桌面端之间的虚线表示本机管道调用。`scripts/check-architecture.mjs` 按同一份允许清单检查实际依赖，`pnpm check:frontend` 和两个 `check-all` 脚本都会运行它。
 
 ```mermaid
 flowchart TD
-    desktop["utalk · Tauri"] --> service["utalk-service"]
+    desktop["utalk · Tauri"] --> host["utalk-mcp-host"]
+    desktop --> service["utalk-service"]
     desktop --> store["utalk-storage"]
     desktop --> engine["utalk-core"]
     desktop --> domain["utalk-domain"]
+    host --> contract["utalk-mcp-contract"]
+    host --> service
+    host --> store
+    host --> engine
+    host --> domain
     cli["utalk-cli"] --> service
     cli --> engine
-    mcp["utalk-mcp · stdio"] -.-> desktop
+    mcp["utalk-mcp · stdio"] --> contract
+    mcp -.-> host
     service --> store
     service --> engine
     service --> domain
@@ -83,8 +90,11 @@ flowchart TD
 - `utalk-protocol` 的 `ipmsg`、`nwt`、`utalk` 模块分别负责 IPMsg、内网通原生格式和 uTalk 群消息信封。无套接字的协议测试使用 `crates/utalk-protocol/tests/fixtures`。
 - `utalk-core` 持有套接字、身份、在线路由、回执和传输任务。`Handle` 提交命令，单个引擎任务更新对应连接的状态。安全通道、内网通会话、群聊和传输各自维护协议状态。
 - `utalk-storage` 通过 `journal` 消费领域事件，使用 `append` 和 `timeline` 写入和还原消息。数据库事务、迁移、任务认领和索引查询在此维护。它在工作区内只依赖 `utalk-domain`，存储测试直接构造事件。真实 UDP 收发到落库的集成测试位于 `utalk-service/tests/journal.rs`。
+- `utalk-service` 的 `session` 负责一次连接的生命周期：`Session::start` 启动引擎（本地模式另带回声助手），推送传输限速和本人名片，创建 `Journal` 与 `Delivery` 并运行事件写入任务；`Session::close` 固定退出顺序，可重复调用。客户端实现 `Sink` 接收按日志顺序排列的通知，桌面端有界面和 MCP 两个实现。`Handoffs` 是按会话和群消息加锁的交接锁，由桌面端在整个进程内持有一份，传给每个会话、MCP 宿主和会话外的重试命令。
 - `utalk-service` 的 `routing` 供桌面、MCP 发送路径和 CLI 共用。桌面开启 `history` 功能，使用 `compose` 和 `attachments` 解析引用、转发和文件来源，`outgoing` 选择群收件人，`recall` 和 `group_jobs` 协调撤回与重试。`utalk_service::Error` 保留失败原因，桌面命令和 MCP 分别转为对外错误。单独构建 CLI 时无需存储层。
-- `src-tauri` 负责窗口、托盘、系统文件选择、会话生命周期和本地授权。独立 `utalk-mcp` 进程通过本机通道（Windows 命名管道，macOS Unix 域套接字）请求桌面端执行操作，无法直接打开聊天数据库。
+- `utalk-mcp-contract` 只依赖 Serde，定义工具清单和本机端点命名。每个工具的参数是带类型的结构体，字段类型在反序列化时自校验并给出自己的 JSON Schema，因此 `tools/list` 公布的 schema、MCP 进程的预检和桌面端的解析来自同一份定义。`tests/fixtures/mcp-tools.json` 与工具分类由测试互相核对。
+- `utalk-mcp-host` 是桌面进程内的 MCP 宿主：授权登记、本机通道（Windows 命名管道，macOS Unix 域套接字）、查询、发送和事件等待。它不依赖 Tauri，通过 `Desktop`（界面事件、待发队列唤醒）和 `Seal`（DPAPI 或钥匙串保护 `mcp.dat`）两个 trait 接入桌面端，测试不链接桌面应用。
+- `src-tauri` 负责窗口、托盘、系统文件选择、本地授权和各服务的接线：`session.rs` 把保险库、房间名册和两个 `Sink` 交给 `Session`，`events.rs` 实现界面和 MCP 的 `Sink`，`mcp.rs` 注册设置命令并实现 `Desktop` 与 `Seal`，`protection.rs` 在启动时打开一次 `Protection` 并交给保险库。独立 `utalk-mcp` 进程只依赖契约包，请求桌面端执行操作，无法直接打开聊天数据库。
 
 ## 按改动定位代码
 
@@ -98,7 +108,9 @@ flowchart TD
 | 传输完成或报错 | 核心的 `transfer/jobs.rs`、`failure.rs`、`completion.rs` | 先按任务 ID 验证尝试，再区分用户取消、连接中断和具体错误。错误文案只供展示 |
 | 群投递状态与成员移除 | 存储的 `rooms/status.rs`、`delivery.rs`、`roster.rs` | 成员回执与消息状态在同一事务更新。重连期间的临时空名册没有撤销权限 |
 | 离线发送与重试 | 服务的 `outbox.rs`、存储的 `outbox/` 和两层的 `group_jobs.rs` | 文字、附件、MCP 请求各自认领。相同收件人 UID 的迟到回执不能结算新一轮任务 |
-| MCP 客户端与授权 | 桌面的 `mcp/authorization.rs`、`registry.rs`、`bridge.rs` 和 `history.rs` | 先验证权限，随后在锁内更新授权和保存配置。目录身份变化时不能沿用原有标识 |
+| MCP 客户端与授权 | `utalk-mcp-host` 的 `authorization.rs`、`registry.rs`、`bridge.rs` 和 `history.rs`，设置命令在桌面的 `mcp.rs` | 先验证权限，随后在锁内更新授权和保存配置。目录身份变化时不能沿用原有标识 |
+| MCP 工具与参数 | `utalk-mcp-contract` 的 `tools.rs`（清单、分类、默认授权）和 `args.rs`（字段类型与校验） | 新字段写成自校验类型，schema 与解析自动一致。改动分类时同步 `tests/fixtures/mcp-tools.json` |
+| 连接启动与退出 | `utalk-service` 的 `session.rs`，桌面的 `session.rs`、`events.rs` | 退出顺序固定：停止投递、关闭引擎、排空写入任务、`Journal::finish`。引擎到写入任务的通道不设上限，`Session::backlog` 报告积压 |
 
 ### 内部类型和外部兼容
 
@@ -111,7 +123,7 @@ flowchart TD
 1. 桌面命令、CLI 定向验证或桌面端的 MCP 处理器创建 `DirectText`。引用和转发按原会话查找，MCP 另行校验授权范围和有效期。
 2. `engine/commands.rs` 在操作执行时比对当前设备身份。发送前会再次检查在线设备，避免地址被另一台设备接管后误发。群聊显式选人必须整组有效。
 3. `engine/outgoing.rs`、`engine/incoming.rs` 和 `nwt/` 处理各自的通信路径，`engine/receipts.rs` 关联发送尝试及确认。命令被接受与对方确认收到是两个状态。
-4. `journal` 按顺序处理事件。写入完成后，`src-tauri/src/events.rs` 将通知交给 MCP、界面和投递服务。写入失败时上报警告。
+4. `journal` 按顺序处理事件。写入完成后，`utalk_service::session` 把通知依次交给 `Sink::observe`（MCP）、投递服务和 `Sink::publish`（界面，见 `src-tauri/src/events.rs`）。写入失败时上报警告。
 5. 经典版单聊图文仍按分段记录。写入和历史读取共用 `DocumentId`，从原有 `device` 值派生可选的 `document_id`，无需添加数据库列。通知按会话合并连续分段。
 
 ## 通信核心的状态归属
@@ -135,25 +147,25 @@ flowchart TD
 
 ## 并发与退出
 
-- `session.rs` 为每个连接创建一个 `Delivery`。直聊和群聊各有固定数量的工作任务，同一会话的自动投递按顺序执行。队列会合并重复唤醒，执行中的会话再次收到唤醒后仍有下一轮处理。
+- `Session` 为每个连接创建一个 `Delivery`。直聊和群聊各有固定数量的工作任务，同一会话的自动投递按顺序执行。队列会合并重复唤醒，执行中的会话再次收到唤醒后仍有下一轮处理。
 - 上线和待发记录写入均可触发调度。执行时重读待发记录并检查设备身份，避免上线与写入交错造成漏发。群聊重试按群协调，撤回与发送交接按消息协调。
 - 文件重试可复用持久化 UID。只有 UID 和当前 Tokio 任务 ID 都匹配时，传输结果才能发布文件或改变终态。握手、头像请求有独立处理路径。
-- 断开时先通知投递服务停止，随后关闭引擎和回声助手。事件写入任务排空已收到的事件，等待投递任务退出，调用 `Journal::finish`，旧会话关闭后才允许重新绑定。
-- `src-tauri/src/mcp/drafts/` 分开处理参数、授权、来源复查、去重、发送和状态投影。重试与新请求都需经过原授权检查。
+- 断开时 `Session::close` 先通知投递服务停止，随后关闭引擎和回声助手。事件写入任务排空已收到的事件，等待投递任务退出，调用 `Journal::finish`，旧会话关闭后才允许重新绑定。引擎在自身任务内发出事件，不能等待，也不能丢弃需要落库的事件，所以这条通道不设上限。
+- `utalk-mcp-host` 的 `drafts/` 分开处理参数、授权、来源复查、去重、发送和状态投影。重试与新请求都需经过原授权检查，请求参数在 MCP 进程和宿主两侧都按契约校验。
 
 ## 验证
 
-日常改动可先运行相关包的测试，提交前在项目根目录运行 `pnpm check` 执行全量检查：Windows 调用 `scripts/check-all.ps1`（Windows PowerShell 5.1 或 PowerShell 7，含依赖检查），macOS 和 Linux 调用 `scripts/check-all.sh`（另以 WebKit 运行界面测试）。仓库没有托管 CI。单独运行时：
+日常改动可先运行相关包的测试，提交前在项目根目录运行 `pnpm check` 执行全量检查：Windows 调用 `scripts/check-all.ps1`（Windows PowerShell 5.1 或 PowerShell 7），macOS 和 Linux 调用 `scripts/check-all.sh`（另以 WebKit 运行界面测试）。两者都经 `pnpm check:frontend` 运行依赖检查。仓库没有托管 CI。单独运行时：
 
 ```powershell
 . .\scripts\env.ps1
-.\scripts\check-architecture.ps1
+node scripts/check-architecture.mjs
 cargo fmt --all --check
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
-依赖检查会核对工作区各包的直接依赖，检查领域层、协议层和存储层的依赖树，并在未启用桌面端的条件下解析 CLI 和 MCP 的实际依赖。变更协议或运行时行为时，可按需补跑以下检查。
+依赖检查会核对工作区各包的直接依赖，检查领域层、协议层、MCP 契约和存储层的依赖树，确认 MCP 宿主不依赖 Tauri，并在未启用桌面端的条件下解析 CLI 和 MCP 进程的实际依赖（MCP 进程不能引入存储、核心或服务层）。MCP 宿主的测试用 `cargo test -p utalk-mcp-host` 单独运行。变更协议或运行时行为时，可按需补跑以下检查。
 
 ```powershell
 cargo test --locked -p utalk-protocol

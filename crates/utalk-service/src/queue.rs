@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     hash::Hash,
-    sync::{Arc, LazyLock, Mutex, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 use tokio::{
     sync::{Mutex as Gate, Notify, OwnedMutexGuard},
@@ -20,21 +20,33 @@ pub(crate) enum Handoff {
     Post(i64),
 }
 type Gates = HashMap<Handoff, Weak<Gate<()>>>;
-impl Handoff {
-    pub async fn lock(self) -> OwnedMutexGuard<()> {
-        static GATES: LazyLock<Mutex<Gates>> = LazyLock::new(Mutex::default);
+
+/// The handoff locks of one profile. Every path that hands work for a thread
+/// or post to the engine takes the same lock, in or outside a session, so the
+/// application keeps one for its lifetime and passes it to each session.
+#[derive(Clone, Default)]
+pub struct Handoffs(Arc<Mutex<Gates>>);
+
+impl Handoffs {
+    pub(crate) async fn lock(&self, handoff: Handoff) -> OwnedMutexGuard<()> {
         let gate = {
-            let mut gates = GATES.lock().unwrap();
+            let mut gates = self.0.lock().unwrap();
             gates.retain(|_, g| g.strong_count() != 0);
-            if let Some(g) = gates.get(&self).and_then(Weak::upgrade) {
+            if let Some(g) = gates.get(&handoff).and_then(Weak::upgrade) {
                 g
             } else {
                 let g = Arc::new(Gate::new(()));
-                gates.insert(self, Arc::downgrade(&g));
+                gates.insert(handoff, Arc::downgrade(&g));
                 g
             }
         };
         gate.lock_owned().await
+    }
+
+    /// Serialize desktop and MCP submissions and queue dispatch for one
+    /// conversation. Do not hold the connection mutex while waiting for a turn.
+    pub async fn direct(&self, key: &str) -> OwnedMutexGuard<()> {
+        self.lock(Handoff::Direct(key.to_owned())).await
     }
 }
 

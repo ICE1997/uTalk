@@ -30,9 +30,6 @@ try {
     Invoke-UtalkStep 'cargo fmt' { cargo fmt --all --check }
     Invoke-UtalkStep 'cargo clippy' { cargo clippy --workspace --all-targets --locked -- -D warnings }
     Invoke-UtalkStep 'cargo test' { cargo test --workspace --locked }
-    Write-Host ''
-    Write-Host '==> architecture'
-    & "$PSScriptRoot\check-architecture.ps1"
     Invoke-UtalkStep 'pnpm check:frontend' { pnpm check:frontend }
     Invoke-UtalkStep 'pnpm build' { pnpm build }
     Invoke-UtalkStep 'pnpm test:ui' { pnpm test:ui }

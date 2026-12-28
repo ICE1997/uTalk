@@ -1,0 +1,29 @@
+[package]
+name = "utalk-mcp-host"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The desktop side of local MCP: grants, the per-user endpoint, queries and
+# sends. Runs inside the desktop process but never depends on its UI toolkit.
+[dependencies]
+utalk-core.workspace = true
+utalk-mcp-contract.workspace = true
+utalk-service = { workspace = true, features = ["history"] }
+utalk-storage.workspace = true
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde.workspace = true
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+tempfile = "3"
+tokio.workspace = true
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

@@ -221,7 +221,9 @@ fn shell_icon_and_close_to_tray() {
                 return Err("single instance did not intercept child".into());
             }
             let db = tauri::async_runtime::block_on(History::open(&path))?;
-            app.manage(crate::security::Vault::open(path.parent().unwrap())?);
+            let dir = path.parent().unwrap();
+            let protection = crate::protection::Protection::prepare(dir)?;
+            app.manage(crate::security::Vault::open(dir, protection)?);
             app.manage(db);
             app.state::<Tray>().configure(true, false);
             install(app.handle())?;

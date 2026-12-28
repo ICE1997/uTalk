@@ -62,13 +62,16 @@ pub async fn post_room(
 
 #[tauri::command]
 pub async fn recall_message(
+    handoffs: State<'_, utalk_service::Handoffs>,
     state: State<'_, Connection>,
     db: State<'_, History>,
     key: String,
     id: i64,
 ) -> Result<(), String> {
     let h = node(&state).await?;
-    recall::recall(&db, &h, &key, id).await.map_err(err)
+    recall::recall(&handoffs, &db, &h, &key, id)
+        .await
+        .map_err(err)
 }
 
 #[derive(serde::Deserialize)]
@@ -94,7 +97,7 @@ pub(crate) async fn send_batch(
     let batch = Broadcast::new(peers, text, !tokens.is_empty()).map_err(err)?;
     let (handle, files) = {
         let mut slot = state.lock().await;
-        let handle = slot.session.as_ref().map(|s| s.node.clone());
+        let handle = slot.session.as_ref().map(|s| s.node().clone());
         let files = if tokens.is_empty() {
             vec![]
         } else {
@@ -112,8 +115,10 @@ pub(crate) async fn send_batch(
     let batch = batch.with_pictures(images);
     let sources: Vec<_> = files.iter().map(crate::selection::Picked::source).collect();
     let vault = app.state::<Vault>();
+    let handoffs = app.state::<utalk_service::Handoffs>();
     let dispatch = Dispatch {
         db: &db,
+        handoffs: &handoffs,
         handle: handle.as_ref(),
         authorize: &|key, peer| authorize(&vault, key, peer),
     };
@@ -139,10 +144,17 @@ pub async fn forward_direct(
     state: State<'_, Connection>,
     plan: ForwardPlan,
 ) -> Result<ForwardReport, String> {
-    let handle = state.lock().await.session.as_ref().map(|s| s.node.clone());
+    let handle = state
+        .lock()
+        .await
+        .session
+        .as_ref()
+        .map(|s| s.node().clone());
     let vault = app.state::<Vault>();
+    let handoffs = app.state::<utalk_service::Handoffs>();
     let dispatch = Dispatch {
         db: &db,
+        handoffs: &handoffs,
         handle: handle.as_ref(),
         authorize: &|key, peer| authorize(&vault, key, peer),
     };
@@ -209,7 +221,7 @@ mod tests {
             let sources: Vec<_> = files.iter().map(crate::selection::Picked::source).collect();
             let reports = Broadcast::new(peers.clone(), "notice".into(), true)
                 .unwrap()
-                .submit(&db, &node, &sources)
+                .submit(&db, &Default::default(), &node, &sources)
                 .await;
             assert!(
                 reports
@@ -250,7 +262,7 @@ mod tests {
             );
             let reports = Broadcast::new(peers, "🙂".into(), false)
                 .unwrap()
-                .submit(&db, &node, &[])
+                .submit(&db, &Default::default(), &node, &[])
                 .await;
             assert_eq!(reports[0].failures.len(), 1);
             assert!(reports[0].submitted.is_empty());

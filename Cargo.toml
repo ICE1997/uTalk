@@ -9,6 +9,8 @@ default-members = [
     "crates/utalk-service",
     "crates/utalk-cli",
     "crates/utalk-mcp",
+    "crates/utalk-mcp-contract",
+    "crates/utalk-mcp-host",
 ]
 
 [workspace.package]
@@ -22,6 +24,8 @@ utalk-service = { path = "crates/utalk-service", default-features = false }
 utalk-storage = { path = "crates/utalk-storage" }
 utalk-protocol = { path = "crates/utalk-protocol" }
 utalk-core = { path = "crates/utalk-core" }
+utalk-mcp-contract = { path = "crates/utalk-mcp-contract" }
+utalk-mcp-host = { path = "crates/utalk-mcp-host" }
 tokio = { version = "1", features = ["net", "fs", "io-util", "sync", "rt-multi-thread", "macros", "time"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

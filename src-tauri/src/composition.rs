@@ -320,7 +320,11 @@ async fn submit_request(
     defer: bool,
 ) -> Result<Report, String> {
     let _turn = if draft.room.is_none() {
-        Some(utalk_service::outbox::sequence(&draft.key).await)
+        Some(
+            tauri::Manager::state::<utalk_service::Handoffs>(&app)
+                .direct(&draft.key)
+                .await,
+        )
     } else {
         None
     };
@@ -370,7 +374,7 @@ async fn submit_request(
         let session = slot.session.as_mut().ok_or("已断开连接")?;
         let key = if let Some(room) = &draft.room {
             format!("room:{}", room.id)
-        } else if let Some(bot) = &session.echo {
+        } else if let Some(bot) = session.echo() {
             if bot.addr() != draft.peer.addr {
                 return Err("测试联系人不匹配".into());
             }
@@ -381,7 +385,7 @@ async fn submit_request(
         if draft.key != key || draft.peer.changed {
             return Err("收件人已变化，请重新确认".into());
         }
-        let handle = session.node.clone();
+        let handle = session.node().clone();
         let selected = if tokens.is_empty() {
             Vec::new()
         } else {

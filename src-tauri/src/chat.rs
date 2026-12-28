@@ -41,7 +41,7 @@ async fn send_direct(
     let (key, delivery) = {
         let slot = state.lock().await;
         let session = slot.session.as_ref().ok_or("已断开连接")?;
-        let key = if let Some(bot) = &session.echo {
+        let key = if let Some(bot) = session.echo() {
             if peer.addr != bot.addr() {
                 return Err("联系人不匹配".into());
             }
@@ -49,7 +49,7 @@ async fn send_direct(
         } else {
             peer_key(peer).map_err(err)?
         };
-        (key, session.delivery.clone())
+        (key, session.delivery().clone())
     };
     if reply.as_ref().is_some_and(|(source, _)| source != &key) {
         return Err("引用与会话不匹配".into());
@@ -130,6 +130,7 @@ pub async fn reply_message(
 
 #[tauri::command]
 pub async fn forward_file(
+    handoffs: State<'_, utalk_service::Handoffs>,
     state: State<'_, Connection>,
     db: State<'_, History>,
     key: String,
@@ -138,7 +139,7 @@ pub async fn forward_file(
     room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
-    attachments::forward(&db, &handle, &key, id, &peer, room.as_ref())
+    attachments::forward(&handoffs, &db, &handle, &key, id, &peer, room.as_ref())
         .await
         .map_err(err)
 }

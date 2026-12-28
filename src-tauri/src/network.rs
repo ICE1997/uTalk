@@ -114,15 +114,15 @@ impl Link {
                 ..Default::default()
             };
         };
-        let mut bound = s.node.addr();
+        let mut bound = s.node().addr();
         if self.lan.as_ref().is_some_and(|(_, p)| p.native_only) {
             bound.set_port(9011);
         }
         Status {
             bound: bound.to_string(),
-            tcp: s.node.files_enabled(),
-            nwt: s.node.nwt_enabled(),
-            profiles: s.node.nwt_profiles(),
+            tcp: s.node().files_enabled(),
+            nwt: s.node().nwt_enabled(),
+            profiles: s.node().nwt_profiles(),
             waiting: String::new(),
         }
     }
@@ -134,8 +134,8 @@ impl Link {
         self.lan = None;
         self.plan = None;
         self.waiting.clear();
-        if let Some(session) = self.session.take() {
-            session.close().await?;
+        if let Some(mut session) = self.session.take() {
+            session.close().await.map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -154,7 +154,10 @@ impl Link {
         };
         if retry
             && (!wake || plan.is_err())
-            && !self.session.as_ref().is_some_and(|s| s.node.needs_rebind())
+            && !self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.node().needs_rebind())
             && defer_change(&mut self.pending_change, self.plan.as_ref(), &plan)
         {
             if wake {
@@ -201,19 +204,19 @@ impl Link {
             self.recovery.adapter_changes = self.recovery.adapter_changes.saturating_add(1);
         }
         if let (Ok(plan), Some(old), Some(session)) = (&next, &self.plan, &self.session)
-            && !session.node.needs_rebind()
+            && !session.node().needs_rebind()
             && old.local == plan.local
             && old.nwt == plan.nwt
             && old.bind == plan.bind
         {
             let result = if old.targets != plan.targets || old.department != plan.department {
                 session
-                    .node
+                    .node()
                     .set_discovery(plan.targets.clone(), plan.department.clone())
                     .await
             } else if manual || wake {
                 // Healthy sockets on the same network can retain live transfers.
-                session.node.discover().await
+                session.node().discover().await
             } else {
                 // A native listener can recover without replacing the main socket.
                 self.publish_status(app, false);
@@ -227,7 +230,7 @@ impl Link {
         }
         let replacing = self.session.is_some();
         // The old journal is drained before accepting any new online event.
-        if let Some(old) = self.session.take() {
+        if let Some(mut old) = self.session.take() {
             let _ = old.close().await;
         }
         self.plan = None;
@@ -263,7 +266,7 @@ impl Link {
             self.session
                 .as_ref()
                 .ok_or("未连接")?
-                .node
+                .node()
                 .discover()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -370,10 +373,10 @@ pub async fn merge_native(
     let session = slot
         .session
         .as_ref()
-        .filter(|s| s.echo.is_none())
+        .filter(|s| s.echo().is_none())
         .ok_or("请连接局域网")?;
     session
-        .node
+        .node()
         .check_native_move(old, current, uid.clone())
         .await
         .map_err(|_| "新地址尚未就绪或设备已变化，请重新发现")?;
@@ -577,7 +580,7 @@ pub async fn network_diagnostics(state: State<'_, Connection>) -> Result<Report,
         (
             link,
             slot.recovery.clone(),
-            slot.session.as_ref().map(|s| s.node.clone()),
+            slot.session.as_ref().map(|s| s.node().clone()),
         )
     };
     let native = if let Some(h) = node {

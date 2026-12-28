@@ -7,11 +7,12 @@ use utalk_storage::{History, journal::Notice, room_text::Task};
 
 // The post guard spans claim -> actor acceptance or immediate failure.
 // Withdrawal holds the same guard until the journal revokes future retries.
-pub(crate) async fn handoff(id: i64) -> OwnedMutexGuard<()> {
-    Handoff::Post(id).lock().await
+pub(crate) async fn handoff(handoffs: &crate::Handoffs, id: i64) -> OwnedMutexGuard<()> {
+    handoffs.lock(Handoff::Post(id)).await
 }
 
 async fn dispatch(
+    handoffs: &crate::Handoffs,
     db: &History,
     h: &Handle,
     task: &Task,
@@ -22,10 +23,10 @@ async fn dispatch(
     let _guard = if let Some(ctx) = auto {
         tokio::select! {
             _ = ctx.cancelled() => return Err(Error::Reconnecting),
-            guard = handoff(task.id) => guard,
+            guard = handoff(handoffs, task.id) => guard,
         }
     } else {
-        handoff(task.id).await
+        handoff(handoffs, task.id).await
     };
     if h.needs_rebind() || auto.is_some_and(Context::stopping) {
         return Err(Error::NetworkRecovering);
@@ -74,6 +75,7 @@ pub(crate) async fn scan(ctx: &Context, key: &str, recipients: &Recipients) {
             break;
         }
         let _ = dispatch(
+            &ctx.handoffs,
             &ctx.db,
             &ctx.handle,
             &task,
@@ -96,7 +98,9 @@ fn selected(members: &[String]) -> Result<HashSet<&String>> {
     Ok(selected)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn retry(
+    handoffs: &crate::Handoffs,
     db: &History,
     h: &Handle,
     key: &str,
@@ -106,7 +110,7 @@ pub async fn retry(
     changed: &impl Fn(&str),
 ) -> Result<usize> {
     let selected = selected(members)?;
-    let _room = Handoff::Room(key.to_owned()).lock().await;
+    let _room = handoffs.lock(Handoff::Room(key.to_owned())).await;
     let tasks = db.room_text_query(None, Some(key), false, Some(id)).await?;
     let mut last = Error::Invalid("没有可重试的收件人");
     let mut sent = 0;
@@ -114,7 +118,7 @@ pub async fn retry(
         .iter()
         .filter(|t| t.id == id && selected.contains(&t.member))
     {
-        match dispatch(db, h, task, None, revised, changed).await {
+        match dispatch(handoffs, db, h, task, None, revised, changed).await {
             Ok(()) => sent += 1,
             Err(e) => last = e,
         }

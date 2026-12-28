@@ -219,6 +219,7 @@ async fn run() {
         sender.clone(),
         String::new(),
         Default::default(),
+        Default::default(),
         Desktop(tmp.path().join("staged")),
     );
 
