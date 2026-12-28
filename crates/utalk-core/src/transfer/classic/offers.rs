@@ -1,7 +1,7 @@
 //! Create outgoing offers only after resolving the live endpoint.
 use super::{Destination, Native, Prepared, packet_id};
 use crate::{
-    Action, Addr, Direct, Engine, Error, Event, Handle, Peer, Result,
+    Action, Addr, ClassicRoute, Direct, Engine, Error, Event, Handle, Peer, Result, Route,
     classic::streams as tcp,
     classic::text,
     nwt_codec as codec,
@@ -36,9 +36,9 @@ impl Handle {
         }
         let mut source = Source::open_reviewed(path, image).await?;
         source.uid = uid;
-        let action =
-            if peer.native_chat && peer.fingerprint.is_none() && peer.native_file_port.is_some() {
-                let device = peer.nwt_uid.clone().ok_or(Error::Offline)?;
+        let action = match Route::of(peer) {
+            Route::Classic(c) if c.chat && c.file_port.is_some() => {
+                let device = c.uid.ok_or(Error::Offline)?;
                 let digest = if image {
                     Some(tcp::image_digest(&mut source.file, source.meta.size).await?)
                 } else {
@@ -62,15 +62,14 @@ impl Handle {
                         digest,
                     }
                 }
-            } else if peer.fingerprint.is_some() && caption.is_none() && self.files_enabled() {
-                Direct::Offer {
-                    user: peer.user.clone(),
-                    host: peer.host.clone(),
-                    source: Box::new(source),
-                }
-            } else {
-                return Err(Error::Offline);
-            };
+            }
+            Route::Secure { .. } if caption.is_none() && self.files_enabled() => Direct::Offer {
+                user: peer.user.clone(),
+                host: peer.host.clone(),
+                source: Box::new(source),
+            },
+            _ => return Err(Error::Offline),
+        };
         self.expecting(peer.fingerprint.clone())
             .direct(peer.addr, action)
             .await
@@ -78,8 +77,8 @@ impl Handle {
 
     pub async fn offer_for(&self, peer: &Peer, path: PathBuf, image: bool) -> Result<String> {
         let handle = self.expecting(peer.fingerprint.clone());
-        if peer.native_file_port.is_some() {
-            let device = peer.nwt_uid.clone().ok_or(Error::Offline)?;
+        if let Some(device) = Route::of(peer).classic().and_then(ClassicRoute::file_uid) {
+            let device = device?.to_owned();
             let mut source = Source::open(path, image).await?;
             let uid = source.uid;
             let digest = if image {

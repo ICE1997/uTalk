@@ -24,7 +24,8 @@ use diagnostics::Signal;
 #[cfg(test)]
 use engine::start_classic_fixture;
 use engine::{
-    Action, Direct, Engine, ExpectedIdentity, Request, Services, TextRoute, TextTracking, launch,
+    Action, ClassicRoute, Direct, Engine, ExpectedIdentity, Request, Route, Services, TextRoute,
+    TextTracking, launch,
 };
 use std::{
     io,
@@ -220,13 +221,12 @@ impl Handle {
         quote: Option<Quote>,
         tracking: Option<TextTracking>,
     ) -> Result<()> {
-        let route = if peer.native_chat {
-            TextRoute::Classic(peer.nwt_uid.clone().ok_or(Error::Offline)?)
-        } else {
-            TextRoute::Login {
+        let route = match Route::of(peer).classic().and_then(ClassicRoute::chat_uid) {
+            Some(uid) => TextRoute::Classic(uid?.to_owned()),
+            None => TextRoute::Login {
                 user: peer.user.clone(),
                 host: peer.host.clone(),
-            }
+            },
         };
         self.expecting(peer.fingerprint.clone())
             .text(peer.addr, route, text, quote, tracking)

@@ -6,7 +6,7 @@ mod offers;
 mod rich;
 mod streams;
 
-use crate::{Addr, Client, Engine, Error, Result, Transfer, classic::directory};
+use crate::{Addr, Engine, Error, Result, Route, Transfer, classic::directory};
 pub(crate) use rich::Prepared;
 use uuid::Uuid;
 
@@ -49,23 +49,12 @@ impl Engine {
         folder: bool,
     ) -> Result<(&directory::Worker, u16)> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
-        if self.security.policy.require_secure
-            || peer.fingerprint.is_some()
-            || peer.changed
-            || self.security.policy.blocked(peer)
-            || self.security.policy.changed(peer)
-        {
-            return Err(Error::Identity);
-        }
-        if peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
-            return Err(Error::Offline);
-        }
-        let port = if folder {
-            peer.native_info.folder_port
-        } else {
-            peer.native_file_port
-        }
-        .ok_or(Error::Offline)?;
+        let port = match Route::checked(peer, &self.security.policy)? {
+            Route::Classic(classic) => classic.endpoint(uid, folder)?,
+            // Plaintext Classic transfers never reach a keyed peer.
+            Route::Secure { .. } => return Err(Error::Identity),
+            Route::IpMsg => return Err(Error::Offline),
+        };
         let service = self
             .discovery
             .native
