@@ -1,77 +1,76 @@
-//! Journal is the single source of ordered, persisted changes for the desktop.
-//! Wakeups schedule service work without waiting on a remote recipient here.
+//! Session sinks: the window and OS notifications, and the MCP bridge. Order,
+//! persistence and delivery wakeups live in `utalk_service::session`.
 use crate::{files, mcp};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::mpsc;
-use utalk_core::{Event, Handle, Stage};
-use utalk_service::Delivery;
-use utalk_storage::journal::{Journal, Notice};
+use utalk_core::{Handle, Stage};
+use utalk_service::Sink;
+use utalk_storage::journal::Notice;
 
-pub(super) async fn write_events(
+/// Emits `utalk-event` and `utalk-outbox` and shows incoming notifications.
+pub(super) struct Ui {
     app: AppHandle,
-    handle: Handle,
-    mut journal: Journal,
-    mut rx: mpsc::UnboundedReceiver<Event>,
-    delivery: Delivery,
-) -> Result<(), String> {
-    let mut documents = notifications::Documents::default();
-    if let Some(bridge) = app.try_state::<mcp::Bridge>() {
-        bridge.bind_handle(handle.clone());
+    handle: Option<Handle>,
+    documents: notifications::Documents,
+}
+
+impl Ui {
+    pub(super) fn new(app: AppHandle) -> Self {
+        Self {
+            app,
+            handle: None,
+            documents: Default::default(),
+        }
     }
-    while let Some(event) = rx.recv().await {
-        let mut notice = match journal.push(event).await {
-            Ok(Some(notice)) => notice,
-            Ok(None) => continue,
-            Err(e) => Notice::Warning {
-                detail: format!("本地记录写入失败，消息可能不完整。{e}"),
-            },
-        };
-        if let Some(bridge) = app.try_state::<mcp::Bridge>() {
-            bridge.observe(&notice);
-        }
-        delivery.wake_recalled_forwards(&notice).await;
-        if let Notice::Revisions { key, messages } = notice {
-            if !key.starts_with("room:") && messages.iter().any(|m| m.recalled) {
-                delivery.text_committed(&key);
-                let _ = app.emit("utalk-outbox", &key);
-            }
-            for message in messages {
-                let _ = app.emit(
-                    "utalk-event",
-                    &Notice::Revised {
-                        key: key.clone(),
-                        message,
-                    },
-                );
-            }
-            continue;
-        }
-        notifications::incoming(&app, &notice, &mut documents).await;
-        let _ = app.emit("utalk-event", &notice);
-        delivery.observe_mut(&mut notice);
-        if let Notice::Transfer { key, item } = &notice
-            && item.outgoing
-            && !matches!(
-                item.stage,
-                Stage::Queued | Stage::Waiting | Stage::Transferring
-            )
-        {
-            let _ = app.emit("utalk-outbox", key);
-        }
-        if let Notice::Message { key, message } = &notice
+}
+
+impl Sink for Ui {
+    fn started(&mut self, handle: &Handle) {
+        self.handle = Some(handle.clone());
+    }
+
+    async fn publish(&mut self, notice: &Notice) {
+        notifications::incoming(&self.app, notice, &mut self.documents).await;
+        let _ = self.app.emit("utalk-event", notice);
+    }
+
+    fn outbox_changed(&mut self, key: &str) {
+        let _ = self.app.emit("utalk-outbox", key);
+    }
+
+    async fn delivered(&mut self, notice: &Notice) {
+        if let Notice::Message { key, message } = notice
             && let Some(t) = &message.transfer
             && !t.outgoing
             && t.file.image
-            && t.stage == utalk_core::Stage::Waiting
+            && t.stage == Stage::Waiting
+            && let Some(handle) = &self.handle
         {
-            files::auto_image(&app, &handle, key, t.uid.clone()).await;
+            files::auto_image(&self.app, handle, key, t.uid.clone()).await;
         }
     }
-    if let Some(bridge) = app.try_state::<mcp::Bridge>() {
-        bridge.offline();
+}
+
+/// Lets MCP clients see live presence and changes and use the running engine.
+pub(super) struct Mcp(pub(super) AppHandle);
+
+impl Sink for Mcp {
+    fn started(&mut self, handle: &Handle) {
+        if let Some(bridge) = self.0.try_state::<mcp::Bridge>() {
+            bridge.bind_handle(handle.clone());
+        }
     }
-    delivery.shutdown().await;
-    journal.finish().await.map_err(|e| e.to_string())
+
+    fn observe(&mut self, notice: &Notice) {
+        if let Some(bridge) = self.0.try_state::<mcp::Bridge>() {
+            bridge.observe(notice);
+        }
+    }
+
+    fn stopped(&mut self) {
+        if let Some(bridge) = self.0.try_state::<mcp::Bridge>() {
+            bridge.offline();
+        }
+    }
 }
 
 mod notifications;

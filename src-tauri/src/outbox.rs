@@ -6,9 +6,9 @@ use crate::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
-use utalk_core::{FileSnapshot, Handle, Peer, secure::Policy};
+use utalk_core::{FileSnapshot, Peer, secure::Policy};
 use utalk_service::{
-    Delivery, Events, Roster,
+    Delivery, Events,
     outbox::{prepare_choices, selected},
 };
 use utalk_storage::{
@@ -18,7 +18,7 @@ use utalk_storage::{
 };
 use uuid::Uuid;
 
-struct Desktop(AppHandle);
+pub(crate) struct Desktop(pub(crate) AppHandle);
 
 /// Recheck only threads whose deadline crossed while the application was
 /// running. Use wall time so sleep/resume cannot leave later messages stuck.
@@ -86,23 +86,13 @@ impl Events for Desktop {
     }
 }
 
-pub(crate) fn start(app: &AppHandle, handle: &Handle, roster: Roster) -> Delivery {
-    Delivery::start(
-        app.state::<History>().inner().clone(),
-        handle.clone(),
-        app.state::<Vault>().bot.fingerprint(),
-        roster,
-        Desktop(app.clone()),
-    )
-}
-
 pub(crate) async fn connected(state: &Connection) -> Option<Delivery> {
     state
         .lock()
         .await
         .session
         .as_ref()
-        .map(|s| s.delivery.clone())
+        .map(|s| s.delivery().clone())
 }
 
 pub(crate) fn check_recipient(vault: &Vault, key: &str, p: &Peer) -> Result<(), String> {

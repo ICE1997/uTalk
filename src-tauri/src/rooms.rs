@@ -94,7 +94,7 @@ pub(crate) async fn send_batch(
     let batch = Broadcast::new(peers, text, !tokens.is_empty()).map_err(err)?;
     let (handle, files) = {
         let mut slot = state.lock().await;
-        let handle = slot.session.as_ref().map(|s| s.node.clone());
+        let handle = slot.session.as_ref().map(|s| s.node().clone());
         let files = if tokens.is_empty() {
             vec![]
         } else {
@@ -139,7 +139,12 @@ pub async fn forward_direct(
     state: State<'_, Connection>,
     plan: ForwardPlan,
 ) -> Result<ForwardReport, String> {
-    let handle = state.lock().await.session.as_ref().map(|s| s.node.clone());
+    let handle = state
+        .lock()
+        .await
+        .session
+        .as_ref()
+        .map(|s| s.node().clone());
     let vault = app.state::<Vault>();
     let dispatch = Dispatch {
         db: &db,

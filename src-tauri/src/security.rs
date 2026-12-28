@@ -404,12 +404,12 @@ pub async fn device_action(
     })?;
     if let Some(session) = &slot.session {
         session
-            .node
+            .node()
             .set_policy(info.policy.clone())
             .await
             .map_err(err)?;
         if action == "unblock" {
-            session.node.discover().await.map_err(err)?
+            session.node().discover().await.map_err(err)?
         }
     }
     Ok(info)

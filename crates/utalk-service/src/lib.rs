@@ -26,8 +26,12 @@ pub mod room_text;
 #[cfg(feature = "history")]
 mod roster;
 #[cfg(feature = "history")]
+pub mod session;
+#[cfg(feature = "history")]
 pub use delivery::{Delivery, Events};
 #[cfg(feature = "history")]
 pub use roster::Roster;
+#[cfg(feature = "history")]
+pub use session::{Session, Sink};
 #[cfg(all(test, feature = "history"))]
 mod delivery_tests;

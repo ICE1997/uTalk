@@ -31,7 +31,7 @@ pub(crate) async fn transfer_limits(
     db.store_transfer_limits(limits).await.map_err(error)?;
     if let Some(session) = &slot.session {
         session
-            .node
+            .node()
             .set_transfer_limits(limits)
             .await
             .map_err(error)?;
@@ -142,10 +142,7 @@ pub(crate) async fn retry_file(
     let (handle, echo) = {
         let slot = state.lock().await;
         let s = slot.session.as_ref().ok_or("未连接")?;
-        (
-            s.node.clone(),
-            s.echo.as_ref().map(utalk_core::Handle::addr),
-        )
+        (s.node().clone(), s.echo().map(utalk_core::Handle::addr))
     };
     attachments::retry(&db, &handle, &key, &uid, echo)
         .await

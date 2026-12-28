@@ -41,7 +41,7 @@ async fn send_direct(
     let (key, delivery) = {
         let slot = state.lock().await;
         let session = slot.session.as_ref().ok_or("已断开连接")?;
-        let key = if let Some(bot) = &session.echo {
+        let key = if let Some(bot) = session.echo() {
             if peer.addr != bot.addr() {
                 return Err("联系人不匹配".into());
             }
@@ -49,7 +49,7 @@ async fn send_direct(
         } else {
             peer_key(peer).map_err(err)?
         };
-        (key, session.delivery.clone())
+        (key, session.delivery().clone())
     };
     if reply.as_ref().is_some_and(|(source, _)| source != &key) {
         return Err("引用与会话不匹配".into());
