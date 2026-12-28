@@ -46,7 +46,7 @@ impl Engine {
         let mut next_refresh = Instant::now() + REFRESH;
         let mut retry_at = None;
         let mut buf = [0u8; MAX_PACKET + 1];
-        let mut native_buf = [0; utalk_protocol::nwt::SIZE + 1];
+        let mut native_buf = [0; utalk_protocol::nwt::MAX_SIZE + 1];
         let stop = loop {
             let listen = self.pool.listen();
             let native_listener = self
