@@ -11,7 +11,7 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
     .locator('[title^="192.0.2.13:9012"]', { hasText: "内网通 · 192.0.2.13" })
     .waitFor();
   await button.click();
-  await page.getByText(/文件夹 · 18 项/).waitFor();
+  await page.getByText(/18 项/).waitFor();
   await click("发送");
   await page
     .getByRole("dialog")
@@ -34,7 +34,7 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
       custom_avatar: false,
     }),
   );
-  await page.getByText(/文件夹 · 18 项/).waitFor();
+  await page.getByText(/18 项/).waitFor();
   await click("发送");
   await page.getByText(/包含隐藏文件|包括隐藏文件/).waitFor();
   await shot("folder-confirm");

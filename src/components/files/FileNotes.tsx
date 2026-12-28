@@ -17,7 +17,6 @@ export function FileProgress({
   label: string;
 }) {
   const { stage, file, done, resumed = 0 } = item;
-  const image = isImage(item);
   return (
     <>
       {!groupUpload &&
@@ -42,15 +41,12 @@ export function FileProgress({
             </div>
           </>
         )}
-      {!compact && !groupUpload && !!item.elapsed_ms && (
-        <div className="file-speed">
-          {metrics(item)}
-          {stage === "completed" &&
-            !resumed &&
-            !image &&
-            (item.group_share?.repeated ? " · 从头重传" : " · 完整传输")}
-        </div>
-      )}
+      {!compact &&
+        !groupUpload &&
+        !!item.elapsed_ms &&
+        stage !== "completed" && (
+          <div className="file-speed">{metrics(item)}</div>
+        )}
       {!groupUpload &&
         resumed > 0 &&
         (stage === "completed" || stage === "transferring") && (

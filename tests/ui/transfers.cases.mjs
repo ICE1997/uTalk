@@ -230,7 +230,7 @@ test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映�
   await viewport.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
-  await card.getByText("已发送", { exact: true }).waitFor();
+  await card.getByRole("img", { name: "已发送" }).waitFor();
   assert.equal(await card.getByRole("button", { name: "暂停" }).count(), 0);
 });
 

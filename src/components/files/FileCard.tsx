@@ -1,4 +1,10 @@
-import { FolderOpen, CircleCheck, History, Save } from "lucide-react";
+import {
+  FolderOpen,
+  CircleCheck,
+  History,
+  RotateCcw,
+  Save,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Transfer } from "@/types/session";
 import { useSession, inProgress } from "@/stores/session";
@@ -6,7 +12,7 @@ import { retainedHint } from "@/lib/recovery";
 import { deliveredImage } from "@/lib/transferStatus";
 import { TaskControls } from "./TaskControls";
 import { ImagePreview, isImage } from "@/components/shared/ImagePreview";
-import { formatSize } from "@/lib/fileSize";
+import { formatSize, metrics } from "@/lib/fileSize";
 
 import { RetryFile } from "./RetryFile";
 import {
@@ -71,12 +77,12 @@ export function FileCard({
             {file.name}
           </strong>
           <div className="file-meta">
-            {item.folder && "文件夹 · "}
             {item.folder &&
-              (!compact || stage === "transferring") &&
               !!item.items &&
               !groupUpload &&
-              `${item.items_done ?? 0}/${item.items} 项 · `}
+              (stage === "transferring"
+                ? `${item.items_done ?? 0}/${item.items} 项 · `
+                : !compact && `${item.items} 项 · `)}
             {!groupUpload &&
               stage === "transferring" &&
               formatSize(done) + " / "}
@@ -87,14 +93,28 @@ export function FileCard({
                   stage,
                 ) && "接收后显示大小"}
             <span>
-              {!groupUpload && stage === "completed" && <CircleCheck />}
-              {groupUpload && !unconfirmedGroupImage
-                ? item.group_share?.ticket === null && !item.classic_document
-                  ? "逐人发送 · 单聊接收"
-                  : compact
-                    ? "群文件"
-                    : "群文件"
-                : label}
+              {/* Done needs no words: the check, with time and speed on hover. */}
+              {!groupUpload && stage === "completed" ? (
+                <span
+                  role="img"
+                  aria-label={label}
+                  title={[label, item.elapsed_ms ? metrics(item) : ""]
+                    .filter(Boolean)
+                    .join(" · ")}
+                >
+                  <CircleCheck />
+                </span>
+              ) : groupUpload && !unconfirmedGroupImage ? (
+                item.group_share?.ticket === null && !item.classic_document ? (
+                  "逐人发送 · 单聊接收"
+                ) : compact ? (
+                  "群文件"
+                ) : (
+                  "群文件"
+                )
+              ) : (
+                label
+              )}
             </span>
           </div>
         </div>
@@ -119,20 +139,30 @@ export function FileCard({
             取消
           </Button>
         )}
-        {!outgoing && !active && item.group_share && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => run("retry_group_file")}
-          >
-            {stage === "completed"
-              ? "再次接收"
-              : canContinue(item)
-                ? "继续"
-                : "重试接收"}
-          </Button>
-        )}
+        {!outgoing &&
+          !active &&
+          item.group_share &&
+          (stage === "completed" ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="再次接收"
+              title="再次接收"
+              disabled={busy}
+              onClick={() => run("retry_group_file")}
+            >
+              <RotateCcw />
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => run("retry_group_file")}
+            >
+              {canContinue(item) ? "继续" : "重试接收"}
+            </Button>
+          ))}
         {!thread.startsWith("room:") && canReceiveAgain(item) && (
           <Button
             size="sm"
