@@ -585,7 +585,7 @@ cargo build -p utalk-mcp --locked
 pnpm tauri build
 ```
 
-也可从项目根目录运行 `.\scripts\release.ps1`，在 `releases` 下生成带版本号的 Windows x64 目录、ZIP 压缩包和 SHA-256 校验文件，目标电脑需有 WebView2。在 macOS 上运行 `scripts/release-macos.sh`（加 `--universal` 可同时支持 Apple 芯片和 Intel），生成包含 MCP 桥接程序的 DMG、命令行压缩包、SHA-256 校验文件和记录提交号的清单。设置 `APPLE_SIGNING_IDENTITY` 后由 Tauri 签名，脚本还会用 `spctl` 检查 Gatekeeper，因此正式签名版需同时配置 Tauri 的公证变量；否则为临时签名，首次打开需在「隐私与安全性」中确认。两个脚本都会核对 `package.json`、Rust 工作区和每个 `tauri*.conf.json` 的版本与窗口标题，工作区有未提交修改时拒绝构建，确需构建时加 `-AllowDirty`（Windows）或 `--allow-dirty`（macOS），清单会记录 `dirty`。原生会话和传输均由 Rust 实现，构建和运行均无需 Python。
+也可从项目根目录运行 `.\scripts\release.ps1`，在 `releases` 下生成带版本号的 Windows x64 目录、ZIP 压缩包和 SHA-256 校验文件，目标电脑需有 WebView2。在 macOS 上运行 `scripts/release-macos.sh`（加 `--universal` 可同时支持 Apple 芯片和 Intel），生成包含 MCP 桥接程序的 DMG、命令行压缩包、SHA-256 校验文件和记录提交号的清单。设置 `APPLE_SIGNING_IDENTITY` 后由 Tauri 签名，脚本还会用 `spctl` 检查 Gatekeeper，因此正式签名版需同时配置 Tauri 的公证变量；否则为临时签名，首次打开需在「隐私与安全性」中确认。本机开发时可在登录钥匙串中放一个名为 “uTalk Local Signing” 的自签名代码签名证书：`pnpm app:mac`（只生成 uTalk.app）和发布脚本会自动用它签名，签名在每次构建之间保持不变，钥匙串和“本地网络”权限就不会在每次重新构建后再次询问；它不能用于公证分发。两个脚本都会核对 `package.json`、Rust 工作区和每个 `tauri*.conf.json` 的版本与窗口标题，工作区有未提交修改时拒绝构建，确需构建时加 `-AllowDirty`（Windows）或 `--allow-dirty`（macOS），清单会记录 `dirty`。原生会话和传输均由 Rust 实现，构建和运行均无需 Python。
 
 手动构建生成的可执行文件位于 `target/release`，macOS 的 `pnpm tauri build` 产物位于 `target/release/bundle`。Windows 安装包请运行 `.\scripts\release.ps1 -Installer`：在便携包之外生成带 WebView2 离线安装程序的 NSIS 安装包，并把同版本 `utalk-mcp.exe` 装在 `uTalk.exe` 旁；加 `-RequireWebView2` 生成不带运行时的小安装包。首次构建需要联网获取安装工具。直接运行 `pnpm tauri build` 得到的 NSIS 安装包不含 MCP 桥接程序。
 

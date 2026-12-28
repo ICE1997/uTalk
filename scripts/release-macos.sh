@@ -58,10 +58,17 @@ fi
 
 # Tauri signs with APPLE_SIGNING_IDENTITY. "-" asks for an ad-hoc signature, so the
 # bundle is sealed and passes `codesign --verify` even without a certificate.
+# Without one, a local self-signed identity (see scripts/mac-app.sh) keeps the
+# signature stable between builds; it is still not a notarizable release signature.
 signed=true
 if [[ -z ${APPLE_SIGNING_IDENTITY:-} ]]; then
   signed=false
-  export APPLE_SIGNING_IDENTITY=-
+  local_identity=${UTALK_LOCAL_IDENTITY:-uTalk Local Signing}
+  if security find-identity -p codesigning 2>/dev/null | grep -qF "\"$local_identity\""; then
+    export APPLE_SIGNING_IDENTITY=$local_identity
+  else
+    export APPLE_SIGNING_IDENTITY=-
+  fi
 fi
 
 # The bundler leaves earlier DMGs in place. Remove them so an old version never ships.
