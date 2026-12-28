@@ -1,11 +1,9 @@
-import type { StoreApi } from "zustand";
 import type { Session, View } from "@/types/session";
 
 type Access<T> = {
   set: (patch: Partial<T> | ((state: T) => Partial<T>)) => void;
   get: () => T;
 };
-export type SessionStore = Pick<StoreApi<Session>, "setState" | "getState">;
 /** Action modules write domain data through set/get and the window through view. */
 export type SessionAccess = Access<Session> & { view: Access<View> };
 
