@@ -163,7 +163,7 @@ impl History {
         }
         // A pending send must stay visible and cancellable after a restore.
         if sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state='sending' OR (state IN ('waiting','manual') AND (expires IS NULL OR expires>unixepoch())))
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state='sending' OR (state IN ('waiting','manual') AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000)))
                 OR EXISTS(SELECT 1 FROM room_text_jobs j JOIN messages m ON j.message_id=m.id
                     WHERE j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000 OR m.status='pending')",
         )
@@ -176,7 +176,7 @@ impl History {
             "SELECT EXISTS(
             SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
             WHERE j.state IN ('queued','claimed','pending')
-               OR (j.state IN ('offline','interrupted') AND s.auto_until>unixepoch()))",
+               OR (j.state IN ('offline','interrupted') AND s.auto_until_ms>unixepoch()*1000))",
         )
         .fetch_one(&mut *tx)
         .await?
@@ -285,7 +285,7 @@ impl History {
                 AND (j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000))
             AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
                 WHERE j.message_id=message_details.id AND (j.state IN ('queued','claimed','pending')
-                OR (j.state IN ('offline','interrupted') AND s.auto_until>unixepoch())))
+                OR (j.state IN ('offline','interrupted') AND s.auto_until_ms>unixepoch()*1000)))
             AND NOT EXISTS(SELECT 1 FROM message_deliveries d
                 WHERE d.message_id=message_details.id AND d.status='pending')
         )",

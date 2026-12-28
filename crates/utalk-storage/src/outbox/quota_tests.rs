@@ -25,7 +25,7 @@ async fn simultaneous_expiry_cancellation_and_submissions_never_overbook() -> Re
     let ids = db
         .schedule_composition(&key, &peer, &vec![text(); 32])
         .await?;
-    sqlx::query("UPDATE outbox SET expires=1 WHERE id=?")
+    sqlx::query("UPDATE outbox SET expires_ms=1000 WHERE id=?")
         .bind(ids[0])
         .execute(&db.0)
         .await?;
@@ -82,7 +82,7 @@ async fn retention_removes_only_the_oldest_expired_items_in_that_thread() -> Res
     let ids = db
         .schedule_files(&key, &peer, &vec![file; 32], Schedule::default())
         .await?;
-    sqlx::query("UPDATE outbox SET expires=1")
+    sqlx::query("UPDATE outbox SET expires_ms=1000")
         .execute(&db.0)
         .await?;
     db.expire_window(0, 1).await?;
@@ -99,7 +99,7 @@ async fn retention_removes_only_the_oldest_expired_items_in_that_thread() -> Res
     let (sending, _) = db.claim_text(&key, &peer).await?.unwrap();
     db.schedule_composition(&key, &peer, &[text(), text()])
         .await?;
-    sqlx::query("UPDATE outbox SET expires=2 WHERE state IN ('waiting','sending')")
+    sqlx::query("UPDATE outbox SET expires_ms=2000 WHERE state IN ('waiting','sending')")
         .execute(&db.0)
         .await?;
     // 定时过期和列表刷新都不应删除或重新认领其他状态的记录。
@@ -131,7 +131,7 @@ async fn all_writers_share_slots_without_requiring_a_list_refresh() -> Result<()
     let key = peer_key(&peer)?;
     db.schedule_composition(&key, &peer, &vec![text(); 32])
         .await?;
-    sqlx::query("UPDATE outbox SET expires=1")
+    sqlx::query("UPDATE outbox SET expires_ms=1000")
         .execute(&db.0)
         .await?;
 

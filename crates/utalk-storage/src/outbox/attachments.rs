@@ -64,8 +64,8 @@ impl History {
         for snapshot in files {
             let name = snapshot_name(snapshot)?;
             let id: i64 = sqlx::query_scalar(
-                "INSERT INTO outbox(thread,identity,body,state,expires)
-                VALUES(?1,?2,?3,?4,CASE WHEN ?5>0 THEN unixepoch()+?5 END) RETURNING id",
+                "INSERT INTO outbox(thread,identity,body,state,expires_ms)
+                VALUES(?1,?2,?3,?4,CASE WHEN ?5>0 THEN (unixepoch()+?5)*1000 END) RETURNING id",
             )
             .bind(key)
             .bind(&target)
@@ -92,7 +92,7 @@ impl History {
         let target = file_identity(key, peer)?;
         let rows = sqlx::query_as::<_, (i64, String)>(
             "SELECT o.id,snapshot FROM outbox o JOIN outbox_files USING(id)
-            WHERE thread=?1 AND identity=?2 AND (expires IS NULL OR expires>unixepoch())
+            WHERE thread=?1 AND identity=?2 AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000)
             AND ((?3 IS NULL AND state='waiting') OR (o.id=?3 AND state IN ('waiting','manual','failed')))
             ORDER BY o.id",
         )
@@ -129,7 +129,7 @@ impl History {
         let mut tx = self.0.begin().await?;
         let changed = sqlx::query(
             "UPDATE outbox SET state='sending' WHERE id=?1 AND thread=?2 AND identity=?3
-            AND (expires IS NULL OR expires>unixepoch()) AND (state='waiting' OR (?4 AND state IN ('manual','failed')))
+            AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000) AND (state='waiting' OR (?4 AND state IN ('manual','failed')))
             AND EXISTS (SELECT 1 FROM outbox_files WHERE id=?1 AND transfer_uid IS NULL)",
         )
         .bind(id)
@@ -157,7 +157,7 @@ impl History {
     pub async fn release_unsubmitted_attachment(&self, uid: &str) -> Result<()> {
         let mut tx = self.0.begin().await?;
         let updated = sqlx::query(
-            "UPDATE outbox SET state=CASE WHEN expires<=unixepoch() THEN 'expired' ELSE 'waiting' END
+            "UPDATE outbox SET state=CASE WHEN expires_ms<=unixepoch()*1000 THEN 'expired' ELSE 'waiting' END
              WHERE state='sending' AND id=(
                  SELECT id FROM outbox_files WHERE transfer_uid=? AND recover=1 AND attempts>0
              )",
@@ -218,7 +218,7 @@ pub(crate) async fn complete_attachment(
     };
     if item.interrupted && item.stage == Stage::Cancelled && recover {
         sqlx::query(
-            "UPDATE outbox SET state=CASE WHEN expires<=unixepoch() THEN 'expired'
+            "UPDATE outbox SET state=CASE WHEN expires_ms<=unixepoch()*1000 THEN 'expired'
              WHEN ? >= 3 THEN 'failed' ELSE 'waiting' END WHERE id=?",
         )
         .bind(attempts)

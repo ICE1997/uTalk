@@ -594,7 +594,7 @@ async fn cancellation_expiry_unknown_and_changed_drop_payloads_and_never_replay(
             .await?
             .is_some()
     );
-    sqlx::query("UPDATE outbox SET expires=1 WHERE id=?")
+    sqlx::query("UPDATE outbox SET expires_ms=1000 WHERE id=?")
         .bind(ids[5])
         .execute(&db.0)
         .await?;
@@ -625,7 +625,7 @@ async fn cancellation_expiry_unknown_and_changed_drop_payloads_and_never_replay(
             .await?
             .is_some()
     );
-    sqlx::query("UPDATE outbox SET expires=1 WHERE id=?")
+    sqlx::query("UPDATE outbox SET expires_ms=1000 WHERE id=?")
         .bind(ids[6])
         .execute(&db.0)
         .await?;

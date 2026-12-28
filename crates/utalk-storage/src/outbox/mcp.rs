@@ -26,8 +26,8 @@ impl History {
         let target = format!("mcp:{}", text_target(key, peer, text)?);
         let mut tx = self.reserve_outbox(key, 1).await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO outbox(thread,identity,body,state,expires)
-             SELECT ?1,?2,?3,'waiting',unixepoch()+?4
+            "INSERT INTO outbox(thread,identity,body,state,expires_ms)
+             SELECT ?1,?2,?3,'waiting',(unixepoch()+?4)*1000
              WHERE NOT EXISTS(SELECT 1 FROM outbox_mcp WHERE send_id=?5)
              RETURNING id",
         )
@@ -51,7 +51,7 @@ impl History {
     pub async fn mcp_waiting(&self) -> Result<Vec<(String, String)>> {
         Ok(sqlx::query_as(
             "SELECT send_id,thread FROM outbox_mcp JOIN outbox USING(id)
-             WHERE state='waiting' AND expires>unixepoch() ORDER BY id",
+             WHERE state='waiting' AND expires_ms>unixepoch()*1000 ORDER BY id",
         )
         .fetch_all(&self.0)
         .await?)
@@ -85,7 +85,7 @@ impl History {
         Ok(sqlx::query_as(
             "UPDATE outbox SET state='sending'
              WHERE id=? AND id=(SELECT id FROM outbox_mcp WHERE send_id=?)
-               AND identity=? AND thread=? AND state='waiting' AND expires>unixepoch()
+               AND identity=? AND thread=? AND state='waiting' AND expires_ms>unixepoch()*1000
              RETURNING id,body",
         )
         .bind(id)

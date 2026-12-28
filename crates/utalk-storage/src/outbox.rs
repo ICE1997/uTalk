@@ -48,9 +48,9 @@ pub struct Queued {
 }
 
 pub(super) const EXPIRE: &str = "UPDATE outbox SET state='expired'
-    WHERE state IN ('waiting','manual','failed') AND expires<=unixepoch()";
+    WHERE state IN ('waiting','manual','failed') AND expires_ms<=unixepoch()*1000";
 const MAX_PENDING: usize = 32;
-const QUEUED: &str = "SELECT o.id,thread,body,state,expires,attempts,identity GLOB 'mcp:*' AS mcp,
+const QUEUED: &str = "SELECT o.id,thread,body,state,expires_ms/1000 AS expires,attempts,identity GLOB 'mcp:*' AS mcp,
     EXISTS(SELECT 1 FROM outbox_forwards WHERE id=o.id) AS forwarded,
     c.reply, coalesce(c.images,0) AS images,
     CASE WHEN c.reply IS NOT NULL AND c.images=0 AND o.state IN ('waiting','manual')

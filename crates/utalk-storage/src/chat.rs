@@ -127,7 +127,7 @@ impl History {
         let mut destinations = vec![];
         if matches!(change, Change::Hide { .. } | Change::Clear { .. })
             && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM outbox WHERE thread=? AND (state='sending' OR (state IN ('waiting','manual') AND (expires IS NULL OR expires>unixepoch()))))"
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE thread=? AND (state='sending' OR (state IN ('waiting','manual') AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000))))"
             ).bind(key).fetch_one(&mut *tx).await?
         {
             return Err(Error::PendingTexts);

@@ -1866,7 +1866,7 @@ async fn outbox_deadline_manual_claim_and_cancel_selection_are_atomic() {
         sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path))
             .await
             .unwrap();
-    sqlx::query("UPDATE outbox SET expires=unixepoch()-1,state='waiting'")
+    sqlx::query("UPDATE outbox SET expires_ms=(unixepoch()-1)*1000,state='waiting'")
         .execute(&pool)
         .await
         .unwrap();

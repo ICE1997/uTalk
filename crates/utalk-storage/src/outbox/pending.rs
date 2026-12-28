@@ -23,7 +23,7 @@ impl History {
     pub async fn expire_window(&self, since: i64, through: i64) -> Result<Vec<String>> {
         let keys = sqlx::query_scalar(
             "SELECT DISTINCT thread FROM outbox
-             WHERE expires>? AND expires<=? AND state IN ('waiting','manual','failed','expired')",
+             WHERE expires_ms>?*1000 AND expires_ms<=?*1000 AND state IN ('waiting','manual','failed','expired')",
         )
         .bind(since)
         .bind(through)
@@ -31,7 +31,7 @@ impl History {
         .await?;
         if !keys.is_empty() {
             sqlx::query(
-                "UPDATE outbox SET state='expired' WHERE expires>? AND expires<=?
+                "UPDATE outbox SET state='expired' WHERE expires_ms>?*1000 AND expires_ms<=?*1000
                  AND state IN ('waiting','manual','failed')",
             )
             .bind(since)
@@ -47,7 +47,7 @@ impl History {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM outbox o LEFT JOIN outbox_files f USING(id)
              WHERE thread=? AND state='waiting'
-               AND (expires IS NULL OR expires>unixepoch()) AND coalesce(f.attempts,0)=0)",
+               AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000) AND coalesce(f.attempts,0)=0)",
         )
         .bind(key)
         .fetch_one(&self.0)
@@ -69,7 +69,7 @@ impl History {
             "SELECT o.id,c.images,f.attempts,json_extract(f.snapshot,'$.items') IS NOT NULL,
                     o.identity='mcp:'||?2
              FROM outbox o LEFT JOIN outbox_files f USING(id) LEFT JOIN outbox_content c USING(id)
-             WHERE thread=?1 AND state='waiting' AND (expires IS NULL OR expires>unixepoch())
+             WHERE thread=?1 AND state='waiting' AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000)
                AND identity IN (?2,'content:'||?2,'file:'||?2,'mcp:'||?2)
                AND (coalesce(f.attempts,0)=0 OR
                     CASE WHEN json_extract(f.snapshot,'$.items') IS NULL THEN ?3 ELSE ?4 END)
@@ -105,9 +105,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = History::open(&tmp.path().join("expiry.db")).await?;
         sqlx::query(
-            "INSERT INTO outbox(thread,identity,body,state,expires) VALUES
-             ('d','secure:a','x','waiting',41),('d','secure:a','z','expired',41),
-             ('p','secure:b','y','expired',41),('m','mcp:x','a','waiting',41)",
+            "INSERT INTO outbox(thread,identity,body,state,expires_ms) VALUES
+             ('d','secure:a','x','waiting',41000),('d','secure:a','z','expired',41000),
+             ('p','secure:b','y','expired',41000),('m','mcp:x','a','waiting',41000)",
         )
         .execute(&db.0)
         .await?;

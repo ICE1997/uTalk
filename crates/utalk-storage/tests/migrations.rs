@@ -593,6 +593,26 @@ async fn fixtures_upgrade_to_the_fresh_schema_and_keep_their_data() {
             .await,
             0
         );
+        // Seconds became milliseconds; the AUTOINCREMENT mark survived.
+        assert_eq!(
+            count(&path, &format!("outbox WHERE expires_ms={}", FAR * 1000)).await,
+            if *name == "v1.7.0" { 2 } else { 3 }
+        );
+        assert_eq!(
+            count(
+                &path,
+                &format!("group_sources WHERE auto_until_ms={}", FAR * 1000)
+            )
+            .await,
+            1
+        );
+        let mut db = connect(&path).await;
+        let seq: i64 = sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name='outbox'")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        assert_eq!(seq, if *name == "v1.7.0" { 5 } else { 6 });
         // The first table rebuild copied the baseline database aside.
         let backup = schema::backup_path(&path, 2);
         assert_eq!(cookie(&backup).await.0, 1, "{name}: backup is the baseline");

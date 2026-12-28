@@ -15,7 +15,7 @@ CREATE INDEX mentioned_members ON message_mentions(member, message_id);
 CREATE INDEX nwt_device_id ON nwt_contacts(nwt_uid) WHERE nwt_uid IS NOT NULL;
 CREATE INDEX conversation_nodes ON conversations(node) WHERE node IS NOT NULL;
 CREATE INDEX queued_for ON outbox(thread,identity,state,id);
-CREATE INDEX outbox_deadlines ON outbox(expires) WHERE expires IS NOT NULL;
+CREATE INDEX outbox_deadlines ON outbox(expires_ms) WHERE expires_ms IS NOT NULL;
 CREATE INDEX outbox_reply ON outbox_content(reply) WHERE reply IS NOT NULL;
 CREATE INDEX forward_sources ON outbox_forwards(source);
 CREATE INDEX group_pending ON group_jobs(state,member);
@@ -167,7 +167,7 @@ CREATE TRIGGER trim_expired_outbox AFTER UPDATE OF state ON outbox
 WHEN NEW.state='expired' AND OLD.state!='expired' BEGIN
     DELETE FROM outbox WHERE id IN (
         SELECT id FROM outbox WHERE thread=NEW.thread AND state='expired'
-        ORDER BY expires DESC,id DESC LIMIT -1 OFFSET 32
+        ORDER BY expires_ms DESC,id DESC LIMIT -1 OFFSET 32
     );
 END;
 CREATE TRIGGER discard_terminal_content AFTER UPDATE OF state ON outbox

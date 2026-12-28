@@ -52,10 +52,10 @@ pub(super) async fn record(
         return Err(Error::Missing);
     }
     let source = serde_json::to_string(&plan.snapshot)?;
-    sqlx::query("INSERT INTO group_sources(message_id,source,auto_until) VALUES(?,?,?)")
+    sqlx::query("INSERT INTO group_sources(message_id,source,auto_until_ms) VALUES(?,?,?)")
         .bind(id)
         .bind(source)
-        .bind(link.auto_until)
+        .bind(link.auto_until.saturating_mul(1000))
         .execute(&mut *tx)
         .await?;
     for (i, delivery) in d.deliveries.iter().enumerate() {
@@ -130,7 +130,7 @@ impl History {
         let scope = match trigger {
             Trigger::Initial => "j.state='queued'",
             Trigger::Online => {
-                "j.state IN ('offline','interrupted') AND j.individual=1 AND s.auto_until>unixepoch()"
+                "j.state IN ('offline','interrupted') AND j.individual=1 AND s.auto_until_ms>unixepoch()*1000"
             }
             Trigger::Manual => "j.state IN ('failed','offline','interrupted','delivered')",
             Trigger::Batch => "j.state IN ('failed','offline','interrupted')",
@@ -142,7 +142,7 @@ impl History {
             return Err(Error::Missing);
         }
         let query = format!(
-            "SELECT j.*,s.source,s.auto_until,m.thread,x.details,a.data
+            "SELECT j.*,s.source,s.auto_until_ms/1000 AS auto_until,m.thread,x.details,a.data
             FROM group_jobs j JOIN group_sources s ON j.message_id=s.message_id
             JOIN messages m ON m.id=j.message_id JOIN message_context_json x ON x.id=m.id
             JOIN attachment_json a ON a.message_id=m.id
@@ -225,7 +225,7 @@ impl History {
             WHERE uid=? AND message_id=? AND member=? AND state=? AND generation=?
             AND EXISTS (SELECT 1 FROM message_context x WHERE x.id=group_jobs.message_id AND x.recalled=0)
             AND (?=0 OR (individual=1 AND state IN ('offline','interrupted') AND message_id IN
-                (SELECT message_id FROM group_sources WHERE auto_until>unixepoch())))
+                (SELECT message_id FROM group_sources WHERE auto_until_ms>unixepoch()*1000)))
             RETURNING generation",
         )
         .bind(&job.target.uid)
@@ -596,7 +596,7 @@ mod tests {
             .await?
             .pop()
             .unwrap();
-        sqlx::query("UPDATE group_sources SET auto_until=1")
+        sqlx::query("UPDATE group_sources SET auto_until_ms=1000")
             .execute(&db.0)
             .await?;
         assert!(db.claim_group(&expired, Trigger::Online).await?.is_none());
