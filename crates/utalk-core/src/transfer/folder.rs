@@ -11,6 +11,11 @@ use tokio::{net::TcpStream, sync::oneshot};
 use utalk_protocol::FileMeta;
 use uuid::Uuid;
 
+/// 3.4.3055 refuses to send a folder holding a file over 64 GiB
+/// (IDS_FOLDERTRANS_MAX_ITEM_SIZE_TIP, FUN_005135e0). Its other limit,
+/// 200,000 items (IDS_FOLDERTRANS_MAX_ITEM_LIMIT_TIP), is above uTalk's own.
+const CLASSIC_MAX_ITEM: u64 = 64 << 30;
+
 impl Handle {
     pub async fn offer_folder_for(&self, peer: &Peer, folder: Folder) -> Result<String> {
         let uid = Uuid::new_v4();
@@ -139,6 +144,9 @@ impl Engine {
                 .unwrap(),
             max_file: folder.entries.iter().map(|e| e.size).max().unwrap(),
         };
+        if offer.max_file > CLASSIC_MAX_ITEM {
+            return Err(Error::Folder("单个文件超过 64 GB，内网通不支持"));
+        }
         service.file(
             *addr.ip(),
             &device,
