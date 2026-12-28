@@ -336,3 +336,41 @@ test("内网通推广默认折叠，原文可展开，复制、引用和最近�
   assert(await row.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
   await shot("original-small");
 });
+
+test("内网通单聊：对方输入时标题显示正在输入，本机输入时通知对方", async (t) => {
+  const { page, edit } = await screen(t);
+  await page.evaluate(() => window.presence("chat"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await edit.waitFor();
+  const header = page.locator(".conversation > header");
+  const subtitle = header.locator(".peer-security p");
+  await subtitle.getByText("内网通").waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "native_typing").length,
+    ),
+    0,
+  );
+  await edit.pressSequentially("在");
+  await page.waitForFunction(() =>
+    window.calls.some(
+      (c) =>
+        c.cmd === "native_typing" && c.args.peer.addr === "192.0.2.13:2425",
+    ),
+  );
+  await edit.pressSequentially("吗");
+  assert.equal(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "native_typing").length,
+    ),
+    1,
+    "throttled",
+  );
+  await page.evaluate(() => window.peerTyping());
+  await subtitle.getByText("正在输入…").waitFor();
+  await page.evaluate(() => window.peerTyping("a"));
+  await subtitle
+    .getByText("正在输入…")
+    .waitFor({ state: "hidden", timeout: 7000 });
+  await subtitle.getByText("内网通").waitFor();
+});

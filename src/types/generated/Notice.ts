@@ -19,4 +19,5 @@ export type Notice =
       delivered: boolean;
     }
   | { type: "transfer"; key: string; item: Transfer }
-  | { type: "warning"; detail: string };
+  | { type: "warning"; detail: string }
+  | { type: "typing"; key: string };
