@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useSession, discoveredPeers } from "@/stores/session";
-import { ClassicFaces } from "./ClassicFaces";
 
 import {
   protocols,
@@ -129,7 +128,6 @@ export function NetworkHome({
           <Switch.Thumb />
         </Switch.Root>
       </div>
-      <ClassicFaces />
       <div className="network-links">
         {pages.map(([page, Icon, hint]) => (
           <button

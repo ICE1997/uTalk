@@ -13,14 +13,16 @@ const faces = [
 
 test("内网通表情：设置导入与移除，时间线显示，选择器插入后发送标记", async (t) => {
   const { page, click, edit, shot } = await screen(t);
+  const settingsShot = () => shot("classic-faces-settings");
   await page.evaluate((list) => (window.nextFaces = list), faces);
   await click("设置");
-  await click("网络与连接");
+  await click("外观与聊天");
   const dialog = page.getByRole("dialog");
   await dialog.getByText("内网通表情").waitFor();
   assert.equal(await dialog.getByText(/\d+ 个$/).count(), 0);
   await click("导入内网通表情");
   await dialog.getByText("2 个").waitFor();
+  await settingsShot();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 
@@ -65,7 +67,7 @@ test("内网通表情：设置导入与移除，时间线显示，选择器插�
   await lines.last().locator('img.classic-face[title="偷笑"]').waitFor();
 
   await click("设置");
-  await click("网络与连接");
+  await click("外观与聊天");
   await dialog.getByText("2 个").waitFor();
   await dialog.getByRole("button", { name: "移除", exact: true }).click();
   await dialog
