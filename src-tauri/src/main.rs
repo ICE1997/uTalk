@@ -16,6 +16,7 @@ mod network;
 mod outbox;
 mod personal;
 mod protection;
+mod relocation;
 mod room_text;
 mod rooms;
 mod security;
@@ -119,6 +120,7 @@ fn main() {
         .manage(utalk_service::Handoffs::default())
         .manage(selection::DropSlot::default())
         .manage(outbox::Choices::default())
+        .manage(relocation::Relocations::default())
         .on_window_event(|window, event| {
             selection::drag(window, event);
         })
@@ -187,7 +189,7 @@ fn main() {
             network::nwt_contacts,
             network::clear_nwt,
             network::save_profile,
-            network::merge_native,
+            relocation::merge_native,
             chat::send_message,
             rooms::room_list,
             rooms::edit_room,

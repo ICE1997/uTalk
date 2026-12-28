@@ -1,6 +1,6 @@
 //! Session sinks: the window and OS notifications, and the MCP bridge. Order,
 //! persistence and delivery wakeups live in `utalk_service::session`.
-use crate::{files, mcp};
+use crate::{files, mcp, relocation};
 use tauri::{AppHandle, Emitter, Manager};
 use utalk_core::{Handle, Stage};
 use utalk_service::Sink;
@@ -35,9 +35,15 @@ impl Sink for Ui {
 
     fn outbox_changed(&mut self, key: &str) {
         let _ = self.app.emit("utalk-outbox", key);
+        if let Some(handle) = &self.handle {
+            relocation::outbox_changed(&self.app, handle, key);
+        }
     }
 
     async fn delivered(&mut self, notice: &Notice) {
+        if let Some(handle) = &self.handle {
+            relocation::observe(&self.app, handle, notice);
+        }
         if let Notice::Message { key, message } = notice
             && let Some(t) = &message.transfer
             && !t.outgoing

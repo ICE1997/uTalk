@@ -351,52 +351,6 @@ pub async fn configure_network(
     })
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MoveRequest {
-    old: std::net::SocketAddrV4,
-    current: std::net::SocketAddrV4,
-    uid: String,
-    last: Option<i64>,
-    prefer_old: bool,
-}
-#[tauri::command]
-pub async fn merge_native(
-    app: AppHandle,
-    state: State<'_, Connection>,
-    db: State<'_, History>,
-    request: MoveRequest,
-) -> CommandResult<utalk_storage::Relocated> {
-    let MoveRequest {
-        old,
-        current,
-        uid,
-        last,
-        prefer_old,
-    } = request;
-    let slot = state.lock().await;
-    let session = slot
-        .session
-        .as_ref()
-        .filter(|s| s.echo().is_none())
-        .ok_or_else(|| CommandError::offline("请连接局域网"))?;
-    session
-        .node()
-        .check_native_move(old, current, uid.clone())
-        .await
-        .map_err(|_| CommandError::conflict("新地址尚未就绪或设备已变化，请重新发现"))?;
-    let bridge = tauri::Manager::state::<crate::mcp::Bridge>(&app);
-    let merged = bridge
-        .change_history(
-            &[format!("nwt:{old}:{uid}"), format!("nwt:{current}:{uid}")],
-            db.merge_native(old, current, &uid, last, prefer_old),
-        )
-        .await?;
-    drop(slot);
-    crate::tray::refresh(&app, false).await;
-    Ok(merged)
-}
-
 #[tauri::command]
 pub async fn contact_profiles(db: State<'_, History>) -> CommandResult<Vec<Profile>> {
     db.profiles().await.map_err(CommandError::from)
