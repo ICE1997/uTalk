@@ -152,14 +152,9 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
   await click("网络诊断");
   const modal = page.getByRole("dialog");
   const diagnostic = modal.getByLabel("内网通原生诊断");
-  await diagnostic.getByText(/已建立原生连接/).waitFor();
-  assert.equal(
-    await diagnostic
-      .locator("dd")
-      .allTextContents()
-      .then((v) => v.join(",")),
-    "1,1,1,1,0,1",
-  );
+  await diagnostic.getByText("已连接，支持图片和文件").waitFor();
+  // Healthy: no port row, no counters.
+  assert.equal(await diagnostic.locator(".diagnostic-ports, dl").count(), 0);
   assert.equal(
     await diagnostic.getByRole("button", { name: "开始记录命令号" }).count(),
     0,
@@ -171,8 +166,11 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
   await diagnostic
     .getByLabel("原生命令", { exact: true })
     .waitFor({ state: "detached" });
-  await diagnostic.locator(".diagnostic-events summary").click();
-  await diagnostic.getByText("原生会话断开").waitFor();
+  // The summary names the latest problem, not the newer routine event.
+  const events = diagnostic.locator("details.diagnostic-events");
+  await events.locator("summary").getByText("原生会话断开").waitFor();
+  await events.locator("summary").click();
+  await events.getByRole("list").getByText("原生会话已恢复").waitFor();
   await shot("diagnostics");
   await page.evaluate(() => (window.cancelSave = true));
   await click("导出脱敏报告");
@@ -195,11 +193,14 @@ test("原生诊断显示能力与重试，导出请求不带本机日志或联�
   await click("返回网络与连接");
   await click("网络诊断");
   await diagnostic.getByText(/约 8 秒后重试/).waitFor();
+  await diagnostic.getByText("UDP 9012 未启用").waitFor();
   await page.setViewportSize({ width: 760, height: 510 });
   assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await shot("diagnostics-retry");
   await page.evaluate(() => (window.portBusy = false));
-  await diagnostic.getByText(/已建立原生连接/).waitFor({ timeout: 7000 });
+  await diagnostic
+    .getByText("已连接，支持图片和文件")
+    .waitFor({ timeout: 7000 });
 });
 
 test("启动后自动发现局域网，不停在连接页", async (t) => {

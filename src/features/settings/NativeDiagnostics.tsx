@@ -1,6 +1,6 @@
 import { networkApi } from "@/api/network";
 import type { Report } from "@/types/diagnostics";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Download, CircleCheck, CircleAlert, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -38,6 +38,24 @@ const signals = {
   fileRejected: "文件邀请已拒绝",
 };
 
+// Routine signals stay in the exported report; only these surface in the UI.
+const problems = new Set<keyof typeof signals>([
+  "discoveryUnavailable",
+  "sessionUnavailable",
+  "announcementFailed",
+  "sessionLost",
+  "handshakeTimeout",
+  "invalidFrame",
+  "identityConflict",
+  "messageDeferred",
+  "receiptTimeout",
+  "fileFailed",
+  "fileTimeout",
+  "fileConnectionLost",
+  "fileAccessDenied",
+  "fileInvalid",
+]);
+
 function summary({ state, native: n }: Report) {
   if (state === "waiting") return "正在等待网卡或端口恢复";
   if (state === "local") return "本机测试不启动内网通服务";
@@ -60,7 +78,7 @@ function summary({ state, native: n }: Report) {
   if (!n.chat) return "已收到名片，等待对方提供文字能力";
   if (!n.files) return "本机文件服务不可用，请检查 TCP 端口";
   if (!n.filePeers) return "已有文字连接，等待对方提供文件端口";
-  return "已建立原生连接，支持图片和文件";
+  return "已连接，支持图片和文件";
 }
 function ago(seconds: number) {
   if (seconds < 5) return "刚刚";
@@ -69,7 +87,6 @@ function ago(seconds: number) {
   return Math.floor(seconds / 3600) + " 小时前";
 }
 export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
-  const exportHint = useId();
   const [showCommands, setShowCommands] = useState(false);
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState("");
@@ -138,15 +155,16 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
         !n.sessions ||
         !n.hasTargets ||
         !n.files));
-  const counts = [
-    ["设备", n?.devices],
-    ["名片", n?.profiles],
-    ["文字", n?.chat],
-    ["文件", n?.filePeers],
-    ["文件夹", n?.folderPeers],
-    ["群聊", n?.groupPeers],
-  ] as const;
-  const recovery = report?.recovery;
+  const down = tracking
+    ? (
+        [
+          ["UDP 9011", n.discovery],
+          ["UDP 9012", n.sessions],
+          ["文件 TCP", n.files],
+        ] as const
+      ).filter(([, on]) => !on)
+    : [];
+  const issues = n?.events.filter((e) => problems.has(e.signal)) ?? [];
   return (
     <section className="native-diagnostics" aria-label="内网通原生诊断">
       <div className="network-heading">
@@ -155,7 +173,7 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
           variant="ghost"
           size="sm"
           onClick={save}
-          aria-describedby={exportHint}
+          title="不含 IP、姓名、设备标识、文件名或消息正文"
           disabled={exporting || !report}
         >
           <Download />
@@ -172,58 +190,30 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
             ) : null}
             <span>{summary(report)}</span>
           </div>
-          {tracking && (
-            <>
-              {n.nativeOnly && (
-                <p className="hint">仅内网通原生 · 不监听 UDP / TCP 2425</p>
-              )}
-              <div className="diagnostic-ports">
-                {(
-                  [
-                    ["UDP 9011", n.discovery],
-                    ["UDP 9012", n.sessions],
-                    ["文件 TCP", n.files],
-                  ] as const
-                ).map(([name, on]) => (
-                  <span key={name} data-on={on}>
-                    {name} {on ? "监听中" : "未启用"}
-                  </span>
-                ))}
-              </div>
-              <dl>
-                {counts.map(([label, value]) => (
-                  <div key={label}>
-                    <dt>{label}</dt>
-                    <dd>{value}</dd>
-                  </div>
-                ))}
-              </dl>
-            </>
+          {tracking && n.nativeOnly && (
+            <p className="hint">仅内网通 · 不监听 2425</p>
+          )}
+          {down.length > 0 && (
+            <div className="diagnostic-ports">
+              {down.map(([name]) => (
+                <span key={name} data-on={false}>
+                  {name} 未启用
+                </span>
+              ))}
+            </div>
           )}
         </div>
       )}
       {!report && <p className="hint">{error || "正在检查连接…"}</p>}
-      {recovery &&
-        !!(
-          recovery.wakes ||
-          recovery.interruptions ||
-          recovery.adapterChanges ||
-          recovery.restored
-        ) && (
-          <p className="hint">
-            唤醒 {recovery.wakes}　网卡变化 {recovery.adapterChanges}　中断{" "}
-            {recovery.interruptions}　恢复 {recovery.restored}
-          </p>
-        )}
-      {n && n.events.length > 0 && (
+      {issues.length > 0 && (
         <details className="diagnostic-events">
           <summary>
             <ChevronRight />
-            {signals[n.events[0].signal]}
-            <small>{ago(n.events[0].agoSeconds)}</small>
+            {signals[issues[0].signal]}
+            <small>{ago(issues[0].agoSeconds)}</small>
           </summary>
           <ol aria-label="原生连接事件">
-            {n.events.map(({ signal, agoSeconds, count }, index) => (
+            {n!.events.map(({ signal, agoSeconds, count }, index) => (
               <li key={index}>
                 <span>
                   {signals[signal]}
@@ -235,7 +225,8 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
           </ol>
         </details>
       )}
-      {tracking && (
+      {/* Command tracing is a protocol-work tool: development builds only. */}
+      {import.meta.env.DEV && tracking && (
         <div className="diagnostic-events">
           <div className="diagnostic-trace">
             <button
@@ -285,10 +276,6 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
             ))}
         </div>
       )}
-      <p className="hint" id={exportHint}>
-        {n?.tracing && "报告包含最近 64 条命令记录。"}
-        报告不含 IP、姓名、设备标识、文件名或消息正文。
-      </p>
       {notice && (
         <p role="status" className="diagnostic-notice">
           {notice}
