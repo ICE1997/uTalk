@@ -102,7 +102,7 @@ function LimitsForm({ close }: { close: () => void }) {
             </label>
           ))}
           <p className="text-xs text-muted-foreground">
-            限速保存后立即生效。调低并发数不会中断正在传输的任务。
+            调低并发数不会中断正在传输的任务。
           </p>
         </fieldset>
       )}

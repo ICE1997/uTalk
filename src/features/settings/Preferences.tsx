@@ -110,11 +110,9 @@ function DesktopOptions() {
             ? "仅桌面端可用"
             : pending
               ? "保存中…"
-              : settings
-                ? "更改即时生效"
-                : error
-                  ? ""
-                  : "读取中…"}
+              : settings || error
+                ? ""
+                : "读取中…"}
         </small>
       </div>
       {options.map(({ id, icon: Icon, name, hint }) => {

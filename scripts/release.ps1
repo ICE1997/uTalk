@@ -7,6 +7,19 @@ param([switch]$Installer, [switch]$RequireWebView2)
 $ErrorActionPreference = 'Stop'
 if ($RequireWebView2 -and !$Installer) { throw '-RequireWebView2 requires -Installer' }
 
+# Windows PowerShell 5.1 turns each stderr line of a native command into an
+# error record when output is redirected, and with Stop the script ends at
+# cargo's first "Compiling" line. Run tools with stderr as plain text and
+# judge them by exit code, as the callers already do.
+function Invoke-UtalkTool([scriptblock]$Run, [switch]$Capture) {
+    $ErrorActionPreference = 'Continue'
+    & $Run 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.ToString() }
+        elseif ($Capture) { $_ }
+        else { Write-Host $_ }
+    }
+}
+
 function Get-UtalkFileInfo([string]$Path, [string]$Name) {
     $file = Get-Item -LiteralPath $Path
     [ordered]@{
@@ -53,24 +66,24 @@ try {
     $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric release version' }
     $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-    $metadata = cargo metadata --locked --no-deps --format-version 1
+    $metadata = Invoke-UtalkTool -Capture { cargo metadata --locked --no-deps --format-version 1 }
     if ($LASTEXITCODE) { throw 'Cannot read Cargo metadata' }
     $packages = ($metadata | ConvertFrom-Json).packages
     if ($config.version -ne $version -or $config.app.windows[0].title -ne "uTalk $version" -or
         ($packages | Where-Object version -ne $version)) {
         throw 'Desktop, Rust workspace and frontend versions differ'
     }
-    $commit = git rev-parse --verify HEAD
+    $commit = Invoke-UtalkTool -Capture { git rev-parse --verify HEAD }
     if ($LASTEXITCODE) { throw 'Cannot read the source revision' }
-    $changes = git status --porcelain
+    $changes = Invoke-UtalkTool -Capture { git status --porcelain }
     if ($LASTEXITCODE) { throw 'Cannot read the worktree status' }
     $target = 'x86_64-pc-windows-msvc'
     $source = [ordered]@{ version = $version; commit = $commit; dirty = [bool]$changes; target = $target }
     $build = "target/$target/release"
     $folder = Join-Path (Get-Location) "releases/uTalk-$version-windows-x64"
-    pnpm tauri build --target $target --no-bundle
+    Invoke-UtalkTool { pnpm tauri build --target $target --no-bundle }
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
-    cargo build --locked --release --target $target -p utalk-cli -p utalk-mcp
+    Invoke-UtalkTool { cargo build --locked --release --target $target -p utalk-cli -p utalk-mcp }
     if ($LASTEXITCODE) { throw 'CLI or MCP build failed' }
 
     New-Item -ItemType Directory -Force -Path "$folder/docs" | Out-Null
@@ -100,7 +113,7 @@ try {
         }
         $overlayPath = Join-Path (Get-Location) "$build/installer-overlay.json"
         Write-UtalkManifest $overlayPath $overlay
-        pnpm tauri bundle --target $target --ci --bundles nsis --config $overlayPath
+        Invoke-UtalkTool { pnpm tauri bundle --target $target --ci --bundles nsis --config $overlayPath }
         if ($LASTEXITCODE) { throw 'NSIS packaging failed' }
         $script = Get-Content -LiteralPath "$build/nsis/x64/installer.nsi" -Raw
         foreach ($resource in 'utalk-mcp.exe','build-info.json') {
