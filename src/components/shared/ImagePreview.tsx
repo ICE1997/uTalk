@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Copy,
   Save,
+  FolderOpen,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -183,10 +184,12 @@ function Picture({
     };
   }, [item.uid, initial]);
   const [previous, next] = sides;
-  async function action(save: boolean) {
+  async function action(save: boolean | "reveal") {
     setNote("");
     try {
-      if (save) {
+      if (save === "reveal") {
+        await transferApi.reveal({ uid: item.uid });
+      } else if (save) {
         const path = await transferApi.saveCopy({
           uid: item.uid,
         });
@@ -248,6 +251,15 @@ function Picture({
             onClick={() => action(true)}
           >
             <Save />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="显示文件位置"
+            title={item.path || "显示文件位置"}
+            onClick={() => action("reveal")}
+          >
+            <FolderOpen />
           </Button>
         </div>
       </DialogHeader>

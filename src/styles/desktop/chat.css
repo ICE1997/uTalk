@@ -117,8 +117,32 @@
   border: 0;
   border-radius: 14px;
 }
+/* A received or sent picture is just the picture. Name, size, status and
+   speed are noise once it is complete; save and reveal live in the viewer. */
 .conversation .line .file-card[data-photo="true"] {
+  min-width: 0;
+  padding: 0;
   background: transparent;
+  box-shadow: none;
+}
+.conversation
+  .line
+  .file-card[data-photo="true"]
+  > :is(.file-top, .file-speed, .file-resume) {
+  display: none;
+}
+.conversation .line .file-card[data-photo="true"] .image-thumb {
+  margin: 0;
+}
+/* No picture to show (still loading or unreadable): keep the name and actions. */
+.conversation
+  .line
+  .file-card[data-photo="true"]:has(.image-thumb:not(:has(img)))
+  > .file-top {
+  display: flex;
+}
+.conversation .line .file-card[data-photo="true"] .image-thumb img {
+  border-radius: 12px;
 }
 
 /* One-to-one chats need no faces; groups keep them to tell senders apart. */
