@@ -72,9 +72,7 @@ export function MemberPicker({
           <DialogHeader>
             <DialogTitle>提及成员</DialogTitle>
             <DialogDescription>
-              {seat.native
-                ? "将插入 @昵称，以普通文字发给内网通成员。"
-                : "选中后会在输入框中插入成员昵称。"}
+              {seat.native ? "内网通成员收到普通文字" : "插入 @昵称"}
             </DialogDescription>
           </DialogHeader>
           <MemberList members={joined(seat).filter((m) => m.id !== seat.me)}>

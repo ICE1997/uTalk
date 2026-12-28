@@ -46,7 +46,7 @@ function RoomTextControls({
           " / " +
           selected.length +
           " 人" +
-          (n < selected.length ? "，请核对剩余成员的状态" : ""),
+          (n < selected.length ? "，核对剩余成员" : ""),
       );
       select([]);
     } catch (e) {
@@ -104,11 +104,10 @@ function RoomTextControls({
       {confirm && (
         <p className="mb-2 wrap-anywhere" role="status">
           {!valid
-            ? "成员状态已变化，请返回重新选择。"
+            ? "成员状态已变化，返回重选"
             : (confirm === "retry"
-                ? "仅向以下成员重发原消息。结果未确认时可能重复，请先核对。"
-                : "停止向以下成员补发，保留原消息。") +
-              selected.map((t) => t.nick).join("、")}
+                ? "结果未确认时可能重复。重发给："
+                : "停止补发给：") + selected.map((t) => t.nick).join("、")}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">

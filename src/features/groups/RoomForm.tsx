@@ -155,13 +155,12 @@ export function RoomForm({
         : "新建群聊";
 
   function description() {
-    if (results.length) return "最新进度和待发任务可在对应单聊查看。";
-    if (scope)
-      return "确认后分别发送到单聊。要在群里共享附件，请使用群聊输入框下方的文件按钮。";
-    if (batch) return "分别发送到单聊，收件人互不可见。";
-    if (native) return "内网通互通群 · 使用内网通原生协议，群消息未加密。";
-    if (direct) return "受邀人确认后加入，含群主最多 32 人。";
-    return "uTalk 群 · 受邀人确认后加入，含群主最多 32 人。";
+    if (results.length) return "进度在各单聊中查看";
+    if (scope) return "分别发送到单聊，不发到群里";
+    if (batch) return "分别发送到单聊，收件人互不可见";
+    if (native) return "内网通群 · 不加密";
+    if (direct) return "含群主最多 32 人";
+    return "uTalk 群 · 含群主最多 32 人";
   }
 
   function submitLabel() {
@@ -228,9 +227,7 @@ export function RoomForm({
                   value={text}
                   maxLength={batch ? 4096 : 240}
                   placeholder={
-                    batch
-                      ? "输入群发文字，也可只选择文件"
-                      : "群公告（可选，最多 240 字）"
+                    batch ? "群发文字（可只发文件）" : "群公告（可选）"
                   }
                   aria-label={batch ? "群发文字" : "群公告"}
                   onChange={(e) => setText(e.target.value)}
@@ -273,21 +270,21 @@ export function RoomForm({
         )}
         {textOnlyWithFiles && !results.length && (
           <p role="alert" className="file-error">
-            部分联系人未提供文件传输，请移除文件或取消选择该联系人。
+            部分联系人不支持文件，移除文件或取消选择
           </p>
         )}
         {incompatible && (
           <p role="alert" className="file-error">
-            部分 uTalk 成员暂不支持互通群，请升级并开启兼容模式，或取消选择。
+            部分 uTalk 成员不支持互通群，需升级并开启兼容模式
           </p>
         )}
         {duplicate && !incompatible && (
           <p role="alert" className="file-error">
-            所选成员的设备编号重复，请核对后再邀请。
+            所选成员的设备编号重复
           </p>
         )}
         {invalid && !results.length && (
-          <p className="file-error">有联系人已离线，请重新选择。</p>
+          <p className="file-error">有联系人已离线，重新选择</p>
         )}
         {error && (
           <p role="alert" className="file-error">

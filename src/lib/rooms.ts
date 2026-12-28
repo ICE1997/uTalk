@@ -43,7 +43,7 @@ export function classicMemberId(p: Contact) {
   )
     return p.node ?? undefined;
 }
-export const groupType = (s: Seat) => (s.native ? "内网通原生群" : "uTalk 群");
+export const groupType = (s: Seat) => (s.native ? "内网通群" : "uTalk 群");
 export const groupStatus = (s: Seat) =>
   waitingForOwner(s) ? "等待群主同步" : states[s.state];
 export const target = (s: Seat) => ({

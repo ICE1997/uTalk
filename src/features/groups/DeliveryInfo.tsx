@@ -117,23 +117,20 @@ export function DeliveryInfo({
               {native ? "成员发送情况" : "成员送达情况"}
             </DialogTitle>
             <DialogDescription>
-              {action} {sent} / {list.length} ·{" "}
-              {native ? "原生群文字无送达回执，" : ""}
+              {action} {sent} / {list.length} · {native ? "无送达回执 · " : ""}
               {!m.transfer
-                ? "只可向原消息中离线或未确认的成员补发。"
+                ? "可向离线或未确认的成员补发"
                 : until * 1000 > Date.now()
-                  ? "离线或断线成员上线时自动补发，有效至 " +
-                    new Date(until * 1000).toLocaleString() +
-                    "。"
+                  ? "自动补发至 " + new Date(until * 1000).toLocaleString()
                   : until
-                    ? "自动补发已过期。"
-                    : "离线成员不会自动补发。"}
+                    ? "自动补发已过期"
+                    : "离线成员不补发"}
               {list.some((d) => d.individual) &&
-                " 单聊接收的文件中断后，可重试对应成员，请对方选择「续传」。"}
+                "。中断后可重试，请对方选「续传」"}
               {m.transfer?.group_share &&
                 (!m.transfer.folder || share?.durable) &&
                 list.some((d) => !d.individual && retryable(d.status)) &&
-                " 经典版点群卡片「接收」可能从头下载。"}
+                "。经典版接收可能从头下载"}
             </DialogDescription>
           </DialogHeader>
           {open &&
@@ -157,7 +154,7 @@ export function DeliveryInfo({
             <>
               <p className="text-sm wrap-anywhere">
                 仅向「{retry.member.nick}」单聊补发「{m.transfer?.file.name}
-                」。原群卡片的残片无法沿用，首次补发可能从头下载。之后可在这里重试，单聊邀请无法撤回。
+                」。首次补发可能从头下载，单聊邀请无法撤回。
               </p>
               <DialogFooter>
                 <Button

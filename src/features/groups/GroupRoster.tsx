@@ -39,7 +39,7 @@ export function GroupRoster({
           管理
         </button>
       </div>
-      {waitingForOwner(seat) && <small>等待群主同步，以下为上次名单</small>}
+      {waitingForOwner(seat) && <small>等待群主同步，显示上次名单</small>}
       <label className="searchbox">
         <Search />
         <Input
