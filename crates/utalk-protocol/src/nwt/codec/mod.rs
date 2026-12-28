@@ -151,7 +151,7 @@ pub fn tag(code: u32) -> Option<&'static str> {
         5005 => "X_SHARE_DOWNLOAD_FILE_RSP",
         5006 => "X_SHARE_DOWNLOAD_FOLDER",
         5007 => "X_SHARE_DOWNLOAD_FOLDER_RSP",
-        3000..=3011 => group::TAGS[(code - 3000) as usize],
+        3000..=3012 => group::TAGS[(code - 3000) as usize],
         _ => return None,
     })
 }
