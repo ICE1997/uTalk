@@ -506,27 +506,29 @@ export function Contacts({
         aria-label={rooms ? "群聊列表" : recent ? "最近会话" : "联系人列表"}
       >
         {!found.length && !missing.length ? (
-          <Empty>
-            {rooms
-              ? query
-                ? "未找到群聊"
-                : "在右上角创建群聊或群发消息"
-              : query
-                ? recent
-                  ? "未找到会话"
-                  : "未找到联系人"
-                : recent
-                  ? filter === "未读"
-                    ? "没有未读消息"
-                    : filter === "@ 我"
-                      ? "暂无未读的提及"
-                      : filter === "待处理"
-                        ? "暂无待处理会话"
-                        : "暂无会话"
-                  : favorite || selectedGroup || presence !== "全部"
-                    ? "没有符合条件的联系人"
-                    : "暂无联系人，可刷新或手动添加"}
-          </Empty>
+          rooms && !query ? null : (
+            <Empty>
+              {rooms
+                ? query
+                  ? "未找到群聊"
+                  : ""
+                : query
+                  ? recent
+                    ? "未找到会话"
+                    : "未找到联系人"
+                  : recent
+                    ? filter === "未读"
+                      ? "没有未读消息"
+                      : filter === "@ 我"
+                        ? "暂无未读的提及"
+                        : filter === "待处理"
+                          ? "暂无待处理会话"
+                          : "暂无会话"
+                    : favorite || selectedGroup || presence !== "全部"
+                      ? "没有符合条件的联系人"
+                      : "暂无联系人，可刷新或手动添加"}
+            </Empty>
+          )
         ) : !grouped ? (
           <WindowedRows
             rows={found}

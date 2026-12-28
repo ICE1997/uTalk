@@ -53,12 +53,12 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
   await page.getByText("隐私设置已保存").waitFor();
   await shot("privacy");
   await click("立即锁定");
-  await page.getByText("uTalk 已锁定").waitFor();
+  await page.getByRole("heading", { name: "输入 PIN" }).waitFor();
   assert.equal(await edit.count(), 0);
   await shot("locked");
   await page.getByLabel("应用 PIN").fill("567890");
   await click("解锁");
-  await page.getByText("Error: PIN 不正确").waitFor();
+  await page.getByText("PIN 不正确", { exact: true }).waitFor();
   await page.getByLabel("应用 PIN").fill("123456");
   await click("解锁");
   await edit.waitFor();

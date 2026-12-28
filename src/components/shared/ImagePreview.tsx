@@ -16,7 +16,6 @@ import {
   RotateCcw,
   Copy,
   Save,
-  Scan,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -230,6 +229,27 @@ function Picture({
             </small>
           )}
         </DialogDescription>
+        <div className="picture-actions">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="复制原图"
+            title="复制原图"
+            disabled={!w || !!error}
+            onClick={() => action(false)}
+          >
+            <Copy />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="图片另存为"
+            title="另存为原图"
+            onClick={() => action(true)}
+          >
+            <Save />
+          </Button>
+        </div>
       </DialogHeader>
       <div className="picture-frame">
         <div
@@ -357,14 +377,15 @@ function Picture({
         >
           <ZoomIn />
         </Button>
+        <i aria-hidden />
         <Button
           variant="ghost"
-          size="icon-sm"
+          size="sm"
           aria-label="适应窗口"
           title="适应窗口 (0)"
           onClick={() => reset(null)}
         >
-          <Scan />
+          适应窗口
         </Button>
         <Button
           variant="ghost"
@@ -376,6 +397,7 @@ function Picture({
         >
           1:1
         </Button>
+        <i aria-hidden />
         <Button
           variant="ghost"
           size="icon-sm"
@@ -395,25 +417,6 @@ function Picture({
           onClick={() => rotate(1)}
         >
           <RotateCw />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="复制原图"
-          title="复制原图"
-          disabled={!w || !!error}
-          onClick={() => action(false)}
-        >
-          <Copy />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="图片另存为"
-          title="另存为原图"
-          onClick={() => action(true)}
-        >
-          <Save />
         </Button>
       </div>
       {note && (

@@ -8,7 +8,6 @@ import { MoveHint } from "@/features/settings/Relocation";
 import { DeviceBadge } from "@/components/shared/DeviceBadge";
 import { avatarTone } from "@/stores/appearance";
 import {
-  PanelRight,
   UsersRound,
   Pin,
   ArrowLeft,
@@ -37,7 +36,10 @@ import { type ConversationHistory } from "./useConversationHistory";
 
 export function useRoomPanels() {
   const [panel, setPanel] = useState(false);
-  const [roster, setRoster] = useState(false);
+  // Design: the member list stands open beside the chat on wide windows.
+  const [roster, setRoster] = useState(
+    () => matchMedia("(min-width: 1200px)").matches,
+  );
   const rosterButton = useRef<HTMLButtonElement>(null);
   function closeRoster() {
     setRoster(false);
@@ -77,10 +79,20 @@ export function ConversationHeader({
         <ArrowLeft />
       </Button>
       {contact.seat ? (
-        <span className="avatar" aria-hidden data-tone="group">
-          <UsersRound className="size-5" />
-          <i data-active={contact.online} />
-        </span>
+        // Design: the group's avatar opens its management, as a person's
+        // opens the contact card.
+        <button
+          type="button"
+          className="contact-trigger"
+          aria-label="群成员与管理"
+          title="群成员与管理"
+          onClick={() => setPanel(true)}
+        >
+          <span className="avatar" data-tone={avatarTone(displayName(contact))}>
+            {Array.from(displayName(contact))[0]}
+            <i data-active={contact.online} />
+          </span>
+        </button>
       ) : (
         <ContactEditor person={contact}>
           <span className="avatar" data-tone={avatarTone(displayName(contact))}>
@@ -142,30 +154,6 @@ export function ConversationHeader({
           )}
         </div>
       </div>
-      {contact.seat?.state === "active" && (
-        <Button
-          size="icon"
-          variant="ghost"
-          ref={rosterButton}
-          aria-label="切换群成员侧栏"
-          title="切换群成员侧栏"
-          aria-pressed={roster}
-          onClick={() => setRoster(!roster)}
-        >
-          <PanelRight />
-        </Button>
-      )}
-      {contact.seat ? (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="群成员与管理"
-          title="群成员与管理"
-          onClick={() => setPanel(true)}
-        >
-          <UsersRound />
-        </Button>
-      ) : null}
       <Button
         size="icon"
         variant="ghost"
@@ -175,6 +163,19 @@ export function ConversationHeader({
       >
         {searching ? <X /> : <Search />}
       </Button>
+      {contact.seat?.state === "active" && (
+        <Button
+          size="icon"
+          variant="ghost"
+          ref={rosterButton}
+          aria-label="切换群成员侧栏"
+          title="成员"
+          aria-pressed={roster}
+          onClick={() => setRoster(!roster)}
+        >
+          <UsersRound />
+        </Button>
+      )}
       <Button
         variant="ghost"
         size="icon"

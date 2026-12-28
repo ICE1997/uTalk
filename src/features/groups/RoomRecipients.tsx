@@ -50,8 +50,30 @@ export function RoomRecipients({
     [recipients, category, match],
   );
 
+  const chips = (!selection.creating || chosen.length > 0) && (
+    <div className="chosen-room">
+      {!selection.creating && (
+        <b>
+          {batch ? "收件人" : "成员"} {ids.length} / {max}
+        </b>
+      )}
+      {chosen.map(({ id, p, m }) => (
+        <button
+          type="button"
+          key={id}
+          disabled={review}
+          onClick={() => toggle(id)}
+        >
+          {p ? displayName(p) : m?.nick || "已离线"}
+          {review && p ? " · " + p.addr.split(":")[0] : !review && <X />}
+          {batch && p && destination(p, files)?.wait && " · 待发"}
+        </button>
+      ))}
+    </div>
+  );
   return (
     <>
+      {chips}
       {!review && (
         <>
           <div className="room-filter">
@@ -136,23 +158,6 @@ export function RoomRecipients({
           </div>
         </>
       )}
-      <div className="chosen-room">
-        <b>
-          {batch ? "收件人" : "成员"} {ids.length} / {max}
-        </b>
-        {chosen.map(({ id, p, m }) => (
-          <button
-            type="button"
-            key={id}
-            disabled={review}
-            onClick={() => toggle(id)}
-          >
-            {p ? displayName(p) : m?.nick || "已离线"}
-            {review && p ? " · " + p.addr.split(":")[0] : !review && <X />}
-            {batch && p && destination(p, files)?.wait && " · 待发"}
-          </button>
-        ))}
-      </div>
       {!!removed.length && (
         <p className="file-error">
           将移除 {removed.map((m) => m.nick).join("、")}

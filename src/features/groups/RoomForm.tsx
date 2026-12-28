@@ -44,7 +44,6 @@ export function RoomForm({
   const selection = useRoomRecipients({ batch, base, scope });
   const {
     mode,
-    allowClassic,
     creating,
     ids,
     chosen,
@@ -71,6 +70,8 @@ export function RoomForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { send, results } = useBatchDelivery();
+  // Design: 新建群聊 is one step; batch sends and edits keep a review.
+  const direct = creating && !batch;
   const id = creating && native ? "nwt:" + token : token;
   const textOnlyWithFiles =
     files.length > 0 &&
@@ -109,7 +110,7 @@ export function RoomForm({
   async function submit() {
     setError("");
     if (disabled || !memberIds.every((id): id is string => !!id)) return;
-    if (!review) {
+    if (!review && !direct) {
       setReview(true);
       return;
     }
@@ -151,7 +152,7 @@ export function RoomForm({
       ? "群发消息"
       : base
         ? "管理群聊"
-        : "创建群聊";
+        : "新建群聊";
 
   function description() {
     if (results.length) return "最新进度和待发任务可在对应单聊查看。";
@@ -159,13 +160,13 @@ export function RoomForm({
       return "确认后分别发送到单聊。要在群里共享附件，请使用群聊输入框下方的文件按钮。";
     if (batch) return "分别发送到单聊，收件人互不可见。";
     if (native) return "内网通互通群 · 使用内网通原生协议，群消息未加密。";
-    if (creating && allowClassic && !review)
-      return "可同时邀请 uTalk 和内网通联系人，含群主最多 32 人。";
+    if (direct) return "";
     return "uTalk 群 · 受邀人确认后加入，含群主最多 32 人。";
   }
 
   function submitLabel() {
     if (busy) return "处理中…";
+    if (direct) return "创建 · " + (ids.length + 1) + " 人";
     if (!review) return "下一步";
     if (batch) return "确认群发";
     return base ? "保存更改" : "创建并邀请";
@@ -182,24 +183,27 @@ export function RoomForm({
       <DialogContent className="room-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Icon className="size-5 text-primary" />
+            {!direct && <Icon className="size-5 text-primary" />}
             {results.length ? "群发结果" : review ? "确认" + title : title}
           </DialogTitle>
-          <DialogDescription>{description()}</DialogDescription>
+          <DialogDescription className={description() ? "" : "sr-only"}>
+            {description() || "选择成员后创建，受邀人确认后加入。"}
+          </DialogDescription>
         </DialogHeader>
         {results.length ? (
           <BatchResults results={results} />
         ) : (
           <>
             {!review && !batch && (
-              <Input
-                autoFocus
-                aria-label="群名称"
-                placeholder="群名称"
-                value={name}
-                maxLength={32}
-                onChange={(e) => setName(e.target.value)}
-              />
+              <label className="room-name">
+                群名称
+                <Input
+                  autoFocus
+                  value={name}
+                  maxLength={32}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </label>
             )}
             <RoomRecipients
               selection={selection}

@@ -82,3 +82,15 @@
   stroke: currentColor;
   stroke-width: 1;
 }
+/* The image viewer fills the window: clear the traffic lights on macOS and
+   sit below the drawn title bar on Windows. */
+:root[data-platform="mac"] .picture-dialog[data-slot="dialog-content"] {
+  border-radius: 0;
+}
+:root[data-platform="mac"] .picture-dialog [data-slot="dialog-header"] {
+  padding-left: 92px;
+}
+:root[data-titlebar] .picture-dialog[data-slot="dialog-content"] {
+  top: var(--titlebar);
+  height: calc(100% - var(--titlebar));
+}

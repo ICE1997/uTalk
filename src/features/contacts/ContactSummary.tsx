@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { BellOff, Monitor, Pin, Star, UsersRound } from "lucide-react";
+import { BellOff, Monitor, Pin, Star } from "lucide-react";
 import { avatarTone } from "@/stores/appearance";
 import { groupStatus, joined } from "@/features/groups/rooms";
 import type { Draft } from "@/stores/drafts";
@@ -52,10 +52,8 @@ export const ContactSummary = memo(function ContactSummary({
   const text = canText(p);
   return (
     <>
-      <span className="avatar" data-tone={p.seat ? "group" : avatarTone(name)}>
-        {p.seat ? (
-          <UsersRound className="size-5" />
-        ) : p.discovery_only && p.nick === p.addr.split(":")[0] ? (
+      <span className="avatar" data-tone={avatarTone(name)}>
+        {p.discovery_only && !p.seat && p.nick === p.addr.split(":")[0] ? (
           <Monitor className="size-5" />
         ) : (
           Array.from(name)[0]

@@ -53,20 +53,18 @@ test("同一群邀请 uTalk 和内网通，能力丢失时禁止提交并保留�
     .getByRole("alert")
     .filter({ hasText: "暂不支持互通群" })
     .waitFor();
-  assert.ok(await dialog.getByRole("button", { name: "下一步" }).isDisabled());
+  const create = dialog.getByRole("button", { name: /^创建 · \d+ 人$/ });
+  assert.ok(await create.isDisabled());
   await page.evaluate(() => window.groupChannel(true));
-  await click("下一步");
   await dialog.getByText(/内网通互通群.*未加密/).waitFor();
   await page.evaluate(() => window.groupChannel(false));
   await dialog
     .getByRole("alert")
     .filter({ hasText: "暂不支持互通群" })
     .waitFor();
-  assert.ok(
-    await dialog.getByRole("button", { name: "创建并邀请" }).isDisabled(),
-  );
+  assert.ok(await create.isDisabled());
   await page.evaluate(() => window.groupChannel(true));
-  await click("创建并邀请");
+  await create.click();
   await dialog.waitFor({ state: "hidden" });
   const edits = await page.evaluate(() =>
     window.calls.filter((c) => c.cmd === "edit_room").map((c) => c.args.edit),
@@ -131,8 +129,7 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
   assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await shot("native-group-small");
   await page.setViewportSize({ width: 1080, height: 720 });
-  await click("下一步");
-  await click("创建并邀请");
+  await dialog.getByRole("button", { name: /^创建 · \d+ 人$/ }).click();
   await edit.fill("收到，周四见。");
   await click("发送");
   const create = await page.evaluate(

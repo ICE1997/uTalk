@@ -1,13 +1,13 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { LockKeyhole, ShieldCheck } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowRight, Delete, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { checkLock, useSecurity, unlock } from "@/stores/privacy";
 export function LockScreen({ children }: { children: ReactNode }) {
   const { info, locked, error } = useSecurity();
   const [pin, setPin] = useState("");
   const [failure, fail] = useState("");
   const [busy, wait] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (locked !== false || !info?.minutes) return;
     let active = false;
@@ -32,29 +32,46 @@ export function LockScreen({ children }: { children: ReactNode }) {
     };
   }, [info?.minutes, locked]);
   if (locked === false) return children;
+  // Keypad presses keep the caret in the hidden field, so typing goes on.
+  const keep = (e: React.MouseEvent) => e.preventDefault();
+  function press(d: string) {
+    if (pin.length < 12) setPin(pin + d);
+    field.current?.focus();
+  }
+  async function submit() {
+    if (busy || pin.length < 6) return;
+    wait(true);
+    fail("");
+    try {
+      await unlock(pin);
+    } catch (e) {
+      fail(String(e).replace(/^Error:\s*/, ""));
+    } finally {
+      wait(false);
+      setPin("");
+    }
+  }
   return (
     <main className="lock-page">
       {locked ? (
+        // Design: 锁屏 — dots for the digits typed and a keypad. The PIN is
+        // 6 to 12 digits, so the spare key unlocks; typing works too.
         <form
-          onSubmit={async (e) => {
+          className="lock-pad"
+          aria-label="解锁 uTalk"
+          onSubmit={(e) => {
             e.preventDefault();
-            if (busy) return;
-            wait(true);
-            fail("");
-            try {
-              await unlock(pin);
-            } catch (e) {
-              fail(String(e));
-            } finally {
-              wait(false);
-              setPin("");
-            }
+            void submit();
           }}
         >
-          <LockKeyhole />
-          <h1>uTalk 已锁定</h1>
-          <p>输入应用 PIN 继续使用</p>
-          <Input
+          <span className="lock-face" aria-hidden>
+            我
+          </span>
+          <h1>输入 PIN</h1>
+          <p role="alert">{failure}</p>
+          <input
+            ref={field}
+            className="lock-field"
             aria-label="应用 PIN"
             autoFocus
             autoComplete="off"
@@ -62,12 +79,44 @@ export function LockScreen({ children }: { children: ReactNode }) {
             type="password"
             maxLength={12}
             value={pin}
-            onChange={(e) => setPin(e.target.value)}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
           />
-          {failure && <small role="alert">{failure}</small>}
-          <Button type="submit" disabled={busy || pin.length < 6}>
-            解锁
-          </Button>
+          <div className="lock-dots" aria-hidden>
+            {Array.from({ length: Math.max(6, pin.length) }, (_, i) => (
+              <i key={i} data-on={i < pin.length} />
+            ))}
+          </div>
+          <div className="lock-keys">
+            {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onMouseDown={keep}
+                onClick={() => press(d)}
+              >
+                {d}
+              </button>
+            ))}
+            <button
+              type="submit"
+              aria-label="解锁"
+              onMouseDown={keep}
+              disabled={busy || pin.length < 6}
+            >
+              <ArrowRight />
+            </button>
+            <button type="button" onMouseDown={keep} onClick={() => press("0")}>
+              0
+            </button>
+            <button
+              type="button"
+              aria-label="删除"
+              onMouseDown={keep}
+              onClick={() => setPin(pin.slice(0, -1))}
+            >
+              <Delete />
+            </button>
+          </div>
         </form>
       ) : (
         <div>

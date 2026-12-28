@@ -12,8 +12,7 @@ test("创建群聊、隔离旧端、提及、引用、回执、撤回和更名",
   await dialog.getByText("林清").click();
   await dialog.getByLabel("群公告").fill("周五 15:00 评审，请提前上传终稿。");
   await shot("create");
-  await click("下一步");
-  await click("创建并邀请");
+  await dialog.getByRole("button", { name: /^创建 · \d+ 人$/ }).click();
   await page.getByText("@我", { exact: true }).waitFor();
   await menu(10);
   await entry("引用");
@@ -37,7 +36,7 @@ test("创建群聊、隔离旧端、提及、引用、回执、撤回和更名",
   await roster.getByText("没有匹配的群成员").waitFor();
   await page.getByLabel("筛选侧栏群成员").clear();
   await shot("roster");
-  await click("收起群成员");
+  await click("切换群成员侧栏");
   await page.setViewportSize({ width: 1080, height: 720 });
   await page.getByText("已送达 1/1").click();
   await dialog.getByText("成员送达情况").waitFor();
@@ -219,8 +218,6 @@ test("小窗口可选择成员并取消创建，未发出邀请", async (t) => {
   await dialog.getByText("林清").click();
   await shot("small-room");
   assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
-  await click("下一步");
-  await click("上一步");
   await click("取消");
   assert(
     !(await page.evaluate(() =>
@@ -239,8 +236,7 @@ test("群文字按次开启自动补发，成员详情仅向勾选成员重试",
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("群名称").fill("设计评审");
   await dialog.getByText("林清").click();
-  await click("下一步");
-  await click("创建并邀请");
+  await dialog.getByRole("button", { name: /^创建 · \d+ 人$/ }).click();
   await page.getByText("@我", { exact: true }).waitFor();
   await edit.fill("请周五反馈。");
   const automatic = page.getByRole("checkbox", { name: /仅本条群文字/ });
