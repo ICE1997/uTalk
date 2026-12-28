@@ -1,7 +1,7 @@
 //! Reconcile independent owner and member versions, and retry missing lists.
 use super::current;
 use crate::nwt_codec::group::{self, Info};
-use crate::rooms::{Seat, State};
+use crate::rooms::{Member, Seat, State};
 use crate::{Addr, Engine, Signal};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -70,6 +70,38 @@ pub(super) fn update_members(seat: &mut Seat, info: Info, code: u32) -> Option<(
     }
     state.min_user_version = state.min_user_version.max(info.user_version);
     Some(())
+}
+
+/// Owner side of a member's 3012 request. Classic 3.4 adds the users without
+/// asking its owner when the sender is a member, skipping current members and
+/// offline users. Invitees still accept with 3001, as for the owner's invite.
+/// `online` returns the nick of a live Classic group peer.
+pub(super) fn add_invitees(
+    s: &mut Seat,
+    sender: &str,
+    users: Vec<Member>,
+    online: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if s.room.owner != s.me || !current(s) || sender == s.me || !s.room.joined(sender) {
+        return false;
+    }
+    let before = s.room.members.len();
+    for user in users {
+        if s.room.members.len() >= 32 {
+            break;
+        }
+        if user.id == s.me || s.room.member(&user.id).is_some() {
+            continue;
+        }
+        if let Some(nick) = online(&user.id) {
+            s.room.members.push(Member {
+                id: user.id,
+                nick,
+                joined: false,
+            });
+        }
+    }
+    s.room.members.len() > before
 }
 
 impl Engine {
@@ -224,9 +256,78 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Info, current, roster_delay, update_members};
+    use super::{Info, add_invitees, current, roster_delay, update_members};
     use crate::rooms::{Classic, Member, Room, Seat, State, new_id};
 
+    #[test]
+    fn member_invites_add_live_newcomers_only() {
+        let id = |c: char| c.to_string().repeat(32);
+        let member = |c: char, joined: bool| Member {
+            id: id(c),
+            nick: format!("用户{c}"),
+            joined,
+        };
+        let owned = |me: char| Seat {
+            me: id(me),
+            state: State::Active,
+            room: Room {
+                id: format!("nwt:{}", new_id()),
+                owner: id('a'),
+                name: "协作".into(),
+                announcement: String::new(),
+                members: vec![member('a', true), member('b', true), member('c', false)],
+                version: 3,
+            },
+            native: Some(Classic {
+                confirmed: true,
+                synced: true,
+                ..Default::default()
+            }),
+        };
+        let online = |uid: &str| (uid != id('e')).then(|| format!("在线{}", &uid[..1]));
+        let asked = ['a', 'b', 'c', 'd', 'e', 'd']
+            .map(|c| member(c, true))
+            .to_vec();
+        let mut s = owned('a');
+        assert!(add_invitees(&mut s, &id('b'), asked.clone(), online));
+        // The owner, members, pending invitees and offline users are skipped.
+        // The nick comes from our directory, not the request.
+        assert_eq!(s.room.members.len(), 4);
+        assert_eq!(
+            s.room.members[3],
+            Member {
+                id: id('d'),
+                nick: "在线d".into(),
+                joined: false
+            }
+        );
+        // Only a joined member of a group we own and have in sync may ask.
+        for (sender, mut seat) in [
+            ('c', owned('a')),
+            ('z', owned('a')),
+            ('a', owned('a')),
+            ('b', owned('b')),
+        ] {
+            assert!(!add_invitees(&mut seat, &id(sender), asked.clone(), online));
+            assert_eq!(seat.room.members.len(), 3);
+        }
+        let mut closed = owned('a');
+        closed.state = State::Closed;
+        assert!(!add_invitees(&mut closed, &id('b'), asked.clone(), online));
+        // A group is capped at 32 including the owner.
+        let mut full = owned('a');
+        let extra: Vec<_> = (0..40u8)
+            .map(|n| Member {
+                id: format!("{n:032x}"),
+                nick: String::new(),
+                joined: true,
+            })
+            .collect();
+        assert!(add_invitees(&mut full, &id('b'), extra, |_| Some(
+            "x".into()
+        )));
+        assert_eq!(full.room.members.len(), 32);
+    }
     #[test]
     fn retry_delay_is_bounded() {
         assert_eq!(
