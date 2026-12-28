@@ -344,26 +344,24 @@
 }
 /* Design: received messages carry no time. It shows on hover beside the
    bubble's bottom edge: under the bubble it covered the next message, since
-   consecutive messages leave no gap. Content takes up to 78% of the row. */
+   consecutive messages leave no gap. When content and tools don't both fit,
+   the tools wrap onto their own line instead of overflowing. */
 .conversation[data-group="false"]
   .line[data-mine="false"]:not(:has(.choice-dot)) {
-  display: grid;
-  grid-template-columns: fit-content(78%) auto;
-  justify-content: start;
-  align-items: end;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
   column-gap: 6px;
 }
 .conversation[data-group="false"]
   .line[data-mine="false"]:not(:has(.choice-dot))
   > :not(small) {
-  grid-column: 1;
-  max-width: 100%;
+  /* Leave room for the ~8rem of time and tools beside it. */
+  max-width: min(78%, calc(100% - 8.75rem));
 }
 .conversation[data-group="false"]
   .line[data-mine="false"]:not(:has(.choice-dot))
   > small {
-  grid-column: 2;
-  grid-row: 1 / -1;
   min-height: 0;
   line-height: 12px;
   padding-bottom: 2px;
@@ -375,9 +373,12 @@
   .conversation[data-group="false"]
     .line[data-mine="false"]:not(:has(.choice-dot))
     > small {
-    grid-column: 1;
-    grid-row: auto;
-    flex-wrap: wrap;
+    flex-basis: 100%;
+  }
+  .conversation[data-group="false"]
+    .line[data-mine="false"]:not(:has(.choice-dot))
+    > :not(small) {
+    max-width: 100%;
   }
 }
 .conversation
