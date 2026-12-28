@@ -10,6 +10,7 @@ use super::{Error, History, Profile, Result, directory, journal};
 pub use auto::{Move, Verdict, movable};
 use serde::Serialize;
 use std::net::SocketAddrV4;
+use std::time::{SystemTime, UNIX_EPOCH};
 use utalk_domain::Peer;
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +25,17 @@ pub struct Relocated {
     pub first_unread: Option<i64>,
     /// Outbox rows re-addressed to the new endpoint.
     pub queued: i64,
+}
+
+/// A thread's move from one address to another, shown in its timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Relocation {
+    /// IP addresses without ports.
+    pub from: String,
+    pub to: String,
+    /// Milliseconds since the Unix epoch, like a message's time.
+    pub at: i64,
 }
 
 fn valid(peer: &Peer, key: &str) -> bool {
@@ -170,6 +182,27 @@ impl History {
             .bind(&from)
             .execute(&mut *tx)
             .await?;
+        // Earlier moves follow the history; this one is never placed before
+        // a message already in either thread.
+        sqlx::query("UPDATE relocations SET thread=? WHERE thread=?")
+            .bind(&to)
+            .bind(&from)
+            .execute(&mut *tx)
+            .await?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        sqlx::query(
+            "INSERT INTO relocations(thread,from_ip,to_ip,at)
+             VALUES(?1,?2,?3,max(?4,coalesce((SELECT max(sent_at) FROM messages WHERE thread=?1),0)))",
+        )
+        .bind(&to)
+        .bind(old.ip().to_string())
+        .bind(current.ip().to_string())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
         let queued = move_outbox(&mut tx, (&from, &to), (old, current), uid).await?;
         sqlx::query("DELETE FROM image_rules WHERE thread=?")
             .bind(&from)
@@ -189,6 +222,22 @@ impl History {
             first_unread: first,
             queued,
         })
+    }
+}
+
+impl History {
+    /// Every move of a thread, oldest first.
+    pub async fn relocations(&self, key: &str) -> Result<Vec<Relocation>> {
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT from_ip,to_ip,at FROM relocations WHERE thread=? ORDER BY at,rowid",
+        )
+        .bind(key)
+        .fetch_all(&self.0)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(from, to, at)| Relocation { from, to, at })
+            .collect())
     }
 }
 

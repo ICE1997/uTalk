@@ -229,6 +229,50 @@ test("同一设备换址后自动合并历史、草稿、置顶和待发", async
   assert.equal(await page.getByText("核对合并").count(), 0);
 });
 
+test("换址合并后会话里留一行换址记录，重新打开仍在", async (t) => {
+  const { page, shot } = await screen(t);
+  const list = page.getByLabel("联系人列表");
+  const line = page.locator(".messages .relocation-line");
+  await page.evaluate(() => window.newAddress(true));
+  await list.getByText("赵凡").click();
+  await page.locator(".bubble").filter({ hasText: "旧地址的记录" }).waitFor();
+  assert.equal(await line.count(), 0);
+  await page.evaluate(() => {
+    window.newAddress(false);
+    window.relocate("192.0.2.13:2425", "192.0.2.22:2425");
+  });
+  await line.waitFor();
+  assert.deepEqual(await line.allTextContents(), [
+    "已从 192.0.2.13 换到 192.0.2.22",
+  ]);
+  // A quiet line after the merged messages: no message tools, no checkbox.
+  const order = await page
+    .locator(".messages")
+    .evaluate((root) =>
+      [...root.querySelectorAll(".bubble, .relocation-line")].map((n) =>
+        n.classList.contains("relocation-line") ? "move" : "message",
+      ),
+    );
+  assert.equal(order.at(-1), "move");
+  await shot("address-move-line");
+  assert.equal(await line.locator("button, input, [data-id]").count(), 0);
+  await list.getByText("林清").click();
+  await page
+    .locator(".messages")
+    .getByText("已从")
+    .waitFor({ state: "detached" });
+  await list.getByText("赵凡").click();
+  await line.waitFor();
+  assert.deepEqual(await line.allTextContents(), [
+    "已从 192.0.2.13 换到 192.0.2.22",
+  ]);
+  assert.ok(
+    await page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "relocations").length >= 2,
+    ),
+  );
+});
+
 test("换址后改名需核对合并历史和文字草稿，取消不会迁移", async (t) => {
   const { page, click, edit, shot, listMenu } = await screen(t);
   await page.evaluate(() => window.newAddress(true));

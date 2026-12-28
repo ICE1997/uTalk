@@ -77,6 +77,7 @@ export const useView = create<View>(() => ({
   anchor: 0,
   unreadJump: 0,
   page: emptyPage,
+  moves: [],
   loading: false,
   ...historyActions(access, requests),
 }));

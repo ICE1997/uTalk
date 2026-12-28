@@ -1,4 +1,4 @@
-import type { Message } from "@/types/session";
+import type { Message, Relocation } from "@/types/session";
 import { directDocument } from "../stores/session/messageUpdates.ts";
 
 export type TimelineRow = {
@@ -7,6 +7,8 @@ export type TimelineRow = {
   gallery: boolean;
   unread: boolean;
   date?: string;
+  /** Address changes after the previous row, shown before this one. */
+  moves?: Relocation[];
 };
 
 type TimelineOptions = {
@@ -14,6 +16,8 @@ type TimelineOptions = {
   anchor: number;
   selecting: boolean;
   searching: boolean;
+  /** Address changes in the loaded range, oldest first. */
+  moves?: Relocation[];
 };
 
 const localDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
@@ -43,9 +47,10 @@ function photo(m: Message) {
 // dates only for actual separators. Search needs each match independently.
 export function groupMessages(
   messages: Message[],
-  { firstUnread, anchor, selecting, searching }: TimelineOptions,
+  { firstUnread, anchor, selecting, searching, moves = [] }: TimelineOptions,
 ): TimelineRow[] {
   const rows: TimelineRow[] = [];
+  let k = 0;
   const today = localDay(Date.now());
   const days = messages.map((m) => localDay(m.at));
   for (let i = 0; i < messages.length; i++) {
@@ -53,8 +58,12 @@ export function groupMessages(
     const prev = messages[i - 1];
     const day = days[i];
     const unread = firstUnread === first.id && !searching;
+    let n = k;
+    while (n < moves.length && moves[n].at <= first.at) n++;
+    const moved = moves.slice(k, n);
     const same =
       !!prev &&
+      !moved.length &&
       day === days[i - 1] &&
       !searching &&
       !unread &&
@@ -74,6 +83,7 @@ export function groupMessages(
       anchor !== first.id
     )
       continue;
+    k = n;
 
     const separator =
       !prev || day !== days[i - 1] || first.at - prev.at >= 300000;
@@ -84,6 +94,7 @@ export function groupMessages(
         if (
           next.recalled ||
           firstUnread === next.id ||
+          (k < moves.length && moves[k].at <= next.at) ||
           day !== days[i + 1] ||
           !sameRun(first, next)
         )
@@ -114,6 +125,7 @@ export function groupMessages(
           ? "今天"
           : calendar.format(first.at)
         : undefined,
+      ...(moved.length ? { moves: moved } : {}),
     });
   }
   return rows;

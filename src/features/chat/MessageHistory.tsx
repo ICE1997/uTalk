@@ -8,7 +8,7 @@ import { useMemo, Fragment } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
-import { type Contact, type Message } from "@/types/session";
+import { type Contact, type Message, type Relocation } from "@/types/session";
 import { canText, displayName, useView } from "@/stores/session";
 import { messageTime, MessageRow } from "./MessageRow";
 import { type ConversationHistory } from "./useConversationHistory";
@@ -80,6 +80,14 @@ function SearchBar({
   );
 }
 
+function Moves({ moves }: { moves: Relocation[] }) {
+  return moves.map((m) => (
+    <div key={m.at + m.to} className="relocation-line">
+      已从 {m.from} 换到 {m.to}
+    </div>
+  ));
+}
+
 export function MessageHistory({
   contact,
   history,
@@ -111,6 +119,21 @@ export function MessageHistory({
   const peerName = displayName(contact);
   const selecting = checks !== null;
   const filtering = !!query;
+  const allMoves = useView((s) => s.moves);
+  const newest = contact.last?.id ?? 0;
+  // Only moves inside the loaded range: older ones wait for their page.
+  const moves = useMemo(() => {
+    const first = page.messages[0];
+    const end = page.messages.at(-1);
+    const cut = !!anchor && !!end && end.id < newest;
+    return filtering
+      ? []
+      : allMoves.filter(
+          (m) =>
+            (!page.more || !first || m.at > first.at) &&
+            (!cut || m.at <= end.at),
+        );
+  }, [allMoves, page, anchor, newest, filtering]);
   const rows = useMemo(
     () =>
       groupMessages(page.messages, {
@@ -118,9 +141,12 @@ export function MessageHistory({
         anchor,
         selecting,
         searching: filtering,
+        moves,
       }),
-    [page.messages, firstUnread, anchor, selecting, filtering],
+    [page.messages, firstUnread, anchor, selecting, filtering, moves],
   );
+  const endAt = page.messages.at(-1)?.at;
+  const trailing = moves.filter((m) => endAt === undefined || m.at > endAt);
   const timeline = useMemo(() => {
     const selected = checks && new Set(checks);
     function render({
@@ -129,6 +155,7 @@ export function MessageHistory({
       gallery,
       unread,
       date,
+      moves,
     }: TimelineRow) {
       const first = run[0];
       const items = run.map((m, j) => (
@@ -150,6 +177,7 @@ export function MessageHistory({
       ));
       return (
         <Fragment key={first.id}>
+          {moves && <Moves moves={moves} />}
           {date && (
             <time className="date-line">
               {date} {messageTime.format(first.at)}
@@ -253,6 +281,7 @@ export function MessageHistory({
             </Empty>
           )}
         {timeline}
+        <Moves moves={trailing} />
         {!query &&
           !anchor &&
           pendingMessages.map((item) => (

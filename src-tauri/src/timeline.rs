@@ -2,7 +2,7 @@
 use crate::error::{CommandError, CommandResult};
 use crate::tray;
 use tauri::{AppHandle, Manager, State};
-use utalk_storage::{History, Page, Thread};
+use utalk_storage::{History, Page, Relocation, Thread};
 
 #[tauri::command]
 pub(super) async fn threads(db: State<'_, History>) -> CommandResult<Vec<Thread>> {
@@ -18,6 +18,14 @@ pub(super) async fn history(
     db.page(&key, before, &query)
         .await
         .map_err(CommandError::from)
+}
+/// The address changes shown in a thread's timeline, oldest first.
+#[tauri::command]
+pub(super) async fn relocations(
+    db: State<'_, History>,
+    key: String,
+) -> CommandResult<Vec<Relocation>> {
+    db.relocations(&key).await.map_err(CommandError::from)
 }
 #[tauri::command]
 pub(super) async fn mark_unread(

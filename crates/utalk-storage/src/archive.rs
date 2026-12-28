@@ -362,6 +362,10 @@ impl History {
             .bind(cutoff_ms)
             .execute(&self.0)
             .await?;
+        sqlx::query("DELETE FROM relocations WHERE at<?")
+            .bind(cutoff_ms)
+            .execute(&self.0)
+            .await?;
         crate::schema::reclaim(&self.0).await?;
         Ok(total)
     }

@@ -6,6 +6,12 @@ import { emptyPage, type PageRequests } from "./paging";
 
 type Actions = Pick<View, "locate" | "select" | "load" | "later">;
 
+/** Only a 内网通 thread can change address; a failure hides the lines only. */
+const relocations = (key: string) =>
+  key.startsWith("nwt:")
+    ? messageApi.relocations({ key }).catch(() => [])
+    : Promise.resolve([]);
+
 /** The open conversation's window: which thread, which page, and where. */
 export function historyActions(
   { set: setSession, view: { set, get } }: SessionAccess,
@@ -21,12 +27,16 @@ export function historyActions(
       set({ loading: true });
       setSession({ error: "" });
       try {
-        const page = await messageApi.around({ key, id });
+        const [page, moves] = await Promise.all([
+          messageApi.around({ key, id }),
+          relocations(key),
+        ]);
         if (current())
           set((s) => ({
             selected: key,
             query: "",
             page,
+            moves,
             anchor: id,
             loading: false,
             unreadJump: s.unreadJump + 1,
@@ -44,6 +54,7 @@ export function historyActions(
         anchor: 0,
         query: "",
         page: emptyPage,
+        moves: [],
         loading: false,
       });
       setSession({ error: "" });
@@ -60,11 +71,15 @@ export function historyActions(
         ...(!older ? { page: emptyPage, anchor: 0 } : {}),
       });
       try {
-        const data = await messageApi.history({ key, query, before });
+        const [data, moves] = await Promise.all([
+          messageApi.history({ key, query, before }),
+          older ? null : relocations(key),
+        ]);
         if (!current() || get().selected !== key) return;
         // 查询期间收到的实时消息可能与返回页重叠，保留客户端最新版本。
         set((s) => ({
           loading: false,
+          ...(moves ? { moves } : {}),
           page: {
             messages: mergeMessages(data.messages, s.page.messages),
             more: data.more,

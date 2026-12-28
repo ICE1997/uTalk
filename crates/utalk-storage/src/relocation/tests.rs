@@ -1,4 +1,4 @@
-use super::{Move, Verdict, movable};
+use super::{Move, Relocation, Verdict, movable};
 use crate::{
     Change, Error, History, Profile, Result, journal::Journal, journal::Notice, outbox::Entry,
 };
@@ -70,7 +70,11 @@ impl Fixture {
     }
 
     async fn arrive(&mut self, nick: &str) -> Result<(Peer, String)> {
-        let peer = card("192.0.2.8:2425", nick);
+        self.arrive_at("192.0.2.8:2425", nick).await
+    }
+
+    async fn arrive_at(&mut self, addr: &str, nick: &str) -> Result<(Peer, String)> {
+        let peer = card(addr, nick);
         let Some(Notice::Online { key, peer }) = self.journal.push(Event::Online { peer }).await?
         else {
             panic!("online")
@@ -302,5 +306,70 @@ async fn rows_on_the_wire_block_the_merge() -> Result<()> {
     ));
     assert_eq!(f.db.queued_texts(&f.a).await?.len(), 1);
     assert!(f.db.queued_texts(&b).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn chained_moves_stay_with_the_history_until_it_is_cleared() -> Result<()> {
+    let mut f = fixture().await?;
+    f.leave().await?;
+    let (b_peer, b) = f.arrive("李川").await?;
+    f.db.merge_native(f.old.addr, b_peer.addr, UID, Some(f.last), false)
+        .await?;
+    let first = f.db.relocations(&b).await?;
+    let sent: i64 = sqlx::query_scalar("SELECT sent_at FROM messages WHERE id=?")
+        .bind(f.last)
+        .fetch_one(&f.db.0)
+        .await?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        (first[0].from.as_str(), first[0].to.as_str()),
+        ("192.0.2.7", "192.0.2.8")
+    );
+    assert!(first[0].at >= sent, "after every merged message");
+
+    f.journal
+        .push(Event::Offline {
+            addr: b_peer.addr,
+            last_seen: 2,
+        })
+        .await?;
+    let (c_peer, c) = f.arrive_at("192.0.2.9:2425", "李川").await?;
+    f.db.merge_native(b_peer.addr, c_peer.addr, UID, Some(f.last), false)
+        .await?;
+    let moves = f.db.relocations(&c).await?;
+    assert_eq!(moves.len(), 2);
+    assert_eq!(moves[0], first[0]);
+    assert_eq!(
+        (moves[1].from.as_str(), moves[1].to.as_str()),
+        ("192.0.2.8", "192.0.2.9")
+    );
+    assert!(moves[1].at >= moves[0].at);
+    assert!(f.db.relocations(&b).await?.is_empty());
+    assert!(f.db.relocations(&f.a).await?.is_empty());
+    // Messages and unread counts do not see them.
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE thread=?")
+        .bind(&c)
+        .fetch_one(&f.db.0)
+        .await?;
+    assert_eq!(count, 1);
+
+    f.db.change(&c, Change::Clear { through: f.last }).await?;
+    assert_eq!(f.db.relocations(&c).await?, Vec::<Relocation>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn retention_drops_old_moves() -> Result<()> {
+    let mut f = fixture().await?;
+    f.leave().await?;
+    let (current, b) = f.arrive("李川").await?;
+    f.db.merge_native(f.old.addr, current.addr, UID, Some(f.last), false)
+        .await?;
+    let at = f.db.relocations(&b).await?[0].at;
+    f.db.expire_before(at).await?;
+    assert_eq!(f.db.relocations(&b).await?.len(), 1);
+    f.db.expire_before(at + 1).await?;
+    assert!(f.db.relocations(&b).await?.is_empty());
     Ok(())
 }

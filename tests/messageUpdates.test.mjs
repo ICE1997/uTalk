@@ -87,6 +87,40 @@ test("相册最多九张，搜索、原生图文边界、未读和撤回定位�
   assert.equal(timeline(recalled, { selecting: true }).length, 2);
 });
 
+test("换址记录按时间插在消息之间，打断分组和相册", () => {
+  const move = (at) => ({ from: "192.0.2.10", to: "192.0.2.20", at });
+  const at = (id) => midnight + id * 1000;
+  const rows = timeline([message(1), message(2), message(3)], {
+    moves: [move(at(0)), move(at(2) - 1)],
+  });
+  assert.deepEqual(
+    rows.map((r) => [r.messages[0].id, r.grouped, r.moves?.length ?? 0]),
+    [
+      [1, false, 1],
+      [2, false, 1],
+      [3, true, 0],
+    ],
+  );
+  const photo = (id) => ({
+    ...message(id),
+    transfer: { file: { image: true, size: 128 }, stage: "completed" },
+  });
+  const gallery = timeline([1, 2, 3, 4].map(photo), {
+    moves: [move(at(3))],
+  });
+  assert.deepEqual(
+    gallery.map((r) => [r.messages.length, r.moves?.length ?? 0]),
+    [
+      [2, 0],
+      [2, 1],
+    ],
+  );
+  assert.equal(
+    timeline([message(1)], { moves: [move(at(5))] })[0].moves,
+    undefined,
+  );
+});
+
 test("页外回执和群成员进度不改写当前消息，引用变更只复制受影响的视图", () => {
   const key = "room:test";
   const last = message(50);
