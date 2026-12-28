@@ -56,6 +56,9 @@ pub(crate) enum Request {
     Folder(crate::classic::folders::Hello),
     /// A sender dialing back with our task number from X_REVERSE_FILE_REQ.
     Reverse(u64),
+    /// A folder receiver dialing back with the TASK_ID from our
+    /// X_REVERSE_FOLDER_REQ.
+    FolderReverse(String),
 }
 pub(crate) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Request)> {
     let (opening, b) = timeout(Duration::from_secs(5), async {
@@ -68,6 +71,9 @@ pub(crate) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Reque
         wire::Opening::Folder => Request::Folder(crate::classic::folders::hello(&b)?),
         wire::Opening::File => Request::File(checked(file::parse_request(&b))?),
         wire::Opening::Reverse => Request::Reverse(checked(file::parse_hello(&b))?),
+        wire::Opening::FolderReverse => {
+            Request::FolderReverse(checked(wire::folder::reverse_task(&b))?)
+        }
     };
     Ok((tcp, request))
 }
@@ -226,6 +232,22 @@ pub(crate) async fn reverse(bind: Ipv4Addr, addr: Addr, task: u64) -> io::Result
     send(&mut tcp, &file::hello(task)).await?;
     match incoming(tcp).await? {
         (tcp, Request::File(fid)) => Ok((tcp, fid)),
+        _ => Err(invalid()),
+    }
+}
+
+/// Dial a folder sender that asked for a reverse connection
+/// (X_REVERSE_FOLDER_REQ), open with its task and read the folder hello it
+/// answers with. The caller matches it exactly as an accepted hello.
+pub(crate) async fn reverse_folder(
+    bind: Ipv4Addr,
+    addr: Addr,
+    task: &str,
+) -> io::Result<(TcpStream, crate::classic::folders::Hello)> {
+    let mut tcp = timeout(crate::transfer::reverse::DIAL, secure::connect(bind, addr)).await??;
+    send(&mut tcp, &wire::folder::reverse_hello(task)).await?;
+    match incoming(tcp).await? {
+        (tcp, Request::Folder(hello)) if hello.task == task => Ok((tcp, hello)),
         _ => Err(invalid()),
     }
 }

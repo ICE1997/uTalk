@@ -1,10 +1,18 @@
 //! Family 2: a folder. The same records also run inside the authenticated
 //! channel between uTalk peers. Paths are UTF-16LE in a 600-byte field,
 //! every number is big-endian.
+//!
+//! The sender connects to the receiver and opens with a hello (kind 1).
+//! When it cannot reach the receiver it sends X_REVERSE_FOLDER_REQ with the
+//! folder's TASK_ID. The receiver then dials the sender's folder reverse port
+//! and speaks first with a reverse hello (kind 100) naming that task; the
+//! sender answers with the usual hello on the same socket.
 use super::{Mismatch, PREFIX, Result, frame as raw, long, put, put_long, word};
 
 pub const FAMILY: u32 = 2;
 pub const HELLO: usize = 684;
+/// Length of the reverse hello (Classic FUN_006561c0 / FUN_0064aa60).
+pub const REVERSE: usize = 1132;
 pub const REPLY: usize = 672;
 /// Fixed part of a list (kind 3) or request (kind 4) frame.
 pub const LIST: usize = 76;
@@ -32,6 +40,7 @@ pub enum Kind {
     Ack = 6,
     End = 7,
     Finish = 8,
+    Reverse = 100,
 }
 
 pub fn frame(kind: Kind, len: usize) -> Vec<u8> {
@@ -100,6 +109,21 @@ impl Hello {
             total: long(b, 636),
         })
     }
+}
+
+/// The receiver's first frame on a reverse connection: the task string at
+/// 32, zeros elsewhere.
+pub fn reverse_hello(task: &str) -> Vec<u8> {
+    let mut b = frame(Kind::Reverse, REVERSE);
+    wide(&mut b[32..], task);
+    b
+}
+/// The task named by a reverse hello.
+pub fn reverse_task(b: &[u8]) -> Result<String> {
+    if b.len() != REVERSE {
+        return Err(Mismatch);
+    }
+    string(&b[32..])
 }
 
 pub fn reply(task: &str) -> Vec<u8> {

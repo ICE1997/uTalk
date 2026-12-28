@@ -40,6 +40,7 @@ const signals = {
   reverseConnected: "对方已反向连接",
   reverseFailed: "反向连接失败",
   reverseDialed: "已为对方反向连接",
+  reverseDirect: "请求反向后直连成功",
 };
 
 // Routine signals stay in the exported report; only these surface in the UI.

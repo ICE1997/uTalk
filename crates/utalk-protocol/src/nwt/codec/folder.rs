@@ -19,16 +19,23 @@ pub fn folder_op(task: &str, receiver: bool, op: u8) -> Vec<u8> {
         format!("<TASK_ID>{}</TASK_ID><OP>{op}</OP>", escape(task)),
     )
 }
-pub(super) fn parse_folder(code: u32, root: Node) -> Option<Payload> {
-    let task = field(root, "TASK_ID")?;
-    if task.is_empty()
-        || task.len() > 128
-        || !task
+/// Ask the folder receiver to dial our folder reverse port. `task` is the
+/// folder's own TASK_ID from 1013. The receiver echoes it in the stream hello.
+pub fn reverse_folder(task: &str) -> Vec<u8> {
+    encode(1020, format!("<TASK_ID>{}</TASK_ID>", escape(task)))
+}
+/// A folder TASK_ID: Classic uses a braced GUID, uTalk 32 hex digits.
+pub(super) fn folder_task<'a>(root: Node<'a, '_>) -> Option<&'a str> {
+    let task = field(root, "TASK_ID")?.trim();
+    (!task.is_empty()
+        && task.len() <= 128
+        && task
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_:.{}".contains(&b))
-    {
-        return None;
-    }
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:.{}".contains(&b)))
+    .then_some(task)
+}
+pub(super) fn parse_folder(code: u32, root: Node) -> Option<Payload> {
+    let task = folder_task(root)?;
     if code != 1013 {
         let op = field(root, "OP")?.parse().ok()?;
         return (1..=3).contains(&op).then(|| Payload::FolderOp {

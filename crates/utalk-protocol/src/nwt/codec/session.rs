@@ -168,6 +168,8 @@ impl Session {
                     self.port = net_port("FILE_TRAN_TCP_PORT").filter(|_| supported("FILE_TRAN"));
                     self.info.file_reverse_port =
                         net_port("FILE_TRAN_TCP_REVERSE_PORT").filter(|_| self.port.is_some());
+                    self.info.folder_reverse_port = net_port("FOLDER_TRAN_TCP_REVERSE_PORT")
+                        .filter(|_| self.info.folder_port.is_some());
                 }
             }
             // On reconnect Classic may replay pending offers between profile
@@ -188,6 +190,7 @@ impl Session {
                 return Ok(vec![]);
             }
             _ if !self.sent => return Ok(vec![]),
+            1016 => return Ok(vec![Payload::Heartbeat]),
             1017 => return Ok(vec![Payload::Quit]),
             5004..=5007 if self.chat && self.info.groups => {
                 return Ok(share::parse(code, root)
@@ -222,6 +225,12 @@ impl Session {
                 return Ok(field(root, "TASK_ID")
                     .and_then(|s| number(s.trim()))
                     .map(|task| Payload::ReverseFile { task })
+                    .into_iter()
+                    .collect());
+            }
+            1020 if self.info.folder_port.is_some() => {
+                return Ok(folder::folder_task(root)
+                    .map(|task| Payload::ReverseFolder { task: task.into() })
                     .into_iter()
                     .collect());
             }

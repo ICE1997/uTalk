@@ -44,6 +44,25 @@ fn reverse_hello_layout() {
     assert_eq!(file::parse_hello(&b[..500]), Err(Mismatch));
 }
 
+// Static layout from Windows Classic 3.4.3055: FUN_006561c0 allocates 0x46c
+// bytes, zeroes them, writes family 2, kind 100 and copies the task string
+// (at most 300 UTF-16 units) to offset 32. FUN_0064aa60 accepts length
+// >= 0x46c and kind 100, then looks the string up among folder sends.
+#[test]
+fn folder_reverse_hello_layout() {
+    let task = "{6F9619FF-8B86-D011-B42D-00C04FC964FF}";
+    let b = folder::reverse_hello(task);
+    assert_eq!(b.len(), 1132);
+    assert_eq!(&b[..12], &hex("0000046c 00000002 00000064"));
+    assert_eq!(&b[32..36], &[b'{', 0, b'6', 0]);
+    assert!(b[12..32].iter().all(|x| *x == 0));
+    assert!(b[32 + 2 * task.len()..].iter().all(|x| *x == 0));
+    assert_eq!(opening(&prefix(&b)), Ok((Opening::FolderReverse, 1132)));
+    assert_eq!(folder::reverse_task(&b).as_deref(), Ok(task));
+    assert_eq!(folder::reverse_task(&b[..1131]), Err(Mismatch));
+    assert_eq!(folder::reverse_task(&vec![0; 1132]), Err(Mismatch));
+}
+
 #[test]
 fn openings_accept_only_known_family_and_length_pairs() {
     let folder = hex("000002ac 00000002 00000001");
@@ -56,6 +75,9 @@ fn openings_accept_only_known_family_and_length_pairs() {
         "00000230 00000001 00000001", // hello length, request kind
         "000001f4 00000001 00000064", // request length, hello kind
         "00000230 00000002 00000064", // hello in the folder family
+        "0000046c 00000001 00000064", // folder reverse length, file family
+        "0000046c 00000002 00000001", // folder reverse length, hello kind
+        "000002ac 00000002 00000064", // folder hello length, reverse kind
     ] {
         assert_eq!(opening(&prefix(&hex(bad))), Err(Mismatch), "{bad}");
     }

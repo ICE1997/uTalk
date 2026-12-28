@@ -233,6 +233,8 @@ impl Engine {
         let count = a.count.clone();
         let bind = *self.cfg.bind.ip();
         let target = Addr::new(*addr.ip(), port);
+        let device = a.native.as_ref().unwrap().device.clone();
+        let fallback = self.reverse_fallback(&uid, addr, &device, Some(&task));
 
         self.enqueue(uid.clone(), async move {
             let sent = async {
@@ -244,7 +246,7 @@ impl Engine {
                         return Err(io::Error::other(super::SourceChange::Folder));
                     }
                 }
-                let stream = secure::connect(bind, target).await?;
+                let stream = super::reverse::connect(bind, target, fallback).await?;
                 wire::upload(Link::Legacy(stream), task, folder, count).await
             }
             .await;

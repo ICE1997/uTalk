@@ -46,6 +46,8 @@ pub enum Signal {
     ReverseConnected,
     ReverseFailed,
     ReverseDialed,
+    /// The direct connect succeeded after a reverse request had gone out.
+    ReverseDirect,
 }
 
 #[derive(Debug, Serialize)]

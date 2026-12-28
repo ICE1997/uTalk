@@ -1,9 +1,18 @@
-//! 内网通 reverse file connections (X_REVERSE_FILE_REQ, 1019).
+//! 内网通 reverse connections (X_REVERSE_FILE_REQ 1019, X_REVERSE_FOLDER_REQ
+//! 1020).
 //!
-//! As a receiver that cannot reach the sender's file port, we pick a task
-//! number, send it in 1019 and wait for the sender to dial our file listener
-//! with a kind 100 hello naming it. As a sender, a 1019 makes us dial the
-//! receiver's reverse port once and serve the request that follows.
+//! Files: the receiver connects. As a receiver that cannot reach the sender's
+//! file port, we pick a task number, send it in 1019 and wait for the sender
+//! to dial our listener with a kind 100 hello naming it. As a sender, a 1019
+//! makes us dial the receiver's reverse port once and serve the request that
+//! follows.
+//!
+//! Folders: the sender connects. As a sender that cannot reach the
+//! receiver's folder port, we send 1020 with the folder's TASK_ID and wait
+//! for a family 2 kind 100 hello naming it. As a receiver, a 1020 makes us
+//! dial the sender's folder reverse port, send that hello and read the
+//! sender's usual folder hello.
+//!
 //! Every ticket is bound to the IP it was issued for.
 use crate::{Addr, Signal, diagnostics::History, secure};
 use std::io;
@@ -16,22 +25,40 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{net::TcpStream, sync::oneshot, time::timeout};
+use tokio::{
+    net::TcpStream,
+    sync::oneshot,
+    time::{sleep, timeout},
+};
 
 /// How long a receiver waits for the sender to dial back.
 pub(crate) const WAIT: Duration = Duration::from_secs(10);
 /// How long a sender tries to reach the receiver's reverse port.
 pub(crate) const DIAL: Duration = Duration::from_secs(5);
-/// How long a receiver tries the sender's file port before asking it to
-/// dial back. 内网通 asks about a second after a refused connect.
-pub(crate) const DIRECT: Duration = Duration::from_secs(4);
+/// How long the direct attempt may run once a fallback exists. It keeps
+/// running while the reverse request is out; whichever connects first wins.
+pub(crate) const DIRECT: Duration = Duration::from_secs(10);
+/// How long the direct attempt runs alone before we also ask for a reverse
+/// connection. A refused connect asks at once. A dropped SYN is retried
+/// after about a second, so a LAN connect that has not finished by now is
+/// probably silently filtered. 内网通 asks about a second after a refusal.
+pub(crate) const HEDGE: Duration = Duration::from_millis(1500);
 /// Pending tickets and outgoing dials, each.
 const LIMIT: usize = 16;
+
+/// What a dialed-back stream must name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Key {
+    /// Our own task number for a file pull.
+    File(u64),
+    /// The folder's TASK_ID from its 1013.
+    Folder(String),
+}
 
 #[derive(Default)]
 struct Pending {
     next: u64,
-    tickets: HashMap<u64, (Ipv4Addr, oneshot::Sender<TcpStream>)>,
+    tickets: HashMap<Key, (Ipv4Addr, oneshot::Sender<TcpStream>)>,
 }
 
 #[derive(Clone, Default)]
@@ -40,15 +67,15 @@ pub(crate) struct Reverse {
     dials: Arc<AtomicUsize>,
 }
 
-/// Our side of one 1019. Dropping it withdraws the task number.
+/// Our side of one 1019 or 1020. Dropping it withdraws the key.
 pub(crate) struct Ticket {
-    pub task: u64,
+    pub key: Key,
     pub stream: oneshot::Receiver<TcpStream>,
     pending: Arc<Mutex<Pending>>,
 }
 impl Drop for Ticket {
     fn drop(&mut self) {
-        lock(&self.pending).tickets.remove(&self.task);
+        lock(&self.pending).tickets.remove(&self.key);
     }
 }
 
@@ -65,22 +92,33 @@ fn lock(m: &Mutex<Pending>) -> std::sync::MutexGuard<'_, Pending> {
 }
 
 impl Reverse {
-    /// A fresh task number for `ip`. 内网通 uses a counter. Start from a
-    /// random point so a restarted process does not reuse recent numbers.
+    /// A fresh file task number for `ip`. 内网通 uses a counter. Start from
+    /// a random point so a restarted process does not reuse recent numbers.
     pub(crate) fn ticket(&self, ip: Ipv4Addr) -> Option<Ticket> {
         let mut p = lock(&self.pending);
-        if p.tickets.len() >= LIMIT {
-            return None;
-        }
         if p.next == 0 {
             p.next = (uuid::Uuid::new_v4().as_u128() as u64 >> 34).max(1);
         }
         let task = p.next;
         p.next = p.next.wrapping_add(1).max(1);
+        drop(p);
+        self.issue(Key::File(task), ip)
+    }
+
+    /// A ticket for the folder `task` sent to `ip`. One at a time per task.
+    pub(crate) fn folder_ticket(&self, ip: Ipv4Addr, task: &str) -> Option<Ticket> {
+        self.issue(Key::Folder(task.to_owned()), ip)
+    }
+
+    fn issue(&self, key: Key, ip: Ipv4Addr) -> Option<Ticket> {
+        let mut p = lock(&self.pending);
+        if p.tickets.len() >= LIMIT || p.tickets.contains_key(&key) {
+            return None;
+        }
         let (tx, stream) = oneshot::channel();
-        p.tickets.insert(task, (ip, tx));
+        p.tickets.insert(key.clone(), (ip, tx));
         Some(Ticket {
-            task,
+            key,
             stream,
             pending: self.pending.clone(),
         })
@@ -93,12 +131,12 @@ impl Reverse {
 
     /// Hand a dialed-back stream to its ticket. Only the IP the ticket was
     /// issued for can claim it, and only once.
-    pub(crate) fn deliver(&self, task: u64, ip: Ipv4Addr, stream: TcpStream) -> bool {
+    pub(crate) fn deliver(&self, key: &Key, ip: Ipv4Addr, stream: TcpStream) -> bool {
         let mut p = lock(&self.pending);
-        if !p.tickets.get(&task).is_some_and(|(i, _)| *i == ip) {
+        if !p.tickets.get(key).is_some_and(|(i, _)| *i == ip) {
             return false;
         }
-        let (_, tx) = p.tickets.remove(&task).unwrap();
+        let (_, tx) = p.tickets.remove(key).unwrap();
         tx.send(stream).is_ok()
     }
 
@@ -112,40 +150,36 @@ impl Reverse {
     }
 }
 
-/// What a receiver needs to ask a sender to dial back.
+/// What a connecting side needs to ask its peer to dial back.
 pub(crate) struct Fallback {
     pub reverse: Reverse,
     pub ip: Ipv4Addr,
-    /// Queue X_REVERSE_FILE_REQ with this task number on the session.
-    pub ask: Box<dyn FnOnce(u64) -> bool + Send>,
+    /// The folder TASK_ID, or None for a file pull with a fresh number.
+    pub folder: Option<String>,
+    /// Queue 1019 or 1020 for this key on the session.
+    pub ask: Box<dyn FnOnce(&Key) -> bool + Send>,
     pub diagnostics: History,
 }
 impl Fallback {
-    /// Ask once and wait for the matching hello. Any failure reports the
-    /// original connect error, so the transfer fails as it did before.
-    async fn dial_back(self, error: io::Error) -> io::Result<TcpStream> {
-        let Some(mut ticket) = self.reverse.ticket(self.ip) else {
-            return Err(error);
-        };
-        if !(self.ask)(ticket.task) {
-            return Err(error);
+    /// Take a ticket and queue the request. None if either fails.
+    fn request(self) -> Option<(Ticket, History)> {
+        let ticket = match &self.folder {
+            Some(task) => self.reverse.folder_ticket(self.ip, task),
+            None => self.reverse.ticket(self.ip),
+        }?;
+        if !(self.ask)(&ticket.key) {
+            return None;
         }
         self.diagnostics.record(Signal::ReverseRequested);
-        match timeout(WAIT, &mut ticket.stream).await {
-            Ok(Ok(stream)) => {
-                self.diagnostics.record(Signal::ReverseConnected);
-                Ok(stream)
-            }
-            _ => {
-                self.diagnostics.record(Signal::ReverseFailed);
-                Err(error)
-            }
-        }
+        Some((ticket, self.diagnostics))
     }
 }
 
-/// Connect to a sender's file port. If that fails and the sender published
-/// a reverse port, ask it to dial back instead.
+/// Connect to the peer's port. If that has not succeeded within [`HEDGE`],
+/// or failed sooner, and the peer published a reverse port, also ask it to
+/// dial back. The first stream wins. Every failure reports the direct
+/// connect error, so the transfer fails as it did before. Bounded by
+/// `max(DIRECT, HEDGE + WAIT)`.
 pub(crate) async fn connect(
     bind: Ipv4Addr,
     addr: Addr,
@@ -154,12 +188,67 @@ pub(crate) async fn connect(
     let Some(fallback) = fallback else {
         return secure::connect(bind, addr).await;
     };
-    let error = match timeout(DIRECT, secure::connect(bind, addr)).await {
-        Ok(Ok(stream)) => return Ok(stream),
-        Ok(Err(error)) => error,
-        Err(_) => io::ErrorKind::TimedOut.into(),
+    race(secure::connect(bind, addr), fallback).await
+}
+
+async fn race(
+    direct: impl Future<Output = io::Result<TcpStream>>,
+    fallback: Fallback,
+) -> io::Result<TcpStream> {
+    let direct = async {
+        timeout(DIRECT, direct)
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
     };
-    fallback.dial_back(error).await
+    tokio::pin!(direct);
+    // The direct error once known. Until then the direct attempt runs on.
+    let mut failed = tokio::select! {
+        result = &mut direct => match result {
+            Ok(stream) => return Ok(stream),
+            Err(error) => Some(error),
+        },
+        () = sleep(HEDGE) => None,
+    };
+    let Some((mut ticket, diagnostics)) = fallback.request() else {
+        return match failed {
+            Some(error) => Err(error),
+            None => direct.await,
+        };
+    };
+    let wait = timeout(WAIT, &mut ticket.stream);
+    tokio::pin!(wait);
+    loop {
+        if let Some(error) = failed {
+            return match wait.await {
+                Ok(Ok(stream)) => {
+                    diagnostics.record(Signal::ReverseConnected);
+                    Ok(stream)
+                }
+                _ => {
+                    diagnostics.record(Signal::ReverseFailed);
+                    Err(error)
+                }
+            };
+        }
+        tokio::select! {
+            result = &mut direct => match result {
+                Ok(stream) => {
+                    // A late hello finds no ticket and is dropped.
+                    diagnostics.record(Signal::ReverseDirect);
+                    return Ok(stream);
+                }
+                Err(error) => failed = Some(error),
+            },
+            result = &mut wait => {
+                if let Ok(Ok(stream)) = result {
+                    diagnostics.record(Signal::ReverseConnected);
+                    return Ok(stream);
+                }
+                diagnostics.record(Signal::ReverseFailed);
+                return direct.await;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -181,16 +270,27 @@ mod tests {
         let other = Ipv4Addr::new(192, 0, 2, 8);
         let mut a = r.ticket(ip).unwrap();
         let b = r.ticket(ip).unwrap();
-        assert_ne!(a.task, b.task);
-        assert!(a.task != 0 && b.task != 0);
+        let (Key::File(ta), Key::File(tb)) = (a.key.clone(), b.key.clone()) else {
+            panic!()
+        };
+        assert_ne!(ta, tb);
+        assert!(ta != 0 && tb != 0);
         assert!(r.expects(ip) && !r.expects(other));
-        assert!(!r.deliver(a.task, other, pair().await));
-        assert!(!r.deliver(a.task + 1000, ip, pair().await));
-        assert!(r.deliver(a.task, ip, pair().await));
-        assert!(!r.deliver(a.task, ip, pair().await));
+        assert!(!r.deliver(&a.key, other, pair().await));
+        assert!(!r.deliver(&Key::File(ta + 1000), ip, pair().await));
+        assert!(r.deliver(&a.key, ip, pair().await));
+        assert!(!r.deliver(&a.key, ip, pair().await));
         (&mut a.stream).await.unwrap();
         drop(b);
         assert!(!r.expects(ip));
+        // A folder ticket names its task, once at a time, and never matches
+        // a file number.
+        let f = r.folder_ticket(ip, "{A1}").unwrap();
+        assert!(r.folder_ticket(ip, "{A1}").is_none());
+        assert!(!r.deliver(&Key::Folder("{A2}".into()), ip, pair().await));
+        assert!(!r.deliver(&Key::Folder("{A1}".into()), other, pair().await));
+        drop(f);
+        assert!(r.folder_ticket(ip, "{A1}").is_some());
     }
 
     #[test]
@@ -199,11 +299,118 @@ mod tests {
         let ip = Ipv4Addr::new(192, 0, 2, 7);
         let held: Vec<_> = (0..LIMIT).map(|_| r.ticket(ip).unwrap()).collect();
         assert!(r.ticket(ip).is_none());
+        assert!(r.folder_ticket(ip, "x").is_none());
         drop(held);
         assert!(r.ticket(ip).is_some());
         let dials: Vec<_> = (0..LIMIT).map(|_| r.dial().unwrap()).collect();
         assert!(r.dial().is_none());
         drop(dials);
         assert!(r.dial().is_some());
+    }
+
+    use tokio::time::Instant;
+
+    /// A fallback whose `ask` reports the key and when it was asked.
+    fn asking(r: &Reverse, ip: Ipv4Addr) -> (Fallback, oneshot::Receiver<(Key, Instant)>) {
+        let (tx, rx) = oneshot::channel();
+        let fallback = Fallback {
+            reverse: r.clone(),
+            ip,
+            folder: None,
+            ask: Box::new(move |key| tx.send((key.clone(), Instant::now())).is_ok()),
+            diagnostics: History::default(),
+        };
+        (fallback, rx)
+    }
+
+    fn signals(h: &History) -> Vec<Signal> {
+        h.entries().into_iter().rev().map(|e| e.signal).collect()
+    }
+
+    // A connect that finishes before the hedge never asks.
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_direct_connect_never_asks() {
+        let stream = pair().await;
+        let r = Reverse::default();
+        let (fallback, mut asked) = asking(&r, Ipv4Addr::LOCALHOST);
+        let direct = async {
+            sleep(Duration::from_millis(900)).await;
+            Ok(stream)
+        };
+        race(direct, fallback).await.unwrap();
+        assert!(asked.try_recv().is_err());
+    }
+
+    // Silent drop: the direct SYN goes nowhere. The request goes out at the
+    // hedge and the dial-back wins while the direct attempt still runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_drop_asks_at_the_hedge_and_the_dial_back_wins() {
+        let back = pair().await;
+        let r = Reverse::default();
+        let ip = Ipv4Addr::LOCALHOST;
+        let (mut fallback, asked) = asking(&r, ip);
+        let history = History::default();
+        fallback.diagnostics = history.clone();
+        let start = Instant::now();
+        let task = tokio::spawn(race(std::future::pending(), fallback));
+        let (key, when) = asked.await.unwrap();
+        assert_eq!(when - start, HEDGE);
+        sleep(Duration::from_secs(2)).await;
+        assert!(r.deliver(&key, ip, back));
+        task.await.unwrap().unwrap();
+        assert_eq!(Instant::now() - start, HEDGE + Duration::from_secs(2));
+        assert_eq!(
+            signals(&history),
+            [Signal::ReverseRequested, Signal::ReverseConnected]
+        );
+    }
+
+    // The direct attempt can still win after the request went out. The key
+    // is withdrawn, so a late hello is dropped.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_direct_connect_still_wins() {
+        let stream = pair().await;
+        let r = Reverse::default();
+        let ip = Ipv4Addr::LOCALHOST;
+        let (mut fallback, asked) = asking(&r, ip);
+        let history = History::default();
+        fallback.diagnostics = history.clone();
+        let direct = async {
+            sleep(Duration::from_secs(3)).await;
+            Ok(stream)
+        };
+        race(direct, fallback).await.unwrap();
+        let (key, _) = asked.await.unwrap();
+        assert!(!r.expects(ip));
+        assert!(!r.deliver(&key, ip, pair().await));
+        assert_eq!(
+            signals(&history),
+            [Signal::ReverseRequested, Signal::ReverseDirect]
+        );
+    }
+
+    // A refusal asks at once and, with no dial-back, keeps the refusal.
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_asks_at_once_and_reports_the_refusal() {
+        let r = Reverse::default();
+        let (fallback, asked) = asking(&r, Ipv4Addr::LOCALHOST);
+        let start = Instant::now();
+        let direct = async { Err(io::ErrorKind::ConnectionRefused.into()) };
+        let error = race(direct, fallback).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+        assert_eq!(asked.await.unwrap().1, start);
+        assert_eq!(Instant::now() - start, WAIT);
+    }
+
+    // Nothing answers: bounded by the longer of the two attempts.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_answering_is_bounded() {
+        let r = Reverse::default();
+        let (fallback, _asked) = asking(&r, Ipv4Addr::LOCALHOST);
+        let start = Instant::now();
+        let error = race(std::future::pending(), fallback).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(Instant::now() - start, DIRECT.max(HEDGE + WAIT));
+        assert!(!r.expects(Ipv4Addr::LOCALHOST));
     }
 }
