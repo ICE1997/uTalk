@@ -194,6 +194,7 @@ fn main() {
             network::save_profile,
             relocation::merge_native,
             chat::send_message,
+            chat::native_typing,
             rooms::room_list,
             rooms::edit_room,
             rooms::post_room,

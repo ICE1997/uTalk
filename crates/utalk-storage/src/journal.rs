@@ -70,6 +70,10 @@ pub enum Notice {
     Warning {
         detail: String,
     },
+    /// The peer is typing. Not stored.
+    Typing {
+        key: String,
+    },
 }
 
 pub struct Journal {
@@ -148,6 +152,10 @@ impl Journal {
             Event::Timeout { addr, id } => self.receipt((addr, id), false).await,
             Event::Transfer { item } => self.transfer(item).await,
             Event::Warning { detail } => Ok(Some(Notice::Warning { detail })),
+            Event::Typing { addr } => Ok(self
+                .live
+                .get(&addr)
+                .map(|(key, _)| Notice::Typing { key: key.clone() })),
         }
     }
 

@@ -86,6 +86,7 @@ pub(crate) enum Action {
         uid: String,
     },
     Profile(OwnCard),
+    NativeCue(Addr, classic::cues::Local),
     Trace(bool),
     Inspect(oneshot::Sender<diagnostics::Snapshot>),
     NativeAvatar(Addr, String, oneshot::Sender<classic::AvatarSource>),
@@ -143,6 +144,7 @@ impl Engine {
             Action::Stop => return ControlFlow::Break(reply),
             Action::CheckMove { old, current, uid } => self.check_move(old, current, &uid),
             Action::Profile(card) => self.set_card(card),
+            Action::NativeCue(to, local) => self.native_cue(to, local),
             Action::NativeAvatar(addr, uid, tx) => self.avatar_source(addr, &uid).map(|source| {
                 let _ = tx.send(source);
             }),

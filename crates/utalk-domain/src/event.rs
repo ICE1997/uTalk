@@ -52,6 +52,10 @@ pub enum Event {
         addr: Addr,
         id: u64,
     },
+    /// A direct Classic peer is typing (1008 X_SEND_WRITTING).
+    Typing {
+        addr: Addr,
+    },
     Transfer {
         item: Transfer,
     },

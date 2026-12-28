@@ -162,6 +162,7 @@ impl Engine {
                 }
             }
             Payload::Ack { ack } if peer.native_chat => self.native_receipt(addr, ack, true),
+            Payload::Cue(cue) if peer.native_chat => self.native_cue_received(addr, &uid, cue),
             Payload::Folder(offer) => self.receive_folder(addr, uid, offer),
             Payload::FolderOp {
                 task,
