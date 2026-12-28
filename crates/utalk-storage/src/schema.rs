@@ -200,7 +200,11 @@ async fn backup(db: &mut SqliteConnection, path: &Path, version: i64) -> Result<
     let target = backup_path(path, version);
     let copy = || -> std::io::Result<()> {
         std::fs::copy(path, &target)?;
-        std::fs::File::open(&target)?.sync_all()
+        // Windows only flushes a handle opened for writing (else error 5).
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&target)?
+            .sync_all()
     };
     copy().map_err(Error::Backup)
 }
