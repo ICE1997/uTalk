@@ -79,8 +79,8 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
         let slot = state.lock().await;
         let session = slot.session.as_ref().ok_or("missing session")?;
         (
-            session.node.clone(),
-            session.echo.as_ref().ok_or("missing echo")?.addr(),
+            session.node().clone(),
+            session.echo().ok_or("missing echo")?.addr(),
         )
     };
     node.send(addr, "后台测试".into())
@@ -365,8 +365,14 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
             {
                 return Err("wrong author".into());
             }
-            crate::rooms::recall_message(app.state(), db.clone(), key.clone(), page.messages[0].id)
-                .await?;
+            crate::rooms::recall_message(
+                app.state(),
+                app.state(),
+                db.clone(),
+                key.clone(),
+                page.messages[0].id,
+            )
+            .await?;
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -390,6 +396,7 @@ async fn check_room(app: &AppHandle) -> Result<(), String> {
         return Err("recalled source accepted".into());
     }
     crate::chat::forward_file(
+        app.state(),
         app.state(),
         db.clone(),
         received.key,

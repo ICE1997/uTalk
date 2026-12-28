@@ -389,6 +389,7 @@ pub(crate) async fn verify_batch(
             for (key, id) in [("other", received.id), (original.key.as_str(), original.id)] {
                 if crate::chat::forward_file(
                     app.state(),
+                    app.state(),
                     db.clone(),
                     key.into(),
                     id,
@@ -402,6 +403,7 @@ pub(crate) async fn verify_batch(
                 }
             }
             crate::chat::forward_file(
+                app.state(),
                 app.state(),
                 db.clone(),
                 received.key.clone(),

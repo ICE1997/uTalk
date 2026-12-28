@@ -431,14 +431,14 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
             .session
             .as_ref()
             .ok_or_else(|| format!("没有恢复连接（唤醒标记 {wake}）。{}", link.waiting))?;
-        if !session.node.files_enabled() {
+        if !session.node().files_enabled() {
             return Err("文件服务没有恢复".into());
         }
-        if wake && !session.node.same_session(original.as_ref().unwrap()) {
+        if wake && !session.node().same_session(original.as_ref().unwrap()) {
             return Err("唤醒时重复创建了正常的监听".into());
         }
-        original = Some(session.node.clone());
-        let expected = session.node.addr();
+        original = Some(session.node().clone());
+        let expected = session.node().addr();
         tokio::time::timeout(Duration::from_secs(3), async {
             let mut buf = [0; 1024];
             loop {
