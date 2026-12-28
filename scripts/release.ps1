@@ -1,8 +1,9 @@
 # Run in Windows PowerShell 5.1 or PowerShell 7 after pnpm install --frozen-lockfile.
 # -Installer also builds NSIS with a bundled WebView2 runtime.
 # -Installer -RequireWebView2 targets machines that already have the runtime.
+# -AllowDirty builds from uncommitted changes (recorded as dirty in the manifests).
 [CmdletBinding()]
-param([switch]$Installer, [switch]$RequireWebView2)
+param([switch]$Installer, [switch]$RequireWebView2, [switch]$AllowDirty)
 
 $ErrorActionPreference = 'Stop'
 if ($RequireWebView2 -and !$Installer) { throw '-RequireWebView2 requires -Installer' }
@@ -65,18 +66,40 @@ try {
     . "$PSScriptRoot\env.ps1"
     $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric release version' }
+    # Check the base config and every platform overlay: an overlay's window list
+    # replaces the base one, so a stale title there would ship unnoticed.
     $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+    if ($config.version -ne $version -or $config.app.windows[0].title -ne "uTalk $version") {
+        throw "src-tauri/tauri.conf.json does not match version $version"
+    }
+    foreach ($file in Get-ChildItem -LiteralPath src-tauri -Filter 'tauri*.conf.json') {
+        $overlay = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+        if ($null -ne $overlay.version -and $overlay.version -ne $version) {
+            throw "$($file.Name) has version $($overlay.version), expected $version"
+        }
+        if ($null -ne $overlay.app) {
+            foreach ($window in @($overlay.app.windows)) {
+                if ($null -eq $window -or $null -eq $window.title) { continue }
+                if ($window.title -ne 'uTalk' -and $window.title -ne "uTalk $version") {
+                    throw "$($file.Name) has window title '$($window.title)', expected 'uTalk $version'"
+                }
+            }
+        }
+    }
     $metadata = Invoke-UtalkTool -Capture { cargo metadata --locked --no-deps --format-version 1 }
     if ($LASTEXITCODE) { throw 'Cannot read Cargo metadata' }
     $packages = ($metadata | ConvertFrom-Json).packages
-    if ($config.version -ne $version -or $config.app.windows[0].title -ne "uTalk $version" -or
-        ($packages | Where-Object version -ne $version)) {
-        throw 'Desktop, Rust workspace and frontend versions differ'
+    if ($packages | Where-Object version -ne $version) {
+        throw 'Rust workspace and frontend versions differ'
     }
     $commit = Invoke-UtalkTool -Capture { git rev-parse --verify HEAD }
     if ($LASTEXITCODE) { throw 'Cannot read the source revision' }
     $changes = Invoke-UtalkTool -Capture { git status --porcelain }
     if ($LASTEXITCODE) { throw 'Cannot read the worktree status' }
+    if ($changes -and !$AllowDirty) {
+        $changes | ForEach-Object { Write-Host $_ }
+        throw 'The worktree has uncommitted changes. Commit them or pass -AllowDirty.'
+    }
     $target = 'x86_64-pc-windows-msvc'
     $source = [ordered]@{ version = $version; commit = $commit; dirty = [bool]$changes; target = $target }
     $build = "target/$target/release"

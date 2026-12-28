@@ -1,5 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "pnpm build && bash scripts/macos-sidecar.sh"
+  },
   "bundle": {
     "targets": [
       "app",
@@ -13,7 +16,7 @@
     "macOS": {
       "minimumSystemVersion": "11.0",
       "files": {
-        "MacOS/utalk-mcp": "../target/release/utalk-mcp"
+        "MacOS/utalk-mcp": "../target/macos-sidecar/utalk-mcp"
       }
     }
   },

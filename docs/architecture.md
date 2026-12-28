@@ -84,7 +84,7 @@ flowchart TD
 - `utalk-core` 持有套接字、身份、在线路由、回执和传输任务。`Handle` 提交命令，单个引擎任务更新对应连接的状态。安全通道、内网通会话、群聊和传输各自维护协议状态。
 - `utalk-storage` 通过 `journal` 消费领域事件，使用 `append` 和 `timeline` 写入和还原消息。数据库事务、迁移、任务认领和索引查询在此维护。它在工作区内只依赖 `utalk-domain`，存储测试直接构造事件。真实 UDP 收发到落库的集成测试位于 `utalk-service/tests/journal.rs`。
 - `utalk-service` 的 `routing` 供桌面、MCP 发送路径和 CLI 共用。桌面开启 `history` 功能，使用 `compose` 和 `attachments` 解析引用、转发和文件来源，`outgoing` 选择群收件人，`recall` 和 `group_jobs` 协调撤回与重试。`utalk_service::Error` 保留失败原因，桌面命令和 MCP 分别转为对外错误。单独构建 CLI 时无需存储层。
-- `src-tauri` 负责窗口、托盘、系统文件选择、会话生命周期和本地授权。独立 `utalk-mcp` 进程通过管道请求桌面端执行操作，无法直接打开聊天数据库。
+- `src-tauri` 负责窗口、托盘、系统文件选择、会话生命周期和本地授权。独立 `utalk-mcp` 进程通过本机通道（Windows 命名管道，macOS Unix 域套接字）请求桌面端执行操作，无法直接打开聊天数据库。
 
 ## 按改动定位代码
 
@@ -143,7 +143,7 @@ flowchart TD
 
 ## 验证
 
-在项目根目录使用 PowerShell 7。日常改动可先运行相关包的测试，提交前执行全量检查。
+日常改动可先运行相关包的测试，提交前在项目根目录运行 `pnpm check` 执行全量检查：Windows 调用 `scripts/check-all.ps1`（Windows PowerShell 5.1 或 PowerShell 7，含依赖检查），macOS 和 Linux 调用 `scripts/check-all.sh`（另以 WebKit 运行界面测试）。仓库没有托管 CI。单独运行时：
 
 ```powershell
 . .\scripts\env.ps1
