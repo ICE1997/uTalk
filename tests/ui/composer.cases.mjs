@@ -68,7 +68,7 @@ test("已经在线提交的图文断线后保留草稿，不自动重复排队",
   });
   await page
     .getByRole("dialog")
-    .getByText(/请核对发送结果/)
+    .getByText(/核对发送结果后再试/)
     .waitFor();
   await click("返回编辑");
   await edit.getByAltText("待发送图片").waitFor();
@@ -145,7 +145,7 @@ test("编辑器图文混排、调整顺序、跨会话和部分提交后重试",
   );
   await shot("rich-review");
   await click("确认发送");
-  await page.getByText(/剩余内容仍在草稿/).waitFor();
+  await page.getByText(/其余仍在草稿中/).waitFor();
   assert.deepEqual(await cards(), ["QG0.png"]);
   await page.evaluate(() => delete window.report);
   await click("发送");
@@ -297,7 +297,7 @@ test("草稿跨会话、重载、引用回复定位和 GBK 表情检查", async 
   assert.equal(await edit.innerText().then((s) => s.trimEnd()), "");
   await click("表情");
   await click("😀");
-  await page.getByText(/含无法发送的字符/).waitFor();
+  await page.getByText(/含 GBK 无法发送的字符/).waitFor();
   assert(
     await page.getByRole("button", { name: "发送", exact: true }).isDisabled(),
   );

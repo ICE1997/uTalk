@@ -130,7 +130,7 @@ export function ConversationHeader({
               (contact.online
                 ? groupType(contact.seat)
                 : groupType(contact.seat) + " · " + groupStatus(contact.seat)) +
-              (contact.seat.native ? "" : " · 群聊未端到端加密")
+              (contact.seat.native ? "" : " · 未加密")
             ) : (
               <>
                 {contact.online

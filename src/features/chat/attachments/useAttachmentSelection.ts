@@ -87,18 +87,14 @@ export function useAttachmentSelection({
     const token = files && isTauri() ? await transferApi.pasteFiles() : null;
     if (token) {
       if (textOnly && !folders) {
-        report("当前连接仅支持文字，对方未提供文件传输端口。");
+        report("对方仅支持文字");
         return;
       }
       return choose(token);
     }
     if (!images.length) return;
     if (textOnly) {
-      report(
-        contact.online
-          ? "当前连接仅支持文字，对方未提供文件传输端口。"
-          : "离线时不支持粘贴图片。",
-      );
+      report(contact.online ? "对方仅支持文字" : "离线时无法粘贴图片");
       return;
     }
 

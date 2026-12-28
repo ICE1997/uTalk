@@ -66,7 +66,7 @@ test("内网通原生回复仅扣一次格式和摘要字数，两处编辑器�
   const full = "字".repeat(3972) + "🍎";
   const send = page.getByRole("button", { name: "发送", exact: true });
   await edit.fill(full + "末");
-  await page.getByText(/原生文字最多 4096.*3973/).waitFor();
+  await page.getByText(/内网通文字最多 4096.*3973/).waitFor();
   assert.ok(await send.isDisabled());
   await page.evaluate(() => window.peerOffline("192.0.2.13:2425"));
   await offlineComposer(page);
@@ -309,7 +309,7 @@ test("只有名片但身份无效时，既不能直发也不能排队", async (t
   const { page, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("native", undefined, "invalid"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByText(/暂未建立原生文字连接/).waitFor();
+  await page.getByText(/文字连接未建立/).waitFor();
   assert.equal(await edit.count(), 0);
   await page.evaluate(() => window.peerOffline("192.0.2.13:2425"));
   await page.locator(".peer-security").getByText(/^离线/).waitFor();

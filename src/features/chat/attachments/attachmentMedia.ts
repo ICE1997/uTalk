@@ -12,7 +12,7 @@ async function clipboardPng(file: File): Promise<Media> {
       img.height > 16384 ||
       img.width * img.height > 32_000_000
     )
-      throw Error("图片尺寸过大，请裁剪后重试");
+      throw Error("图片尺寸过大，裁剪后重试");
     const c = document.createElement("canvas");
     c.width = img.width;
     c.height = img.height;
@@ -25,8 +25,7 @@ async function clipboardPng(file: File): Promise<Media> {
         "image/png",
       ),
     );
-    if (blob.size > IMAGE_LIMIT)
-      throw Error("转换后的图片超过 16 MB，请裁剪后重试");
+    if (blob.size > IMAGE_LIMIT) throw Error("转换后超过 16 MB，裁剪后重试");
     const url = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
@@ -95,7 +94,7 @@ export async function prepareImages(images: File[], attachmentCount: number) {
   for (const file of images) {
     const img = await clipboardPng(file);
     bytes += img.size;
-    if (bytes > 48 * 1024 * 1024) throw Error("粘贴图片合计过大，请分批发送");
+    if (bytes > 48 * 1024 * 1024) throw Error("粘贴图片合计过大，分批发送");
     list.push(img);
   }
   return list;

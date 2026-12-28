@@ -35,7 +35,7 @@ export function ComposerFrame({
       <button
         className="composer-grip"
         aria-label="调整输入框高度"
-        title="上下拖动调整输入框高度，双击恢复自动高度"
+        title="拖动调整高度，双击还原"
         onDoubleClick={() => {
           resize(0);
           localStorage.removeItem("utalk.composerHeight");

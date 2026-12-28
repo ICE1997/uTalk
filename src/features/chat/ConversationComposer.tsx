@@ -66,12 +66,10 @@ function useEncodingCheck(checkText: string) {
 
 function OfflinePanel({
   contact,
-  hasDraft,
   relocated,
   openPanel,
 }: {
   contact: Contact;
-  hasDraft: boolean;
   relocated?: Contact;
   openPanel: () => void;
 }) {
@@ -91,17 +89,15 @@ function OfflinePanel({
               ? "等待群主上线并同步成员名单"
               : "当前连接不可用于此群聊"
             : states[contact.seat.state]
-          : hasDraft
-            ? "联系人已离线，草稿已保留"
-            : mode
-              ? "联系人已离线"
-              : "正在查看本地聊天记录"}
+          : mode
+            ? "联系人已离线"
+            : "未连接"}
       </small>
       {relocated && (
         <Button
           variant="outline"
           size="sm"
-          title="设备标识相同，发送前请核对对方身份"
+          title="发送前核对对方身份"
           onClick={() => select(relocated.key)}
         >
           查看新地址 {relocated.addr.split(":")[0]}
@@ -258,7 +254,7 @@ export function ConversationComposer({
           !current.peers[contact.key]?.online
         ) {
           useSession.setState({
-            error: "连接中断，请核对发送结果后再试。" + current.error,
+            error: "连接中断，核对发送结果后再试。" + current.error,
           });
         }
         return;
@@ -280,26 +276,25 @@ export function ConversationComposer({
   if (contact.changed || replaced)
     return (
       <div className="offline-panel" role="alert">
-        设备身份有变，已暂停收发。请先核对指纹。
+        设备身份有变，核对指纹后才能收发
       </div>
     );
   if (contact.online && !online && !waiting)
     return (
       <div className="offline-panel nwt-pending" role="status">
-        暂未建立原生文字连接。请检查 UDP 9012 后刷新联系人。
+        文字连接未建立，检查 UDP 9012 后刷新联系人
       </div>
     );
   if (!contact.online && !waiting)
     return (
       <OfflinePanel
         contact={contact}
-        hasDraft={!!draft}
         relocated={relocated}
         openPanel={openPanel}
       />
     );
   return (
-    <Suspense fallback={<footer>正在加载编辑器…</footer>}>
+    <Suspense fallback={<footer>加载中…</footer>}>
       <Composer
         key={contact.key + ":" + revision}
         contact={contact}
@@ -325,7 +320,7 @@ export function ConversationComposer({
           </section>
         )}
         {waiting && contact.key === "local:echo" && draft?.parts && (
-          <p className="hint">回声助手仅在线时接收附件。</p>
+          <p className="hint">回声助手仅在线时接收附件</p>
         )}
         {contact.seat && !draft?.parts && !!text.trim() && (
           <label className="flex items-center gap-2 px-1 pb-1 text-xs text-muted-foreground">
@@ -335,7 +330,7 @@ export function ConversationComposer({
               disabled={sending}
               onChange={(e) => setAutomatic(e.target.checked)}
             />
-            仅本条群文字 · 24 小时内自动补发
+            24 小时内补发给离线成员（仅本条）
           </label>
         )}
         {reply && (
@@ -356,7 +351,7 @@ export function ConversationComposer({
           </section>
         )}
         {reply && online && !contact.replies && (
-          <p className="hint">引用将转为普通文字。</p>
+          <p className="hint">对方不支持引用，将转为文字</p>
         )}
         {tooLong && (
           <p role="status" className="file-error">
@@ -365,7 +360,7 @@ export function ConversationComposer({
         )}
         {incompatible && (
           <p role="status" className="file-error">
-            对方使用 GBK，含无法发送的字符。
+            含 GBK 无法发送的字符
           </p>
         )}
         {draftError && (

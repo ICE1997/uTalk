@@ -109,7 +109,7 @@ export const useDrafts = create<{
       } catch {
         return {
           entries,
-          error: "草稿暂时只保留在本次运行中，无法写入本地存储。",
+          error: "无法写入本地存储，草稿重启后丢失",
         };
       }
     }),
@@ -151,7 +151,7 @@ export function relocateDraft(from: string, to: Contact) {
   } catch {
     useDrafts.setState({
       entries: next,
-      error: "草稿已在本次运行中迁移，请在退出前确认本机存储空间。",
+      error: "草稿未写入本地存储，退出前检查存储空间",
     });
   }
 }

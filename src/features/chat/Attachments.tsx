@@ -67,14 +67,12 @@ export default function Composer({
         <div className="file-drop">
           <Files />
           <strong>松开以添加文件{folders && "或文件夹"}</strong>
-          <span>发送给 {displayName(contact)} · 确认后发送</span>
+          <span>发送给 {displayName(contact)}</span>
         </div>
       )}
       {children}
       {!!draft?.missing && (
-        <p className="hint">
-          重启后需重新添加 {draft.missing} 个附件，文字已保留。
-        </p>
+        <p className="hint">需重新添加 {draft.missing} 个附件</p>
       )}
       {error && !confirm && (
         <p className="file-error" role="alert">
@@ -111,7 +109,7 @@ export default function Composer({
             <Button
               size="icon"
               variant="ghost"
-              title="选择文件，可多选或拖入聊天窗口"
+              title="选择文件"
               aria-label="选择文件"
               disabled={busy}
               onClick={() => choose()}
@@ -123,7 +121,7 @@ export default function Composer({
             <Button
               size="icon"
               variant="ghost"
-              title="选择文件夹，也可以拖入聊天窗口"
+              title="选择文件夹"
               aria-label="选择文件夹"
               disabled={busy}
               onClick={() => choose(undefined, true)}
@@ -135,7 +133,7 @@ export default function Composer({
             <Button
               size="icon"
               variant="ghost"
-              title={`截图后按 ${mod} + V 粘贴`}
+              title="截图"
               aria-label="截图"
               disabled={busy}
               onClick={screenshot}
@@ -160,12 +158,7 @@ export default function Composer({
               aria-expanded={settings}
               onClick={() => settingsOpen(!settings)}
             >
-              {(contact.online && textOnly ? "原生文字 · " : "") +
-                (ctrl
-                  ? isMac
-                    ? "⌘↵ 发送"
-                    : "Ctrl + Enter 发送"
-                  : "Enter 发送")}
+              {ctrl ? (isMac ? "⌘↵ 发送" : "Ctrl + Enter 发送") : "Enter 发送"}
             </button>
           )}
           <Button

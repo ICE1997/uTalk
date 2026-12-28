@@ -56,7 +56,7 @@ test("内网通切换作为图片时重算连续图文字数，分开发送的�
   const dialog = page.getByRole("dialog");
   const send = dialog.getByRole("button", { name: "确认发送" });
   await dialog.getByLabel("作为图片").check();
-  await dialog.getByText(/原生文字最多 4096/).waitFor();
+  await dialog.getByText(/内网通文字最多 4096/).waitFor();
   assert.ok(await send.isDisabled());
   await dialog.getByLabel("作为图片").uncheck();
   assert.ok(await send.isEnabled());
@@ -123,7 +123,7 @@ test("在线选图确认时掉线仍保留文件令牌、名称和图片选择",
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("作为图片").check();
   await page.evaluate(() => window.peerOffline());
-  await dialog.getByText(/附件待发/).waitFor();
+  await dialog.getByText(/待发 24 小时/).waitFor();
   await dialog.getByText("设计稿.png").waitFor();
   assert.ok(await dialog.getByLabel("作为图片").isChecked());
   await click("确认发送");

@@ -126,10 +126,10 @@ function PhraseBook({
           </DialogTitle>
           <DialogDescription>
             {!draft
-              ? "点击插入到光标处。输入 / 加关键词也能查找。"
+              ? "在输入框中输入 / 也可查找"
               : remove
-                ? "删除后无法恢复。"
-                : "仅保存在本机。分类最多 24 字，正文最多 1000 字。"}
+                ? "无法恢复"
+                : "分类最多 24 字，正文最多 1000 字"}
           </DialogDescription>
         </DialogHeader>
         {!draft ? (

@@ -99,7 +99,7 @@ async function submit(key: string, job: Job) {
   const state = useSession.getState();
   const p = state.peers[job.peer.key];
   if (!state.mode || !unchanged(job.peer, p, job.text === undefined))
-    throw Error("接收方离线或身份、群成员已变化，请重新核对");
+    throw Error("接收方离线或已变化");
   const view = useView.getState();
   if (
     view.selected !== key ||
@@ -161,7 +161,7 @@ export async function submitSelection(
     )
       return list.map((job) => ({
         job,
-        reason: "接收方或会话已变化，请重新核对",
+        reason: "接收方或会话已变化",
       }));
     const to = destination(p, files);
     if (to) {

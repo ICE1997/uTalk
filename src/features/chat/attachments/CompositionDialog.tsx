@@ -37,12 +37,12 @@ function MemberOptions({ dialog }: { dialog: DialogState }) {
             setAutomatic(false);
           }}
         />
-        可靠传输 · 逐人发送文件和文件夹，支持经典版续传
+        可靠传输 · 逐人发送，支持续传
       </label>
       <p className="hint mt-1">
         {individually
-          ? "成员在单聊接收，邀请无法撤回。文字和图片仍发到群里。默认仅发给在线成员。"
-          : "发送群文件卡片，离线成员不会自动补发。经典版重试可能从头下载。"}
+          ? "成员在单聊接收，邀请无法撤回"
+          : "离线成员不补发，重试可能从头下载"}
       </p>
       {individually && (
         <label className="mt-2 flex items-center gap-2 text-sm">
@@ -52,7 +52,7 @@ function MemberOptions({ dialog }: { dialog: DialogState }) {
             checked={automatic}
             onChange={(e) => setAutomatic(e.target.checked)}
           />
-          仅本次，24 小时内自动补发给离线或断线成员
+          24 小时内补发给离线成员（仅本次）
         </label>
       )}
       <label className="mt-2 flex items-center gap-2 text-sm">
@@ -164,22 +164,20 @@ export function CompositionDialog({ dialog }: { dialog: DialogState }) {
             </DialogDescription>
             {hasFolder && (
               <p className="hint">
-                将发送文件夹内的全部内容，包括隐藏文件和子目录。
-                {!contact.fingerprint && "内网通原生传输为明文。"}
+                包括隐藏文件和子目录。
+                {!contact.fingerprint && "传输为明文。"}
               </p>
             )}
             {contact.seat && !memberOption && (
-              <p className="hint">
-                仅向当前在线且支持接收的群成员发送，离线成员不会补发。
-              </p>
+              <p className="hint">离线成员不补发</p>
             )}
             {memberOption && <MemberOptions dialog={dialog} />}
             {waiting && (
               <p className="hint">
-                附件待发 24 小时，源文件变更后不会发送。
+                待发 24 小时，源文件变更则不发送。
                 {contact.nwt_uid &&
                   !contact.fingerprint &&
-                  "内网通身份未经验证，请勿发送敏感内容。"}
+                  "内网通身份未验证，勿发敏感内容。"}
               </p>
             )}
             {!waiting &&
@@ -187,22 +185,19 @@ export function CompositionDialog({ dialog }: { dialog: DialogState }) {
               !nativeRoom &&
               !contact.native_file_port &&
               !contact.clipboard && (
+                <p className="hint">图片将作为 PNG 文件发送</p>
+              )}
+            {!waiting &&
+              confirm.length > 1 &&
+              (nativeRoom ||
+                (!contact.seat &&
+                  contact.native_chat &&
+                  contact.native_file_port &&
+                  !contact.fingerprint)) && (
                 <p className="hint">
-                  这张图片将作为 PNG 文件发送，对方接收后即可查看。
+                  连续的文字和图片合为一条（最多 16 张图），文件单独发送
                 </p>
               )}
-            {!waiting && confirm.length > 1 && (
-              <p className="hint">
-                {nativeRoom
-                  ? "连续的文字和图片合成群图文，每条最多 16 张图片。文件和文件夹单独发送。"
-                  : !contact.seat &&
-                      contact.native_chat &&
-                      contact.native_file_port &&
-                      !contact.fingerprint
-                    ? "连续的文字和图片合成单聊图文，每条最多 16 张图片，可一起撤回。文件和文件夹单独发送。"
-                    : "按下列顺序提交，文件的接收时间由对方决定。"}
-              </p>
-            )}
           </DialogHeader>
           <ReviewList dialog={dialog} />
           {error && (
