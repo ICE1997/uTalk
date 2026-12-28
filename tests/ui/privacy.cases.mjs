@@ -23,7 +23,7 @@ test("设备指纹验证、明文提示与身份变化拦截", async (t) => {
   await page.keyboard.press("Escape");
   await page.getByText("林清", { exact: true }).first().click();
   await page.evaluate(() => window.replaceDevice());
-  await page.getByText(/已暂停收发/).waitFor();
+  await page.getByText(/核对指纹后才能收发/).waitFor();
   assert.equal(await edit.count(), 0);
   await shot("changed");
 });
@@ -38,7 +38,7 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
   await shot("security");
   await click("解除拉黑");
   await click("确认解除拉黑");
-  await page.getByText(/这里会列出/).waitFor();
+  await page.getByText(/在聊天标题下的加密状态中核对指纹/).waitFor();
   await click("备份");
   assert.ok(await page.getByRole("button", { name: "创建备份" }).isDisabled());
   await click("隐私");
@@ -47,10 +47,10 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
   await page.getByLabel("重复 PIN").fill("123456");
   await page.getByLabel("聊天记录保留").selectOption("30");
   assert.ok(
-    await page.getByRole("button", { name: "保存隐私设置" }).isDisabled(),
+    await page.getByRole("button", { name: "保存", exact: true }).isDisabled(),
   );
   await page.getByLabel(/我了解/).check();
-  await click("保存隐私设置");
+  await click("保存");
   await page.getByText("隐私设置已保存").waitFor();
   await shot("privacy");
   await click("立即锁定");
@@ -77,7 +77,7 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
   await click("备份");
   await page.getByText(/备份聊天记录和设置/).waitFor();
   await click("恢复备份");
-  await page.getByText(/旧版备份.*清空.*已到期的提醒不会再次通知/).waitFor();
+  await page.getByText(/1\.7\.0 前的备份会清空置顶、提醒和待办/).waitFor();
   await click("取消");
   assert.equal(
     await page.evaluate(
@@ -121,7 +121,7 @@ test("还原后刷新个人标记，已到期的提醒只在列表显示", async
     };
   });
   await click("恢复备份");
-  await click("确认并选择备份");
+  await click("选择备份");
   await page.getByText(/恢复完成.*before.utbackup/).waitFor();
   await page.keyboard.press("Escape");
   await page
@@ -172,7 +172,7 @@ test("备份、保护副本和恢复进度分开显示，失败后可重新操�
   await page.getByText(/备份已保存至.*saved.utbackup/).waitFor();
   assert.equal(await page.getByRole("progressbar").count(), 0);
   await click("恢复备份");
-  await click("确认并选择备份");
+  await click("选择备份");
   await page.getByRole("progressbar", { name: "正在另存当前数据" }).waitFor();
   await page.evaluate(() => window.progress("restore", 65));
   const bar = page.getByRole("progressbar", { name: "正在恢复" });

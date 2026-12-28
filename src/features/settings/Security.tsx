@@ -27,7 +27,7 @@ export function Security({ back }: { back: () => void }) {
         ))}
       </div>
       {!info ? (
-        <p>请在桌面应用中管理安全设置。</p>
+        <p>仅桌面端可用</p>
       ) : tab === 1 ? (
         <Privacy info={info} />
       ) : tab === 2 ? (
@@ -38,7 +38,7 @@ export function Security({ back }: { back: () => void }) {
           <DeviceList devices={info.policy.trusted} />
           <DeviceList devices={info.policy.blocked} blocked />
           <p className="security-note">
-            新版单聊使用端到端加密。旧客户端仍使用明文，群聊未提供端到端加密。
+            单聊端到端加密，旧客户端和群聊为明文。
           </p>
         </div>
       )}

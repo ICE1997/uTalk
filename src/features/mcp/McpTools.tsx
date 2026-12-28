@@ -84,10 +84,10 @@ export function ToolPicker({
         </summary>
         <div className="mcp-tool-content">
           <p className="mcp-caption">
-            发送和读取群成员需开启对应权限。重试群发需保留群聊发送、成员读取和原工具权限。
+            发送和读取群成员需开启对应权限。重试群发需保留群聊发送和成员读取。
           </p>
           <p className="mcp-caption">
-            待办关键词依赖「读取新增消息」「创建本机待办」「订阅事件」，关闭任一项会清除关键词。
+            关闭「读取新增消息」「创建本机待办」「订阅事件」任一项会清除待办关键词。
           </p>
           <div className="mcp-actions">
             <Button
@@ -141,7 +141,7 @@ export function ToolPicker({
       </details>
       {!selected.length && (
         <p className="file-error" role="alert">
-          请至少选择一个工具。
+          至少选择一个工具
         </p>
       )}
     </div>
@@ -210,7 +210,7 @@ export function ExpiryEditor({
           </label>
           {!future(value.custom, now) && (
             <p role="alert" className="file-error">
-              请选择未来的到期时间，或修改授权有效期。
+              到期时间须晚于现在
             </p>
           )}
         </>

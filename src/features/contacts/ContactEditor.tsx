@@ -70,9 +70,7 @@ function ProfilePhoto({ person }: { person: Contact }) {
           disabled={state === "loading"}
           onClick={load}
           title={
-            state === "failed"
-              ? "头像暂时不可用，点击重试"
-              : "从对方设备获取头像"
+            state === "failed" ? "头像不可用，点击重试" : "从对方设备获取头像"
           }
         >
           {state === "loading"
@@ -160,9 +158,7 @@ export function ContactEditor({
       >
         <DialogContent className="contact-editor">
           <DialogTitle className="sr-only">联系人资料</DialogTitle>
-          <DialogDescription className="sr-only">
-            备注和分组仅在本机显示。
-          </DialogDescription>
+          <DialogDescription className="sr-only">备注和分组</DialogDescription>
           {/* Design: 联系人详情 — a centered identity over one detail card. */}
           <div className="contact-identity">
             <span
@@ -283,7 +279,7 @@ export function ContactEditor({
               </p>
             )}
             <Button type="submit" className="contact-save" disabled={pending}>
-              保存资料
+              保存
             </Button>
           </form>
         </DialogContent>

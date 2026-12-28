@@ -30,7 +30,7 @@ export function FileProgress({
             />
             <div className="file-speed">
               {item.paused
-                ? "已暂停读写，长时间暂停可能导致对方超时"
+                ? "已暂停，过久可能导致对方超时"
                 : file.size
                   ? estimate(file.size - done, item.bps ?? 0)
                   : item.folder
@@ -89,14 +89,12 @@ export function FileHints({
             <span>
               已保留 {formatSize(retained)}，
               {item.group_share ? "重试接收时" : "重发后"}
-              选原目录，校验通过后续传。
+              选原目录可续传
             </span>
           </div>
         )}
       {outgoing && !groupUpload && item.folder && stage === "failed" && (
-        <p className="hint mt-1">
-          重新选择原文件夹发送，对方可在原目录尝试续传。
-        </p>
+        <p className="hint mt-1">重新选择原文件夹发送，对方可续传</p>
       )}
       {item.interrupted &&
         !retained &&
@@ -107,11 +105,11 @@ export function FileHints({
           (!outgoing && !item.group_share)) && (
           <p className="hint mt-1">
             {outgoing
-              ? "上次会话已结束，请重新选择原文件或文件夹发送。"
+              ? "会话已结束，需重新选择原文件发送。"
               : item.group_share
-                ? "上次接收已中断。发送方仍在线且分享有效时，可从原卡片重试。"
-                : "上次接收已中断，请对方重新发送，再选择原接收目录。"}
-            {!outgoing && !image && " 此次未记录可用断点，可能需要从头接收。"}
+                ? "接收已中断，发送方在线时可从原卡片重试。"
+                : "接收已中断，请对方重发后选原接收目录。"}
+            {!outgoing && !image && "无可用断点，可能需从头接收。"}
           </p>
         )}
     </>

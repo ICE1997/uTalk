@@ -50,13 +50,11 @@ export function Directory({
         )}
       </div>
       {mode ? (
-        <p className="hint">断开连接后可清除。</p>
+        <p className="hint">断开连接后可清除</p>
       ) : (
         confirm && (
           <>
-            <p className="hint">
-              清除所有名片？聊天记录、备注和手动分组会保留。
-            </p>
+            <p className="hint">清除所有名片？记录、备注和分组保留。</p>
             <div className="mt-2 flex justify-end gap-2">
               <Button
                 variant="outline"

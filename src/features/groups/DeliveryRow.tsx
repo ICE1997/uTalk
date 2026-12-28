@@ -10,7 +10,7 @@ const labels: Record<string, string> = {
   sent: "已发送",
   offline: "离线",
   queued: "准备中",
-  changed: "源已变化，请重选",
+  changed: "源已变化，需重选",
   interrupted: "已中断",
   pending: "待确认",
   delivered: "已送达",
@@ -105,7 +105,7 @@ export function DeliveryRow({
         )}
         {d.status === "failed" && share?.durable && !d.summary?.reason && (
           <small className="block text-muted-foreground">
-            上次发送结果未知，请先核对
+            上次结果未知，先核对
           </small>
         )}
 

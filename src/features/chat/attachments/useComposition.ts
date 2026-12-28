@@ -148,14 +148,14 @@ export function useComposition({
       return;
     }
     if (draft?.reply && !draft.text.trim()) {
-      report("引用消息时请填写回复文字");
+      report("引用时需填写回复文字");
       return;
     }
     if (
       (hasFolder && !folders) ||
       media.some((m) => textOnly && (m.kind === "image" || !m.items))
     ) {
-      report("当前连接不支持草稿中的附件，请移除或等待重新连接");
+      report("当前连接不支持这些附件，移除或等待重连");
       return;
     }
     const saved = nativeRoom ? localStorage.getItem(preference) : null;
@@ -181,7 +181,7 @@ export function useComposition({
       waiting !== needsQueue(current, media)
     ) {
       review(null);
-      report("会话已变化，请重新确认");
+      report("会话已变化，重新确认");
       return;
     }
     if (waiting && queueEntries(current, confirm) > queueSlots) {
@@ -245,15 +245,12 @@ export function useComposition({
       }
       if (result.error)
         report(
-          "已提交 " +
-            result.submitted +
-            " 项，剩余内容仍在草稿中。" +
-            result.error,
+          "已提交 " + result.submitted + " 项，其余仍在草稿中。" + result.error,
         );
     } catch (e) {
       report(
         !waiting && !useSession.getState().peers[key]?.online
-          ? "连接中断，请核对发送结果后再试。" + String(e)
+          ? "连接中断，核对发送结果后再试。" + String(e)
           : String(e),
       );
     } finally {

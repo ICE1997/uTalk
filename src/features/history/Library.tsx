@@ -211,9 +211,7 @@ function Results({
       {!error && !contacts.length && !hits.length && shown === query && (
         <div className="library-empty">
           <Star />
-          {starred && !query
-            ? "右键点击消息，选择「收藏」"
-            : "未找到匹配的内容"}
+          {starred && !query ? "右键消息可收藏" : "未找到匹配的内容"}
         </div>
       )}
       {more !== null && shown === query && (

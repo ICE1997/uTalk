@@ -135,9 +135,8 @@ export function Conversation({
                 <DialogTitle>重新发送消息</DialogTitle>
                 <DialogDescription className="wrap-anywhere">
                   {contact.online
-                    ? displayName(contact) +
-                      " 可能已经收到原消息。确认后会再发送一次。"
-                    : "联系人已离线，暂时无法重发。"}
+                    ? displayName(contact) + " 可能已收到原消息"
+                    : "联系人已离线"}
                 </DialogDescription>
               </DialogHeader>
               <blockquote className="max-h-[30dvh] overflow-auto rounded-lg bg-muted p-3 whitespace-pre-wrap wrap-anywhere">

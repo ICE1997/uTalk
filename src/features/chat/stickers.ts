@@ -21,7 +21,7 @@ export const useStickers = create<{
   items: read(),
   save(items) {
     if (items.length > 24 || JSON.stringify(items).length > 2_000_000)
-      throw Error("自定义表情已满，请先移除部分图片");
+      throw Error("自定义表情已满");
     localStorage.setItem(key, JSON.stringify(items));
     set({ items });
   },

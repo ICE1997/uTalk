@@ -73,9 +73,9 @@ export function RecoveryHint({
         {t.file.name} 曾中断 ·{" "}
         {t.outgoing
           ? t.folder
-            ? "请重新选择原文件夹"
-            : "可确认后重发邀请"
-          : "请对方重发邀请，接收时选择原目录"}
+            ? "重新选择原文件夹"
+            : "可重发邀请"
+          : "请对方重发，接收时选原目录"}
       </span>
       <Button size="sm" variant="outline" onClick={open}>
         查看中断记录

@@ -67,9 +67,7 @@ export function RetryFile({
             <DialogTitle>重新发送文件</DialogTitle>
             <DialogDescription className="wrap-anywhere">
               {peer?.online && canFiles(peer) && !peer.changed
-                ? "将向 " +
-                  displayName(peer) +
-                  " 重新发送文件邀请，原记录会保留。"
+                ? "向 " + displayName(peer) + " 重发文件邀请"
                 : "原联系人已离线"}
             </DialogDescription>
           </DialogHeader>

@@ -20,7 +20,7 @@ export function ListDivider() {
       role="separator"
       aria-orientation="vertical"
       aria-label="调整列表宽度"
-      title="拖动或按方向键调整列表宽度，双击还原"
+      title="拖动或方向键调整，双击还原"
       tabIndex={0}
       aria-valuemin={224}
       aria-valuemax={432}
@@ -88,7 +88,7 @@ export function usePinnedRows(keys: string[]) {
     return {
       "data-pin-index": index,
       "data-drop": target === key,
-      title: "拖动置顶会话排序，也可按 Alt + ↑ / ↓",
+      title: "拖动排序，或 Alt + ↑ / ↓",
       onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
         if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
         e.preventDefault();

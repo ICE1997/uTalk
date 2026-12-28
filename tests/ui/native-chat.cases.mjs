@@ -53,7 +53,9 @@ test("原生单聊图文同一气泡，双击复制文字，从图片撤回整�
   assert.equal(await page.evaluate(() => window.copied), "边距已经调整了");
   await menu(91);
   await entry("撤回");
-  await page.getByText(/单聊消息中的文字和图片将一起撤回/).waitFor();
+  await page
+    .getByText(/文字和图片一起撤回，对方已保存的副本无法收回/)
+    .waitFor();
   await click("确认撤回");
   await page.locator(".recalled").waitFor();
   assert.equal(await doc.count(), 0);
@@ -219,12 +221,12 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
     ),
   );
   await page.evaluate(() => window.presence("chat"));
-  await page.getByText(/内网通 · 原生文字 ·/).waitFor();
+  await page.getByText(/内网通 · 仅文字 ·/).waitFor();
   await click("选择文件");
   await click("发送");
   await page
     .getByRole("dialog")
-    .getByText(/附件待发/)
+    .getByText(/待发 24 小时/)
     .waitFor();
   await click("确认发送");
   await page.locator(".queued-line").getByText("等待文件通道").waitFor();
@@ -243,7 +245,7 @@ test("原生聊天无需互通即可发送中文、换行和表情，通道未�
   await list.getByText("李川").click();
   await page
     .locator('[title="192.0.2.13:9012 · UTF-8"]', {
-      hasText: "内网通 · 原生文字 · 192.0.2.13",
+      hasText: "内网通 · 仅文字 · 192.0.2.13",
     })
     .waitFor();
   await page.getByRole("button", { name: "选择文件", exact: true }).waitFor();
@@ -256,7 +258,7 @@ test("原生聊天无需互通即可发送中文、换行和表情，通道未�
     .first()
     .waitFor();
   await edit.fill("中".repeat(4097));
-  await page.getByText(/原生文字最多 4096/).waitFor();
+  await page.getByText(/内网通文字最多 4096/).waitFor();
   assert(
     await page.getByRole("button", { name: "发送", exact: true }).isDisabled(),
   );

@@ -110,7 +110,7 @@ export function Emoji({
               </div>
             </div>
           )}
-          {legacy && <p className="hint">对方使用 GBK，建议选择兼容符号。</p>}
+          {legacy && <p className="hint">对方使用 GBK，建议用兼容符号</p>}
           {[
             ...(used.length ? [["最近使用", used.join(" ")]] : []),
             ...(legacy ? [groups[3], ...groups.slice(0, 3)] : groups),

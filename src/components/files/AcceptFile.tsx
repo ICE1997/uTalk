@@ -22,7 +22,7 @@ export function AcceptFile({
     <div className="file-actions">
       <span title={directory} className="truncate">
         {collision === "replace"
-          ? "将在保存窗口中选择目标并确认覆盖"
+          ? "在保存窗口中确认覆盖"
           : "保存到 " + directory}
       </span>
       <Select

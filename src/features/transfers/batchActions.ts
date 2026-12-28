@@ -18,7 +18,7 @@ async function actOnMembers(op: Operation, uid: string, targets: Members) {
       interruptedOnly: op === "recover",
     });
     if (sent !== targets.length)
-      throw Error(`已邀请 ${sent}/${targets.length} 人，请查看成员回执`);
+      throw Error(`已邀请 ${sent}/${targets.length} 人`);
     return;
   }
   const failed: string[] = [];
@@ -67,7 +67,7 @@ async function executeTarget(
     (op === "accept" || op === "retry" || op === "recover") &&
     state.directory !== confirmedDir
   )
-    throw Error("接收目录已变化，请重新确认");
+    throw Error("接收目录已变化，重新确认");
   const live =
     state.transfers.find((x) => x.item.uid === target.item.uid) ?? target;
   if (target.recipients) {
@@ -78,7 +78,7 @@ async function executeTarget(
         now.some((t) => t.uid === d.uid && t.status === d.status),
       )
     )
-      throw Error("成员任务已变化，请重新确认");
+      throw Error("成员任务已变化，重新确认");
     await actOnMembers(op, target.item.uid, target.recipients);
     return;
   }

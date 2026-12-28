@@ -37,7 +37,7 @@ test("MCP 新客户端全部只读，无会话也能切换快捷授权，不选�
   await click("编辑授权");
   await click("快捷授权");
   await modal.getByText("仅用于可信客户端").waitFor();
-  await modal.getByText(/包含今后新增的联系人和加入的群聊/).waitFor();
+  await modal.getByText(/含今后新增的会话/).waitFor();
   assert.equal(await modal.getByLabel("搜索授权会话").count(), 0);
   assert.equal(await modal.getByText("添加目录").count(), 0);
   assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
@@ -144,7 +144,7 @@ test("MCP 旧版指定授权往返切换不会扩大范围，快捷授权须显�
   await click("编辑授权");
   await modal.getByText("D:\\示例").waitFor();
   await click("快捷授权");
-  await modal.getByText(/保存后将替换自定义工具/).waitFor();
+  await modal.getByText(/保存后改用默认工具/).waitFor();
   await click("自定义");
   assert.ok(await modal.getByRole("checkbox", { name: /林清/ }).isChecked());
   await modal.getByText("D:\\示例").waitFor();
@@ -209,11 +209,11 @@ test("MCP 管理按需加载、单独授权会话、配置只可复制一次、�
   await modal.getByLabel("最近天数").fill("30");
   await shot("mcp-add");
   await submit.click();
-  await modal.getByText(/配置包含访问密钥/).waitFor();
+  await modal.getByText(/含访问密钥，只能复制一种格式/).waitFor();
   assert.ok(!(await modal.innerText()).includes("0".repeat(63)));
   assert.equal(await page.evaluate(() => window.copied), undefined);
-  await click("复制通用 JSON");
-  await modal.getByText(/配置已复制/).waitFor();
+  await click("复制 JSON");
+  await modal.getByText(/已复制 JSON 配置/).waitFor();
   assert.equal(await modal.getByRole("button", { name: /^复制/ }).count(), 0);
   assert.equal(
     await page.evaluate(
@@ -244,8 +244,8 @@ test("MCP 管理按需加载、单独授权会话、配置只可复制一次、�
   ]);
   await click("重置密钥");
   await click("确认重置");
-  await click("复制通用 JSON");
-  await modal.getByText(/配置已复制/).waitFor();
+  await click("复制 JSON");
+  await modal.getByText(/已复制 JSON 配置/).waitFor();
   assert.equal(
     await page.evaluate(
       () =>
@@ -295,7 +295,7 @@ test("MCP 缺少程序时保持停用，排除变更身份和未加入的群，�
   await click("返回主页");
   await click("设置");
   await click("AI 与 MCP");
-  await modal.getByText(/找不到可用的 MCP 程序/).waitFor();
+  await modal.getByText(/找不到 MCP 程序/).waitFor();
   const toggle = modal.getByRole("switch", { name: "本机 MCP 服务" });
   assert.ok(await toggle.isDisabled());
   assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
@@ -355,7 +355,7 @@ test("MCP 暗色小窗异常提示，防止重复授权和身份变更后误保�
   await click("新增客户端");
   await click("自定义");
   await modal.getByLabel("客户端名称").fill("本机助理");
-  await modal.getByText(/客户端名称已存在/).waitFor();
+  await modal.getByText(/名称已存在/).waitFor();
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   await modal.getByLabel("客户端名称").fill("工作助手");
   const search = modal.getByRole("searchbox", { name: "搜索授权会话" });
@@ -365,7 +365,7 @@ test("MCP 暗色小窗异常提示，防止重复授权和身份变更后误保�
     false,
   );
   await page.evaluate(() => window.replaceDevice());
-  await modal.getByText(/已选会话已不可用/).waitFor();
+  await modal.getByText(/已选会话不可用/).waitFor();
   await modal.getByRole("checkbox", { name: /陈松/ }).check();
   const submit = modal.getByRole("button", { name: "授权并生成配置" });
   assert.ok(await submit.isDisabled());
@@ -409,13 +409,13 @@ test("MCP 一键复制 Codex TOML 保留中文路径、空格和反斜线，重�
       "",
     ].join("\n");
   await click("复制 Codex TOML");
-  await modal.getByText(/Codex 配置已复制/).waitFor();
+  await modal.getByText(/已复制，粘贴到 ~\/\.codex\/config\.toml/).waitFor();
   assert.equal(await page.evaluate(() => window.copied), expected(1));
   assert.equal(await modal.getByRole("button", { name: /^复制/ }).count(), 0);
   await click("重置密钥");
   await click("确认重置");
   await click("复制 Codex TOML");
-  await modal.getByText(/Codex 配置已复制/).waitFor();
+  await modal.getByText(/已复制，粘贴到 ~\/\.codex\/config\.toml/).waitFor();
   assert.equal(await page.evaluate(() => window.copied), expected(2));
   await page.evaluate(() => (window.testServerName = "bad.section"));
   await click("重置密钥");
@@ -449,7 +449,7 @@ test("MCP 配置检查不显示凭证，单聊直接发送默认关闭且不能�
   await modal.getByRole("checkbox", { name: /绘图小组/ }).check();
   assert.equal(await toggle.getAttribute("aria-checked"), "false");
   await toggle.click();
-  await modal.getByText(/至少选择一个单聊联系人/).waitFor();
+  await modal.getByText(/单聊直发需至少选择一个联系人/).waitFor();
   assert.ok(await submit.isDisabled());
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   await submit.click();
@@ -483,7 +483,7 @@ test("MCP 旧授权仅含已移除工具时保持零权限，可按需开启单�
   await click("AI 与 MCP");
   await modal.getByText(/暂无可用工具，请编辑授权/).waitFor();
   await click("编辑授权");
-  await modal.getByText(/旧授权中的工具已移除/).waitFor();
+  await modal.getByText(/旧授权的工具已移除/).waitFor();
   const save = modal.getByRole("button", { name: "保存授权" });
   assert.ok(await save.isDisabled());
   const toggle = modal.getByRole("switch", { name: "允许直接发送单聊消息" });

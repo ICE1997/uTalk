@@ -35,18 +35,18 @@ const actions = {
 function confirmation({ op, directory, targets }: BatchPlan) {
   switch (op) {
     case "accept":
-      return `接收至 ${directory}。同名项目自动编号，断点校验通过后继续接收。`;
+      return `接收至 ${directory}，同名自动编号`;
     case "reject":
-      return "拒绝以下接收邀请。";
+      return "拒绝以下邀请";
     case "cancel":
-      return "停止以下任务，不保存新断点。";
+      return "停止以下任务";
     case "cancelWaiting":
-      return "停止等待以下成员上线，不影响其他成员。";
+      return "停止等待以下成员上线";
     default:
       return [
         targets.some((t) => t.item.outgoing) && "重新邀请所列联系人。",
         targets.some((t) => !t.item.outgoing) &&
-          `群附件接收至 ${directory}。同名项目自动编号，没有匹配断点时从头接收。`,
+          `群附件接收至 ${directory}，同名自动编号。`,
       ]
         .filter(Boolean)
         .join("");
@@ -106,7 +106,7 @@ export function TransferBatch({
         <div className="bulk-tools" role="group" aria-label="批量操作">
           <label
             className="flex gap-1.5 items-center text-xs"
-            title={`全选已加载的可操作任务，最多 ${BATCH_LIMIT} 项`}
+            title={`最多 ${BATCH_LIMIT} 项`}
           >
             <input
               type="checkbox"

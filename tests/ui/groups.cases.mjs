@@ -239,7 +239,9 @@ test("群文字按次开启自动补发，成员详情仅向勾选成员重试",
   await dialog.getByRole("button", { name: /^创建 · \d+ 人$/ }).click();
   await page.getByText("@我", { exact: true }).waitFor();
   await edit.fill("请周五反馈。");
-  const automatic = page.getByRole("checkbox", { name: /仅本条群文字/ });
+  const automatic = page.getByRole("checkbox", {
+    name: /24 小时内补发给离线成员（仅本条）/,
+  });
   assert.equal(await automatic.isChecked(), false);
   await automatic.check();
   await click("发送");

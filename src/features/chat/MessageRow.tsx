@@ -309,11 +309,7 @@ export const MessageRow = memo(function MessageRow({
             type="button"
             className="original-toggle"
             aria-expanded={expanded}
-            title={
-              expanded
-                ? "收起内网通推广后缀"
-                : "已隐藏内网通推广后缀，查看完整消息"
-            }
+            title={expanded ? "收起推广后缀" : "已隐藏推广后缀"}
             onClick={() => setExpanded((value) => !value)}
           >
             {expanded ? "收起原文" : "查看原文"}
@@ -341,7 +337,7 @@ export const MessageRow = memo(function MessageRow({
                 <button
                   className="retry-message"
                   disabled={!retry}
-                  title={retry ? "重新发送这条消息" : "对方在线后可重发"}
+                  title={retry ? "重发" : "对方在线后可重发"}
                   onClick={() => retry?.(message)}
                 >
                   重发

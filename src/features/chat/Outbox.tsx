@@ -129,12 +129,10 @@ export default function Outbox({
             {person ? (
               <>
                 {displayName(person)}
-                {person.nwt_uid
-                  ? " · 内网通身份未经验证，请勿发送敏感内容。"
-                  : ""}
+                {person.nwt_uid ? " · 内网通身份未验证，勿发敏感内容" : ""}
               </>
             ) : (
-              "原联系人不可用，仅可查看或取消。"
+              "原联系人不可用"
             )}
           </DialogDescription>
         </DialogHeader>

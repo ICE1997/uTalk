@@ -155,8 +155,8 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
           <>
             {confirm && (
               <p>
-                确认{leave}？本地记录将保留。
-                {owner ? "所有成员将停止收发群消息。" : ""}
+                确认{leave}？{owner ? "所有成员将停止收发群消息。" : ""}
+                本地记录保留。
               </p>
             )}
             <Button

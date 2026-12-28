@@ -214,7 +214,7 @@ export function MessageHistory({
           (!pendingMessages.length || !!query || !!anchor) && (
             <Empty>
               {loading ? (
-                "正在读取记录…"
+                "读取中…"
               ) : query ? (
                 "没有匹配的聊天记录"
               ) : !contact.seat &&
@@ -243,16 +243,12 @@ export function MessageHistory({
                       })}
                     </small>
                   )}
-                  {contact.online && (
-                    <small>
-                      {contact.native_profile
-                        ? "对方离线后，仍可在联系人中查看这张名片。"
-                        : "尚未收到原生名片。若一直只显示 IP，请检查 UDP 9012。"}
-                    </small>
+                  {contact.online && !contact.native_profile && (
+                    <small>未收到名片，检查 UDP 9012</small>
                   )}
                 </div>
               ) : (
-                "发送第一条消息"
+                "暂无消息"
               )}
             </Empty>
           )}

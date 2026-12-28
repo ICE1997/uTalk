@@ -14,7 +14,7 @@ import {
 } from "./access";
 import { emptyPage, type PageRequests } from "./paging";
 
-const preview = "请打开 uTalk 桌面程序使用局域网通信。浏览器仅支持界面预览。";
+const preview = "浏览器仅供界面预览";
 
 export function offline(state: SessionState) {
   const peers = retainedContacts(state.peers, useDrafts.getState().entries);

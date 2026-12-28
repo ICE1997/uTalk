@@ -118,7 +118,7 @@ export function nativeStatus(peer: Contact) {
 // capabilities are named.
 export function discoveryLabel(peer: Peer) {
   if (peer.native_file_port && peer.native_chat) return "";
-  if (peer.native_chat) return "原生文字";
+  if (peer.native_chat) return "仅文字";
   return peer.native_profile ? "在线 · 仅名片" : "仅发现";
 }
 

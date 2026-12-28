@@ -67,7 +67,7 @@ export function Schedule({
   const [busy, wait] = useState(false);
   async function apply(at: number | null) {
     if (at !== null && (!Number.isFinite(at) || at <= Date.now())) {
-      report("请选择未来的提醒时间");
+      report("提醒时间须晚于现在");
       return;
     }
     wait(true);
@@ -91,9 +91,8 @@ export function Schedule({
           <DialogTitle>稍后提醒</DialogTitle>
           <DialogDescription>
             {due
-              ? "已设置于 " + new Date(due).toLocaleString() + " 提醒。"
-              : "仅提醒我自己。"}{" "}
-            完全退出后，到期提醒会在下次打开时显示。
+              ? "将于 " + new Date(due).toLocaleString() + " 提醒"
+              : "仅提醒自己"}
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-wrap gap-2">
@@ -241,9 +240,7 @@ export function Reminders({ onJump }: { onJump: () => void }) {
               <DialogTitle>
                 消息提醒{reminders.some((r) => r.action) ? "与待办" : ""}
               </DialogTitle>
-              <DialogDescription>
-                点击待办或提醒可定位原消息。完成后将从本机列表移除。
-              </DialogDescription>
+              <DialogDescription>点击定位原消息</DialogDescription>
             </DialogHeader>
             <div className="phrase-list">
               {reminders.map((r) => (
@@ -282,9 +279,7 @@ export function Reminders({ onJump }: { onJump: () => void }) {
                   </Button>
                 </div>
               ))}
-              {!reminders.length && (
-                <p className="hint">暂无提醒。右键消息，选择「稍后提醒」。</p>
-              )}
+              {!reminders.length && <p className="hint">暂无提醒</p>}
             </div>
             {(error || failure) && (
               <p role="alert" className="file-error">

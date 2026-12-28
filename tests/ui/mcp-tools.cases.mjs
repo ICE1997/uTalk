@@ -67,7 +67,7 @@ test("MCP 关闭或直接发送时无审批入口和浮层，输入中的消息�
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   const send = modal.getByRole("switch", { name: "允许直接发送单聊消息" });
   await send.click();
-  await modal.getByText(/无需逐条确认/).waitFor();
+  await modal.getByText(/无需确认/).waitFor();
   await click("授权并生成配置");
   await click("暂不复制");
   await modal.getByText(/单聊直发/).waitFor();
@@ -132,7 +132,7 @@ test("MCP 群聊和成员权限独立，附件需选目录，关闭发送权限�
     assert.equal(await item.getAttribute("aria-checked"), "false");
   assert.ok(await attachment.isDisabled());
   await members.click();
-  await modal.getByText(/请至少选择一个已加入的群聊/).waitFor();
+  await modal.getByText(/群聊权限需至少选择一个群聊/).waitFor();
   await modal.getByRole("checkbox", { name: /绘图小组/ }).check();
   assert.ok(await submit.isEnabled());
   await group.click();
@@ -201,7 +201,7 @@ test("MCP 直发同时受会话、权限开关和工具白名单约束，记录�
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   const group = modal.getByRole("switch", { name: "允许直接发送群聊消息" });
   await group.click();
-  await modal.getByText(/请至少选择一个已加入的群聊/).waitFor();
+  await modal.getByText(/群聊权限需至少选择一个群聊/).waitFor();
   const grant = modal.getByRole("button", { name: "授权并生成配置" });
   assert.ok(await grant.isDisabled());
   await modal.getByRole("checkbox", { name: /绘图小组/ }).check();
@@ -309,7 +309,7 @@ test("MCP 工具白名单、临时有效期和自定义续期，旧授权保留�
   ])
     assert.ok(await tool(key).isChecked());
   await click("清空选择");
-  await modal.getByText(/请至少选择一个工具/).waitFor();
+  await modal.getByText(/至少选择一个工具/).waitFor();
   assert.ok(await submit.isDisabled());
   await tool("create_action").check();
   await tool("wait_for_events").check();
@@ -437,7 +437,7 @@ test("MCP 授权到期自动更新，按客户端诊断异常，长轮询不计�
   await modal.getByText("授权已到期", { exact: true }).waitFor();
   assert.equal(await modal.getByText("已连接", { exact: true }).count(), 0);
   await click("重置密钥");
-  await modal.getByText(/授权范围和有效期保持不变/).waitFor();
+  await modal.getByText(/旧密钥将立即失效，需换用新配置/).waitFor();
   await click("确认重置");
   await click("暂不复制");
   await modal.getByText("授权已到期", { exact: true }).waitFor();
@@ -453,7 +453,7 @@ test("MCP 授权到期自动更新，按客户端诊断异常，长轮询不计�
   await modal.getByText(/工作助理 · 订阅事件/).waitFor();
   await modal.getByLabel("仅看异常").check();
   await modal.getByText("工具未授权").waitFor();
-  await modal.getByText(/请在「编辑授权 → 工具权限」/).waitFor();
+  await modal.getByText(/在「编辑授权 → 工具权限」中核对/).waitFor();
   assert.equal(await modal.locator(".mcp-audit-rows .mcp-row").count(), 1);
   await shot("mcp-audit");
   await modal.getByLabel("筛选调用客户端").selectOption("个人助理");

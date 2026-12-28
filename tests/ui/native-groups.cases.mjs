@@ -49,19 +49,13 @@ test("同一群邀请 uTalk 和内网通，能力丢失时禁止提交并保留�
   await dialog.getByLabel("群名称").fill("跨客户端项目组");
   await dialog.getByText("林清").click();
   await dialog.getByText("李川").click();
-  await dialog
-    .getByRole("alert")
-    .filter({ hasText: "暂不支持互通群" })
-    .waitFor();
+  await dialog.getByRole("alert").filter({ hasText: "不支持互通群" }).waitFor();
   const create = dialog.getByRole("button", { name: /^创建 · \d+ 人$/ });
   assert.ok(await create.isDisabled());
   await page.evaluate(() => window.groupChannel(true));
-  await dialog.getByText(/内网通互通群.*未加密/).waitFor();
+  await dialog.getByText(/内网通群 · 不加密/).waitFor();
   await page.evaluate(() => window.groupChannel(false));
-  await dialog
-    .getByRole("alert")
-    .filter({ hasText: "暂不支持互通群" })
-    .waitFor();
+  await dialog.getByRole("alert").filter({ hasText: "不支持互通群" }).waitFor();
   assert.ok(await create.isDisabled());
   await page.evaluate(() => window.groupChannel(true));
   await create.click();
@@ -138,11 +132,11 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
   assert.match(create.id, /^nwt:[0-9a-f]{32}$/);
   assert.deepEqual(create.members, ["c".repeat(32)]);
   await page.getByText("已发送 1/1").click();
-  await dialog.getByText(/原生群文字无送达回执/).waitFor();
+  await dialog.getByText(/无送达回执/).waitFor();
   await page.keyboard.press("Escape");
   await menu(11);
   await page.getByRole("menuitem", { name: "撤回" }).click();
-  await dialog.getByText(/部分客户端无法确认撤回结果/).waitFor();
+  await dialog.getByText(/仅在线设备会撤回/).waitFor();
   await shot("native-recall");
   await click("确认撤回");
   await page.locator('.line[data-id="11"]').getByText(/撤回/).waitFor();
@@ -153,7 +147,7 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
   await page.keyboard.press("Escape");
   await menu(12);
   await page.getByRole("menuitem", { name: "撤回" }).click();
-  await dialog.getByText(/对方已保存的文件和离线副本仍会保留/).waitFor();
+  await dialog.getByText(/停止分享并请在线成员撤回/).waitFor();
   await shot("native-file-recall");
   await click("确认撤回");
   await fileLine.getByText(/撤回/).waitFor();
@@ -170,7 +164,7 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
   await page.getByAltText("待发送图片").waitFor();
   await page.keyboard.insertText("a@李川 不能误识别");
   await click("发送");
-  await dialog.getByText(/合成群图文/).waitFor();
+  await dialog.getByText(/连续的文字和图片合为一条/).waitFor();
   await click("确认发送");
   await dialog.waitFor({ state: "hidden" });
   const mixed = await page.evaluate(
@@ -201,7 +195,7 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
     const direct = dialog.getByLabel(/可靠传输/);
     const remember = dialog.getByLabel("记住本群发送方式");
     if (token === "picked") {
-      await dialog.getByText(/离线成员不会自动补发/).waitFor();
+      await dialog.getByText(/离线成员不补发/).waitFor();
       assert.equal(await direct.isChecked(), false);
       await direct.check();
       await remember.check();
@@ -212,7 +206,7 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
       await shot("native-group-folder");
     }
     await dialog.getByText(/成员在单聊接收/).waitFor();
-    const auto = dialog.getByLabel(/仅本次，24 小时/);
+    const auto = dialog.getByLabel(/24 小时内补发给离线成员（仅本次）/);
     assert.equal(await auto.isChecked(), false);
     if (token === "picked") await auto.check();
     await click("确认发送");
@@ -249,8 +243,8 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
   const memberLine = page.locator('.line[data-id="123"]');
   await memberLine.getByText("逐人发送 · 单聊接收").waitFor();
   await memberLine.getByText("已发送 0/1").click();
-  await dialog.getByText(/请对方选择「续传」/).waitFor();
-  await dialog.getByText(/自动补发，有效至/).waitFor();
+  await dialog.getByText(/请对方选「续传」/).waitFor();
+  await dialog.getByText(/自动补发至 /).waitFor();
   await click("批量重试未完成成员（1）");
   await dialog.getByText("已重新邀请 1 人").waitFor();
   await click("取消补发");
@@ -277,7 +271,7 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
   await page.evaluate(() => window.roomFile(false, true));
   await page.locator('.line[data-id="124"]').getByText("已发送 0/1").click();
   await click("单聊补发");
-  await dialog.getByText(/原群卡片的残片无法沿用/).waitFor();
+  await dialog.getByText(/首次补发可能从头下载，单聊邀请无法撤回/).waitFor();
   await click("返回");
   assert.equal(
     await page.evaluate(
@@ -340,10 +334,13 @@ test("仅内网通原生模式显示实际服务端口，可建原生群且保�
   assert.ok(await radio("仅内网通").isChecked());
   const { nwt, nativeOnly } = await savedNetworkPrefs(page);
   assert.deepEqual([nwt, nativeOnly], [true, true]);
-  await modal.getByText(/2425 已停用/).waitFor();
+  await modal.getByText(/消息不加密，停用飞鸽/).waitFor();
   await shot("native-mode");
   await modal.getByRole("button", { name: "开始发现" }).click();
-  await modal.getByText("仅内网通原生", { exact: true }).waitFor();
+  await modal
+    .locator(".link-summary")
+    .getByText("仅内网通", { exact: true })
+    .waitFor();
   for (const name of modes) assert.ok(await radio(name).isDisabled());
   await page.evaluate(() => window.presence("media"));
   await click("返回网络与连接");
@@ -360,7 +357,7 @@ test("仅内网通原生模式显示实际服务端口，可建原生群且保�
   await page.keyboard.press("Escape");
   await click("群聊");
   await click("创建群聊");
-  await modal.getByText(/内网通互通群.*未加密/).waitFor();
+  await modal.getByText(/内网通群 · 不加密/).waitFor();
   assert.equal(
     await modal.getByRole("button", { name: "uTalk 群" }).count(),
     0,

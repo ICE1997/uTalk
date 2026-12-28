@@ -101,11 +101,11 @@ export function lengthError(
       if (part.kind === "text") count += Array.from(part.text).length;
     }
     if (count + prefix > TEXT_LIMIT) {
-      const kind = queued ? "离线文字" : native ? "原生文字" : "每段文字";
+      const kind = queued ? "离线文字" : native ? "内网通文字" : "每段文字";
       const note = prefix
         ? "（含引用，正文最多 " + (TEXT_LIMIT - prefix) + " 字）"
         : "";
-      return kind + "最多 " + TEXT_LIMIT + " 个字符" + note + "，请分条发送。";
+      return kind + "最多 " + TEXT_LIMIT + " 个字符" + note + "，需分条发送";
     }
     if (count) prefix = 0;
     start = end;

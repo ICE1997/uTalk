@@ -141,10 +141,10 @@ export function NetworkPanel({
             value={prefs?.adapter ?? ""}
             onChange={(e) => void save({ adapter: e.target.value })}
           >
-            <option value="">自动（所有网卡）</option>
+            <option value="">自动</option>
             {prefs?.adapter &&
               !adapters.some((i) => i.id === prefs.adapter) && (
-                <option value={prefs.adapter}>已选网卡暂不可用</option>
+                <option value={prefs.adapter}>已选网卡不可用</option>
               )}
             {adapters
               .filter((a, i) => adapters.findIndex((v) => v.id === a.id) === i)
@@ -178,7 +178,7 @@ export function NetworkPanel({
           refreshButton={refreshButton}
         />
       )}
-      {!isTauri() && <p className="hint">请在桌面端管理网络设置。</p>}
+      {!isTauri() && <p className="hint">仅桌面端可用</p>}
     </SettingsPage>
   );
 }

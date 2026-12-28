@@ -25,8 +25,7 @@ function addressError(
   prefs: NetworkPrefs,
   adapters: Adapter[],
 ) {
-  if (!values.length || !values.every(validIp))
-    return "请输入有效的对端 IPv4 地址";
+  if (!values.length || !values.every(validIp)) return "IPv4 地址无效";
   if (values.some((v) => adapters.some((a) => a.ip === v)))
     return "不能添加本机地址";
   if (values.some((v) => prefs.manual.includes(v))) return "这个地址已添加";
@@ -47,7 +46,7 @@ function subnetHint(addr: string, adapters: Adapter[], selected: string) {
     )
     .sort((a, b) => b.prefix - a.prefix);
   if (selected && !adapters.some((a) => a.id === selected))
-    return "已选网卡暂不可用";
+    return "已选网卡不可用";
   const match = selected ? matches.find((a) => a.id === selected) : matches[0];
   if (!match)
     return matches.length
@@ -142,7 +141,7 @@ export function NetworkAddresses({
           </Button>
         </div>
       </form>
-      <p className="hint">多个 IP 用空格、逗号或换行分隔。</p>
+      <p className="hint">多个 IP 用空格、逗号或换行分隔</p>
       <div className="network-heading address-heading">
         <strong>已保存地址 · {prefs?.manual.length ?? 0}/32</strong>
         {mode === "lan" && (
@@ -191,7 +190,7 @@ export function NetworkAddresses({
                   : peer.discovery_only
                     ? peer.native_profile
                       ? displayName(peer) + " · 仅名片"
-                      : "仅发现 · 等待原生名片"
+                      : "仅发现 · 等待名片"
                     : displayName(peer)
                 : mode === "lan" && !waiting
                   ? "未收到回应"

@@ -61,7 +61,7 @@ export function Backups({ info }: { info: SecurityInfo }) {
       <section className="security-section">
         <h3>
           <KeyRound />
-          受保护的本地备份
+          本地备份
         </h3>
         <p>
           备份聊天记录和设置（不含原文件），只能在本机当前
@@ -112,22 +112,22 @@ export function Backups({ info }: { info: SecurityInfo }) {
         </div>
         <p>
           {info.days
-            ? "仅保留最近 " + info.days + " 天的记录，保留磁盘文件。"
-            : "当前永久保留，可在隐私页修改保留时间。"}
+            ? "保留最近 " + info.days + " 天，不删磁盘文件"
+            : "永久保留，可在隐私页修改"}
         </p>
       </section>
       {action && (
         <div className="security-confirm">
           <p>
             {action === "restore"
-              ? "先在备份旁另存当前数据，再替换聊天、群组和联系人，撤销所有 MCP 会话授权。常用语和设置保留。1.7.0 之前的旧版备份不含消息置顶、提醒和待办，恢复后这三项会清空。已到期的提醒不会再次通知。"
-              : "过期消息和收藏将被删除，建议先备份。"}
+              ? "将替换聊天、群组和联系人并撤销 MCP 授权，当前数据先另存一份。1.7.0 前的备份会清空置顶、提醒和待办。"
+              : "将删除过期消息和收藏，建议先备份"}
           </p>
           <Button variant="outline" onClick={() => ask(undefined)}>
             取消
           </Button>
           <Button onClick={() => run(action)}>
-            {action === "restore" ? "确认并选择备份" : "确认清理"}
+            {action === "restore" ? "选择备份" : "确认清理"}
           </Button>
         </div>
       )}

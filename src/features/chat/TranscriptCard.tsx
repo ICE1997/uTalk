@@ -53,7 +53,7 @@ export function TranscriptCard({ data }: { data: Transcript }) {
             <DialogHeader>
               <DialogTitle>{title}</DialogTitle>
               <DialogDescription>
-                姓名、发送时间和内容由转发人提供。附件请在会话中单独接收。
+                内容由转发人提供，附件需单独接收
               </DialogDescription>
             </DialogHeader>
             <TranscriptRows entries={data.entries} />

@@ -20,8 +20,8 @@ test("MCP 关键词直接创建本机待办，不遮挡新消息", async (t) => 
   await tools.getByRole("checkbox", { name: /wait_for_events/ }).check();
   await tools.locator("summary").click();
   await modal.getByLabel("待办关键词（选填）").fill("请跟进");
-  await modal.getByText(/字直接创建待办/).waitFor();
-  await modal.getByText(/客户端可直接创建本机待办/).waitFor();
+  await modal.getByText(/解锁时收到匹配的消息即创建待办/).waitFor();
+  await modal.getByText(/可直接创建待办/).waitFor();
   await click("授权并生成配置");
   await click("暂不复制");
   await modal.getByText(/关键词规则/).waitFor();

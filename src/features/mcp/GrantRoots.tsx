@@ -27,7 +27,7 @@ export function GrantRoots({
       const path = await mcpApi.pickRoot();
       if (!path) return;
       if (roots.some((p) => p.toLowerCase() === path.toLowerCase())) {
-        report("该目录已添加。");
+        report("该目录已添加");
         return;
       }
       setRoots([...roots, path]);
@@ -54,7 +54,7 @@ export function GrantRoots({
         </Button>
       </div>
       <p className="mcp-caption">
-        客户端可查看目录名并直接发送其中的图片和文件。请选择本地磁盘或移动盘上的子目录，避开含敏感资料的目录。
+        客户端可直接发送目录中的文件，避开含敏感资料的目录。
       </p>
       {roots.map((path) => (
         <div className="mcp-root" key={path}>

@@ -46,25 +46,23 @@ export function ConfigurationCheck({
       {!!ended.length && (
         <p className="mcp-warning">
           「{ended.map((c) => c.name).join("、")}
-          」的授权已到期。请在「编辑授权」中更新有效期。
+          」的授权已到期，在「编辑授权」中续期。
         </p>
       )}
       <p className="mcp-caption">
         {!status.available
           ? isMac
-            ? "未找到 utalk-mcp，请重新安装 uTalk。"
-            : "请将 utalk-mcp.exe 与桌面程序放在同一目录。"
+            ? "未找到 utalk-mcp，需重新安装 uTalk"
+            : "utalk-mcp.exe 需与 uTalk 在同一目录"
           : !status.enabled
-            ? "启用本机 MCP 服务后再尝试连接。"
+            ? "MCP 服务未开启"
             : !status.clients.length
-              ? "请添加受信任的客户端并复制配置。"
+              ? "尚无客户端"
               : ended.length === status.clients.length
-                ? "请先更新授权，再尝试连接。"
+                ? "授权均已到期"
                 : !active.length
-                  ? "请核对客户端的启动路径，发起一次工具调用后刷新。"
-                  : "当前已验证的连接来自 " +
-                    active.map((c) => c.name).join("、") +
-                    "。"}
+                  ? "核对客户端启动路径，调用一次工具后刷新"
+                  : "已连接：" + active.map((c) => c.name).join("、")}
       </p>
     </>
   );

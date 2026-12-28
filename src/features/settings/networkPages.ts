@@ -14,20 +14,19 @@ export type NetworkControls = {
 export const protocols = [
   {
     label: "兼容模式",
-    description: "可连接 uTalk、内网通和飞鸽。",
+    description: "连接 uTalk、内网通和飞鸽",
     nativeOnly: false,
     nwt: true,
   },
   {
     label: "仅内网通",
-    description:
-      "使用内网通原生协议，消息未加密。停用飞鸽互通、uTalk 加密聊天和 uTalk 群。",
+    description: "消息不加密，停用飞鸽和 uTalk 加密聊天、群",
     nativeOnly: true,
     nwt: true,
   },
   {
     label: "关闭内网通",
-    description: "停用内网通原生协议，保留 uTalk 和飞鸽互通。",
+    description: "仅 uTalk 和飞鸽",
     nativeOnly: false,
     nwt: false,
   },

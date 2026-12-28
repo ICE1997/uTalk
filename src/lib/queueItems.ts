@@ -93,14 +93,12 @@ export function canSubmit(person: Contact | undefined, item: Item) {
 
 export function describe(person: Contact | undefined, item: Item) {
   if (item.state === "sending") return "发送中";
-  if (item.state === "unknown") return "结果未知，请核对记录";
+  if (item.state === "unknown") return "结果未知，需核对";
   if (item.state === "changed") {
-    if (item.forwarded) return "原消息或附件已失效，请重新转发";
+    if (item.forwarded) return "原消息已失效，需重新转发";
     if (item.reply != null)
-      return item.images
-        ? "引用或图片已失效，请重新选择"
-        : "引用已失效，请重新选择";
-    return item.images ? "图片已失效，请重新选择" : "源文件已变更，请重新选择";
+      return item.images ? "引用或图片已失效" : "引用已失效";
+    return item.images ? "图片已失效" : "源文件已变更";
   }
   if (item.state === "expired" || expired(item)) return "已过期";
   if (!person) return "未找到原联系人";
@@ -124,7 +122,7 @@ export function editError(item: Item, text: string) {
 function currentRecipient(person: Contact) {
   const current = useSession.getState().peers[person.key];
   if (!current || !sameRecipient(person, current))
-    throw Error("联系人状态已变化，请重新确认");
+    throw Error("联系人状态已变化");
   return current;
 }
 
@@ -144,8 +142,7 @@ export async function saveText(person: Contact, item: Item, text: string) {
 
 export async function submitItem(person: Contact, item: Item) {
   const current = currentRecipient(person);
-  if (!canSubmit(current, item))
-    throw Error("当前无法发送，请检查连接和消息状态");
+  if (!canSubmit(current, item)) throw Error("当前无法发送");
   await outboxApi.submit({
     key: item.key,
     peer: peerInfo(current),

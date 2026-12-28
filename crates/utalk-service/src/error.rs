@@ -16,7 +16,7 @@ pub enum Error {
     Unavailable,
     #[error("原文件已变化，请重新选择")]
     FileChanged,
-    #[error("只能撤回两分钟内自己发送的文字、原生图片或原生群附件")]
+    #[error("只能撤回两分钟内自己发送的消息")]
     RecallDenied,
     #[error("群文字正在提交，请稍后再撤回")]
     Submitting,

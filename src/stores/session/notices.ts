@@ -24,11 +24,12 @@ export function watchNotices(cb: (event: Notice) => void) {
 }
 
 function connectionDescription(peer: Contact) {
-  if (peer.native_chat) return "内网通" + discoveryLabel(peer) + "已连接";
+  if (peer.native_chat)
+    return (
+      "内网通已连接" + (discoveryLabel(peer) && " · " + discoveryLabel(peer))
+    );
   if (!peer.discovery_only) return peer.client + " 已上线";
-  return peer.native_profile
-    ? "已收到内网通名片"
-    : "已发现内网通设备，等待互通";
+  return peer.native_profile ? "已收到内网通名片" : "已发现内网通设备";
 }
 
 function markOffline(

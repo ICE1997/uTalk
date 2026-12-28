@@ -113,10 +113,10 @@ export function ForwardDialog({
           <DialogTitle>转发消息</DialogTitle>
           <DialogDescription>
             {report
-              ? "已提交的消息和附件不会重复提交。送达和接收情况请查看会话。"
+              ? "已提交的不会重复提交"
               : merged
-                ? "合并后保留姓名和时间。内网通及旧客户端显示文字记录。"
-                : "按时间顺序逐条发送，仅转发正文和已选附件。"}
+                ? "内网通和旧客户端收到文字记录"
+                : "按时间顺序逐条发送"}
           </DialogDescription>
         </DialogHeader>
         {report ? (
@@ -232,7 +232,7 @@ export function ForwardDialog({
             )}
             {stale && (
               <p role="alert" className="file-error">
-                接收方已离线或信息有变，请移除后重新选择。
+                接收方已离线或已变化，移除后重选
               </p>
             )}
           </>

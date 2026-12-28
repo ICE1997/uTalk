@@ -181,7 +181,7 @@ test("换址核对后合并历史和文字草稿，取消不会迁移", async (t
     false,
   );
   await click("核对合并");
-  await click("已核对，确认合并");
+  await click("确认合并");
   await page
     .locator(".bubble")
     .getByText("旧地址的记录")
@@ -246,7 +246,7 @@ test("原生签名、状态、按需头像和本地备注相互独立", async (t
   );
   await modal.getByText("忙碌").waitFor();
   assert.equal(await page.getByLabel("备注名").inputValue(), "李工");
-  await click("保存资料");
+  await click("保存");
   await list.getByText("李工").waitFor();
   await page.evaluate(
     (info) =>
@@ -318,7 +318,7 @@ test("部门树逐级折叠、在线筛选和离线时间，原地址备注不�
   await list.getByText("李川").click();
   await click("联系人资料");
   await page.getByLabel("备注名").fill("旧地址备注");
-  await click("保存资料");
+  await click("保存");
   await list.getByText("旧地址备注").waitFor();
   await page.evaluate(() => window.presence("gone"));
   await list.locator(".seen-at").waitFor();
@@ -427,11 +427,11 @@ test("旧版离线名片和部门仍可查看，仅断开后可确认清除", as
   const clear = modal.getByRole("button", { name: "清除本机内网通通讯录" });
   await modal.getByText("本机内网通通讯录 · 1 人").waitFor();
   await modal.getByRole("button", { name: "开始发现" }).click();
-  await modal.getByText("断开连接后可清除。").waitFor();
+  await modal.getByText("断开连接后可清除").waitFor();
   assert.ok(await clear.isDisabled());
   await click("断开连接");
   await clear.click();
-  await modal.getByText(/聊天记录、备注和手动分组会保留/).waitFor();
+  await modal.getByText(/记录、备注和分组保留/).waitFor();
   assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await click("取消");
   const clears = () =>
@@ -503,7 +503,7 @@ test("联系人标签直接进入会话并获得光标，头像打开资料卡",
   await page.getByRole("button", { name: "联系人资料" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByText("192.0.2.12", { exact: false }).waitFor();
-  await dialog.getByText("保存资料").waitFor();
+  await dialog.getByRole("button", { name: "保存", exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 });

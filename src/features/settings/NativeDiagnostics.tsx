@@ -139,7 +139,7 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
       // The backend creates a fresh report. Do not pass the UI log or any names.
       if (await networkApi.exportDiagnostics()) setNotice("脱敏报告已保存");
     } catch (e) {
-      setNotice("保存失败，请重试。" + String(e));
+      setNotice("保存失败：" + String(e));
     } finally {
       setExporting(false);
     }
@@ -252,9 +252,7 @@ export function NativeDiagnostics({ refreshing }: { refreshing: boolean }) {
           </div>
           {showCommands && (
             <p className="hint">
-              {n.tracing
-                ? "停止记录或重连后清空。"
-                : "仅记录方向、命令号、识别状态和次数，不含正文。"}
+              {n.tracing ? "停止或重连后清空" : "仅记录命令号，不含正文"}
             </p>
           )}
           {showCommands &&

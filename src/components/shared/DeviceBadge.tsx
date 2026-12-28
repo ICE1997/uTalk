@@ -174,16 +174,16 @@ export function DeviceBadge({
               <b>{label}</b>
               <p>
                 {blocked
-                  ? "已停止与这台设备收发消息。"
+                  ? "已停止收发"
                   : p.changed
-                    ? "与已验证的设备记录不一致，收发已暂停。请通过其他可信方式核对指纹，在安全设置中处理旧记录。"
+                    ? "与已验证记录不一致，已暂停收发。核对指纹后在安全设置中处理旧记录。"
                     : !key
                       ? p.native_chat
-                        ? "内网通原生连接不提供 uTalk 的端到端加密和设备指纹验证。请勿发送敏感内容。"
-                        : "此设备使用旧版协议，文字、图片和文件均为明文。请勿发送敏感内容。"
+                        ? "内网通连接不加密，勿发敏感内容"
+                        : "旧版协议不加密，勿发敏感内容"
                       : verified
-                        ? "单聊文字、图片与文件使用端到端加密。设备密钥变化时会暂停收发。"
-                        : "单聊使用端到端加密。请与对方当面或通过可信渠道核对完整指纹，确认设备归属。"}
+                        ? "端到端加密，密钥变化时暂停收发"
+                        : "端到端加密，当面核对完整指纹后验证"}
               </p>
             </div>
           </section>
@@ -199,9 +199,7 @@ export function DeviceBadge({
                 void act("trust");
               }}
             >
-              <label htmlFor="verify-end">
-                核对完整指纹后，输入对方指纹末 8 位
-              </label>
+              <label htmlFor="verify-end">输入对方指纹末 8 位</label>
               <div className="flex gap-2">
                 <Input
                   id="verify-end"
@@ -220,7 +218,7 @@ export function DeviceBadge({
           {error && <small role="alert">{error}</small>}
           {blocking ? (
             <div className="security-confirm">
-              <p>拉黑后会中止当前传输。已有聊天记录将保留。</p>
+              <p>将中止当前传输，记录保留</p>
               <Button variant="outline" onClick={() => ask(false)}>
                 取消
               </Button>

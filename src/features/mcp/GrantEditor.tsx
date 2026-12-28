@@ -172,7 +172,7 @@ export function GrantEditor({
       </div>
       {duplicate && (
         <p className="file-error" role="alert">
-          客户端名称已存在，请换一个名称。
+          名称已存在
         </p>
       )}
       <div className="mcp-presets" role="group" aria-label="授权方式">
@@ -197,17 +197,13 @@ export function GrantEditor({
           {quick ? (
             <>
               <strong>仅用于可信客户端</strong>
-              <p>
-                可读全部会话和群成员，单聊、群聊可直发消息和本机文件，无需选择目录或逐条确认。
-              </p>
+              <p>可读全部会话和群成员，可直发消息和任意本机文件，无需确认。</p>
             </>
           ) : (
-            <p>仅可读取全部会话。</p>
+            <p>只读全部会话</p>
           )}
-          <p>包含今后新增的联系人和加入的群聊。</p>
-          {client?.tools && (
-            <p>此方案使用默认工具，保存后将替换自定义工具并清除待办关键词。</p>
-          )}
+          <p>含今后新增的会话</p>
+          {client?.tools && <p>保存后改用默认工具并清除待办关键词</p>}
         </div>
       )}
       <ExpiryEditor
@@ -249,9 +245,7 @@ export function GrantEditor({
               disabled={editingDisabled || (!canSend && !canGroup)}
               change={allowAttach}
             />
-            <p className="mcp-caption">
-              群内 @ 需读取成员。发送附件需开启单聊或群聊直发。
-            </p>
+            <p className="mcp-caption">群内 @ 需读取成员</p>
           </div>
           {canAttach && (
             <div className="mcp-policy mcp-scope">
@@ -262,9 +256,7 @@ export function GrantEditor({
                 disabled={editingDisabled}
               />
               {anyFile && (
-                <p className="mcp-caption">
-                  仅限可信客户端，可按路径直发本机文件。
-                </p>
+                <p className="mcp-caption">可按路径直发任意本机文件</p>
               )}
             </div>
           )}
@@ -280,15 +272,13 @@ export function GrantEditor({
       {custom && (
         <>
           {client?.tools?.length === 0 && tools?.length === 0 && (
-            <p className="mcp-caption">
-              旧授权中的工具已移除，请重新选择工具。开启直发还需勾选对应的发送权限。
-            </p>
+            <p className="mcp-caption">旧授权的工具已移除，需重新选择</p>
           )}
           {((canSend && !granted.direct) ||
             (canGroup && !granted.group) ||
             (canAttach && !granted.attachment)) && (
             <p className="mcp-caption" role="status">
-              部分发送权限缺少对应工具，请检查下方的工具权限。
+              部分发送权限缺少对应工具
             </p>
           )}
           <ToolPicker
@@ -308,16 +298,14 @@ export function GrantEditor({
                 value={keyword}
                 aria-invalid={invalidKeyword}
                 onChange={(e) => changeKeyword(e.target.value)}
-                placeholder="输入 1–32 字，留空关闭规则"
+                placeholder="1–32 字，留空关闭"
               />
               {invalidKeyword && (
                 <p role="alert" className="file-error">
-                  关键词最多 32 字，请移除控制字符。
+                  最多 32 字，不含控制字符
                 </p>
               )}
-              <p className="mcp-caption">
-                解锁时收到匹配的新文字消息，用前 200 字直接创建待办。
-              </p>
+              <p className="mcp-caption">解锁时收到匹配的消息即创建待办</p>
             </div>
           )}
           <div className="mcp-policy mcp-scope">
@@ -328,9 +316,7 @@ export function GrantEditor({
               disabled={editingDisabled}
             />
             {allConversations && (
-              <p className="mcp-caption">
-                包含现有和今后新增的联系人及加入的群聊。
-              </p>
+              <p className="mcp-caption">含今后新增的会话</p>
             )}
           </div>
         </>
@@ -349,14 +335,13 @@ export function GrantEditor({
           <strong>{granted.summary}</strong>
           {(granted.direct || granted.group) && (
             <p>
-              可在授权范围内直接发送
-              {granted.attachment ? "消息和附件" : "消息"}，无需逐条确认。
+              可直接发送{granted.attachment ? "消息和附件" : "消息"}，无需确认
             </p>
           )}
-          {granted.action && <p>客户端可直接创建本机待办。</p>}
+          {granted.action && <p>可直接创建待办</p>}
         </div>
       )}
-      <p className="mcp-caption">可查最近 1–90 天，结果可能发送给云端模型。</p>
+      <p className="mcp-caption">查询结果可能发送给云端模型</p>
       <div className="mcp-actions">
         <Button
           type="button"

@@ -247,9 +247,7 @@ export const PendingFiles = memo(function PendingFiles({
         <DialogContent finalFocus={focus.opener}>
           <DialogHeader>
             <DialogTitle>移除待发附件（{confirm.length}）</DialogTitle>
-            <DialogDescription>
-              停止后续投递，保留本机源文件。
-            </DialogDescription>
+            <DialogDescription>停止投递，源文件保留</DialogDescription>
           </DialogHeader>
           <ul className="text-sm max-h-[35vh] overflow-auto break-all">
             {confirm.map((i) => (

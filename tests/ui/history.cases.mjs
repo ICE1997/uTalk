@@ -108,7 +108,7 @@ test("导出、免打扰、删除确认与移除会话", async (t) => {
   await click("会话设置");
   await entry("清空聊天记录");
   await click("确认清空");
-  await page.getByText("发送第一条消息").waitFor();
+  await page.getByText("暂无消息").waitFor();
 });
 
 test("个人置顶和稍后提醒各自生效，定位、完成与删除同步", async (t) => {
