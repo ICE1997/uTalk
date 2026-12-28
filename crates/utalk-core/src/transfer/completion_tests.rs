@@ -1,5 +1,5 @@
 use super::{FileMeta, Job, Stage};
-use crate::{Addr, Config, Engine, Event, IpMsg, nwt};
+use crate::{Addr, Config, Engine, Event, IpMsg, classic};
 use std::{io, net::Ipv4Addr, sync::Arc};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -13,7 +13,7 @@ fn engine() -> Engine {
         discovery: crate::engine::Discovery::new(
             0,
             Default::default(),
-            nwt::Recovery::new(None, nwt::Role::Legacy),
+            classic::Recovery::new(None, classic::Role::Legacy),
         ),
         diagnostics: Default::default(),
         security: Default::default(),

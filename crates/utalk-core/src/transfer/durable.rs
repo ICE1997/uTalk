@@ -1,7 +1,7 @@
 //! Durable Classic posts. A local group card is journaled before any of
 //! its invitations go out. Every dispatch re-enters the live roster gate.
 use super::checked::Content;
-use super::{CheckedOffer, GroupShare, Stage, Transfer, native, share};
+use super::{CheckedOffer, GroupShare, Stage, Transfer, classic, share};
 use crate::nwt_codec::{group, share::Attachment};
 use crate::{Action, Addr, Engine, Error, Event, Handle, Result, rooms};
 use std::{
@@ -254,7 +254,7 @@ impl Engine {
                         addr,
                         target.member.clone(),
                         source,
-                        native::Destination::File,
+                        classic::Destination::File,
                     )?
                 }
                 Content::Folder(tree) => {

@@ -2,9 +2,10 @@
 //! A sent probe never renews a remote device's lease.
 use super::{Discovery, Role};
 use crate::{
-    Addr, REFRESH, network,
-    nwt_directory::{TTL, Worker},
-    nwt_text::RecentMessages,
+    Addr, REFRESH,
+    classic::directory::{TTL, Worker},
+    classic::text::RecentMessages,
+    network,
 };
 use std::{collections::HashMap, io, net::Ipv4Addr, time::Duration};
 use tokio::{net::UdpSocket, time::Instant};

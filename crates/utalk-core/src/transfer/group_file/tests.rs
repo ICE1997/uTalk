@@ -1,5 +1,5 @@
 use super::{FileAccess, GroupFiles, Source};
-use crate::nwt_streams::{self, IMAGE_BYTES};
+use crate::classic::streams::{self as tcp, IMAGE_BYTES};
 use std::{cell::Cell, collections::HashSet, fs, path::Path, time::Instant};
 
 fn fixture(path: &Path, size: usize) -> Vec<u8> {
@@ -115,7 +115,7 @@ async fn group_image_preparation_benchmark() {
             let start = Instant::now();
             for _ in 0..MEMBERS {
                 let mut source = Source::open(path.clone(), true).await.unwrap();
-                let digest = nwt_streams::image_digest(&mut source.file, source.meta.size)
+                let digest = tcp::image_digest(&mut source.file, source.meta.size)
                     .await
                     .unwrap();
                 legacy.push((source, digest));

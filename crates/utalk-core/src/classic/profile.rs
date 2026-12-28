@@ -1,6 +1,7 @@
 //! Local card updates, session-bound avatar retrieval and remote profile changes.
 use crate::{
-    Action, Addr, Engine, Error, Event, Handle, NativeInfo, OwnCard, Result, Signal, nwt_streams,
+    Action, Addr, Engine, Error, Event, Handle, NativeInfo, OwnCard, Result, Signal,
+    classic::streams as tcp,
 };
 use std::{net::Ipv4Addr, sync::Arc};
 use tokio::sync::oneshot;
@@ -52,8 +53,7 @@ impl Handle {
             rx.await.map_err(|_| Error::Closed)
         };
         let source = resolve().await?;
-        let image =
-            nwt_streams::avatar(source.bind, source.address, source.fid, source.digest).await?;
+        let image = tcp::avatar(source.bind, source.address, source.fid, source.digest).await?;
         if resolve().await? != source {
             return Err(Error::Inactive);
         }

@@ -1,7 +1,7 @@
 //! Resolve one unambiguous live endpoint for a Classic group member.
 use super::current;
 use crate::rooms::{Member, check};
-use crate::{Addr, Engine, Error, Peer, Result, nwt_directory};
+use crate::{Addr, Engine, Error, Peer, Result, classic::directory};
 use std::collections::HashMap;
 
 // A Classic roster has a single UID namespace. Even a peer which cannot
@@ -35,7 +35,7 @@ fn index_claims<'a>(peers: impl Iterator<Item = &'a Peer>) -> HashMap<&'a str, O
 /// journal can retain this proof across requests.
 pub(crate) struct GroupSession<'a> {
     peer: &'a Peer,
-    service: &'a nwt_directory::Worker,
+    service: &'a directory::Worker,
 }
 
 impl<'a> GroupSession<'a> {
@@ -43,7 +43,7 @@ impl<'a> GroupSession<'a> {
         self.peer.addr
     }
 
-    pub(crate) fn file_endpoint(&self, folder: bool) -> Result<(&'a nwt_directory::Worker, u16)> {
+    pub(crate) fn file_endpoint(&self, folder: bool) -> Result<(&'a directory::Worker, u16)> {
         let port = group_port(self.peer, folder).ok_or(Error::Offline)?;
         Ok((self.service, port))
     }

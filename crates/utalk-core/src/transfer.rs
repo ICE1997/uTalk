@@ -3,6 +3,7 @@
 //! `lifecycle` 处理撤回与中断，`completion` 统一结算任务并发出终态事件。
 mod acceptance;
 mod checked;
+pub(super) mod classic;
 mod completion;
 #[cfg(test)]
 mod completion_tests;
@@ -13,7 +14,6 @@ mod group_file;
 mod invitation;
 mod jobs;
 mod lifecycle;
-pub(super) mod native;
 mod peer_stream;
 mod progress;
 mod scheduler;
@@ -31,7 +31,8 @@ pub(crate) use upload::Upload;
 pub use utalk_domain::{GroupShare, Stage, Transfer};
 
 use crate::{
-    Action, Error, Folder, Handle, Result, TransferLimits, bandwidth, nwt_folders, streams,
+    Action, Error, Folder, Handle, Result, TransferLimits, bandwidth,
+    classic::folders as classic_folders, ipmsg::streams,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -110,10 +111,10 @@ pub(super) enum Conflict {
 struct Active {
     accept_token: Option<Arc<()>>,
     conflict: Conflict,
-    native: Option<native::Native>,
+    native: Option<classic::Native>,
     tree: Option<Folder>,
     waiting_share: Option<oneshot::Sender<u64>>,
-    waiting_folder: Option<oneshot::Sender<(TcpStream, nwt_folders::Hello)>>,
+    waiting_folder: Option<oneshot::Sender<(TcpStream, classic_folders::Hello)>>,
     item: Transfer,
     detached: bool,
     since: Instant,

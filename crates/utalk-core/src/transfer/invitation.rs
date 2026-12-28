@@ -1,6 +1,6 @@
 //! IPMsg 邀请先按联系人限流，接收方实际拉取后才进入 TCP 调度队列。
 use super::{Active, Conflict, Pool, Source, Stage, Transfer, Upload};
-use crate::{Addr, Body, Engine, Error, Event, Result, streams};
+use crate::{Addr, Body, Engine, Error, Event, Result, ipmsg::streams};
 use std::path::PathBuf;
 use tokio::time::Instant;
 use utalk_protocol::FileMeta;

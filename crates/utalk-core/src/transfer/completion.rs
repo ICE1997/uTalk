@@ -1,6 +1,6 @@
 //! Terminal transitions are applied once. A transfer can report interruption
 //! to its caller while still retaining a failed Classic card for a later pull.
-use super::{Active, Pool, Stage, Transfer, failure, native::Native};
+use super::{Active, Pool, Stage, Transfer, classic::Native, failure};
 use crate::{Engine, Event};
 use std::io;
 use utalk_domain::TransferFailure;

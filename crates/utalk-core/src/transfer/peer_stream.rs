@@ -1,7 +1,10 @@
 //! IPMsg 文件拉取及 uTalk 安全通道的文件、文件夹传输。
 //! 原生内网通的下载交给 native 模块处理。
 use super::{Active, Job, Stage};
-use crate::{Body, Engine, Error, Packet, Result, nwt_folders, resume, secure, streams};
+use crate::{
+    Body, Engine, Error, Packet, Result, classic::folders as classic_folders, ipmsg::streams,
+    resume, secure,
+};
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
@@ -115,7 +118,7 @@ impl Engine {
             self.enqueue(uid.clone(), async move {
                 Job::Done(
                     uid,
-                    nwt_folders::upload(stream, packet.to_string(), folder, count)
+                    classic_folders::upload(stream, packet.to_string(), folder, count)
                         .await
                         .map(|_| None),
                 )

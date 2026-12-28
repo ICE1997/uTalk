@@ -1,18 +1,14 @@
 //! Public API for the communication engine. The actor owns each live session.
 mod bandwidth;
+mod classic;
 pub mod diagnostics;
 mod engine;
 mod folders;
+mod ipmsg;
 pub mod network;
-mod nwt;
-mod nwt_directory;
-mod nwt_folders;
-mod nwt_streams;
-mod nwt_text;
 mod resume;
 pub mod rooms;
 pub mod secure;
-mod streams;
 mod transfer;
 
 pub use bandwidth::TransferLimits;
@@ -52,7 +48,7 @@ pub fn publish_download(
     tmp: tempfile::TempPath,
     name: &str,
 ) -> std::io::Result<std::path::PathBuf> {
-    streams::publish(tmp, name, transfer::Conflict::Rename)
+    ipmsg::streams::publish(tmp, name, transfer::Conflict::Rename)
 }
 
 type Addr = SocketAddrV4;

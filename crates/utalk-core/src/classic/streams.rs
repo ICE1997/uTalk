@@ -1,6 +1,6 @@
 //! Direct Classic file and inline image transport. Control frames use ENet,
 //! bytes flow only on an explicitly offered or accepted TCP connection.
-use super::{Addr, Ipv4Addr, resume, secure, streams::Counter};
+use crate::{Addr, Ipv4Addr, ipmsg::streams::Counter, resume, secure};
 use md5::{Digest, Md5};
 use std::{io, path::Path, time::Duration};
 use tempfile::{NamedTempFile, TempPath};
@@ -54,11 +54,11 @@ async fn send(tcp: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
     timeout(IDLE, tcp.write_all(bytes)).await?
 }
 
-pub(super) enum Request {
+pub(crate) enum Request {
     File(u64),
-    Folder(crate::nwt_folders::Hello),
+    Folder(crate::classic::folders::Hello),
 }
-pub(super) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Request)> {
+pub(crate) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Request)> {
     let b = timeout(Duration::from_secs(5), async {
         let len = tcp.read_u32().await?;
         let family = tcp.read_u32().await?;
@@ -71,7 +71,10 @@ pub(super) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Reque
     })
     .await??;
     if b.len() == 684 {
-        return Ok((tcp, Request::Folder(crate::nwt_folders::Hello::parse(&b)?)));
+        return Ok((
+            tcp,
+            Request::Folder(crate::classic::folders::Hello::parse(&b)?),
+        ));
     }
     let id = field(&b, 52);
     if id == 0 {
@@ -80,13 +83,13 @@ pub(super) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Reque
     Ok((tcp, Request::File(id)))
 }
 #[cfg(test)]
-pub(super) async fn request(tcp: TcpStream) -> io::Result<(TcpStream, u64)> {
+pub(crate) async fn request(tcp: TcpStream) -> io::Result<(TcpStream, u64)> {
     match incoming(tcp).await? {
         (tcp, Request::File(id)) => Ok((tcp, id)),
         _ => Err(invalid()),
     }
 }
-pub(super) async fn upload(
+pub(crate) async fn upload(
     mut tcp: TcpStream,
     file: impl Into<crate::transfer::Upload>,
     fid: u64,
@@ -128,12 +131,12 @@ fn image_type(bytes: &[u8]) -> io::Result<&'static str> {
         Err(io::Error::other("不支持的原生图片格式"))
     }
 }
-pub(super) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 16]> {
+pub(crate) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 16]> {
     read_image(file, size, None).await
 }
 
 // Copy while hashing. Nothing is made visible in the destination directory.
-pub(super) async fn snapshot_image(file: &mut File, size: u64) -> io::Result<(File, [u8; 16])> {
+pub(crate) async fn snapshot_image(file: &mut File, size: u64) -> io::Result<(File, [u8; 16])> {
     let mut snapshot = File::from_std(tokio::task::spawn_blocking(tempfile::tempfile).await??);
     let digest = read_image(file, size, Some(&mut snapshot)).await?;
     snapshot.flush().await?;
@@ -205,7 +208,7 @@ async fn chunk(tcp: &mut TcpStream, fid: u64, size: u64, offset: u64) -> io::Res
     Ok(b)
 }
 
-pub(super) async fn send_avatar(mut tcp: TcpStream, fid: u64, data: &[u8]) -> io::Result<()> {
+pub(crate) async fn send_avatar(mut tcp: TcpStream, fid: u64, data: &[u8]) -> io::Result<()> {
     let size = data.len() as u64;
     timeout(Duration::from_secs(6), async {
         send(&mut tcp, &header(2, 108, &[fid, size, 0])).await?;
@@ -223,7 +226,7 @@ pub(super) async fn send_avatar(mut tcp: TcpStream, fid: u64, data: &[u8]) -> io
     })
     .await?
 }
-pub(super) async fn avatar(
+pub(crate) async fn avatar(
     bind: Ipv4Addr,
     addr: Addr,
     fid: u64,
@@ -249,12 +252,12 @@ pub(super) async fn avatar(
     .await?
 }
 
-pub(super) struct Download {
+pub(crate) struct Download {
     pub path: TempPath,
     pub size: u64,
     pub extension: Option<&'static str>,
 }
-pub(super) async fn download(
+pub(crate) async fn download(
     bind: Ipv4Addr,
     addr: Addr,
     dir: &Path,

@@ -122,7 +122,7 @@ impl Engine {
                 || post.text.clone(),
                 |q| format!("「{}：{}」\n{}", q.name, q.excerpt, post.text),
             );
-            if !crate::nwt_text::valid_text(&text) {
+            if !crate::classic::text::valid_text(&text) {
                 return Err(Error::Room("原生群文字须为 1 至 4096 字，包含引用"));
             }
             TextBody::Classic(crate::nwt_codec::group::document(

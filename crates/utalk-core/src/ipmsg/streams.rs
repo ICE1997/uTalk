@@ -284,7 +284,7 @@ pub async fn download(
     Ok(path)
 }
 
-pub(super) fn publish(
+pub(crate) fn publish(
     mut tmp: TempPath,
     name: &str,
     conflict: crate::transfer::Conflict,

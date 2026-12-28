@@ -1,8 +1,8 @@
 //! Prepare and submit a single direct document containing text and images.
 use super::{Destination, packet_id};
 use crate::{
-    Addr, Direct, Engine, Error, Event, Handle, Quote, Result, nwt_codec as codec,
-    nwt_streams as tcp, nwt_text, rooms, transfer::Source,
+    Addr, Direct, Engine, Error, Event, Handle, Quote, Result, classic::streams as tcp,
+    classic::text, nwt_codec as codec, rooms, transfer::Source,
 };
 
 pub(crate) enum Prepared {
@@ -43,8 +43,8 @@ impl Handle {
                     total += content.chars().count();
                     if !mentions.is_empty()
                         || text.trim().is_empty()
-                        || !nwt_text::valid_text(content)
-                        || total > nwt_text::MAX_TEXT
+                        || !text::valid_text(content)
+                        || total > text::MAX_TEXT
                     {
                         return Err(Error::Room(
                             "原生图文最多 4096 字（含引用），请检查文字内容",

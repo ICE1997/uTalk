@@ -2,9 +2,9 @@
 //! channel between uTalk peers. The latter never opens a plaintext listener.
 use crate::{
     folders::{self, Folder, Names, invalid},
+    ipmsg::streams::Counter,
     resume,
     secure::Link,
-    streams::Counter,
 };
 use std::{
     io,
@@ -455,8 +455,8 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let dest = tmp.path().to_owned();
             let recv = tokio::spawn(async move {
-                let (t, request) = crate::nwt_streams::incoming(stream).await?;
-                let crate::nwt_streams::Request::Folder(h) = request else {
+                let (t, request) = crate::classic::streams::incoming(stream).await?;
+                let crate::classic::streams::Request::Folder(h) = request else {
                     panic!()
                 };
                 download(

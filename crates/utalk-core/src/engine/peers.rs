@@ -1,5 +1,5 @@
 //! Session membership and peer expiry. Only this module inserts or removes route keys.
-use crate::{Addr, Engine, Event, Peer, REFRESH, nwt_directory};
+use crate::{Addr, Engine, Event, Peer, REFRESH, classic::directory};
 use std::{
     collections::HashMap,
     ops::Index,
@@ -208,7 +208,7 @@ impl Peers {
             .iter()
             .filter_map(|(&addr, (peer, last))| {
                 let expiry = if peer.discovery_only {
-                    nwt_directory::TTL + Duration::from_secs(10)
+                    directory::TTL + Duration::from_secs(10)
                 } else {
                     REFRESH * 3 + Duration::from_secs(10)
                 };

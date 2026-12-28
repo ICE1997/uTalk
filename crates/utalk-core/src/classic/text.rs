@@ -6,11 +6,11 @@ use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-pub(super) use utalk_protocol::nwt::codec::{MAX_TEXT, valid_text};
+pub(crate) use utalk_protocol::nwt::codec::{MAX_TEXT, valid_text};
 pub(crate) const RECEIPT_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
-pub(super) struct RecentMessages {
+pub(crate) struct RecentMessages {
     // Some Classic clients restart the counter after reconnecting. Distinguish
     // different bodies without retaining a second copy of the conversation.
     entries: HashMap<(String, u64, u64), Instant>,
@@ -21,7 +21,7 @@ impl RecentMessages {
             .retain(|_, received| now.duration_since(*received) < Duration::from_secs(120));
     }
 
-    pub(super) fn accept(
+    pub(crate) fn accept(
         &mut self,
         uid: &str,
         id: u64,
@@ -43,7 +43,7 @@ impl RecentMessages {
 }
 
 impl Engine {
-    pub(super) fn send_native(
+    pub(crate) fn send_native(
         &mut self,
         addr: Addr,
         uid: &str,
@@ -100,7 +100,7 @@ impl Engine {
         Ok(id)
     }
 
-    pub(super) fn native_receipt(&mut self, addr: Addr, id: u64, delivered: bool) {
+    pub(crate) fn native_receipt(&mut self, addr: Addr, id: u64, delivered: bool) {
         if self.messaging.receipts.resolve_native(addr, id, delivered) {
             (self.emit)(if delivered {
                 Event::Delivered { addr, id }
@@ -113,7 +113,7 @@ impl Engine {
         }
     }
 
-    pub(super) fn disable_native_chat(&mut self, target: Option<Addr>) {
+    pub(crate) fn disable_native_chat(&mut self, target: Option<Addr>) {
         self.classic_lost(target);
         self.stop_native_files(target);
         for (peer, _) in self.peers.values_mut() {

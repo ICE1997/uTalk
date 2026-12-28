@@ -1,7 +1,7 @@
 //! Engine transitions for probes, network changes and loss of a contact.
 //! Native and IPMsg reachability have separate lifetimes.
 use super::Role;
-use crate::{Addr, Client, Engine, Event, Peer, Signal, Stage, nwt_directory::TTL};
+use crate::{Addr, Client, Engine, Event, Peer, Signal, Stage, classic::directory::TTL};
 use tokio::time::Instant;
 use utalk_protocol::nwt::Presence as Beacon;
 

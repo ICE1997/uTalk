@@ -1,8 +1,9 @@
 //! Start and recover native listeners independently from the primary socket.
 use super::Discovery;
 use crate::{
-    Addr, Config, Engine, Event, OwnCard, PORT, Signal, diagnostics,
-    nwt_directory::{Settings, TTL, Worker},
+    Addr, Config, Engine, Event, OwnCard, PORT, Signal,
+    classic::directory::{Settings, TTL, Worker},
+    diagnostics,
 };
 use std::{
     io,

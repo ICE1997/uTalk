@@ -2,7 +2,7 @@
 //! public. No application data is accepted or sent during the handshake.
 use crate::{
     Action, Addr, Body, Client, Config, Engine, Error, Event, ExpectedIdentity, Handle, MAX_PACKET,
-    Peer, Result, Services, Stage, launch, rooms, streams,
+    Peer, Result, Services, Stage, ipmsg::streams, launch, rooms,
 };
 use serde::Deserialize;
 use serde::Serialize;

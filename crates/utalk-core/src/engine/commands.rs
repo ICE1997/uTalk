@@ -3,7 +3,7 @@
 use super::Engine;
 use crate::{
     Addr, CheckedOffer, Error, Event, Folder, GroupTarget, OwnCard, Peer, Quote, Result, Transfer,
-    TransferLimits, diagnostics, nwt, rooms, secure, transfer,
+    TransferLimits, classic, diagnostics, rooms, secure, transfer,
 };
 use std::{ops::ControlFlow, path::PathBuf};
 use tokio::sync::oneshot;
@@ -60,7 +60,7 @@ pub(crate) enum Direct {
     },
     NativeRich {
         device: String,
-        parts: Vec<transfer::native::Prepared>,
+        parts: Vec<transfer::classic::Prepared>,
     },
     Offer {
         user: String,
@@ -88,7 +88,7 @@ pub(crate) enum Action {
     Profile(OwnCard),
     Trace(bool),
     Inspect(oneshot::Sender<diagnostics::Snapshot>),
-    NativeAvatar(Addr, String, oneshot::Sender<nwt::AvatarSource>),
+    NativeAvatar(Addr, String, oneshot::Sender<classic::AvatarSource>),
     Policy(secure::Policy),
     Space(Box<rooms::Command>),
     Discover,

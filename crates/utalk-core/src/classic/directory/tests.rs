@@ -469,9 +469,10 @@ async fn directory_loopback_standalone_without_ipmsg() {
 // Construct the wire bytes independently of uTalk's uploader.
 async fn interrupted_single_file(listener: &TcpListener, fid: u64, bytes: &[u8], modified: u64) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (mut socket, requested) = crate::nwt_streams::request(listener.accept().await.unwrap().0)
-        .await
-        .unwrap();
+    let (mut socket, requested) =
+        crate::classic::streams::request(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
     assert_eq!(requested, fid);
     let mut hello = [0; 108];
     hello[..12].copy_from_slice(&[0, 0, 0, 108, 0, 0, 0, 1, 0, 0, 0, 2]);
@@ -493,7 +494,7 @@ async fn interrupted_single_file(listener: &TcpListener, fid: u64, bytes: &[u8],
 }
 
 async fn native_files(standalone: bool) {
-    use super::super::nwt_streams as tcp;
+    use crate::classic::streams as tcp;
     use md5::{Digest, Md5};
     use tokio::fs::File;
     let a = Ipv4Addr::LOCALHOST;

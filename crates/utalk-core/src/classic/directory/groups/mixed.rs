@@ -132,7 +132,7 @@ impl Node {
         let (name, data): (&str, &[u8]) = if image {
             (
                 "群图片.png",
-                include_bytes!("../../../../../src-tauri/icons/icon.png"),
+                include_bytes!("../../../../../../src-tauri/icons/icon.png"),
             )
         } else {
             ("群文件.bin", b"mixed room payload")

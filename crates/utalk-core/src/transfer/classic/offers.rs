@@ -1,8 +1,10 @@
 //! Create outgoing offers only after resolving the live endpoint.
 use super::{Destination, Native, Prepared, packet_id};
 use crate::{
-    Action, Addr, Direct, Engine, Error, Event, Handle, Peer, Result, nwt_codec as codec,
-    nwt_streams as tcp, nwt_text,
+    Action, Addr, Direct, Engine, Error, Event, Handle, Peer, Result,
+    classic::streams as tcp,
+    classic::text,
+    nwt_codec as codec,
     transfer::{GroupFile, Source, Transfer, Upload},
 };
 use std::path::PathBuf;
@@ -43,7 +45,7 @@ impl Handle {
                     None
                 };
                 if let Some(text) = caption {
-                    if !nwt_text::valid_text(&text) {
+                    if !text::valid_text(&text) {
                         return Err(Error::File);
                     }
                     Direct::NativeRich {

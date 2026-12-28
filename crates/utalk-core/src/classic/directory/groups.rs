@@ -103,8 +103,8 @@ async fn checkpoint(
     data: &[u8],
 ) {
     use crate::{
+        ipmsg::streams::Counter,
         resume::{Cache, Source},
-        streams::Counter,
     };
     let mut cache = Cache::new(out, Counter::default().with_source(Source::Classic(sender))).await;
     let (file, path) = tempfile::NamedTempFile::new_in(out).unwrap().into_parts();
@@ -135,7 +135,7 @@ async fn selected_documents(
     let path = dir.path().join("示例.png");
     std::fs::write(
         &path,
-        include_bytes!("../../../../src-tauri/icons/icon.png"),
+        include_bytes!("../../../../../src-tauri/icons/icon.png"),
     )
     .unwrap();
     let parts = || {
@@ -791,7 +791,7 @@ async fn directory_loopback_live_card_and_photo() {
         user.discover().await.unwrap();
         live(&mut left).await;
         live(&mut right).await;
-        let bytes = include_bytes!("../../../../src-tauri/icons/icon.png");
+        let bytes = include_bytes!("../../../../../src-tauri/icons/icon.png");
         owner
             .update_card(1, "研发 & 测试".into(), Some(bytes.to_vec()))
             .await
@@ -911,7 +911,7 @@ async fn directory_loopback_direct_retrieve_both_directions() {
         let path = dir.path().join("test.png");
         std::fs::write(
             &path,
-            include_bytes!("../../../../src-tauri/icons/icon.png"),
+            include_bytes!("../../../../../src-tauri/icons/icon.png"),
         )
         .unwrap();
         let text = |s: &str| rooms::Inline::Text {
@@ -1100,7 +1100,7 @@ async fn roundtrip() {
     );
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.png");
-    let image = include_bytes!("../../../../src-tauri/icons/icon.png");
+    let image = include_bytes!("../../../../../src-tauri/icons/icon.png");
     std::fs::write(&path, image).unwrap();
     // File and folder cards stay in their room, even in opposite directions.
     let root = dir.path().join("设计 & 文档");

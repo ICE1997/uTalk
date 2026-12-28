@@ -1,17 +1,17 @@
 //! Discovery state outlives individual native listeners and reconnect attempts.
-use crate::{Addr, OwnCard, nwt};
+use crate::{Addr, OwnCard, classic};
 use std::collections::HashSet;
 
 pub(crate) struct Discovery {
     pub(crate) card: OwnCard,
-    pub(crate) recovery: nwt::Recovery,
-    pub(crate) native: Option<nwt::Discovery>,
+    pub(crate) recovery: classic::Recovery,
+    pub(crate) native: Option<classic::Discovery>,
     pub(crate) port: u16,
     local: HashSet<Addr>,
 }
 
 impl Discovery {
-    pub(crate) fn new(port: u16, local: HashSet<Addr>, recovery: nwt::Recovery) -> Self {
+    pub(crate) fn new(port: u16, local: HashSet<Addr>, recovery: classic::Recovery) -> Self {
         Self {
             port,
             local,

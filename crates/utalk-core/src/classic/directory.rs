@@ -1,6 +1,6 @@
 //! The ENet host lives on one thread. Both queues are bounded, and shutdown
 //! never waits for the engine to drain its event queue.
-use super::nwt_codec::{self as codec, Payload, Session};
+use crate::nwt_codec::{self as codec, Payload, Session};
 use crate::{Addr, Error, MAX_PEERS, OwnCard, Result, Signal, diagnostics};
 #[cfg(test)]
 use crate::{
@@ -28,9 +28,9 @@ use tokio::{
 use utalk_protocol::nwt::{self as wire, TRANSPORT};
 
 const SLOTS: usize = 64;
-pub(super) const TTL: Duration = Duration::from_secs(110);
+pub(crate) const TTL: Duration = Duration::from_secs(110);
 
-pub(super) struct Settings {
+pub(crate) struct Settings {
     pub diagnostics: diagnostics::History,
     pub bind: Ipv4Addr,
     pub device: [u8; 32],
@@ -39,7 +39,7 @@ pub(super) struct Settings {
     pub department: String,
     pub port: u16,
 }
-pub(super) struct NativeEvent {
+pub(crate) struct NativeEvent {
     pub ip: Ipv4Addr,
     pub uid: String,
     pub payload: Payload,
@@ -66,7 +66,7 @@ enum Command {
     Reset,
 }
 
-pub(super) struct Worker {
+pub(crate) struct Worker {
     requests: pipe::SyncSender<Command>,
     answers: mpsc::Receiver<NativeEvent>,
     pub active: Arc<AtomicBool>,
