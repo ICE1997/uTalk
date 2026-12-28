@@ -199,7 +199,7 @@ fn render(m: &Message, options: &Export) -> String {
             q.excerpt
         ));
     }
-    body.push_str(&m.text);
+    body.push_str(&utalk_domain::faces::flatten(&m.text));
     if options.html {
         format!(
             "<article><small>{stamp} · {}</small><p>{}</p></article>\n",

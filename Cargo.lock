@@ -5557,6 +5557,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "utalk-core",
+ "utalk-domain",
  "utalk-mcp-contract",
  "utalk-service",
  "utalk-storage",
