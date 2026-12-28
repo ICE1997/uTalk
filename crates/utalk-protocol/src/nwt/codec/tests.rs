@@ -292,6 +292,20 @@ fn supported_parts_only() {
             parts: vec![Part::Text("「同事：@李川 资料」\n收到\n谢谢".into())]
         }]
     );
+    // Classic's built-in faces arrive as md5 images. Keep the message so it
+    // is acknowledged instead of reported as lost.
+    assert_eq!(
+        s.receive(
+            "",
+            raw(json!([{"img":{"t":"md5","v":"0123456789abcdef0123456789abcdef"}},{"txt":"好"},{"img":{"t":"p2p","v":"x"}}]))
+        )
+        .unwrap(),
+        [Payload::Message {
+            message: 3,
+            document: None,
+            parts: vec![Part::Text("[表情]好[图片]".into())]
+        }]
+    );
     let picture = json!({"img":{"t":"feihu","v":"4|0123456789abcdef0123456789abcdef"}});
     for invalid in [
         json!([{"txt":"前文"},picture,picture]),

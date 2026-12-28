@@ -213,6 +213,20 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
             return None;
         }
         if let Some(img) = part.get("img") {
+            // 3.4.3055 also knows "md5" (its built-in faces, referenced by
+            // digest and drawn from its own assets) and "p2p". uTalk has neither
+            // asset, so it keeps the message and names what was there.
+            match img["t"].as_str() {
+                Some("md5") => {
+                    text.push_str("[表情]");
+                    continue;
+                }
+                Some("p2p") => {
+                    text.push_str("[图片]");
+                    continue;
+                }
+                _ => {}
+            }
             if img["t"] != "feihu" || images.len() >= 16 {
                 return None;
             }
