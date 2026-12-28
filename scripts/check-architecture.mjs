@@ -31,7 +31,6 @@ export const allowed = {
     "utalk-core",
     "utalk-storage",
     "utalk-service",
-    "utalk-mcp-contract",
     "utalk-mcp-host",
   ],
 };

@@ -7,9 +7,9 @@ use utalk_core::Stage;
 use utalk_storage::{History, TransferRecord};
 
 use utalk_service::attachments;
-pub(crate) use utalk_service::attachments::IMAGE_LIMIT;
 #[cfg(test)]
 use utalk_service::attachments::previewable;
+pub(crate) use utalk_service::attachments::{IMAGE_LIMIT, preview_type, valid_png};
 
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -185,18 +185,6 @@ async fn copy_to(source: PathBuf, path: PathBuf) -> Result<PathBuf, String> {
     output.sync_all().await.map_err(error)?;
     drop(output);
     utalk_core::publish_download(tmp, name).map_err(error)
-}
-
-fn valid_png(data: &[u8]) -> bool {
-    if data.len() < 33
-        || data.len() > IMAGE_LIMIT
-        || !data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
-    {
-        return false;
-    }
-    let w = u32::from_be_bytes(data[16..20].try_into().unwrap());
-    let h = u32::from_be_bytes(data[20..24].try_into().unwrap());
-    w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * h <= 32_000_000
 }
 
 pub(crate) fn decode_image(data: &str) -> Result<Vec<u8>, String> {
@@ -469,28 +457,6 @@ pub(crate) async fn preview_path(path: PathBuf) -> Result<String, String> {
     ))
 }
 
-pub(crate) fn preview_type(data: &[u8]) -> Option<&'static str> {
-    use imagesize::ImageType;
-    if data.len() > IMAGE_LIMIT {
-        return None;
-    }
-    let kind = imagesize::image_type(data).ok()?;
-    let size = imagesize::blob_size(data).ok()?;
-    if size.width == 0
-        || size.height == 0
-        || size.width > 16384
-        || size.height > 16384
-        || size.width * size.height > 32_000_000
-    {
-        return None;
-    }
-    match kind {
-        ImageType::Png if valid_png(data) => Some("png"),
-        ImageType::Jpeg => Some("jpeg"),
-        ImageType::Webp => Some("webp"),
-        _ => None,
-    }
-}
 #[tauri::command]
 pub(crate) async fn adjacent_images(
     db: State<'_, History>,

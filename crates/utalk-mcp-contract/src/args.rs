@@ -74,6 +74,17 @@ fn valid_text(s: &str, limit: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= limit && !s.contains('\0')
 }
 
+/// The part after the root of a local absolute path: a drive letter on
+/// Windows, `/` elsewhere.
+fn absolute(path: &str) -> Option<&str> {
+    if cfg!(windows) {
+        matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+            .then(|| &path[3..])
+    } else {
+        path.strip_prefix('/')
+    }
+}
+
 // Check syntax here. The desktop enforces the client's actual grant and validates handles.
 fn valid_path(path: &str, scoped: bool) -> bool {
     if path.chars().count() > MAX_PATH_CHARS {
@@ -81,9 +92,8 @@ fn valid_path(path: &str, scoped: bool) -> bool {
     }
     let relative = if scoped {
         path
-    } else if matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
-    {
-        &path[3..]
+    } else if let Some(rest) = absolute(path) {
+        rest
     } else {
         return false;
     };
@@ -387,7 +397,12 @@ mod tests {
             args.extend(object(extra));
             SendAttachment::parse(&args).is_some()
         };
-        assert!(attach(json!({"path":"D:/资料/a.pdf"})));
+        let absolute = if cfg!(windows) {
+            "D:/资料/a.pdf"
+        } else {
+            "/资料/a.pdf"
+        };
+        assert!(attach(json!({"path":absolute})));
         assert!(!attach(json!({"path":"资料/a.pdf"})));
         assert!(attach(json!({"path":"资料/a.pdf","root_id":id})));
         assert!(!attach(json!({"path":"资料/../a.pdf","root_id":id})));

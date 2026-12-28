@@ -187,6 +187,42 @@ pub fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
                 .is_some_and(supported_image_extension))
 }
 
+/// A PNG header within the preview bounds.
+pub fn valid_png(data: &[u8]) -> bool {
+    if data.len() < 33
+        || data.len() > IMAGE_LIMIT
+        || !data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+    {
+        return false;
+    }
+    let w = u32::from_be_bytes(data[16..20].try_into().unwrap());
+    let h = u32::from_be_bytes(data[20..24].try_into().unwrap());
+    w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * h <= 32_000_000
+}
+
+/// The MIME subtype of a supported, bounded image.
+pub fn preview_type(data: &[u8]) -> Option<&'static str> {
+    use imagesize::ImageType;
+    if data.len() > IMAGE_LIMIT {
+        return None;
+    }
+    let kind = imagesize::image_type(data).ok()?;
+    let size = imagesize::blob_size(data).ok()?;
+    if size.width == 0
+        || size.height == 0
+        || size.width > 16384
+        || size.height > 16384
+        || size.width * size.height > 32_000_000
+    {
+        return None;
+    }
+    match kind {
+        ImageType::Png if valid_png(data) => Some("png"),
+        ImageType::Jpeg => Some("jpeg"),
+        ImageType::Webp => Some("webp"),
+        _ => None,
+    }
+}
 fn supported_image_extension(ext: &std::ffi::OsStr) -> bool {
     ["png", "jpg", "jpeg", "webp"]
         .iter()

@@ -121,7 +121,7 @@ fn main() {
                 }
             };
             app.manage(tauri::async_runtime::block_on(async {
-                mcp::Bridge::open(&dir, db.clone(), &vault)
+                mcp::open(&dir, db.clone(), &vault)
             }));
             app.manage(vault);
             app.manage(db);
@@ -131,15 +131,15 @@ fn main() {
             app.state::<tray::Tray>().configure(close, notify);
             tray::install(app.handle())?;
             tauri::async_runtime::block_on(tray::refresh(app.handle(), false));
-            tauri::async_runtime::spawn(mcp::drafts::monitor(app.handle().clone()));
+            tauri::async_runtime::spawn(mcp::monitor(app.handle().clone()));
             tauri::async_runtime::spawn(personal::monitor(app.handle().clone()));
             tauri::async_runtime::spawn(outbox::monitor(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(security::guard(tauri::generate_handler![
-            mcp::attachments::mcp_pick_root,
-            mcp::drafts::mcp_sends,
-            mcp::drafts::mcp_retry_send,
+            mcp::mcp_pick_root,
+            mcp::mcp_sends,
+            mcp::mcp_retry_send,
             mcp::mcp_status,
             mcp::mcp_toggle,
             mcp::mcp_grant,
