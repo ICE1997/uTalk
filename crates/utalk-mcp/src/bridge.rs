@@ -218,13 +218,13 @@ fn same_installation(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) ->
 
 #[cfg(windows)]
 fn address(endpoint: &str) -> String {
-    utalk_domain::ipc::mcp_pipe(endpoint)
+    utalk_mcp_contract::ipc::mcp_pipe(endpoint)
 }
 
 /// Shared with the desktop listener so both always agree on the path.
 #[cfg(target_os = "macos")]
 fn address(endpoint: &str) -> String {
-    utalk_domain::ipc::mcp_socket(endpoint)
+    utalk_mcp_contract::ipc::mcp_socket(endpoint)
         .to_string_lossy()
         .into_owned()
 }

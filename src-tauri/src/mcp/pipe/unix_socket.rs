@@ -32,9 +32,9 @@ impl Client {
     }
 }
 
-/// The path is shared with `utalk-mcp` through `utalk_domain::ipc`.
+/// The path is shared with `utalk-mcp` through `utalk_mcp_contract::ipc`.
 pub(crate) fn address(endpoint: &str) -> io::Result<PathBuf> {
-    let path = utalk_domain::ipc::mcp_socket(endpoint);
+    let path = utalk_mcp_contract::ipc::mcp_socket(endpoint);
     // sockaddr_un.sun_path holds 104 bytes including the terminator.
     if path.as_os_str().len() >= 104 {
         return Err(io::Error::other("临时目录路径过长，无法创建 MCP 套接字"));

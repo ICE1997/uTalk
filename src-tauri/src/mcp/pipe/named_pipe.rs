@@ -122,7 +122,7 @@ fn server(name: &str, sddl: &[u16], first: bool) -> io::Result<NamedPipeServer> 
 }
 
 pub(crate) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<()>> {
-    let name = utalk_domain::ipc::mcp_pipe(endpoint);
+    let name = utalk_mcp_contract::ipc::mcp_pipe(endpoint);
     let acl = descriptor()?;
     let mut listener = server(&name, &acl, true)?;
     // The first instance already owns the name. Later failures concern one

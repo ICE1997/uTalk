@@ -5415,6 +5415,7 @@ dependencies = [
  "tokio",
  "utalk-core",
  "utalk-domain",
+ "utalk-mcp-contract",
  "utalk-service",
  "utalk-storage",
  "uuid",
@@ -5460,7 +5461,6 @@ dependencies = [
 name = "utalk-domain"
 version = "1.8.0"
 dependencies = [
- "libc",
  "serde",
  "serde_json",
 ]
@@ -5475,9 +5475,18 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "utalk-domain",
+ "utalk-mcp-contract",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "utalk-mcp-contract"
+version = "1.8.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
