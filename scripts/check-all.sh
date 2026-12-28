@@ -12,6 +12,8 @@ step cargo fmt --all --check
 step cargo clippy --workspace --all-targets --locked -- -D warnings
 step cargo test --workspace --locked
 step pnpm check:frontend
+# src/types/generated must match the Rust IPC types (pnpm gen:types).
+step pnpm check:types
 step pnpm build
 step pnpm test:ui
 # The macOS app renders in WKWebView, so also run the UI tests in WebKit there.

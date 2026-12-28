@@ -536,7 +536,7 @@ pnpm desktop
 
 单独执行 `pnpm dev` 仅预览界面，浏览器不提供 UDP 通信。若使用系统 Rust，可直接运行 Cargo 和 pnpm。
 
-提交或发布前运行 `pnpm check`，它在 Windows 上调用 `scripts/check-all.ps1`（Windows PowerShell 5.1 或 PowerShell 7），在 macOS 和 Linux 上调用 `scripts/check-all.sh`。两者依次运行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`、`pnpm check:frontend`、`pnpm build` 和 `pnpm test:ui`，遇到第一个失败即停止。Windows 版另运行依赖边界检查 `scripts/check-architecture.ps1`，macOS 另以 `UTALK_BROWSER=webkit` 再跑一遍界面测试。仓库没有托管 CI，请在本机运行。
+提交或发布前运行 `pnpm check`，它在 Windows 上调用 `scripts/check-all.ps1`（Windows PowerShell 5.1 或 PowerShell 7），在 macOS 和 Linux 上调用 `scripts/check-all.sh`。两者依次运行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`、`pnpm check:frontend`、`pnpm check:types`（生成的 IPC 类型是否最新）、`pnpm build` 和 `pnpm test:ui`，遇到第一个失败即停止。Windows 版另运行依赖边界检查 `scripts/check-architecture.ps1`，macOS 另以 `UTALK_BROWSER=webkit` 再跑一遍界面测试。仓库没有托管 CI，请在本机运行。
 
 以下为单独的检查和专项测试（Windows PowerShell）：
 

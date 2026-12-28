@@ -24,7 +24,9 @@
 2. 同时影响消息、联系人和传输进度的数据用一次状态更新提交。切换会话、重新连接或断开时，让旧的分页请求失效。接收结果和处理异常前都要确认请求仍然有效。
 3. 组件订阅需要展示的字段。更新联系人时替换发生变化的对象和外层映射，确保派生值可按引用复用。草稿、预览和传输进度只在相关组件更新。
 4. 运行 `pnpm check:frontend` 检查前端依赖方向、静态循环、命令注册和事件名称，并执行 TypeScript 类型检查。名称检查不会验证 Rust 序列化结果，修改接口仍需核对可选参数、空值和返回结构。
-5. `pnpm test:ui` 统一运行数据和界面测试。可用 `node --test tests/ui/native-groups.cases.mjs` 单独运行内网通群聊。浏览器场景使用 `tests/support/desktop.mjs` 提供的合成数据，覆盖真实 React 组件，不读本机用户数据库。
+5. 跨 IPC 的 Rust 类型带 `#[cfg_attr(feature = "ts", derive(ts_rs::TS))]`，由 ts-rs 生成到 `src/types/generated`（勿手改），`src/types/*.ts` 再导出或在其上补充前端约束。修改这些类型或在 `src-tauri/src/bindings.rs` 增加导出后运行 `pnpm gen:types` 并提交结果；`pnpm check:types`（两个 `check-all` 脚本都会运行）在生成结果过期时失败。`ts` 特性只在生成时启用，发布构建和 `utalk-mcp` 不依赖 ts-rs。仍为手写的类型：返回 `serde_json::Value` 的 MCP 接口（`types/mcp.ts`）、网络诊断（`types/diagnostics.ts`）、文件选择与名片等只在单个命令使用的结构。
+6. 命令失败时返回 `CommandError { code, message }`（`src-tauri/src/error.rs`）。`message` 是界面显示的原文，`code` 是固定的小集合，前端 `CommandError` 的 `toString()` 返回 `message`。需要区分原因时判断 `code`，不要匹配提示文字。
+7. `pnpm test:ui` 统一运行数据和界面测试。可用 `node --test tests/ui/native-groups.cases.mjs` 单独运行内网通群聊。浏览器场景使用 `tests/support/desktop.mjs` 提供的合成数据，覆盖真实 React 组件，不读本机用户数据库。
 
 ### 文件传输的分类与操作
 

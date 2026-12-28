@@ -31,6 +31,8 @@ try {
     Invoke-UtalkStep 'cargo clippy' { cargo clippy --workspace --all-targets --locked -- -D warnings }
     Invoke-UtalkStep 'cargo test' { cargo test --workspace --locked }
     Invoke-UtalkStep 'pnpm check:frontend' { pnpm check:frontend }
+    # src/types/generated must match the Rust IPC types (pnpm gen:types).
+    Invoke-UtalkStep 'pnpm check:types' { pnpm check:types }
     Invoke-UtalkStep 'pnpm build' { pnpm build }
     Invoke-UtalkStep 'pnpm test:ui' { pnpm test:ui }
     Write-Host ''
