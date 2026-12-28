@@ -17,6 +17,7 @@ import {
   Clock3,
   EyeOff,
   X,
+  Shield,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Message } from "@/types/session";
@@ -40,7 +41,8 @@ export type Action =
   | "export"
   | "outbox"
   | "unread"
-  | "mute";
+  | "mute"
+  | "device";
 export type MenuAt = { x: number; y: number; message?: Message };
 export type Prompt = {
   action: "recall" | "delete" | "forward" | "hide" | "clear" | "export";
@@ -77,7 +79,9 @@ export function Popup({
   act,
   close,
   muted,
+  device,
 }: {
+  device?: boolean;
   nativeRoom?: boolean;
   outbox?: boolean;
   at: MenuAt;
@@ -183,6 +187,7 @@ export function Popup({
         <>
           {outbox && entry("outbox", "待发送消息", <Clock3 />)}
           {entry("mute", muted ? "关闭免打扰" : "消息免打扰", <BellOff />)}
+          {device && entry("device", "设备与安全", <Shield />)}
           {entry("export", "导出聊天记录", <FileDown />)}
           {entry("hide", "移除会话", <EyeOff />)}
           <hr />

@@ -34,6 +34,7 @@ export function useMessageActions(
   const [reminder, schedule] = useState<number | null>(null);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [checks, setChecks] = useState<number[] | null>(null);
+  const [device, setDevice] = useState(false);
   const toggle = useCallback((id: number, range: boolean) => {
     const visible = useView
       .getState()
@@ -153,6 +154,10 @@ export function useMessageActions(
         setChecks(null);
         return;
       }
+      if (action === "device") {
+        setDevice(true);
+        return;
+      }
       if (action === "mute") {
         void manage(key, { action, value: !silent }).catch(reportError);
         return;
@@ -177,6 +182,8 @@ export function useMessageActions(
     outbox,
     setOutbox,
     silent,
+    device,
+    setDevice,
   };
 }
 export type MessageActions = ReturnType<typeof useMessageActions>;

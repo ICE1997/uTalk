@@ -61,7 +61,7 @@ export function ConversationHeader({
   onBack: () => void;
   onFiles: () => void;
 }) {
-  const { silent, setMenu } = actions;
+  const { silent, setMenu, device, setDevice } = actions;
   const { searching, closeSearch, setSearching } = search;
   const { roster, setRoster, rosterButton, setPanel } = panels;
   return (
@@ -148,7 +148,12 @@ export function ConversationHeader({
             )}
           </p>
           {!contact.seat && canText(contact) && (
-            <DeviceBadge key={contact.key} person={contact} />
+            <DeviceBadge
+              key={contact.key}
+              person={contact}
+              open={device}
+              onOpenChange={setDevice}
+            />
           )}
         </div>
       </div>
@@ -287,6 +292,7 @@ export function ConversationNotices({
           act={act}
           close={closeMenu}
           muted={silent}
+          device={!contact.seat && canText(contact)}
         />
       )}
       {prompt && (

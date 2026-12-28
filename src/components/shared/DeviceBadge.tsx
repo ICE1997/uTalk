@@ -61,8 +61,18 @@ export function Fingerprint({
   );
 }
 
-export function DeviceBadge({ person: p }: { person: Contact }) {
-  const [open, set] = useState(false);
+// The badge shows only when it says something: encryption, a changed
+// identity or a block. Plaintext (every 内网通 contact) is the norm and
+// stays quiet; the card still opens from the chat menu's 设备与安全.
+export function DeviceBadge({
+  person: p,
+  open,
+  onOpenChange: set,
+}: {
+  person: Contact;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const [confirm, edit] = useState("");
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
@@ -108,31 +118,34 @@ export function DeviceBadge({ person: p }: { person: Contact }) {
       wait(false);
     }
   }
+  const quiet = !blocked && !p.changed && !key;
   return (
     <>
-      <button
-        className="device-badge"
-        data-level={
-          blocked || p.changed
-            ? "alert"
-            : !key
-              ? "legacy"
-              : verified
-                ? "verified"
-                : "private"
-        }
-        aria-label={"设备安全 · " + label}
-        title="查看设备安全"
-        onClick={() => {
-          set(true);
-          fail("");
-          edit("");
-          ask(false);
-        }}
-      >
-        <Icon />
-        <span>{label}</span>
-      </button>
+      {!quiet && (
+        <button
+          className="device-badge"
+          data-level={
+            blocked || p.changed
+              ? "alert"
+              : !key
+                ? "legacy"
+                : verified
+                  ? "verified"
+                  : "private"
+          }
+          aria-label={"设备安全 · " + label}
+          title="查看设备安全"
+          onClick={() => {
+            set(true);
+            fail("");
+            edit("");
+            ask(false);
+          }}
+        >
+          <Icon />
+          <span>{label}</span>
+        </button>
+      )}
       <Dialog open={open} onOpenChange={set}>
         <DialogContent className="settings-dialog device-card">
           <DialogHeader>

@@ -15,7 +15,10 @@ test("设备指纹验证、明文提示与身份变化拦截", async (t) => {
   await page.getByText("加密 · 已验证", { exact: true }).last().waitFor();
   await page.keyboard.press("Escape");
   await page.getByText("陈松", { exact: true }).first().click();
-  await click("设备安全 · 明文");
+  // Plaintext is the norm: no header badge; the card opens from the menu.
+  assert.equal(await page.getByLabel(/^设备安全 · /).count(), 0);
+  await click("会话设置");
+  await page.getByRole("menuitem", { name: "设备与安全" }).click();
   await page.getByText(/旧版协议/).waitFor();
   await page.keyboard.press("Escape");
   await page.getByText("林清", { exact: true }).first().click();
