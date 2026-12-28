@@ -96,6 +96,10 @@ impl Engine {
         self.pool.bandwidth.download.set(limits.download_kib);
         self.pool.limits = limits;
         self.schedule();
+        if self.discovery.card.active_send != limits.active_send {
+            // Classic peers learn the change from a 1003 card update.
+            self.set_card(self.discovery.card.clone())?;
+        }
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 //! Apply remote operations, withdrawals and local completion signals.
 use super::Native;
-use crate::{Addr, Engine, Event, Signal, Stage, Transfer, nwt_codec as codec};
+use crate::{Addr, Engine, Error, Event, Result, Signal, Stage, Transfer, nwt_codec as codec};
 use std::time::Duration;
 
 impl Engine {
@@ -65,6 +65,90 @@ impl Engine {
             self.end(&uid, stage, None)
         }
     }
+    /// 主动发送 from the sender: 1010 OP 2 for a pending direct file.
+    /// 3.4.3055 takes it into the default directory without asking
+    /// (FUN_004d6530 → FUN_00502eb0 → FUN_00503fb0); uTalk only marks the
+    /// card when 「允许对方主动发送」 is on and leaves acceptance to the app.
+    pub(crate) fn native_pushed(&mut self, addr: Addr, task: u64) {
+        let uid = self
+            .pool
+            .active
+            .values()
+            .find(|a| {
+                a.item.addr == addr
+                    && !a.item.outgoing
+                    && a.item.packet == task
+                    && !self.groups.files.contains_key(&a.item.uid)
+                    && a.native.as_ref().is_some_and(|n| {
+                        n.share.is_none() && n.folder.is_none() && n.digest.is_none()
+                    })
+            })
+            .map(|a| a.item.uid.clone());
+        if let Some(uid) = uid {
+            self.mark_pushed(&uid);
+        }
+    }
+
+    /// Flag a waiting incoming card the sender pushed, once.
+    pub(crate) fn mark_pushed(&mut self, uid: &str) {
+        if !self.pool.active_send() {
+            return;
+        }
+        if let Some(a) = self.pool.active.get_mut(uid)
+            && !a.item.outgoing
+            && !a.item.pushed
+            && a.item.stage == Stage::Waiting
+        {
+            a.item.pushed = true;
+            (self.emit)(Event::Transfer {
+                item: a.item.clone(),
+            });
+        }
+    }
+
+    /// 主动发送: ask a 内网通 receiver that allows it (ACTIVE_SEND) to take
+    /// a pending file (1010 OP 2) or folder (1014 OP 2) without confirming.
+    /// The receiver answers like a manual accept (1011/1015 OP 2) and pulls.
+    pub(crate) fn push_native(&mut self, uid: &str) -> Result<()> {
+        let a = self.pool.active.get(uid).ok_or(Error::Inactive)?;
+        let n = a.native.as_ref().ok_or(Error::Inactive)?;
+        if a.item.outgoing && a.item.stage == Stage::Waiting && a.item.pushed {
+            // Already asked: refresh a card that lost the flag, never resend.
+            (self.emit)(Event::Transfer {
+                item: a.item.clone(),
+            });
+            return Ok(());
+        }
+        if !a.item.outgoing
+            || a.item.stage != Stage::Waiting
+            || n.share.is_some()
+            || n.digest.is_some()
+            || self.groups.files.contains_key(uid)
+        {
+            return Err(Error::Inactive);
+        }
+        if !self
+            .peers
+            .get(&a.item.addr)
+            .is_some_and(|(p, _)| p.native_chat && p.native_info.active_send)
+        {
+            return Err(Error::Room("对方未允许主动发送"));
+        }
+        let (addr, device) = (a.item.addr, n.device.clone());
+        let packet = match &n.folder {
+            Some(task) => codec::folder_op(task, false, 2),
+            None => codec::operation(a.item.packet, false, 2),
+        };
+        let (service, _) = self.native_endpoint(addr, &device, n.folder.is_some())?;
+        service.file(*addr.ip(), &device, None, packet)?;
+        let a = self.pool.active.get_mut(uid).ok_or(Error::Inactive)?;
+        a.item.pushed = true;
+        (self.emit)(Event::Transfer {
+            item: a.item.clone(),
+        });
+        Ok(())
+    }
+
     pub(crate) fn stop_native_files(&mut self, target: Option<Addr>) {
         self.pool
             .replay

@@ -759,3 +759,78 @@ test("内网通图片接收失败后可在原卡片重新接收，旧记录和�
   assert.equal(await card("图片-301.png").getByText("连接已中断").count(), 0);
   assert.equal(await page.locator(".file-card").count(), 4);
 });
+
+test("内网通对方允许时，待接收的发出文件可主动发送", async (t) => {
+  const { page } = await screen(t);
+  const card = (name) => page.locator(".file-card").filter({ hasText: name });
+  const push = (name) => card(name).getByRole("button", { name: "主动发送" });
+  await page.evaluate(() => {
+    const waiting = {
+      uid: "push471",
+      file: { name: "方案.docx", size: 2048, image: false },
+      outgoing: true,
+      stage: "waiting",
+      done: 0,
+      detail: null,
+    };
+    window.mockTransfer({ id: 471, item: waiting });
+    window.mockTransfer({
+      id: 472,
+      item: {
+        ...waiting,
+        uid: "push472",
+        file: { name: "截图.png", size: 2048, image: true },
+      },
+    });
+    window.mockTransfer({
+      id: 473,
+      item: {
+        ...waiting,
+        uid: "push473",
+        outgoing: false,
+        file: { ...waiting.file, name: "收到.docx" },
+      },
+    });
+  });
+  await card("方案.docx").getByText("等待对方接收").waitFor();
+  assert.equal(await push("方案.docx").count(), 0);
+  await page.evaluate(() => window.allowPush(true));
+  await push("方案.docx").waitFor();
+  // Pictures go inline; incoming cards are answered with 接收.
+  assert.equal(await push("截图.png").count(), 0);
+  assert.equal(await push("收到.docx").count(), 0);
+  await page.evaluate(() => window.peerOffline());
+  await push("方案.docx").waitFor({ state: "hidden" });
+  await page.evaluate(() => window.allowPush(true));
+  await push("方案.docx").click();
+  await card("方案.docx").getByText("已主动发送").waitFor();
+  assert.equal(await push("方案.docx").count(), 0);
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls.filter((c) => c.cmd === "push_file").map((c) => c.args.uid),
+    ),
+    ["push471"],
+  );
+});
+
+test("允许对方主动发送在桌面与文件中保存，不改动传输限速", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    window.limits = { parallel: 4, uploadKib: 0, downloadKib: 256 };
+  });
+  await click("设置");
+  const dialog = page.getByRole("dialog");
+  await click("桌面与文件");
+  const toggle = dialog.getByRole("switch", { name: "允许对方主动发送" });
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  await toggle.click();
+  await page.waitForFunction(() => window.limits?.activeSend === true);
+  assert.deepEqual(await page.evaluate(() => window.limits), {
+    parallel: 4,
+    uploadKib: 0,
+    downloadKib: 256,
+    activeSend: true,
+  });
+  assert.equal(await toggle.getAttribute("aria-checked"), "true");
+});

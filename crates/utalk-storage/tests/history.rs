@@ -1922,6 +1922,7 @@ async fn transfer_limits_round_trip_and_reject_invalid_updates() {
         parallel: 5,
         upload_kib: 128,
         download_kib: 0,
+        active_send: true,
     };
     db.store_transfer_limits(settings).await.unwrap();
     assert!(

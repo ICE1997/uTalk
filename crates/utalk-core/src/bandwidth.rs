@@ -109,7 +109,8 @@ mod tests {
                 TransferLimits {
                     parallel,
                     upload_kib,
-                    download_kib
+                    download_kib,
+                    active_send: false,
                 }
                 .validate()
                 .is_err()

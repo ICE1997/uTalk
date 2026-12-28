@@ -1,4 +1,6 @@
 import { settingsApi, type Settings } from "@/api/settings";
+import { transferApi } from "@/api/transfers";
+import type { Limits } from "@/types/transfers";
 import { ClassicFaces } from "./ClassicFaces";
 import { preloadable } from "@/lib/preload";
 import { Suspense, useEffect, useState } from "react";
@@ -26,6 +28,7 @@ import {
   Laptop,
   Network,
   FolderDown,
+  Inbox,
   ChevronLeft,
   RotateCcw,
 } from "lucide-react";
@@ -186,12 +189,71 @@ function DownloadFolder() {
       <p className="hint wrap-anywhere mt-1" title={directory}>
         {directory}
       </p>
+      <ActiveSend />
       {error && (
         <p className="file-error" role="alert">
           {error}
         </p>
       )}
     </section>
+  );
+}
+/** 内网通「允许对方主动发送」: pushed files land in the receive directory. */
+function ActiveSend() {
+  const [limits, setLimits] = useState<Limits>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    transferApi
+      .limits()
+      .then((value) => {
+        if (alive) setLimits(value);
+      })
+      .catch((e) => {
+        if (alive) setError(String(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  async function change(activeSend: boolean) {
+    if (!limits || pending) return;
+    setPending(true);
+    setError("");
+    try {
+      setLimits(
+        await transferApi.setLimits({ limits: { ...limits, activeSend } }),
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <>
+      <div className="preference">
+        <Inbox aria-hidden />
+        <label htmlFor="active-send">允许对方主动发送</label>
+        <Switch.Root
+          id="active-send"
+          aria-label="允许对方主动发送"
+          checked={!!limits?.activeSend}
+          disabled={!limits || pending}
+          onCheckedChange={(v) => void change(v)}
+          className="setting-switch"
+        >
+          <Switch.Thumb />
+        </Switch.Root>
+      </div>
+      {error && (
+        <p className="file-error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
   );
 }
 function AppearancePanel() {

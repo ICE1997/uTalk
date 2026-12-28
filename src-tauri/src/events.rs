@@ -53,6 +53,15 @@ impl Sink for Ui {
         {
             files::auto_image(&self.app, handle, key, t.uid.clone()).await;
         }
+        // 主动发送: the engine flags a push only while 允许对方主动发送 is on.
+        if let Notice::Transfer { item, .. } = notice
+            && !item.outgoing
+            && item.pushed
+            && item.stage == Stage::Waiting
+            && let Some(handle) = &self.handle
+        {
+            files::accept_pushed(&self.app, handle, item.uid.clone()).await;
+        }
     }
 }
 

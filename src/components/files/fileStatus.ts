@@ -31,7 +31,9 @@ export function fileStatus(item: Transfer) {
         waiting: imageConfirmed
           ? "图片消息已送达"
           : outgoing
-            ? "等待对方接收"
+            ? item.pushed
+              ? "已主动发送"
+              : "等待对方接收"
             : "等待接收",
         transferring:
           (item.paused ? "已暂停" : outgoing ? "发送中" : "接收中") + percent,

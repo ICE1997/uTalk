@@ -86,6 +86,22 @@ export function desktop() {
   window.peerOffline = (key = "a") => announce({ type: "offline", key });
   window.peerOnline = (key = "a") =>
     announce({ type: "online", key, peer: peers[key] });
+  // The live 内网通 card says whether the peer takes pushed files.
+  window.allowPush = (active_send) =>
+    announce({
+      type: "online",
+      key: "a",
+      peer: {
+        ...peers.a,
+        native_info: {
+          groups: false,
+          status: null,
+          signature: "",
+          custom_avatar: false,
+          active_send,
+        },
+      },
+    });
   window.echoOnline = () =>
     announce({
       type: "online",
@@ -1310,6 +1326,18 @@ export function desktop() {
               ...message,
               transfer: { ...item, stage: "transferring", detail: null },
             },
+          });
+          return;
+        }
+        case "push_file": {
+          // 主动发送: the engine marks the waiting card as pushed.
+          const item = mockedCards.get(args.uid)?.transfer;
+          if (!item?.outgoing || item.stage !== "waiting")
+            throw rejection("invalid", "此传输已处理或失效");
+          announce({
+            type: "transfer",
+            key: "a",
+            item: { ...item, pushed: true },
           });
           return;
         }

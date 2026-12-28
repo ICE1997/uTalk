@@ -12,4 +12,9 @@ export type NativeInfo = {
   groups: boolean;
   status: NativeStatus | null;
   custom_avatar: boolean;
+  /**
+   * `ACTIVE_SEND` from the live card: the peer takes pushed files
+   * (1010/1014 OP 2) without asking. Never restored from a cache.
+   */
+  active_send: boolean;
 };

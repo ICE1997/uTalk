@@ -36,6 +36,10 @@ pub struct NativeInfo {
     pub groups: bool,
     pub status: Option<NativeStatus>,
     pub custom_avatar: bool,
+    /// `ACTIVE_SEND` from the live card: the peer takes pushed files
+    /// (1010/1014 OP 2) without asking. Never restored from a cache.
+    #[serde(skip_deserializing)]
+    pub active_send: bool,
     #[serde(skip)]
     pub avatar: Option<(u64, [u8; 16])>,
     /// Where the peer accepts a stream it asked us to dial (X_REVERSE_FILE_REQ).

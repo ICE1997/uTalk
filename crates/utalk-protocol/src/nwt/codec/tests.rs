@@ -127,7 +127,7 @@ fn classic_handshake_and_live_card_changes() {
             .is_empty()
     );
     assert!(
-        matches!(&session.receive(&uid,ready).unwrap()[..],[Payload::Profile{ name,department,chat:true,port:Some(9013),info }] if name=="测试设备" && department=="总部/设计/一组" && info.folder_port==Some(9014) && info.file_reverse_port==Some(43373) && info.status==Some(NativeStatus::Available))
+        matches!(&session.receive(&uid,ready).unwrap()[..],[Payload::Profile{ name,department,chat:true,port:Some(9013),info }] if name=="测试设备" && department=="总部/设计/一组" && info.folder_port==Some(9014) && info.file_reverse_port==Some(43373) && info.status==Some(NativeStatus::Available) && info.active_send)
     );
     for (id, state) in [
         ("1", NativeStatus::Busy),
@@ -157,10 +157,55 @@ fn classic_handshake_and_live_card_changes() {
             matches!(&session.receive(&uid,patch).unwrap()[..],[Payload::Profile{name,department,..}] if name=="新设备" && department=="总部/研发/平台")
         );
     }
+    // 3.4.3055 reads ACTIVE_SEND with atoi: non-zero allows a push.
+    for (value, allowed) in [
+        ("0", false),
+        ("2", true),
+        (" 1x", true),
+        ("abc", false),
+        ("", false),
+        ("1", true),
+    ] {
+        let patch = encode(1003, format!("<ACTIVE_SEND>{value}</ACTIVE_SEND>"));
+        assert!(
+            matches!(&session.receive(&uid, patch).unwrap()[..], [Payload::Profile { info, .. }] if info.active_send == allowed),
+            "{value:?}"
+        );
+    }
+    // A card without the element keeps the last value.
+    let keep = encode(1003, "<SIGN>x</SIGN>".into());
+    assert!(
+        matches!(&session.receive(&uid,keep).unwrap()[..],[Payload::Profile{info,..}] if info.active_send)
+    );
     let reset = encode(1003, r#"<SIGN/><DEPARTMENT/><USER_FACE id="0"/>"#.into());
     assert!(
         matches!(&session.receive(&uid,reset).unwrap()[..],[Payload::Profile{info,department,..}] if department.is_empty() && info.signature.is_empty() && !info.custom_avatar && info.status==Some(NativeStatus::Busy))
     );
+}
+
+#[test]
+fn own_card_advertises_active_send() {
+    let field_of = |mut bytes: Vec<u8>| {
+        transform(&mut bytes[8..], false);
+        let text = std::str::from_utf8(&bytes[8..]).unwrap().to_owned();
+        let doc = roxmltree::Document::parse(&text).unwrap();
+        let root = doc.root_element();
+        let info = child(root, "INFO").unwrap_or(root);
+        field(info, "ACTIVE_SEND").map(str::to_owned)
+    };
+    let uid = "b".repeat(32);
+    for (allowed, value) in [(false, "0"), (true, "1")] {
+        let card = OwnCard {
+            active_send: allowed,
+            ..OwnCard::default()
+        };
+        let [hello, _] = hello_card(&uid, "A", "", 9013, &card);
+        assert_eq!(field_of(hello).as_deref(), Some(value));
+        assert_eq!(
+            field_of(changed_card("A", "", &card)).as_deref(),
+            Some(value)
+        );
+    }
 }
 
 #[test]

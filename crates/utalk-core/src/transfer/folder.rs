@@ -221,6 +221,8 @@ impl Engine {
             2 if receiver && a.item.stage == Stage::Waiting => {
                 self.send_folder_stream(uid, task.to_owned())
             }
+            // 主动发送 (1014 OP 2), see `native_pushed`.
+            2 if !receiver => self.mark_pushed(&uid),
             _ => {}
         }
     }

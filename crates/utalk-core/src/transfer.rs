@@ -19,6 +19,8 @@ mod lifecycle;
 mod peer_stream;
 mod progress;
 mod publish;
+#[cfg(test)]
+mod push_tests;
 pub(crate) mod reverse;
 #[cfg(test)]
 mod reverse_tests;
@@ -103,6 +105,11 @@ impl Handle {
     pub async fn cancel(&self, uid: String) -> Result<()> {
         self.request(Action::Cancel(uid)).await
     }
+
+    /// 主动发送 a pending 内网通 file or folder; see `Engine::push_native`.
+    pub async fn push(&self, uid: String) -> Result<()> {
+        self.request(Action::Push(uid)).await
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -167,6 +174,11 @@ impl Pool {
 
     pub(crate) fn has_capacity(&self, additional: usize) -> bool {
         self.active.len() + additional <= MAX_OFFERS
+    }
+
+    /// 「允许对方主动发送」 from the transfer settings.
+    pub(crate) fn active_send(&self) -> bool {
+        self.limits.active_send
     }
 
     pub fn listen(&self) -> bool {
