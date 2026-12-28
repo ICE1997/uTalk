@@ -17,7 +17,7 @@ impl Active {
             && crate::net_errors::is_disconnect(error)
     }
 
-    fn terminal_snapshot(&self, outcome: Stage, detail: Option<String>) -> Transfer {
+    pub(super) fn terminal_snapshot(&self, outcome: Stage, detail: Option<String>) -> Transfer {
         let mut item = self.item.clone();
         if outcome == Stage::Completed {
             item.interrupted = false;
@@ -32,6 +32,13 @@ impl Active {
         item.done = self.count.done();
         item.resumed = self.count.resumed();
         item.retained = self.count.retained();
+        if !item.outgoing
+            && item.retained > 0
+            && outcome != Stage::Completed
+            && let (Some(share), Some(dir)) = (item.group_share.as_mut(), &self.save_dir)
+        {
+            share.resume_dir = Some(dir.clone());
+        }
         item.paused = false;
         (item.items, item.items_done) = self.count.items();
         item.bps = 0;

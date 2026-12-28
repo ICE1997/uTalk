@@ -100,7 +100,7 @@ fn classic_handshake_and_live_card_changes() {
         field(child(actual, "NET").unwrap(), "FILE_TRAN_TCP_PORT"),
         Some("13603")
     );
-    // The same listener takes reverse streams. Folders stay direct only.
+    // The same listener takes reverse streams for files and folders.
     assert_eq!(
         field(child(actual, "NET").unwrap(), "FILE_TRAN_TCP_REVERSE_PORT"),
         Some("13603")
@@ -110,7 +110,7 @@ fn classic_handshake_and_live_card_changes() {
             child(actual, "NET").unwrap(),
             "FOLDER_TRAN_TCP_REVERSE_PORT"
         ),
-        Some("0")
+        Some("13603")
     );
     let mut session = Session::default();
     let change = |value: &str| encode(1001, format!("<STATUS>{value}</STATUS>"));
@@ -418,14 +418,29 @@ fn reverse_file_requests_round_trip_and_need_a_file_route() {
         let bad = encode(1019, format!("<TASK_ID>{task}</TASK_ID>"));
         assert!(s.receive(&uid, bad).unwrap().is_empty(), "{task}");
     }
-    // Heartbeats and folder requests decode and are ignored.
-    assert!(
-        s.receive(&uid, encode(1016, String::new()))
-            .unwrap()
-            .is_empty()
+    // Heartbeats keep the session alive, in either spelling.
+    assert_eq!(
+        s.receive(&uid, encode(1016, String::new())),
+        Ok(vec![Payload::Heartbeat])
     );
-    let folder = encode(1020, "<TASK_ID>{A1B2}</TASK_ID>".into());
-    assert!(s.receive(&uid, folder).unwrap().is_empty());
+    assert_eq!(s.receive(&uid, heartbeat()), Ok(vec![Payload::Heartbeat]));
+    let mut plain = heartbeat();
+    transform(&mut plain[8..], false);
+    assert_eq!(&plain[8..], br#"<X_HEARTBEAT docver="1" />"#);
+    // A folder request needs a folder route.
+    let folder = reverse_folder("{A1B2}");
+    assert!(s.receive(&uid, folder.clone()).unwrap().is_empty());
+    s.info.folder_port = Some(43334);
+    assert_eq!(
+        s.receive(&uid, folder),
+        Ok(vec![Payload::ReverseFolder {
+            task: "{A1B2}".into()
+        }])
+    );
+    for task in ["", "a b", "<x>", &"a".repeat(129)] {
+        let bad = encode(1020, format!("<TASK_ID>{}</TASK_ID>", escape(task)));
+        assert!(s.receive(&uid, bad).unwrap().is_empty(), "{task}");
+    }
     // Before the handshake nothing is granted.
     let mut early = Session {
         port: Some(43333),
@@ -442,13 +457,35 @@ fn reverse_port_needs_a_file_port() {
         1000,
         "<FEATURE><MSG>2:1</MSG></FEATURE><INFO><NAME>甲</NAME></INFO>\
          <NET><FILE_TRAN_TCP_PORT>13603</FILE_TRAN_TCP_PORT>\
-         <FILE_TRAN_TCP_REVERSE_PORT>28073</FILE_TRAN_TCP_REVERSE_PORT></NET>"
+         <FILE_TRAN_TCP_REVERSE_PORT>28073</FILE_TRAN_TCP_REVERSE_PORT>\
+         <FOLDER_TRAN_TCP_REVERSE_PORT>28329</FOLDER_TRAN_TCP_REVERSE_PORT></NET>"
             .into(),
     );
     assert!(s.receive(&uid, card).unwrap().is_empty());
     let ready = encode(1018, format!("<USER_ID>{uid}</USER_ID><PARAM>0</PARAM>"));
     assert!(matches!(
         &s.receive(&uid, ready).unwrap()[..],
-        [Payload::Profile { port: None, info, .. }] if info.file_reverse_port.is_none()
+        [Payload::Profile { port: None, info, .. }]
+            if info.file_reverse_port.is_none() && info.folder_reverse_port.is_none()
+    ));
+}
+
+#[test]
+fn folder_reverse_port_needs_a_folder_port() {
+    let uid = "e".repeat(32);
+    let mut s = Session::default();
+    let card = encode(
+        1000,
+        "<FEATURE><MSG>2:1</MSG><FOLDER_TRAN>2:1</FOLDER_TRAN></FEATURE><INFO><NAME>甲</NAME></INFO>\
+         <NET><FOLDER_TRAN_TCP_PORT>13859</FOLDER_TRAN_TCP_PORT>\
+         <FOLDER_TRAN_TCP_REVERSE_PORT>28329</FOLDER_TRAN_TCP_REVERSE_PORT></NET>"
+            .into(),
+    );
+    assert!(s.receive(&uid, card).unwrap().is_empty());
+    let ready = encode(1018, format!("<USER_ID>{uid}</USER_ID><PARAM>0</PARAM>"));
+    assert!(matches!(
+        &s.receive(&uid, ready).unwrap()[..],
+        [Payload::Profile { info, .. }]
+            if info.folder_port == Some(9014) && info.folder_reverse_port == Some(43374)
     ));
 }

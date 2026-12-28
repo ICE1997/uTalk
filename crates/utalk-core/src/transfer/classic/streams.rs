@@ -31,13 +31,32 @@ impl Pool {
                 .spawn(async move { Job::NativeHeader(tcp::incoming(stream).await) });
         }
     }
-    /// A sender dialed back after our X_REVERSE_FILE_REQ.
-    pub(in crate::transfer) fn reverse_hello(&mut self, stream: TcpStream, task: u64) {
+    /// A peer dialed back after our X_REVERSE_FILE_REQ or
+    /// X_REVERSE_FOLDER_REQ.
+    pub(in crate::transfer) fn reverse_hello(&mut self, stream: TcpStream, key: reverse::Key) {
         if let Ok(SocketAddr::V4(remote)) = stream.peer_addr() {
-            self.reverse.deliver(task, *remote.ip(), stream);
+            self.reverse.deliver(&key, *remote.ip(), stream);
         }
     }
 }
+/// The port a peer dials back on, if a transfer with it may ask. A group
+/// transfer qualifies only with a pure Classic member: a dual-protocol peer
+/// keeps separate group endpoints and publishes no reverse port for them.
+pub(in crate::transfer) fn reverse_port(
+    peer: &crate::Peer,
+    group: bool,
+    folder: bool,
+) -> Option<u16> {
+    if group && peer.fingerprint.is_some() {
+        return None;
+    }
+    if folder {
+        peer.native_info.folder_reverse_port
+    } else {
+        peer.native_info.file_reverse_port
+    }
+}
+
 impl Engine {
     pub(in crate::transfer) fn accept_native(
         &mut self,
@@ -96,6 +115,7 @@ impl Engine {
         let addr = a.item.addr;
         let port = n.port;
         a.save_as = name;
+        a.save_dir = Some(dir.clone());
         // A rejected automatic request must not cap a later manual download.
         a.count.image_limit = image_limit;
         let size = a.item.file.size;
@@ -116,7 +136,7 @@ impl Engine {
         };
         let bind = *self.cfg.bind.ip();
         let tcp_addr = Addr::new(*addr.ip(), port);
-        let fallback = self.reverse_fallback(&uid, addr, &n.device);
+        let fallback = self.reverse_fallback(&uid, addr, &n.device, None);
         let cached = self
             .pool
             .image_cache
@@ -155,14 +175,19 @@ impl Engine {
         });
     }
 
-    /// How to ask a direct 内网通 sender to dial back, if it published a
-    /// reverse port. Group transfers keep their own sessions and stay direct.
-    fn reverse_fallback(&self, uid: &str, addr: Addr, device: &str) -> Option<reverse::Fallback> {
-        if self.groups.files.contains_key(uid) {
-            return None;
-        }
+    /// How to ask a 内网通 peer to dial back, if it published a reverse
+    /// port: the file sender for a pull (`folder` None), the folder receiver
+    /// for a folder we send. Group transfers qualify only with a pure Classic
+    /// member, whose group session is its direct session.
+    pub(in crate::transfer) fn reverse_fallback(
+        &self,
+        uid: &str,
+        addr: Addr,
+        device: &str,
+        folder: Option<&str>,
+    ) -> Option<reverse::Fallback> {
         let peer = &self.peers.get(&addr)?.0;
-        peer.native_info.file_reverse_port?;
+        reverse_port(peer, self.groups.files.contains_key(uid), folder.is_some())?;
         let sender = self
             .discovery
             .native
@@ -173,7 +198,14 @@ impl Engine {
         Some(reverse::Fallback {
             reverse: self.pool.reverse.clone(),
             ip,
-            ask: Box::new(move |task| sender.file(ip, &device, codec::reverse_file(task)).is_ok()),
+            folder: folder.map(str::to_owned),
+            ask: Box::new(move |key| {
+                let bytes = match key {
+                    reverse::Key::File(task) => codec::reverse_file(*task),
+                    reverse::Key::Folder(task) => codec::reverse_folder(task),
+                };
+                sender.file(ip, &device, bytes).is_ok()
+            }),
             diagnostics: self.diagnostics.clone(),
         })
     }
@@ -208,6 +240,46 @@ impl Engine {
                 Signal::ReverseFailed
             });
             Job::NativeHeader(result.map(|(stream, fid)| (stream, tcp::Request::File(fid))))
+        });
+    }
+
+    /// A folder sender could not reach our folder port and asked us to dial
+    /// its folder reverse port (X_REVERSE_FOLDER_REQ). Only a folder we
+    /// accepted from that device and are waiting on qualifies. The hello it
+    /// answers with goes through the same checks as an accepted one.
+    pub(crate) fn reverse_folder(&mut self, addr: Addr, device: &str, task: String) {
+        let ip = *addr.ip();
+        let Some(port) = self
+            .peers
+            .get(&addr)
+            .and_then(|(p, _)| p.native_info.folder_reverse_port)
+        else {
+            return;
+        };
+        if !self.pool.active.values().any(|a| {
+            a.waiting_folder.is_some()
+                && *a.item.addr.ip() == ip
+                && a.native
+                    .as_ref()
+                    .is_some_and(|n| n.device == device && n.folder.as_deref() == Some(&task))
+        }) {
+            return;
+        }
+        let Some(slot) = self.pool.reverse.dial() else {
+            self.diagnostics.record(Signal::ReverseFailed);
+            return;
+        };
+        let bind = *self.cfg.bind.ip();
+        let diagnostics = self.diagnostics.clone();
+        self.pool.jobs.spawn(async move {
+            let _slot = slot;
+            let result = tcp::reverse_folder(bind, Addr::new(ip, port), &task).await;
+            diagnostics.record(if result.is_ok() {
+                Signal::ReverseDialed
+            } else {
+                Signal::ReverseFailed
+            });
+            Job::NativeHeader(result.map(|(stream, hello)| (stream, tcp::Request::Folder(hello))))
         });
     }
 

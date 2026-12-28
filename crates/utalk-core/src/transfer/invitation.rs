@@ -94,6 +94,7 @@ impl Pool {
                 created: Instant::now(),
                 running: None,
                 save_as: None,
+                save_dir: None,
                 count: crate::transfer::Counter::limited(self.bandwidth.select(item.outgoing)),
                 task: None,
             },

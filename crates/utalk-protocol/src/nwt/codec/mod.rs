@@ -62,6 +62,17 @@ pub enum Payload {
     ReverseFile {
         task: u64,
     },
+    /// The folder sender could not reach our folder port. It asks us, the
+    /// receiver, to dial its folder reverse port and open with
+    /// [`stream::folder::reverse_hello`] naming this TASK_ID.
+    ///
+    /// [`stream::folder::reverse_hello`]: crate::nwt::stream::folder::reverse_hello
+    ReverseFolder {
+        task: String,
+    },
+    /// X_HEARTBEAT (1016) on an established session. Carries nothing but
+    /// shows the session is alive.
+    Heartbeat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -152,7 +163,9 @@ fn escape(s: &str) -> String {
 }
 fn encode(code: u32, body: String) -> Vec<u8> {
     let root = tag(code).unwrap();
-    let doc = format!(r#"<{root} docver="1">{body}</{root}>"#);
+    raw(code, format!(r#"<{root} docver="1">{body}</{root}>"#))
+}
+fn raw(code: u32, doc: String) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(doc.len() + 8);
     bytes.extend(((doc.len() + 8) as u32).to_be_bytes());
     bytes.extend(code.to_be_bytes());
@@ -182,10 +195,15 @@ mod session;
 #[cfg(test)]
 mod tests;
 
+/// X_HEARTBEAT, written exactly as Windows Classic does (FUN_00674b50).
+pub fn heartbeat() -> Vec<u8> {
+    raw(1016, r#"<X_HEARTBEAT docver="1" />"#.into())
+}
+
 pub use document::{
     complete, direct_document, message, offer, operation, receipt, retrieve, reverse_file,
 };
-pub use folder::{folder_offer, folder_op};
+pub use folder::{folder_offer, folder_op, reverse_folder};
 pub use profile::{capability_versions, changed_card, hello, hello_card};
 pub use session::Session;
 

@@ -2,7 +2,7 @@ import { History } from "lucide-react";
 import type { Transfer } from "@/types/session";
 import { isImage } from "@/components/shared/ImagePreview";
 import { estimate, formatSize, metrics, reused } from "@/lib/fileSize";
-import { canReceiveAgain } from "./fileStatus";
+import { canContinue, canReceiveAgain } from "./fileStatus";
 
 /** Progress bar, speed and resume notes under a file card's top row. */
 export function FileProgress({
@@ -89,8 +89,10 @@ export function FileHints({
             <History aria-hidden="true" size={13} />
             <span>
               已保留 {formatSize(retained)}，
-              {item.group_share ? "重试接收时" : "重发后"}
-              选原目录可续传
+              {canContinue(item)
+                ? "可继续"
+                : (item.group_share ? "重试接收时" : "重发后") +
+                  "选原目录可续传"}
             </span>
           </div>
         )}

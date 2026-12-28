@@ -110,7 +110,8 @@ async fn a_refused_pull_asks_the_sender_to_dial_back() {
     let fallback = Fallback {
         reverse: engine.pool.reverse.clone(),
         ip: IP,
-        ask: Box::new(move |task| asked.send(task).is_ok()),
+        folder: None,
+        ask: Box::new(move |key| asked.send(key.clone()).is_ok()),
         diagnostics: engine.diagnostics.clone(),
     };
     let save = tempfile::tempdir().unwrap();
@@ -124,7 +125,9 @@ async fn a_refused_pull_asks_the_sender_to_dial_back() {
                 .map(|d| std::fs::read(&d.path).unwrap())
         }
     });
-    let task = task.await.unwrap();
+    let reverse::Key::File(task) = task.await.unwrap() else {
+        panic!()
+    };
     assert_ne!(task, 0);
 
     // A hello naming another task is dropped and the ticket stays.
@@ -180,6 +183,7 @@ async fn a_refused_pull_without_a_reverse_port_fails_as_before() {
     let fallback = Fallback {
         reverse: engine.pool.reverse.clone(),
         ip: IP,
+        folder: None,
         ask: Box::new(|_| false),
         diagnostics: engine.diagnostics.clone(),
     };
@@ -188,4 +192,154 @@ async fn a_refused_pull_without_a_reverse_port_fails_as_before() {
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
     assert!(!engine.pool.reverse.expects(IP));
+}
+
+const DEVICE: &str = "0123456789abcdef0123456789abcdef";
+const TASK: &str = "{6F9619FF-8B86-D011-B42D-00C04FC964FF}";
+
+// 内网通 sends us a folder but cannot reach our folder port. It asks with
+// 1020 and waits on its folder reverse port for our family 2 kind 100
+// hello, then opens with the usual folder hello.
+#[tokio::test]
+async fn a_folder_reverse_request_dials_the_sender_with_the_task() {
+    use utalk_protocol::nwt::stream::folder;
+    let mut engine = engine();
+    let addr = Addr::new(IP, 2425);
+    let listener = TcpListener::bind((IP, 0)).await.unwrap();
+    let mut peer = Peer::nwt_device(addr);
+    peer.native_info.folder_reverse_port = Some(listener.local_addr().unwrap().port());
+    engine.peers.observe(peer, Instant::now());
+
+    // Nothing waits on this task: no dial.
+    engine.reverse_folder(addr, DEVICE, TASK.into());
+    assert!(engine.pool.jobs.is_empty());
+
+    let meta = utalk_protocol::FileMeta {
+        name: "dir".into(),
+        size: 3,
+        id: 0,
+        image: false,
+        modified: 0,
+    };
+    let item = engine.invite(addr, 7, meta, None, None);
+    let (tx, _rx) = oneshot::channel();
+    let a = engine.pool.active.get_mut(&item.uid).unwrap();
+    a.waiting_folder = Some(tx);
+    a.native = Some(super::classic::Native {
+        device: DEVICE.into(),
+        share: None,
+        port: 1,
+        folder: Some(TASK.into()),
+        fid: 0,
+        digest: None,
+        retry: false,
+    });
+    // Another device or task does not qualify either.
+    engine.reverse_folder(addr, &"f".repeat(32), TASK.into());
+    engine.reverse_folder(addr, DEVICE, "{other}".into());
+    assert!(engine.pool.jobs.is_empty());
+
+    engine.reverse_folder(addr, DEVICE, TASK.into());
+    assert_eq!(engine.pool.jobs.len(), 1);
+    let sender = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut b = vec![0; folder::REVERSE];
+        stream.read_exact(&mut b).await.unwrap();
+        assert_eq!(folder::reverse_task(&b).unwrap(), TASK);
+        let hello = folder::Hello {
+            task: TASK.into(),
+            entries: 1,
+            total: 3,
+        };
+        stream.write_all(&hello.encode()).await.unwrap();
+        stream
+    });
+    let (_, job) = engine.pool.jobs.join_next().await.unwrap().unwrap();
+    let _held = sender.await.unwrap();
+    let super::Job::NativeHeader(Ok((_, tcp::Request::Folder(hello)))) = job else {
+        panic!("expected the sender's folder hello")
+    };
+    assert_eq!(
+        (hello.task.as_str(), hello.entries, hello.total),
+        (TASK, 1, 3)
+    );
+
+    // A peer that published no folder reverse port is never dialed.
+    let mut quiet = Peer::nwt_device(addr);
+    quiet.native_info.folder_reverse_port = None;
+    engine.peers.observe(quiet, Instant::now());
+    engine.reverse_folder(addr, DEVICE, TASK.into());
+    assert!(engine.pool.jobs.is_empty());
+}
+
+// We send a folder and the receiver's folder port drops our SYN. After the
+// hedge we send 1020 with the folder task and take its hello on our
+// listener, ignoring a hello for another task.
+#[tokio::test]
+async fn a_folder_send_takes_the_receivers_dial_back() {
+    use utalk_protocol::nwt::stream::folder;
+    let mut engine = engine();
+    let ours = TcpListener::bind((IP, 0)).await.unwrap();
+    let (asked, key) = oneshot::channel();
+    let fallback = Fallback {
+        reverse: engine.pool.reverse.clone(),
+        ip: IP,
+        folder: Some(TASK.into()),
+        ask: Box::new(move |key| asked.send(key.clone()).is_ok()),
+        diagnostics: engine.diagnostics.clone(),
+    };
+    let refused = {
+        let l = std::net::TcpListener::bind((IP, 0)).unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let connect = tokio::spawn(reverse::connect(IP, Addr::new(IP, refused), Some(fallback)));
+    assert_eq!(key.await.unwrap(), reverse::Key::Folder(TASK.into()));
+
+    let mut stray = TcpStream::connect(ours.local_addr().unwrap())
+        .await
+        .unwrap();
+    stray
+        .write_all(&folder::reverse_hello("{other}"))
+        .await
+        .unwrap();
+    let (stream, _) = ours.accept().await.unwrap();
+    engine.pool.native_header(stream, IP, false);
+    drain(&mut engine).await;
+    assert!(engine.pool.reverse.expects(IP));
+
+    let mut back = TcpStream::connect(ours.local_addr().unwrap())
+        .await
+        .unwrap();
+    back.write_all(&folder::reverse_hello(TASK)).await.unwrap();
+    let (stream, _) = ours.accept().await.unwrap();
+    engine.pool.native_header(stream, IP, false);
+    drain(&mut engine).await;
+    let mut stream = connect.await.unwrap().unwrap();
+    assert!(!engine.pool.reverse.expects(IP));
+    // The socket is the receiver's: what we write reaches it.
+    stream.write_all(b"ok").await.unwrap();
+    let mut b = [0; 2];
+    tokio::io::AsyncReadExt::read_exact(&mut back, &mut b)
+        .await
+        .unwrap();
+    assert_eq!(&b, b"ok");
+}
+
+// Group attachments from a pure Classic member use its direct session and
+// ports, so they may ask for a reverse connection too. A dual-protocol
+// member keeps separate group endpoints and never does.
+#[test]
+fn group_transfers_ask_only_pure_classic_members() {
+    use super::classic::reverse_port;
+    let mut peer = Peer::nwt_device(Addr::new(IP, 2425));
+    peer.native_info.file_reverse_port = Some(40001);
+    peer.native_info.folder_reverse_port = Some(40002);
+    assert_eq!(reverse_port(&peer, false, false), Some(40001));
+    assert_eq!(reverse_port(&peer, true, false), Some(40001));
+    assert_eq!(reverse_port(&peer, true, true), Some(40002));
+    peer.fingerprint = Some("k".into());
+    assert_eq!(reverse_port(&peer, false, true), Some(40002));
+    assert_eq!(reverse_port(&peer, true, false), None);
+    assert_eq!(reverse_port(&peer, true, true), None);
 }

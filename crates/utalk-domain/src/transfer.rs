@@ -87,6 +87,11 @@ pub struct GroupShare {
     /// Classic 3011 share ID. A locally grouped 1009 invitation has no share ticket.
     pub ticket: Option<String>,
     pub post: String,
+    /// Where an interrupted incoming download kept its checkpoint. 继续
+    /// receives into it again. Set by the engine, never by the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "string"))]
+    pub resume_dir: Option<std::path::PathBuf>,
 }
 /// What a later 重新接收 needs for an incoming 内网通 inline image: the
 /// sender's device, its file ID and the image's MD5. The file ID is decimal
@@ -190,6 +195,17 @@ pub struct Transfer {
 }
 
 impl Transfer {
+    /// Where 继续 receives an interrupted incoming group card again: the
+    /// directory holding its checkpoint. The caller checks it still exists.
+    pub fn continue_dir(&self) -> Option<&std::path::Path> {
+        let dir = self.group_share.as_ref()?.resume_dir.as_deref()?;
+        (!self.outgoing
+            && self.retained > 0
+            && matches!(self.stage, Stage::Failed | Stage::Cancelled)
+            && dir.is_absolute())
+        .then_some(dir)
+    }
+
     /// Classic clients may display a cached inline image without a TCP pull.
     /// Never infer transferred bytes or a read receipt from this state.
     pub fn image_sent_without_download(&self) -> bool {
@@ -199,5 +215,59 @@ impl Transfer {
             && (self.image_acknowledged || self.classic_document.is_some())
             && (matches!(self.stage, Stage::Waiting | Stage::Expired)
                 || (self.stage == Stage::Cancelled && self.interrupted))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Transfer;
+    use std::path::Path;
+
+    fn card(stage: &str, outgoing: bool, retained: u64, resume: Option<&str>) -> Transfer {
+        let mut share = serde_json::json!({
+            "room": "r", "member": "m", "ticket": "t", "post": "p"
+        });
+        if let Some(d) = resume {
+            share["resume_dir"] = d.into();
+        }
+        serde_json::from_value(serde_json::json!({
+            "group_share": share,
+            "uid": "u",
+            "addr": "192.0.2.20:2425",
+            "packet": 1,
+            "file": {"name": "a.bin", "size": 9000, "id": 0, "image": false, "modified": 0},
+            "outgoing": outgoing,
+            "done": 0,
+            "retained": retained,
+            "stage": stage,
+            "detail": null,
+            "path": null
+        }))
+        .unwrap()
+    }
+
+    // 继续 only for an interrupted incoming card with a recorded directory.
+    #[test]
+    fn continue_needs_an_interrupted_incoming_card_and_its_directory() {
+        let dir = if cfg!(windows) { r"C:\dl" } else { "/dl" };
+        let here = Some(Path::new(dir));
+        assert_eq!(card("failed", false, 4096, Some(dir)).continue_dir(), here);
+        assert_eq!(
+            card("cancelled", false, 4096, Some(dir)).continue_dir(),
+            here
+        );
+        for item in [
+            card("failed", false, 0, Some(dir)),
+            card("failed", true, 4096, Some(dir)),
+            card("completed", false, 4096, Some(dir)),
+            card("waiting", false, 4096, Some(dir)),
+            card("failed", false, 4096, None),
+            card("failed", false, 4096, Some("relative")),
+        ] {
+            assert_eq!(item.continue_dir(), None);
+        }
+        // Not written when absent, so older records stay as they were.
+        let json = serde_json::to_value(card("failed", false, 0, None)).unwrap();
+        assert!(json["group_share"].get("resume_dir").is_none());
     }
 }

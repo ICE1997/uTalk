@@ -173,6 +173,7 @@ impl Engine {
                 let avatar = self.serves_avatar(*addr.ip());
                 self.reverse_file(addr, task, avatar)
             }
+            Payload::ReverseFolder { task } => self.reverse_folder(addr, &uid, task),
             Payload::Operation {
                 task,
                 from_receiver,

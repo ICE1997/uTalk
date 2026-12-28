@@ -467,6 +467,41 @@ export function desktop() {
     messages[key].push(message);
     announce({ type: "message", key, message });
   };
+  // Two interrupted incoming group cards. Only the first knows where its
+  // checkpoint is, so only it can continue by itself.
+  window.roomIncoming = () => {
+    const key = "room:" + seat.room.id;
+    for (const [id, uid, dir] of [
+      [125, "in-resume", "D:/Files"],
+      [126, "in-plain", undefined],
+    ]) {
+      const message = {
+        ...msg(id, "[文件] 设计稿" + id + ".bin"),
+        at: Date.now(),
+        details: details("in" + id, seat.room.members[1], []),
+        transfer: {
+          ...doc,
+          uid,
+          file: { name: "设计稿" + id + ".bin", size: 2097152, image: false },
+          stage: "failed",
+          done: 524288,
+          retained: 524288,
+          path: null,
+          group_share: {
+            room: seat.room.id,
+            post: "in" + id,
+            member: lin.id,
+            ticket: "t" + id,
+            durable: false,
+            auto_until: 0,
+            ...(dir ? { resume_dir: dir } : {}),
+          },
+        },
+      };
+      messages[key].push(message);
+      announce({ type: "message", key, message });
+    }
+  };
   window.receiveText = (text) => {
     const message = msg(35, text);
     messages.a.push(message);

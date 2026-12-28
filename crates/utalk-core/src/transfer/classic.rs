@@ -8,6 +8,8 @@ mod streams;
 
 use crate::{Addr, Engine, Error, Result, Route, Transfer, classic::directory};
 pub(crate) use rich::Prepared;
+#[cfg(test)]
+pub(super) use streams::reverse_port;
 use uuid::Uuid;
 
 fn packet_id() -> u64 {

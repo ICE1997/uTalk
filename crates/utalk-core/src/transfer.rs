@@ -131,6 +131,9 @@ struct Active {
     running: Option<Instant>,
     sample: u64,
     save_as: Option<String>,
+    /// Where an accepted download writes, so an interrupted group card can
+    /// continue into the same checkpoint.
+    save_dir: Option<std::path::PathBuf>,
     source: Option<Upload>,
     snapshot: Option<FileSnapshot>,
     count: Counter,

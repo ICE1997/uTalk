@@ -54,7 +54,8 @@ export type Native = {
       | "reverseRequested"
       | "reverseConnected"
       | "reverseFailed"
-      | "reverseDialed";
+      | "reverseDialed"
+      | "reverseDirect";
     agoSeconds: number;
     count: number;
   }[];

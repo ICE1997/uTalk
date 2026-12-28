@@ -233,6 +233,8 @@ impl Engine {
         let count = a.count.clone();
         let bind = *self.cfg.bind.ip();
         let target = Addr::new(*addr.ip(), port);
+        let device = a.native.as_ref().unwrap().device.clone();
+        let fallback = self.reverse_fallback(&uid, addr, &device, Some(&task));
 
         self.enqueue(uid.clone(), async move {
             let sent = async {
@@ -244,7 +246,7 @@ impl Engine {
                         return Err(io::Error::other(super::SourceChange::Folder));
                     }
                 }
-                let stream = secure::connect(bind, target).await?;
+                let stream = super::reverse::connect(bind, target, fallback).await?;
                 wire::upload(Link::Legacy(stream), task, folder, count).await
             }
             .await;
@@ -309,7 +311,9 @@ impl Engine {
                     None => codec::folder_op(&task, true, 2),
                 },
             )?;
-            self.pool.active.get_mut(&uid).unwrap().waiting_folder = Some(tx);
+            let a = self.pool.active.get_mut(&uid).unwrap();
+            a.waiting_folder = Some(tx);
+            a.save_dir = Some(dir.clone());
             self.enqueue(uid.clone(), async move {
                 let result = async {
                     let (tcp, hello) = tokio::time::timeout(Duration::from_secs(45), rx)

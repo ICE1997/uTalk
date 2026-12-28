@@ -38,8 +38,8 @@ pub fn hello_card(
         .as_secs();
     let folders = if port == 0 { "" } else { "2:1" };
     let files = if port == 0 { "" } else { "1" };
-    // The file listener also accepts reverse streams: it tells a kind 100
-    // hello from a kind 1 request by the first frame.
+    // The one listener also accepts reverse streams for files and folders:
+    // it tells a kind 100 hello from a kind 1 request by the first frame.
     let port = port.swap_bytes();
     [
         encode(
@@ -55,7 +55,7 @@ pub fn hello_card(
                  <NET><FILE_TRAN_TCP_PORT>{port}</FILE_TRAN_TCP_PORT><FILE_TRAN_ENET_PORT>0</FILE_TRAN_ENET_PORT>\
                  <FOLDER_TRAN_TCP_PORT>{port}</FOLDER_TRAN_TCP_PORT><FOLDER_TRAN_ENET_PORT>0</FOLDER_TRAN_ENET_PORT>\
                  <FILE_TRAN_TCP_REVERSE_PORT>{port}</FILE_TRAN_TCP_REVERSE_PORT><FILE_TRAN_ENET_REVERSE_PORT>0</FILE_TRAN_ENET_REVERSE_PORT>\
-                 <FOLDER_TRAN_TCP_REVERSE_PORT>0</FOLDER_TRAN_TCP_REVERSE_PORT><FOLDER_TRAN_ENET_REVERSE_PORT>0</FOLDER_TRAN_ENET_REVERSE_PORT>\
+                 <FOLDER_TRAN_TCP_REVERSE_PORT>{port}</FOLDER_TRAN_TCP_REVERSE_PORT><FOLDER_TRAN_ENET_REVERSE_PORT>0</FOLDER_TRAN_ENET_REVERSE_PORT>\
                  <LAN_UPDATE_HTTP_PORT>0</LAN_UPDATE_HTTP_PORT></NET>"
             ),
         ),

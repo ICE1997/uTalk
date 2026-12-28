@@ -244,6 +244,7 @@ impl Engine {
             room: room.into(),
             post: post.into(),
             member: device.clone(),
+            resume_dir: None,
         }));
         let a = self.pool.active.get_mut(&item.uid).unwrap();
         a.item = item.clone();
@@ -276,6 +277,7 @@ impl Engine {
             room: post.room.clone(),
             post: post.id.clone(),
             member: device,
+            resume_dir: None,
         }));
         self.pool.active.get_mut(&item.uid).unwrap().item = item.clone();
         Ok(item)

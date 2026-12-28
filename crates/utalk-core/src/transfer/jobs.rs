@@ -1,6 +1,6 @@
 //! Every queued stream attempt has a unique Tokio task ID even when the
 //! transfer keeps the same journal UID across retries.
-use super::{Conflict, Pool, Stage};
+use super::{Conflict, Pool, Stage, reverse};
 use crate::{
     Engine, classic::folders as classic_folders, classic::streams as tcp, folders, secure,
 };
@@ -80,7 +80,10 @@ impl Engine {
             }
             Job::Avatar | Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
             Job::NativeHeader(Ok((stream, tcp::Request::Reverse(task)))) => {
-                self.pool.reverse_hello(stream, task)
+                self.pool.reverse_hello(stream, reverse::Key::File(task))
+            }
+            Job::NativeHeader(Ok((stream, tcp::Request::FolderReverse(task)))) => {
+                self.pool.reverse_hello(stream, reverse::Key::Folder(task))
             }
             Job::NativeHeader(Ok((stream, tcp::Request::File(fid)))) => {
                 self.serve_native(stream, fid)

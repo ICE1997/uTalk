@@ -32,6 +32,9 @@ use utalk_protocol::nwt::{self as wire, TRANSPORT};
 
 const SLOTS: usize = 64;
 pub(crate) const TTL: Duration = Duration::from_secs(110);
+/// How often an established session sends X_HEARTBEAT and reports itself
+/// alive to the engine. Well inside TTL and the engine's presence lease.
+const BEAT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Settings {
     pub diagnostics: diagnostics::History,
@@ -330,6 +333,8 @@ struct Connection {
     peer: PeerID,
     state: Session,
     last: Instant,
+    /// When we last sent X_HEARTBEAT on this session.
+    beat: Instant,
 }
 impl Connection {
     fn handshake_expired(&self, now: Instant) -> bool {
@@ -570,14 +575,36 @@ impl Directory {
         let mut expired = Vec::new();
         let mut waiting = false;
         for (&ip, contact) in &mut self.contacts {
+            let conn = self.sessions.get_mut(&ip);
+            let alive = conn
+                .as_ref()
+                .is_some_and(|c| c.state.sent && self.host.peer(c.peer).connected());
+            if alive {
+                // ENet acknowledges its own pings and drops a silent peer
+                // within 30 s. A live session outlasts missed discovery
+                // packets, e.g. across a NAT that passes ENet but not
+                // broadcasts.
+                contact.seen = contact.seen.max(now);
+            }
             if now.duration_since(contact.seen) > TTL {
                 expired.push((ip, true));
                 continue;
             }
-            if let Some(conn) = self.sessions.get(&ip) {
+            if let Some(conn) = conn {
                 if conn.handshake_expired(now) {
                     self.settings.diagnostics.record(Signal::HandshakeTimeout);
                     expired.push((ip, false));
+                } else if alive && now.duration_since(conn.beat) >= BEAT {
+                    conn.beat = now;
+                    let peer = self.host.peer_mut(conn.peer);
+                    if peer.send(0, &Frame::reliable(codec::heartbeat())).is_ok() {
+                        self.settings.diagnostics.observe(true, Some(1016));
+                    }
+                    let _ = self.tx.try_send(NativeEvent {
+                        ip,
+                        uid: contact.uid.clone(),
+                        payload: Payload::Heartbeat,
+                    });
                 }
                 continue;
             }
@@ -595,6 +622,7 @@ impl Directory {
                         peer: peer.id(),
                         state: Session::default(),
                         last: now,
+                        beat: now,
                     },
                 );
                 contact.dial_at = None;
@@ -670,12 +698,14 @@ impl Directory {
                     self.host.peer_mut(conn.peer).reset();
                 }
                 contact.dial_at = None;
+                let now = Instant::now();
                 self.sessions.insert(
                     ip,
                     Connection {
                         peer: id,
                         state: Session::default(),
-                        last: Instant::now(),
+                        last: now,
+                        beat: now,
                     },
                 );
                 let mut card = wire::encode(
@@ -721,9 +751,14 @@ impl Directory {
                     self.settings.diagnostics.record(Signal::Reconnected)
                 }
                 if !events.is_empty() {
-                    conn.last = Instant::now();
+                    let now = Instant::now();
+                    // A heartbeat proves the session alive but is not use:
+                    // it must not keep an idle session from rotating out.
+                    if events.iter().any(|e| *e != Payload::Heartbeat) {
+                        conn.last = now;
+                    }
                     if conn.state.sent {
-                        contact.seen = conn.last;
+                        contact.seen = now;
                     }
                 }
                 for payload in events {
