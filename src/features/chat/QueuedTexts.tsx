@@ -23,7 +23,7 @@ import {
   editError,
   waiting,
 } from "./queueItems";
-import "@/outbox.css";
+import "@/styles/features/outbox.css";
 
 export type { Attachment, Item } from "@/types/outbox";
 

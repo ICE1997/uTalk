@@ -24,7 +24,6 @@ import {
   categories,
   directoryContacts,
 } from "./contactDirectory";
-import "@/contactList.css";
 import {
   Check,
   CheckCheck,

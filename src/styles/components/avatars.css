@@ -1,0 +1,113 @@
+/* Avatars, presence dots, tones and unread badges. */
+.avatar {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 2.7rem;
+  height: 2.7rem;
+  border-radius: 0.62rem;
+  background: var(--surface-selected);
+  color: var(--accent-ink);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.unread {
+  margin-left: auto;
+  font-size: 0.75rem;
+  background: var(--color-primary);
+  border-radius: 1rem;
+  color: white;
+  padding: 0.05rem 0.4rem;
+}
+.native-presence {
+  flex: none;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.45;
+  background: var(--surface-selected);
+  color: var(--color-primary);
+  border-radius: 0.35rem;
+  padding: 0.08rem 0.35rem;
+}
+.native-presence[data-presence="busy"] {
+  background: var(--danger-bg);
+  color: var(--color-destructive);
+}
+.native-presence[data-presence="meeting"] {
+  background: var(--note-bg);
+  color: var(--note-fg);
+}
+.native-presence[data-presence="away"] {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.avatar i[data-presence="busy"] {
+  background: #db504d;
+}
+.avatar i[data-presence="meeting"] {
+  background: #5484be;
+}
+.avatar i[data-presence="away"] {
+  background: #dc9126;
+}
+.avatar i {
+  position: absolute;
+  right: -0.15rem;
+  bottom: -0.1rem;
+  margin: 0;
+  width: 0.82rem;
+  height: 0.82rem;
+  border: 2px solid white;
+}
+[data-tone] {
+  background: #bff4d9;
+  color: #0a493c;
+}
+[data-tone="1"] {
+  background: #e7dafb;
+  color: #592c79;
+}
+[data-tone="2"],
+[data-tone="group"] {
+  background: #d6e8fc;
+  color: #11577d;
+}
+[data-tone="3"] {
+  background: #ffedba;
+  color: #704819;
+}
+[data-tone="4"] {
+  background: #ffdae1;
+  color: #813044;
+}
+[data-tone="5"] {
+  background: #cef0ef;
+  color: #0c5557;
+}
+[data-tone="self"] {
+  background: #0d756b;
+  color: white;
+}
+.own-portrait {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.profile-summary .avatar,
+.message-face,
+.self-avatar {
+  overflow: visible;
+}
+.dark .unread {
+  color: var(--color-primary-foreground);
+}
+.dark .message-face[data-tone="self"] {
+  background: #197666;
+}
+.dark [data-tone]:not([data-tone="self"]) {
+  filter: brightness(0.87);
+}
+.dark .avatar i {
+  border-color: var(--color-background);
+}

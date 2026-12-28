@@ -1,0 +1,51 @@
+/* Every dialog (design: 统一对话框): a card 72px from the top over a dimmed
+   backdrop, title at the top left and × at the top right. */
+[data-slot="dialog-overlay"] {
+  background: var(--overlay);
+  backdrop-filter: none;
+}
+[data-slot="dialog-content"] {
+  top: 72px;
+  translate: -50% 0;
+  max-height: calc(100dvh - 104px);
+  background: var(--raised);
+  color: var(--color-foreground);
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  box-shadow: var(--lift);
+  --tw-ring-shadow: 0 0 #0000;
+  padding: 16px 20px 20px;
+}
+[data-slot="dialog-content"] > [data-slot="dialog-close"] {
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-muted-foreground);
+}
+[data-slot="dialog-content"] > [data-slot="dialog-close"]:hover {
+  background: var(--surface-hover);
+  color: var(--color-foreground);
+}
+[data-slot="dialog-content"] > [data-slot="dialog-close"] svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
+}
+[data-slot="dialog-content"] [data-slot="dialog-title"] {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 32px;
+}
+[data-slot="dialog-content"] [data-slot="dialog-header"] {
+  padding-right: 32px;
+}
+[data-slot="dialog-content"] [data-slot="dialog-footer"] {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}

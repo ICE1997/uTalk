@@ -7,7 +7,7 @@ import { Phrases } from "./Phrases";
 import { Emoji } from "./Emoji";
 import type { Contact } from "@/types/session";
 import { canText, displayName } from "@/stores/session";
-import "@/outbox.css";
+import "@/styles/features/outbox.css";
 import { useComposition } from "./attachments/useComposition";
 import { useAttachmentSelection } from "./attachments/useAttachmentSelection";
 import { CompositionDialog } from "./attachments/CompositionDialog";

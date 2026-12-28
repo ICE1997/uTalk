@@ -1,40 +1,33 @@
 @import "tailwindcss" source("./");
 
-/* 全局变量与基础布局。Tailwind 扫描范围保持在 src/。 */
-@import "./styles/tokens.css";
-@import "./styles/shell.css";
+/* App styles live in cascade layers placed after Tailwind's own (theme, base,
+   components, utilities), so they still override utility classes as they did
+   when unlayered. Within the app, a later layer wins regardless of selector
+   specificity: tokens < base < components < platform. Code-split features
+   import their own file into app.components (see styles/features/). */
+@layer app.tokens, app.base, app.components, app.platform;
 
-/* 联系人、会话、传输和群聊。 */
-@import "./styles/contacts.css";
-@import "./styles/chat/conversation.css";
-@import "./styles/responsive.css";
-@import "./styles/files/cards.css";
-@import "./styles/settings/controls.css";
-@import "./styles/files/transfers.css";
-@import "./styles/files/preview.css";
-@import "./styles/chat/actions.css";
-@import "./styles/history.css";
-@import "./styles/groups.css";
-@import "./styles/chat/timeline.css";
-@import "./styles/chat/composer.css";
-@import "./styles/activity.css";
-
-/* 设备与通讯录。 */
-@import "./styles/security.css";
-@import "./styles/directory.css";
-
-/* 桌面布局和窄窗口规则在基础布局后生效。 */
-@import "./styles/desktop/navigation.css";
-@import "./styles/desktop/timeline.css";
-@import "./styles/desktop/panels.css";
-@import "./styles/desktop/sidebar.css";
-@import "./styles/desktop/chat.css";
-
-/* 深色主题与设置。原生下拉框的兼容规则最后加载。 */
-@import "./styles/dark.css";
-@import "./styles/settings/preferences.css";
-@import "./styles/chat/personal.css";
-@import "./styles/select.css";
-@import "./styles/desktop/dialogs.css";
-@import "./styles/desktop/settings-page.css";
-@import "./styles/desktop/platform.css";
+@import "./styles/theme.css";
+@import "./styles/tokens.css" layer(app.tokens);
+@import "./styles/base.css" layer(app.base);
+@import "./styles/components/shell.css" layer(app.components);
+@import "./styles/components/controls.css" layer(app.components);
+@import "./styles/components/dialogs.css" layer(app.components);
+@import "./styles/components/avatars.css" layer(app.components);
+@import "./styles/components/sidebar.css" layer(app.components);
+@import "./styles/components/contact-card.css" layer(app.components);
+@import "./styles/components/chat.css" layer(app.components);
+@import "./styles/components/files.css" layer(app.components);
+@import "./styles/components/transfers.css" layer(app.components);
+@import "./styles/components/chips.css" layer(app.components);
+@import "./styles/components/image-viewer.css" layer(app.components);
+@import "./styles/components/message-actions.css" layer(app.components);
+@import "./styles/components/timeline.css" layer(app.components);
+@import "./styles/components/composer.css" layer(app.components);
+@import "./styles/components/library.css" layer(app.components);
+@import "./styles/components/groups.css" layer(app.components);
+@import "./styles/components/personal.css" layer(app.components);
+@import "./styles/components/activity.css" layer(app.components);
+@import "./styles/components/security.css" layer(app.components);
+@import "./styles/components/settings.css" layer(app.components);
+@import "./styles/platform.css" layer(app.platform);

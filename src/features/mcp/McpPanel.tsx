@@ -14,7 +14,7 @@ import { ConfigurationCheck } from "./ConfigurationCheck";
 import { McpClients, type ClientAction } from "./McpClients";
 import { McpAudit } from "./McpAudit";
 import McpSends from "./McpSends";
-import "@/mcp.css";
+import "@/styles/features/mcp.css";
 
 type View =
   | { page: "main" }

@@ -1,0 +1,44 @@
+/* Element defaults shared by every screen. */
+* {
+  border-color: var(--color-border);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--hint) 36%, transparent) transparent;
+}
+button {
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: -2px;
+}
+/* macOS uses its own type. */
+:root[data-platform="mac"] {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    sans-serif;
+}
+small {
+  font-size: 0.83rem;
+  color: var(--hint);
+}
+i {
+  display: inline-block;
+  margin-right: 0.42rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: #b7bcbf;
+}
+i[data-active="true"] {
+  background: #22ae86;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+body {
+  background: var(--color-background);
+  -webkit-font-smoothing: antialiased;
+}

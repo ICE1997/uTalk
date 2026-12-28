@@ -21,7 +21,7 @@ import { useSession, canText } from "@/stores/session";
 import { NativeDiagnostics } from "./NativeDiagnostics";
 import { NetworkAddresses } from "./NetworkAddresses";
 import { Directory } from "@/features/contacts/Directory";
-import "@/network.css";
+import "@/styles/features/network.css";
 
 const titles = {
   network: "网络与连接",

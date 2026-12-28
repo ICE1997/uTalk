@@ -1,0 +1,17 @@
+/* Tailwind 与 WebView2 共用这些颜色和尺寸。深色覆盖在 tokens.css 中定义。 */
+@custom-variant dark (&:where(.dark, .dark *));
+@theme {
+  /* Design D, light: white ground, brand teal deepened for white text. */
+  --color-background: #ffffff;
+  --color-foreground: #17181a;
+  --color-muted: #f0f0f1;
+  --color-muted-foreground: #5c5f66;
+  --color-primary: #0b8a72;
+  --color-primary-foreground: #ffffff;
+  --color-border: #dedee1;
+  --color-input: #d4d4d8;
+  --color-ring: #0b8a72;
+  --color-popover: #ffffff;
+  --color-popover-foreground: #17181a;
+  --color-destructive: #c23b32;
+}

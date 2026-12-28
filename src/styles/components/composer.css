@@ -1,0 +1,357 @@
+/* The message composer: editor, toolbar, attachments and send options. */
+.composer > .file-tools {
+  gap: 0.5rem;
+  color: var(--color-foreground);
+  margin: 0;
+  justify-content: flex-start;
+}
+.composer .file-tools button {
+  min-width: 0;
+}
+.composer .compose-toolbar small {
+  font-size: 0.78rem;
+}
+.composer .compose-send [data-slot="button"] {
+  height: 2.4rem;
+  font-size: 0.98rem;
+}
+.composer .compose-send [data-slot="button"]:first-child {
+  padding-inline: 1rem;
+}
+@media (max-width: 900px) {
+  .file-tools small:not(.clip-hint) {
+    display: none;
+  }
+  .file-tools .clip-hint {
+    font-size: 0.72rem;
+  }
+}
+/* 编辑器、附件拖动与提及候选。 */
+.composer {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 0.85rem 0.85rem 0 0;
+  padding: 0.48rem 1rem 0.9rem;
+}
+.composer-grip {
+  position: absolute;
+  top: -1px;
+  left: 12%;
+  width: 76%;
+  height: 10px;
+  cursor: ns-resize;
+  display: grid;
+  place-items: center;
+}
+.composer-grip::before {
+  content: "";
+  width: 2rem;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--color-input);
+}
+.composer-grip:hover::before,
+.composer-grip:focus-visible::before {
+  background: var(--color-primary);
+}
+.rich-wrap,
+.compose-send {
+  position: relative;
+}
+/* A dragged height is a floor, not a cap: an attachment card or more text
+   still grows the box, since macOS hides the scrollbar that would show it. */
+.rich-editor {
+  min-height: max(3.2rem, var(--composer-height, 0px));
+  display: flex;
+  flex-direction: column;
+  max-height: min(40vh, 20rem);
+  overflow: auto;
+  cursor: text;
+}
+.rich-editor .tiptap {
+  min-height: 3.2rem;
+  font-size: var(--message-size);
+  /* Fill the floor above so the whole box takes clicks. */
+  flex: 1 0 auto;
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  padding: 0.35rem 0.25rem;
+  line-height: 1.6;
+  position: relative;
+}
+.rich-editor .ProseMirror-separator {
+  display: inline;
+  width: 0;
+  height: 0;
+  margin: 0;
+}
+.rich-editor[data-empty="true"] .tiptap::before {
+  content: attr(aria-placeholder);
+  position: absolute;
+  color: var(--hint);
+  pointer-events: none;
+}
+.compose-attachment {
+  display: inline-flex;
+  vertical-align: middle;
+  position: relative;
+  flex-direction: column;
+  gap: 3px;
+  max-width: min(220px, 96%);
+  border: 1px solid var(--color-input);
+  border-radius: 10px;
+  padding: 0.5rem 0.65rem 0.35rem;
+  margin: 0.25rem 0.2rem;
+  background: var(--tint);
+  color: var(--color-foreground);
+  font-size: 0.85rem;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.compose-attachment > span:first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  font-weight: 500;
+}
+.compose-attachment.ProseMirror-selectednode {
+  outline: 2px solid var(--color-primary);
+}
+.compose-attachment img,
+.review-image {
+  max-width: 150px;
+  max-height: 82px;
+  object-fit: contain;
+  border-radius: 5px;
+}
+.compose-controls {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  justify-content: flex-end;
+}
+.compose-controls button {
+  color: var(--color-foreground);
+  line-height: 1.1;
+  font-size: 1rem;
+  min-width: 1.4rem;
+  border-radius: 4px;
+  background: var(--surface-selected);
+}
+.compose-controls button:hover {
+  background: var(--tint-border);
+}
+.compose-controls button:last-child:hover {
+  color: var(--color-destructive);
+  background: var(--danger-bg);
+}
+.compose-send {
+  display: flex;
+  align-items: center;
+}
+.compose-send [data-slot="button"]:first-child {
+  border-radius: 8px 0 0 8px;
+}
+.compose-send [data-slot="button"]:nth-child(2) {
+  padding: 0 0.35rem;
+  border-radius: 0 8px 8px 0;
+  border-left: 1px solid #ffffff52;
+}
+.send-options,
+.mention-options {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  z-index: 12;
+  background: var(--color-background);
+  border-radius: 10px;
+  box-shadow: 0 4px 22px #0c312523;
+  padding: 0.3rem;
+  display: grid;
+  gap: 0.1rem;
+  border: 1px solid var(--color-border);
+  max-height: 32vh;
+  overflow: auto;
+  font-size: 0.86rem;
+}
+.send-options {
+  right: 0;
+  min-width: 10rem;
+}
+.mention-options {
+  left: 0;
+  min-width: min(14rem, 100%);
+  grid-template-columns: minmax(0, 1fr);
+  max-width: min(27rem, 100%);
+}
+.send-options button,
+.mention-options button {
+  text-align: left;
+  padding: 0.42rem 0.6rem;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.send-options button:hover,
+.mention-options button:hover,
+.send-options [aria-pressed="true"],
+.mention-options [aria-selected="true"] {
+  background: var(--surface-selected);
+  color: var(--color-primary);
+}
+.compose-review > p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0.5rem 0.7rem;
+  background: var(--tint);
+  border-radius: 8px;
+}
+.compose-review .file-top {
+  align-items: center;
+}
+@media (max-width: 980px) {
+  .compose-toolbar small:not(.clip-hint) {
+    display: none;
+  }
+}
+@media (max-width: 540px) {
+  .composer {
+    padding: 0.7rem 0.75rem;
+  }
+  .compose-toolbar {
+    gap: 3px;
+  }
+  .compose-toolbar [data-slot="button"] {
+    padding: 0 0.4rem;
+    min-width: 0;
+  }
+  .compose-send [data-slot="button"]:first-child {
+    padding: 0 0.65rem;
+  }
+  .compose-toolbar small {
+    display: none;
+  }
+}
+.compose-attachment.moving {
+  cursor: grabbing;
+  opacity: 0.58;
+}
+.compose-drop-marker {
+  position: fixed;
+  width: 3px;
+  z-index: 80;
+  pointer-events: none;
+  background: var(--color-primary);
+  border-radius: 2px;
+}
+.composer > .rich-wrap {
+  display: block;
+  margin: 0;
+}
+.composer .file-tools [data-slot="button"] {
+  padding: 0;
+}
+.composer .file-tools .emoji-picker {
+  max-height: min(20rem, 48vh);
+}
+@media (max-width: 540px) {
+  .composer > .file-tools {
+    gap: 0.1rem;
+  }
+}
+@media (max-height: 600px) {
+  .composer {
+    padding-block: 0.4rem;
+  }
+  .rich-editor,
+  .rich-editor .tiptap {
+    min-height: 2.64rem;
+  }
+}
+.composer .file-tools [data-slot] svg {
+  width: 1.33rem;
+  height: 1.33rem;
+}
+.composer .composer-grip {
+  top: 0;
+  opacity: 0;
+}
+.composer .composer-grip:hover,
+.composer .composer-grip:focus-visible {
+  opacity: 1;
+}
+.composer .rich-editor {
+  width: 100%;
+  min-height: max(2.6rem, var(--composer-height, 0px));
+}
+.composer .rich-editor .tiptap {
+  min-height: 2.6rem;
+  padding: 0;
+}
+.composer .compose-toolbar {
+  justify-content: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+}
+.composer .compose-toolbar .file-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+}
+.composer .file-tools button[data-slot="button"] {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--color-muted-foreground);
+}
+.composer .file-tools button[data-slot="button"]:hover {
+  background: var(--surface-hover);
+  color: var(--color-foreground);
+}
+.composer .file-tools [data-slot="button"] svg {
+  width: 18px;
+  height: 18px;
+}
+.composer .compose-send {
+  margin-left: auto;
+  gap: 8px;
+}
+.composer .send-key,
+.composer .clip-hint {
+  font-size: 12px;
+  color: var(--hint);
+  background: none;
+  border-radius: 6px;
+  padding: 2px 4px;
+}
+.composer .send-key:hover {
+  color: var(--color-foreground);
+}
+.composer .compose-send .send-button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 11px;
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+}
+.composer .compose-send .send-button svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 2;
+}
+.composer .compose-send .send-button:disabled {
+  opacity: 0.45;
+}
+@media (max-width: 540px) {
+  .composer .send-key {
+    display: none;
+  }
+}

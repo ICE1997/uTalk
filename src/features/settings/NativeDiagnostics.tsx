@@ -4,7 +4,7 @@ import { useEffect, useId, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Download, CircleCheck, CircleAlert, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import "@/diagnostics.css";
+import "@/styles/features/diagnostics.css";
 
 const signals = {
   discoveryUnavailable: "UDP 9011 监听失败，等待重试",

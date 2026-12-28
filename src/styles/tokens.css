@@ -1,20 +1,4 @@
-/* Tailwind 与 WebView2 共用这些颜色和尺寸。深色覆盖在 dark.css 中定义。 */
-@custom-variant dark (&:where(.dark, .dark *));
-@theme {
-  /* Design D, light: white ground, brand teal deepened for white text. */
-  --color-background: #ffffff;
-  --color-foreground: #17181a;
-  --color-muted: #f0f0f1;
-  --color-muted-foreground: #5c5f66;
-  --color-primary: #0b8a72;
-  --color-primary-foreground: #ffffff;
-  --color-border: #dedee1;
-  --color-input: #d4d4d8;
-  --color-ring: #0b8a72;
-  --color-popover: #ffffff;
-  --color-popover-foreground: #17181a;
-  --color-destructive: #c23b32;
-}
+/* Design tokens: colors, sizes and density, light and dark, per platform. */
 :root {
   font-family:
     "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
@@ -55,40 +39,65 @@
   --warn-border: #ecd5a9;
   --danger-bg: #ffe9e4;
 }
-
-* {
-  border-color: var(--color-border);
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--hint) 36%, transparent) transparent;
-}
-button {
-  cursor: pointer;
-}
-button:focus-visible {
-  outline: 2px solid var(--color-ring);
-  outline-offset: -2px;
-}
-
-/* macOS uses its own type. */
-:root[data-platform="mac"] {
-  font-family:
-    -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-    sans-serif;
-}
-
 /* The conversation list, timeline and composer share a density setting. */
 :root[data-density="compact"] {
   --row-spacing: 0.48rem;
   --face: 1.98rem;
   --flow: 0.68rem;
 }
-:root[data-density="compact"] .bubble {
-  padding: 0.33rem 0.74rem;
+@media (max-width: 700px) {
+  :root {
+    --rail-width: 3.85rem;
+  }
 }
-:root[data-density="compact"] .line {
-  gap: 0.16rem;
+:root.dark {
+  /* Design D, dark: neutral black, brand teal as the only accent. */
+  color-scheme: dark;
+  --color-background: #0b0b0c;
+  --color-foreground: #ececee;
+  --color-muted: #1a1a1c;
+  --color-muted-foreground: #a0a0a6;
+  --color-primary: #2ec4a6;
+  --color-primary-foreground: #032a22;
+  --color-border: #2a2a2e;
+  --color-input: #303035;
+  --color-ring: #2ec4a6;
+  --color-popover: #1a1a1c;
+  --color-popover-foreground: #ececee;
+  --color-destructive: #f07a7a;
+  --rail: #121213;
+  --selected: #14352e;
+  --pane: #121213;
+  --hint: #8a8a91;
+  --sent: #14352e;
+  --sent-ink: #e3f7f2;
+  --raised: #1a1a1c;
+  --surface-hover: #222224;
+  --surface-selected: #202022;
+  --accent-ink: #7fe3ce;
+  --tint: #14352e;
+  --tint-border: #1e5c50;
+  --shade: #cdcdd2;
+  --online: #2ec4a6;
+  --offline: #4a4a50;
+  --warn: #e9b44c;
+  --busy: #f07a7a;
+  --overlay: rgba(5, 10, 13, 0.62);
+  --lift: 0 24px 64px rgba(0, 0, 0, 0.5);
+  --float: 0 12px 32px rgba(0, 0, 0, 0.35);
+  --note-bg: #1c2a3a;
+  --note-fg: #9bcaff;
+  --warn-bg: #2e2716;
+  --warn-fg: #e9b44c;
+  --warn-border: #4d3f1f;
+  --danger-bg: #3a1f1f;
 }
-:root[data-density="compact"] .person .avatar {
-  width: 2.26rem;
-  height: 2.26rem;
+/* Platform chrome (design: 平台差异). */
+:root {
+  --chrome-top: 16px;
+  --titlebar: 0px;
+}
+/* macOS: transparent title bar, traffic lights over the sidebar. */
+:root[data-platform="mac"] {
+  --chrome-top: 44px;
 }

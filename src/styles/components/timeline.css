@@ -1,0 +1,373 @@
+/* Message rows, bubbles, photo series and the file cards inside a conversation. */
+:root[data-density="compact"] .bubble {
+  padding: 0.33rem 0.74rem;
+}
+:root[data-density="compact"] .line {
+  gap: 0.16rem;
+}
+.fold-toggle {
+  display: block;
+  margin-top: 0.3rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+.line[data-mine="true"] .fold-toggle {
+  color: inherit;
+  text-decoration: underline;
+}
+.photo-series {
+  width: min(100%, 60vh, 30rem);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  align-items: end;
+}
+.photo-series[data-mine="true"] {
+  align-self: flex-end;
+}
+.photo-series .line[data-grouped] {
+  margin-top: 0;
+}
+.photo-series .image-thumb {
+  margin: 0;
+  background: var(--color-muted);
+  border-radius: 0.8rem;
+  aspect-ratio: 1;
+  height: auto;
+}
+.photo-series .line.located .image-thumb {
+  outline: 2px solid var(--color-primary);
+}
+.photo-series small {
+  flex-wrap: wrap;
+}
+.photo-series .line-tools button {
+  padding-inline: 0.17rem;
+}
+.line[data-grouped="true"] {
+  margin-top: calc(-0.44 * var(--flow));
+}
+.line[data-grouped="true"][data-mine="false"] small:empty {
+  display: none;
+}
+.jump-unread {
+  align-self: center;
+  margin: 0.3rem auto;
+  padding: 0.2rem 0.85rem;
+  border-radius: 99px;
+  color: var(--accent-ink);
+  background: var(--color-muted);
+  font-size: 0.8rem;
+}
+.unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--accent-ink);
+  font-size: 0.78rem;
+}
+.unread-divider::before,
+.unread-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: currentColor;
+  opacity: 0.24;
+}
+.history-block,
+.direct-document {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+}
+.direct-document {
+  gap: 1rem;
+  background: var(--color-background);
+  width: fit-content;
+  align-self: flex-start;
+  max-width: min(88%, 22.85rem);
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.2rem 0.95rem 0.95rem;
+}
+.direct-document[data-mine="true"] {
+  align-self: flex-end;
+  background: var(--tint);
+  border-color: var(--tint-border);
+  border-radius: 0.95rem 0.2rem 0.95rem 0.95rem;
+}
+.direct-document .line[data-mine] .bubble {
+  max-width: 100%;
+  color: inherit;
+  background: none;
+  padding: 0;
+  align-self: flex-start;
+}
+.direct-document .line[data-mine] .file-card {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+.line .file-card {
+  padding: 0.68rem 1rem;
+  width: min(100%, 23.5rem);
+  border-radius: 0.72rem;
+}
+.line .file-card[data-photo="true"] {
+  width: fit-content;
+  min-width: min(100%, 13rem);
+  max-width: min(100%, 25rem);
+}
+.line .file-card[data-photo="true"] .image-thumb {
+  height: auto;
+  min-height: 2rem;
+  margin: 0 0 0.55rem;
+  background: transparent;
+}
+.line .file-card[data-photo="true"] .image-thumb img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(48vh, 24rem);
+}
+.line .file-card[data-photo="true"] .file-icon {
+  display: none;
+}
+.photo-series:not([data-count="2"], [data-count="4"]) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.photo-series .image-thumb img {
+  height: 100%;
+  object-fit: cover;
+}
+.photo-series .line {
+  align-self: start;
+}
+.photo-series .line > small,
+.direct-document .line:not(:last-child) > small:not([data-status="timeout"]) {
+  position: absolute;
+  z-index: 1;
+  right: 0.35rem;
+  max-width: 100%;
+  padding: 0.18rem 0.28rem;
+  background: var(--color-background);
+  box-shadow: 0 1px 7px #0a302521;
+  border-radius: 0.45rem;
+  opacity: 0;
+  pointer-events: none;
+}
+.direct-document .line:not(:last-child) > small:not([data-status="timeout"]) {
+  bottom: calc(100% - 0.25rem);
+}
+:is(.photo-series, .direct-document)
+  .line:is(:hover, :focus-within)
+  > small:not([data-status="timeout"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.direct-document .line[data-mine] .file-card[data-photo="true"] {
+  max-width: min(100%, 21rem);
+}
+.direct-document .line:not(:last-child) {
+  margin-bottom: 0.22rem;
+}
+.photo-series .line > small {
+  font-size: 0;
+  gap: 0;
+  bottom: 0.35rem;
+}
+.photo-series .line > small .line-tools {
+  flex-wrap: wrap;
+}
+.line.located {
+  background: #fac54526;
+  box-shadow: 0 0 0 0.24rem #fac54526;
+}
+/* 会话头像、滚动容器与小窗口适配。密度变量见 tokens.css。 */
+.messages,
+.history-block {
+  gap: var(--flow);
+}
+.messages
+  .line:not(.direct-document .line, .photo-series .line)[data-mine="false"] {
+  padding-left: calc(var(--face) + 0.72rem);
+}
+.messages
+  .line:not(.direct-document .line, .photo-series .line)[data-mine="true"] {
+  padding-right: calc(var(--face) + 0.72rem);
+}
+.message-face {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--face);
+  height: var(--face);
+  display: grid;
+  place-items: center;
+  border-radius: 0.62rem;
+  font-size: 1.08rem;
+  font-weight: 600;
+  user-select: none;
+}
+.line[data-mine="true"] .message-face {
+  left: auto;
+  right: 0;
+}
+.direct-document .message-face,
+.line:has(.choice-dot) .message-face {
+  display: none;
+}
+.line small:empty {
+  display: none;
+}
+.line small:not(.photo-series small) {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+@media (max-width: 540px) {
+  .messages {
+    padding: 0.75rem;
+  }
+  .messages .message-face {
+    display: none;
+  }
+  .messages .line[data-mine]:not(:has(.choice-dot)) {
+    padding-inline: 0 !important;
+  }
+  .line small {
+    font-size: 0.73rem;
+  }
+}
+.line[data-match="true"] .bubble,
+.line[data-match="true"] .file-card {
+  box-shadow: 0 0 0 2px var(--color-ring);
+}
+.conversation .messages {
+  padding: 8px var(--gutter) 24px;
+  gap: 14px;
+}
+.conversation .messages .date-line {
+  font-size: 12px;
+  color: var(--hint);
+  padding: 8px 0;
+}
+.conversation .unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--color-primary);
+  font-size: 12px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+}
+.conversation .unread-divider::before,
+.conversation .unread-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-primary) 40%, transparent);
+}
+.conversation .bubble {
+  max-width: 78%;
+  background: var(--raised);
+  border: 0;
+  padding: 10px 14px;
+  border-radius: 16px 16px 16px 6px;
+  line-height: 1.6;
+}
+.conversation .line[data-mine="true"] .bubble {
+  background: var(--sent);
+  color: var(--sent-ink);
+  border-radius: 16px 16px 6px 16px;
+}
+.conversation .line small {
+  font-size: 11px;
+  color: var(--hint);
+}
+.conversation .line .file-card {
+  background: var(--raised);
+  border: 0;
+  border-radius: 14px;
+}
+/* A received or sent picture is just the picture. Name, size, status and
+   speed are noise once it is complete; save and reveal live in the viewer. */
+.conversation .line .file-card[data-photo="true"] {
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.conversation
+  .line
+  .file-card[data-photo="true"]
+  > :is(.file-top, .file-speed, .file-resume) {
+  display: none;
+}
+.conversation .line .file-card[data-photo="true"] .image-thumb {
+  margin: 0;
+}
+/* No picture to show (still loading or unreadable): keep the name and actions. */
+.conversation
+  .line
+  .file-card[data-photo="true"]:has(.image-thumb:not(:has(img)))
+  > .file-top {
+  display: flex;
+}
+.conversation .line .file-card[data-photo="true"] .image-thumb img {
+  border-radius: 12px;
+}
+/* One-to-one chats need no faces; groups keep them to tell senders apart. */
+.conversation[data-group="false"] .message-face {
+  display: none;
+}
+.conversation[data-group="false"] .messages .line[data-mine] {
+  padding-inline: 0;
+}
+@media (max-width: 700px) {
+  .conversation .messages {
+    padding-inline: 16px;
+  }
+}
+/* Design: received messages carry no time. It shows on hover, in the gap
+   under the bubble, so it takes no room of its own. */
+.conversation[data-group="false"] .line[data-mine="false"] > small {
+  position: absolute;
+  top: calc(100% + 1px);
+  left: 0;
+  z-index: 1;
+  min-height: 0;
+  line-height: 12px;
+}
+.conversation
+  .line[data-mine="false"]:not(:hover, :focus-within)
+  > small
+  > time {
+  visibility: hidden;
+}
+/* Design: file cards on the raised surface with a soft tinted tile. */
+.conversation .line .file-card:not([data-photo="true"]) {
+  width: 320px;
+  max-width: 100%;
+  padding: 12px 14px;
+}
+.conversation .file-icon,
+.conversation .file-icon[data-kind] {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--tint);
+  color: var(--accent-ink);
+}
+.conversation .file-icon svg,
+.conversation .file-icon[data-kind] svg {
+  width: 20px;
+  height: 20px;
+}
+.conversation .file-top strong {
+  font-weight: 500;
+}
