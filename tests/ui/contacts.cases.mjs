@@ -627,3 +627,20 @@ test("点击会话列表进入聊天时光标直接落在输入框", async (t) =
     document.activeElement?.classList.contains("ProseMirror"),
   );
 });
+
+test("资料窗打开时内网通联系人改签名，立即显示新签名", async (t) => {
+  const { page, click } = await screen(t);
+  const modal = page.getByRole("dialog");
+  const info = { status: null, signature: "旧签名", custom_avatar: false };
+  await page.evaluate((i) => window.presence("chat", i), info);
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await click("联系人资料");
+  await modal.getByText("旧签名").waitFor();
+  // X_CHANGE_SIGN (1002) arrives as a card update with only SIGN changed.
+  await page.evaluate(
+    (i) => window.presence("chat", { ...i, signature: "新签名" }),
+    info,
+  );
+  await modal.getByText("新签名").waitFor();
+  assert.equal(await modal.getByText("旧签名").count(), 0);
+});
