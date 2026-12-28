@@ -58,7 +58,12 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
   await shot("locked");
   await page.getByLabel("应用 PIN").fill("567890");
   await click("解锁");
-  await page.getByText("PIN 不正确", { exact: true }).waitFor();
+  await page.getByText("PIN 不正确，请稍后重试", { exact: true }).waitFor();
+  // Like the desktop vault, a wrong PIN blocks retries for two seconds.
+  await page.getByLabel("应用 PIN").fill("123456");
+  await click("解锁");
+  await page.getByText("请稍后重试", { exact: true }).waitFor();
+  await page.waitForTimeout(2100);
   await page.getByLabel("应用 PIN").fill("123456");
   await click("解锁");
   await edit.waitFor();

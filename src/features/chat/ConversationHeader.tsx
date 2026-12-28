@@ -7,7 +7,7 @@ import {
 import { type Item } from "./QueuedTexts";
 import { MoveHint } from "@/features/settings/Relocation";
 import { DeviceBadge } from "@/components/shared/DeviceBadge";
-import { avatarTone } from "@/stores/appearance";
+import { avatarTone, useAppearance } from "@/stores/appearance";
 import {
   UsersRound,
   Pin,
@@ -20,7 +20,8 @@ import {
 } from "lucide-react";
 import { RoomPanel } from "@/features/groups/RoomActions";
 import { joined, groupType, groupStatus } from "@/features/groups/rooms";
-import { Popup, ImagePolicy, ConfirmAction } from "./ChatActions";
+import { Popup, ConfirmAction } from "./ChatActions";
+import { ImagePolicy } from "./ImagePolicy";
 import { Suspense, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
@@ -37,10 +38,8 @@ import { type ConversationHistory } from "./useConversationHistory";
 
 export function useRoomPanels() {
   const [panel, setPanel] = useState(false);
-  // Design: the member list stands open beside the chat on wide windows.
-  const [roster, setRoster] = useState(
-    () => matchMedia("(min-width: 1200px)").matches,
-  );
+  const roster = useAppearance((s) => s.roster);
+  const setRoster = useAppearance((s) => s.showRoster);
   const rosterButton = useRef<HTMLButtonElement>(null);
   function closeRoster() {
     setRoster(false);
@@ -133,7 +132,8 @@ export function ConversationHeader({
               " 位成员 · " +
               (contact.online
                 ? groupType(contact.seat)
-                : groupType(contact.seat) + " · " + groupStatus(contact.seat))
+                : groupType(contact.seat) + " · " + groupStatus(contact.seat)) +
+              (contact.seat.native ? "" : " · 群聊未端到端加密")
             ) : (
               <>
                 {contact.online

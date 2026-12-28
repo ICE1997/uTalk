@@ -30,8 +30,7 @@
   padding: 3rem 0;
   color: var(--hint);
 }
-.image-thumb,
-.preview-draft {
+.image-thumb {
   display: grid;
   place-items: center;
   background: var(--color-muted);
@@ -46,10 +45,6 @@
 .image-thumb img {
   width: 100%;
   height: 10rem;
-  object-fit: contain;
-}
-.preview-draft {
-  max-height: 48vh;
   object-fit: contain;
 }
 @media (max-width: 900px) {

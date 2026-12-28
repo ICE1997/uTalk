@@ -148,6 +148,17 @@ function checkCycles(file, chain = []) {
 for (const file of files) checkFile(file);
 for (const file of files) checkCycles(file);
 if (!commands.size || !events.size) errors.push("没有检测到桌面命令或事件");
+
+// The UI tests drive the real views through tests/support/desktop.mjs. A
+// command the frontend calls must have a case there, or its view goes
+// untested and the mock throws only when a test happens to reach it.
+const mock = "tests/support/desktop.mjs";
+const mocked = new Set(
+  [...read(mock).matchAll(/case "([^"]+)":/g)].map((match) => match[1]),
+);
+for (const command of commands)
+  if (registered.has(command) && !mocked.has(command))
+    errors.push(mock + " 未模拟桌面命令 " + command);
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exitCode = 1;

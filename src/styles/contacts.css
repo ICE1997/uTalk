@@ -7,44 +7,9 @@ aside {
   border-right: 1px solid var(--color-border);
   background: var(--color-background);
 }
-aside header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.78rem 0.75rem 0.82rem 1.1rem;
-}
-aside h2 {
-  font-weight: 700;
-  line-height: 1.45;
-  font-size: 1.4rem;
-  letter-spacing: 0.01em;
-}
-aside header button[data-slot] {
-  width: 2.1rem;
-  height: 2.1rem;
-  border-radius: 0.5rem;
-}
 .searchbox {
   position: relative;
   margin: 0 0.86rem;
-}
-.searchbox svg {
-  position: absolute;
-  top: 50%;
-  left: 0.65rem;
-  transform: translateY(-50%);
-  width: 1.19rem;
-  height: 1.19rem;
-  color: var(--color-foreground);
-  pointer-events: none;
-}
-.searchbox input {
-  background: var(--color-muted);
-  border: 1px solid var(--color-input);
-  border-radius: 0.65rem;
-  height: 2.32rem;
-  padding-left: 2.42rem;
-  font-size: 0.95rem;
 }
 aside section {
   overflow: auto;
@@ -139,16 +104,6 @@ i[data-active="true"] {
 .star-icon {
   color: #ba7814;
 }
-.category-filter {
-  display: flex;
-  align-items: center;
-  gap: 0.46rem;
-  margin: 0.6rem 0.86rem 0;
-}
-.category-filter select {
-  font-size: 0.86rem;
-  height: 2rem;
-}
 .contact-editor[data-slot] {
   max-width: min(24rem, calc(100% - 2rem));
   grid-template-columns: minmax(0, 1fr);
@@ -228,14 +183,12 @@ i[data-active="true"] {
 .avatar i[data-presence="away"] {
   background: #dc9126;
 }
-.contact-editor button[aria-pressed="true"],
-.category-filter button[aria-pressed="true"] {
+.contact-editor button[aria-pressed="true"] {
   border-color: var(--tint-border);
   background: var(--surface-selected);
   color: var(--accent-ink);
 }
-.contact-editor button[aria-pressed="true"] svg,
-.category-filter button[aria-pressed="true"] svg {
+.contact-editor button[aria-pressed="true"] svg {
   fill: currentColor;
 }
 .person .avatar {
@@ -255,7 +208,6 @@ i[data-active="true"] {
 .person small {
   margin-top: 0.12rem;
 }
-.contact-editor select,
-.category-filter select {
+.contact-editor select {
   width: 100%;
 }

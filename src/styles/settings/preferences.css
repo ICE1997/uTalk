@@ -129,17 +129,11 @@
 .profile-panel {
   gap: 1.15rem;
 }
-.profile-presence {
-  display: grid;
-  gap: 0.25rem;
-  width: 7.8rem;
-}
 .preferences-content .download-setting > div {
   flex-wrap: wrap;
 }
 .preferences-content .download-setting p,
-.preferences-content .desktop-options small,
-.profile-presence label {
+.preferences-content .desktop-options small {
   font-size: 0.8rem;
   color: var(--color-muted-foreground);
 }
@@ -260,9 +254,6 @@
   .profile-summary {
     gap: 0.7rem;
     padding-bottom: 1rem;
-  }
-  .profile-presence {
-    width: 6.2rem;
   }
   .segments button {
     gap: 0.2rem;

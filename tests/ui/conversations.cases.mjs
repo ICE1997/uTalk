@@ -138,7 +138,7 @@ test("会话增强：未读和提及筛选，待处理随单聊和群聊待发�
   await listMenu();
   assert.ok(
     await page
-      .getByLabel("列表选项")
+      .getByRole("group", { name: "列表选项" })
       .evaluate(
         (el) =>
           el.scrollWidth <= el.clientWidth &&
@@ -275,4 +275,71 @@ test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
   await shot("recent");
   await rows.first().press("Alt+ArrowDown");
   assert.deepEqual(await rows.locator("strong").allTextContents(), initial);
+});
+
+test("列表选项可用按钮和键盘打开，刷新列表不抢焦点", async (t) => {
+  const { page, click } = await screen(t);
+  const more = page.getByRole("button", { name: "列表选项" });
+  const menu = page.getByRole("group", { name: "列表选项" });
+  await click("联系人");
+  await more.click();
+  await menu.waitFor();
+  assert.equal(await more.getAttribute("aria-expanded"), "true");
+  const refresh = menu.getByRole("button", { name: "刷新联系人" });
+  await refresh.focus();
+  // Presence updates re-render the list while the menu stays open.
+  await page.evaluate(() => window.peerOffline("b"));
+  await page.getByText("0 / 1", { exact: true }).waitFor();
+  assert.ok(await refresh.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.ok(await more.evaluate((el) => el === document.activeElement));
+  await more.click();
+  await more.click();
+  await menu.waitFor({ state: "hidden" });
+  await click("会话");
+  const row = page.getByLabel("最近会话").getByRole("button", { name: /林清/ });
+  await row.focus();
+  await page.keyboard.press("Shift+F10");
+  await menu.getByRole("button", { name: "标记未读" }).waitFor();
+  assert.ok(
+    await menu
+      .getByRole("button", { name: "标记未读" })
+      .evaluate((el) => el === document.activeElement),
+  );
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.ok(await row.evaluate((el) => el === document.activeElement));
+  // A draft-only row has nothing to mark unread; its menu still closes.
+  await page.evaluate(() => window.echoOnline());
+  await click("联系人");
+  await page.getByLabel("联系人列表").getByText("回声助手").click();
+  await click("发消息");
+  await page.getByLabel("输入消息").fill("草稿");
+  await click("会话");
+  const echo = page
+    .getByLabel("最近会话")
+    .getByRole("button", { name: /回声助手/ });
+  await echo.press("ContextMenu");
+  await menu.waitFor();
+  assert.ok(await menu.getByRole("button", { name: "标记未读" }).isDisabled());
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  await echo.click({ button: "right" });
+  await menu.waitFor();
+  await page.mouse.click(700, 400);
+  await menu.waitFor({ state: "hidden" });
+  // Right-clicking a contact shows no browser menu and no list menu.
+  await click("联系人");
+  const contact = page.getByLabel("联系人列表").getByText("林清").first();
+  const prevented = await contact.evaluate((el) => {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  assert.ok(prevented);
+  assert.equal(await menu.count(), 0);
 });

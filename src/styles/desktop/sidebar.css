@@ -97,14 +97,6 @@
   display: flex;
   align-items: center;
 }
-.side-search .searchbox svg {
-  position: static;
-  transform: none;
-  width: 16px;
-  height: 16px;
-  flex: none;
-  color: inherit;
-}
 .side-search .searchbox input {
   height: 100%;
   min-width: 0;
@@ -264,6 +256,10 @@
   border-radius: 12px;
   background: var(--raised);
   box-shadow: var(--lift);
+}
+/* Focus rests on the menu itself when every entry is disabled. */
+.list-menu:focus {
+  outline: none;
 }
 .list-menu [role="group"] {
   display: flex;

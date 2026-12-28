@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { screen } from "../support/screen.mjs";
+import { screen, mod } from "../support/screen.mjs";
 
 test("小窗口不溢出", async (t) => {
   const { page, click, shot } = await screen(t);
@@ -10,7 +10,7 @@ test("小窗口不溢出", async (t) => {
   ]) {
     await page.setViewportSize({ width, height });
     // Narrow windows hide the sidebar while a chat is open; ⌘K still works.
-    await page.keyboard.press("ControlOrMeta+K");
+    await page.keyboard.press(mod + "+K");
     await page.getByRole("searchbox", { name: "全局搜索" }).fill("周五");
     await page.locator(".result-row").waitFor();
     await shot("small" + width);

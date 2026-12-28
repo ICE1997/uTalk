@@ -1,10 +1,3 @@
-.conversation-filter button {
-  white-space: nowrap;
-  font-size: 0.8rem;
-}
-.conversation-filter button:last-child {
-  flex: 1.25;
-}
 .pending-warning {
   color: var(--warn-fg);
   font-size: 0.8rem;

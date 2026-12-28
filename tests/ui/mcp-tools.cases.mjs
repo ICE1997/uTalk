@@ -369,7 +369,7 @@ test("MCP 工具白名单、临时有效期和自定义续期，旧授权保留�
 });
 
 test("MCP 授权到期自动更新，按客户端诊断异常，长轮询不计平均耗时", async (t) => {
-  const { page, click, shot } = await screen(t);
+  const { page, click, shot } = await screen(t, 1, { clock: true });
   await page.evaluate(() => {
     Object.assign(window.mcp, {
       enabled: true,
@@ -428,9 +428,12 @@ test("MCP 授权到期自动更新，按客户端诊断异常，长轮询不计�
   const modal = page.getByRole("dialog");
   await modal.getByText("已连接", { exact: true }).waitFor();
   await page.evaluate(
-    () => (window.mcp.clients[0].expires_at = Date.now() + 1200),
+    () => (window.mcp.clients[0].expires_at = Date.now() + 60_000),
   );
   await click("刷新 MCP 状态");
+  assert.equal(await modal.getByText("已连接", { exact: true }).count(), 1);
+  // The panel's expiry timer fires without another status refresh.
+  await page.clock.fastForward(61_000);
   await modal.getByText("授权已到期", { exact: true }).waitFor();
   assert.equal(await modal.getByText("已连接", { exact: true }).count(), 0);
   await click("重置密钥");

@@ -507,7 +507,7 @@ test("联系人标签打开联系人页，发消息进入会话，备注打开�
   await card.getByRole("heading", { name: "陈松" }).waitFor();
   await card.getByText("192.0.2.12", { exact: false }).waitFor();
   assert.equal(await edit.count(), 0);
-  await card.getByRole("button", { name: "联系人资料" }).click();
+  await card.getByRole("button", { name: "添加备注" }).click();
   await page.getByRole("dialog").getByText("保存资料").waitFor();
   await page.keyboard.press("Escape");
   await page.getByRole("dialog").waitFor({ state: "hidden" });

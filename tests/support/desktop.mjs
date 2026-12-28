@@ -540,7 +540,38 @@ export function desktop() {
       window.copied = t;
     },
   });
+  // Mirrors src-tauri/src/security.rs: the PIN stays in the bridge, a lock
+  // needs auto-lock minutes, and each wrong PIN blocks retries for 2 s.
   let locked = false;
+  let storedPin = null;
+  let retryAt = 0;
+  let lastActive = Date.now();
+  const expired = () => {
+    if (security.minutes && Date.now() - lastActive >= security.minutes * 60000)
+      locked = true;
+    return locked;
+  };
+  const verify = (pin) => {
+    if (storedPin === null) return;
+    if (retryAt > Date.now()) throw Error("请稍后重试");
+    if (pin !== storedPin) {
+      retryAt = Date.now() + 2000;
+      throw Error("PIN 不正确，请稍后重试");
+    }
+    retryAt = 0;
+  };
+  const desktopSettings = {
+    trayAvailable: true,
+    notifications: true,
+    closeToTray: true,
+    autostart: false,
+  };
+  // Files chosen with pick_pending wait here until enqueue_files takes them.
+  const pendingChoices = new Map();
+  window.ageMessage = (key, id, days) => {
+    const item = messages[key].find((m) => m.id === id);
+    item.at = Date.now() - days * 86400000;
+  };
   const mcp = (window.mcp = {
     enabled: false,
     available: true,
@@ -702,26 +733,58 @@ export function desktop() {
           return;
         }
         case "lock_status":
-          if (args.lock) locked = true;
-          return locked;
+          if (args.lock && security.minutes > 0) locked = true;
+          if (args.active && !expired()) lastActive = Date.now();
+          return expired();
         case "unlock":
-          if (args.pin !== "123456") throw Error("PIN 不正确");
+          verify(args.pin);
+          lastActive = Date.now();
           locked = false;
           return;
         case "security_info":
           return structuredClone(security);
         case "desktop_settings":
-          return {
-            trayAvailable: true,
-            notifications: true,
-            closeToTray: true,
-            autostart: false,
-          };
-        case "set_privacy":
-          security.minutes = args.minutes;
-          security.days = args.days;
-          security.previews = args.previews;
+          return { ...desktopSettings };
+        case "set_desktop_setting":
+          if (
+            !["notifications", "closeToTray", "autostart"].includes(
+              args.setting,
+            )
+          )
+            throw Error("保存桌面设置失败。无效设置");
+          if (window.failDesktopSetting)
+            throw Error("保存桌面设置失败。" + window.failDesktopSetting);
+          desktopSettings[args.setting] = args.enabled;
+          return { ...desktopSettings };
+        case "set_privacy": {
+          const { minutes, days, previews, current, pin } = args;
+          if (
+            ![0, 1, 5, 15, 30].includes(minutes) ||
+            ![0, 7, 30, 90, 365].includes(days)
+          )
+            throw Error("无效的隐私选项");
+          if (minutes !== security.minutes || pin) {
+            verify(current);
+            if (minutes === 0) storedPin = null;
+            else if (storedPin === null || pin) storedPin = pin;
+          }
+          security.minutes = minutes;
+          security.days = days;
+          security.previews = previews && minutes === 0;
           return structuredClone(security);
+        }
+        case "expire_history": {
+          if (networkStatus.bound) throw Error("请先断开连接再清理历史记录");
+          if (!security.days) return 0;
+          const cutoff = Date.now() - security.days * 86400000;
+          let removed = 0;
+          for (const key of Object.keys(messages)) {
+            const kept = messages[key].filter((m) => m.at >= cutoff);
+            removed += messages[key].length - kept.length;
+            messages[key] = kept;
+          }
+          return removed;
+        }
         case "history_archive":
           return null;
         case "device_action":
@@ -839,6 +902,41 @@ export function desktop() {
           return (window.outbox ?? []).filter((i) => i.key === args.key);
         case "enqueue_composition":
           return queueComposition(args.draft);
+        case "pick_pending": {
+          const chosen = window.nextPending ?? [
+            args.folder
+              ? { name: "资料", size: 4096, items: 3 }
+              : { name: "方案.pdf", size: 2048, items: null },
+          ];
+          return chosen.map((file) => {
+            const token = "pending-" + (pendingChoices.size + 1);
+            const preview = { token, ...file };
+            pendingChoices.set(token, preview);
+            return preview;
+          });
+        }
+        case "enqueue_files": {
+          const files = args.tokens.map((token) => pendingChoices.get(token));
+          if (files.some((file) => !file))
+            throw Error("所选文件已失效，请重新选择");
+          window.outbox ??= [];
+          let next = Math.max(0, ...window.outbox.map((i) => i.id));
+          for (const file of files)
+            window.outbox.push({
+              id: ++next,
+              key: args.key,
+              body: file.name,
+              state: args.schedule.manual ? "manual" : "waiting",
+              reply: null,
+              file: { size: file.size, items: file.items ?? null, attempts: 0 },
+              expires: args.schedule.ttl
+                ? Math.floor(Date.now() / 1000) + args.schedule.ttl
+                : null,
+            });
+          for (const token of args.tokens) pendingChoices.delete(token);
+          window.queueChanged(args.key);
+          return;
+        }
         case "enqueue_text":
           if (window.failQueue) throw Error(window.failQueue);
           if (window.pauseQueue)
@@ -1357,6 +1455,14 @@ export function desktop() {
           return;
         case "reveal":
           return;
+        case "save_copy": {
+          const item = Object.values(messages)
+            .flat()
+            .find((m) => m.transfer?.uid === args.uid)?.transfer;
+          if (!item && !window.nextSaveCopy) throw Error("文件不可用");
+          if (window.cancelSaveCopy) return null;
+          return window.nextSaveCopy ?? "D:/Downloads/" + item.file.name;
+        }
         default:
           throw Error("Unexpected command " + cmd);
       }

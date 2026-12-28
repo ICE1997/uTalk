@@ -18,12 +18,6 @@
 .roster-heading {
   justify-content: space-between;
 }
-.group-roster .searchbox {
-  margin: 0;
-}
-.group-roster .searchbox input {
-  font-size: 0.86rem;
-}
 .group-roster ul {
   overflow-y: auto;
   flex: 1;

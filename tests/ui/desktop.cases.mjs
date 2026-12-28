@@ -1,0 +1,148 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { screen } from "../support/screen.mjs";
+
+const lastCall = (page, cmd) =>
+  page.evaluate(
+    (cmd) => window.calls.findLast((c) => c.cmd === cmd)?.args,
+    cmd,
+  );
+
+test("桌面偏好开关写入桌面端，保存失败时保持原值", async (t) => {
+  const { page, click } = await screen(t);
+  await click("设置");
+  await click("桌面与文件");
+  const notify = page.getByRole("switch", { name: "新消息通知" });
+  const tray = page.getByRole("switch", { name: /关闭窗口时最小化到/ });
+  const autostart = page.getByRole("switch", { name: "开机自启动" });
+  const toggled = (name, checked) =>
+    page.getByRole("switch", { name, checked, disabled: false }).waitFor();
+  await toggled("新消息通知", true);
+  await notify.click();
+  await toggled("新消息通知", false);
+  assert.deepEqual(await lastCall(page, "set_desktop_setting"), {
+    setting: "notifications",
+    enabled: false,
+  });
+  await autostart.click();
+  await toggled("开机自启动", true);
+  assert.deepEqual(await lastCall(page, "set_desktop_setting"), {
+    setting: "autostart",
+    enabled: true,
+  });
+  await page.evaluate(() => (window.failDesktopSetting = "无法写入配置"));
+  await tray.click();
+  await page.getByText(/保存桌面设置失败。无法写入配置/).waitFor();
+  assert.equal(await tray.getAttribute("aria-checked"), "true");
+  // Settings reopen with what the desktop side saved.
+  await page.keyboard.press("Escape");
+  await click("设置");
+  await click("桌面与文件");
+  await toggled("开机自启动", true);
+  assert.equal(await notify.getAttribute("aria-checked"), "false");
+});
+
+test("清理过期记录只删除保留期之前的消息", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => window.ageMessage("b", 5, 30));
+  await click("设置");
+  await click("断开连接");
+  await page
+    .getByRole("textbox", { name: "显示昵称", disabled: false })
+    .waitFor();
+  await click("安全与隐私");
+  await click("隐私");
+  await page.getByLabel("聊天记录保留").selectOption("7");
+  await page.getByLabel(/我了解/).check();
+  await click("保存隐私设置");
+  await page.getByText("隐私设置已保存").waitFor();
+  await click("备份");
+  await page.getByText("仅保留最近 7 天的记录，保留磁盘文件。").waitFor();
+  await click("立即清理");
+  await click("确认清理");
+  await page.getByText("已清理 1 条过期记录").waitFor();
+  await click("立即清理");
+  await click("确认清理");
+  await page.getByText("已清理 0 条过期记录").waitFor();
+});
+
+test("更改应用锁需要当前 PIN，未启用自动锁定时不会锁屏", async (t) => {
+  const { page, click, edit } = await screen(t);
+  const locked = () =>
+    page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("lock_status", {
+        active: false,
+        lock: true,
+      }),
+    );
+  assert.equal(await locked(), false);
+  await click("设置");
+  await click("安全与隐私");
+  await click("隐私");
+  await page.getByLabel("自动锁定").selectOption("5");
+  await page.getByLabel("新 PIN").fill("123456");
+  await page.getByLabel("重复 PIN").fill("123456");
+  await click("保存隐私设置");
+  await page.getByText("隐私设置已保存").waitFor();
+  // The hidden PIN field keeps focus when the lock page is clicked.
+  await click("立即锁定");
+  const field = page.getByLabel("应用 PIN");
+  await field.waitFor();
+  await page.getByRole("heading", { name: "输入 PIN" }).click();
+  await page.mouse.click(8, 8);
+  assert.ok(await field.evaluate((el) => el === document.activeElement));
+  await page.keyboard.type("123456");
+  await page.keyboard.press("Enter");
+  await edit.waitFor();
+  await click("设置");
+  await click("安全与隐私");
+  await click("隐私");
+  await page.getByLabel("自动锁定").selectOption("15");
+  await page.getByLabel("当前 PIN").fill("654321");
+  await click("保存隐私设置");
+  await page.getByText(/PIN 不正确/).waitFor();
+  const info = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke("security_info"),
+  );
+  assert.equal(info.minutes, 5);
+  await assert.rejects(
+    page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("set_privacy", {
+        minutes: 2,
+        days: 0,
+        previews: false,
+        current: "123456",
+        pin: "",
+      }),
+    ),
+    /无效的隐私选项/,
+  );
+});
+
+for (const platform of ["windows", "mac"]) {
+  test("按 " + platform + " 平台显示窗口按钮、快捷键和托盘文案", async (t) => {
+    const { page, click } = await screen(t, 1, { platform });
+    const windows = platform === "windows";
+    const titlebar = page.locator(".titlebar");
+    assert.equal(await titlebar.count(), windows ? 1 : 0);
+    if (windows)
+      for (const name of ["最小化", "最大化", "关闭窗口"])
+        await titlebar.getByRole("button", { name }).waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: "全局搜索" }).textContent(),
+      windows ? "CtrlK" : "⌘K",
+    );
+    await click("设置");
+    await click("桌面与文件");
+    await page
+      .getByRole("switch", {
+        name: "关闭窗口时最小化到" + (windows ? "托盘" : "菜单栏"),
+      })
+      .waitFor();
+    await click("安全与隐私");
+    await click("备份");
+    await page
+      .getByText(windows ? /Windows 账户/ : /macOS 账户（钥匙串）/)
+      .waitFor();
+  });
+}

@@ -8,18 +8,44 @@ export function Titlebar() {
   useEffect(() => {
     try {
       const win = appWindow;
-      const sync = () =>
-        void win.isMaximized().then(
-          (v) => setMaximized(!!v),
-          () => {},
-        );
-      sync();
+      // A drag-resize fires many events. Ask at most once per frame and
+      // never while a query is still in flight.
+      let frame = 0;
+      let busy = false;
+      let stale = false;
+      const query = () => {
+        frame = 0;
+        if (busy) {
+          stale = true;
+          return;
+        }
+        busy = true;
+        void win
+          .isMaximized()
+          .then(
+            (v) => setMaximized(!!v),
+            () => {},
+          )
+          .finally(() => {
+            busy = false;
+            if (stale) {
+              stale = false;
+              sync();
+            }
+          });
+      };
+      const sync = () => {
+        frame ||= requestAnimationFrame(query);
+      };
+      query();
       const stop = win.onResized(sync);
-      return () =>
+      return () => {
+        cancelAnimationFrame(frame);
         void stop.then(
           (f) => f(),
           () => {},
         );
+      };
     } catch {
       // The browser test bridge has no window metadata.
     }

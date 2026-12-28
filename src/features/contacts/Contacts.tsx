@@ -2,15 +2,16 @@ import { Select } from "@/components/ui/select";
 import { preloadable } from "@/lib/preload";
 import { usePinnedRows } from "@/components/shared/PaneControls";
 import { useAppearance } from "@/stores/appearance";
-import { RoomForm } from "@/features/groups/RoomActions";
 import { ContactSummary } from "./ContactSummary";
 import { useDrafts, type Draft } from "@/stores/drafts";
 import {
   memo,
   Suspense,
   useDeferredValue,
+  useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -31,6 +32,7 @@ import {
   Check,
   CheckCheck,
   Clock3,
+  Ellipsis,
   Mail,
   Megaphone,
   Plus,
@@ -40,12 +42,16 @@ import {
 } from "lucide-react";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { mod } from "@/lib/platform";
-import { markUnread } from "@/features/chat/useMessageActions";
+import { markUnread } from "@/features/chat/markUnread";
 import type { ReactNode } from "react";
 import type { Contact } from "@/types/session";
 import { displayName, useSession } from "@/stores/session";
 
+const RoomForm = preloadable(
+  async () => (await import("@/features/groups/RoomForm")).RoomForm,
+);
 const Outbox = preloadable(
   async () => (await import("@/features/chat/Outbox")).default,
 );
@@ -126,6 +132,49 @@ export function Contacts({
     /** Set when a row was right-clicked: that conversation's actions. */
     key?: string;
   } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  // Where focus returns when the menu is dismissed with Escape.
+  const opener = useRef<HTMLElement | null>(null);
+  function openMenu(
+    from: HTMLElement,
+    at?: { x: number; y: number },
+    key?: string,
+  ) {
+    const box = from.getBoundingClientRect();
+    opener.current = from;
+    setMenu({ ...(at ?? { x: box.left + 16, y: box.bottom - 8 }), key });
+  }
+  // Focus moves in once per opening; the list re-renders on every presence
+  // or draft change and must not pull focus back or close an open select.
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!menu || !el) return;
+    (el.querySelector<HTMLElement>("button:enabled, select") ?? el).focus();
+  }, [menu]);
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        !menuRef.current?.contains(target) &&
+        !menuButton.current?.contains(target)
+      )
+        setMenu(null);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setMenu(null);
+      opener.current?.focus();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menu]);
   const [roomAction, setRoomAction] = useState<"batch" | "create" | null>(null);
   const { mode, busy, peers, tab, selected, refresh } = useSession(
     useShallow((s) => ({
@@ -253,16 +302,32 @@ export function Contacts({
   const pinProps = usePinnedRows(pinsInView);
   const today = new Date().toDateString();
   function row(p: Contact) {
+    const pin = pinProps(p.key);
     return (
       <button
         key={p.key}
         className="person"
-        {...pinProps(p.key)}
+        {...pin}
         data-selected={selected === p.key}
         onContextMenu={(e) => {
-          if (!recent) return;
           e.preventDefault();
-          setMenu({ x: e.clientX, y: e.clientY, key: p.key });
+          if (!recent) return;
+          // The keyboard menu key reports no pointer position.
+          const pointer = e.clientX || e.clientY;
+          openMenu(
+            e.currentTarget,
+            pointer ? { x: e.clientX, y: e.clientY } : undefined,
+            p.key,
+          );
+        }}
+        onKeyDown={(e) => {
+          if (
+            recent &&
+            (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))
+          ) {
+            e.preventDefault();
+            openMenu(e.currentTarget, undefined, p.key);
+          } else pin.onKeyDown?.(e);
         }}
         onClick={(e) => {
           if (tab === "contacts") return onProfile(p.key);
@@ -332,13 +397,35 @@ export function Contacts({
             {mod}K
           </button>
         </label>
+        <Button
+          ref={menuButton}
+          variant="ghost"
+          size="icon"
+          aria-label="列表选项"
+          title="更多"
+          aria-haspopup="true"
+          aria-expanded={!!menu && !menu.key}
+          onClick={(e) => {
+            if (menu && !menu.key) setMenu(null);
+            else {
+              // Below the button, right-aligned with the sidebar edge.
+              const box = e.currentTarget.getBoundingClientRect();
+              openMenu(e.currentTarget, {
+                x: box.right - 212,
+                y: box.bottom + 4,
+              });
+            }
+          }}
+        >
+          <Ellipsis />
+        </Button>
       </div>
       {/* Right-click the tabs for this list's filters and actions. */}
       <div
         className="side-tabs-wrap"
         onContextMenu={(e) => {
           e.preventDefault();
-          setMenu({ x: e.clientX, y: e.clientY });
+          openMenu(e.currentTarget, { x: e.clientX, y: e.clientY });
         }}
       >
         {tabs}
@@ -352,12 +439,15 @@ export function Contacts({
             left: Math.max(8, Math.min(menu.x, innerWidth - 248)),
             top: Math.max(8, Math.min(menu.y, innerHeight - 320)),
           }}
-          ref={(el) => el?.querySelector<HTMLElement>("button")?.focus()}
+          ref={menuRef}
+          tabIndex={-1}
           onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget)) setMenu(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setMenu(null);
+            const next = e.relatedTarget;
+            if (
+              !e.currentTarget.contains(next) &&
+              !menuButton.current?.contains(next)
+            )
+              setMenu(null);
           }}
           // WebKit does not focus a clicked button; keep focus inside.
           onMouseDown={(e) => {
@@ -474,11 +564,13 @@ export function Contacts({
         </div>
       )}
       {roomAction && (
-        <RoomForm
-          batch={roomAction === "batch"}
-          close={() => setRoomAction(null)}
-          open={onSelect}
-        />
+        <Suspense fallback={null}>
+          <RoomForm
+            batch={roomAction === "batch"}
+            close={() => setRoomAction(null)}
+            open={onSelect}
+          />
+        </Suspense>
       )}
       {rooms && (
         <button

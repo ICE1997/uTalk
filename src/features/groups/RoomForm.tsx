@@ -160,7 +160,7 @@ export function RoomForm({
       return "确认后分别发送到单聊。要在群里共享附件，请使用群聊输入框下方的文件按钮。";
     if (batch) return "分别发送到单聊，收件人互不可见。";
     if (native) return "内网通互通群 · 使用内网通原生协议，群消息未加密。";
-    if (direct) return "";
+    if (direct) return "受邀人确认后加入，含群主最多 32 人。";
     return "uTalk 群 · 受邀人确认后加入，含群主最多 32 人。";
   }
 
@@ -186,9 +186,7 @@ export function RoomForm({
             {!direct && <Icon className="size-5 text-primary" />}
             {results.length ? "群发结果" : review ? "确认" + title : title}
           </DialogTitle>
-          <DialogDescription className={description() ? "" : "sr-only"}>
-            {description() || "选择成员后创建，受邀人确认后加入。"}
-          </DialogDescription>
+          <DialogDescription>{description()}</DialogDescription>
         </DialogHeader>
         {results.length ? (
           <BatchResults results={results} />

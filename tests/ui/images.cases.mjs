@@ -50,6 +50,7 @@ test("内网通切换作为图片时重算连续图文字数，分开发送的�
   await click("选择文件");
   await edit.getByAltText("待发送图片").waitFor();
   await edit.press(
+    // Native caret movement follows the host browser, not the emulated OS.
     process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
   );
   await page.keyboard.insertText("后".repeat(2000));

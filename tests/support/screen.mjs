@@ -30,7 +30,20 @@ after(async () => {
   await server?.close();
 });
 
-export async function screen(t, scale = 1) {
+/** The OS the UI renders for: UTALK_PLATFORM, else the host. */
+export const isMac =
+  (process.env.UTALK_PLATFORM ??
+    (process.platform === "darwin" ? "mac" : "windows")) === "mac";
+/** The primary shortcut modifier for Playwright key presses. */
+export const mod = isMac ? "Meta" : "Control";
+
+// UTALK_PLATFORM=mac|windows renders the UI as on that OS (shortcut labels,
+// tray wording, the Windows title bar); a case can also pass { platform }.
+export async function screen(
+  t,
+  scale = 1,
+  { platform = process.env.UTALK_PLATFORM, clock = false } = {},
+) {
   const page = await browser.newPage({
     viewport: { width: 1080, height: 720 },
     deviceScaleFactor: scale,
@@ -46,6 +59,20 @@ export async function screen(t, scale = 1) {
     await page.close();
     assert.deepEqual(errors, []);
   });
+  if (platform) {
+    if (!["mac", "windows"].includes(platform))
+      throw Error("UTALK_PLATFORM must be mac or windows");
+    await page.addInitScript(
+      (value) => {
+        Object.defineProperty(Navigator.prototype, "platform", {
+          get: () => value,
+        });
+      },
+      platform === "mac" ? "MacIntel" : "Win32",
+    );
+  }
+  // Cases that test timers control time with page.clock.
+  if (clock) await page.clock.install();
   await page.addInitScript(desktop);
   await page.goto(server.resolvedUrls.local[0], { waitUntil: "networkidle" });
   assert.ok(page.url().startsWith(server.resolvedUrls.local[0]));

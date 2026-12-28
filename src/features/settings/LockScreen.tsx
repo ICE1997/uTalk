@@ -32,8 +32,13 @@ export function LockScreen({ children }: { children: ReactNode }) {
     };
   }, [info?.minutes, locked]);
   if (locked === false) return children;
-  // Keypad presses keep the caret in the hidden field, so typing goes on.
-  const keep = (e: React.MouseEvent) => e.preventDefault();
+  // Presses anywhere on the page keep the caret in the hidden field, so
+  // typing goes on after a click on the keypad or the background.
+  const keep = (e: React.MouseEvent) => {
+    if (e.target === field.current) return;
+    e.preventDefault();
+    field.current?.focus();
+  };
   function press(d: string) {
     if (pin.length < 12) setPin(pin + d);
     field.current?.focus();
@@ -52,7 +57,7 @@ export function LockScreen({ children }: { children: ReactNode }) {
     }
   }
   return (
-    <main className="lock-page">
+    <main className="lock-page" onMouseDown={locked ? keep : undefined}>
       {locked ? (
         // Design: 锁屏 — dots for the digits typed and a keypad. The PIN is
         // 6 to 12 digits, so the spare key unlocks; typing works too.
@@ -88,30 +93,23 @@ export function LockScreen({ children }: { children: ReactNode }) {
           </div>
           <div className="lock-keys">
             {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
-              <button
-                key={d}
-                type="button"
-                onMouseDown={keep}
-                onClick={() => press(d)}
-              >
+              <button key={d} type="button" onClick={() => press(d)}>
                 {d}
               </button>
             ))}
             <button
               type="submit"
               aria-label="解锁"
-              onMouseDown={keep}
               disabled={busy || pin.length < 6}
             >
               <ArrowRight />
             </button>
-            <button type="button" onMouseDown={keep} onClick={() => press("0")}>
+            <button type="button" onClick={() => press("0")}>
               0
             </button>
             <button
               type="button"
               aria-label="删除"
-              onMouseDown={keep}
               onClick={() => setPin(pin.slice(0, -1))}
             >
               <Delete />

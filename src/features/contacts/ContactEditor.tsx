@@ -1,6 +1,6 @@
 import { contactApi } from "@/api/contacts";
-import { ImagePolicy } from "@/features/chat/ChatActions";
-import { memo, useState, type ReactNode } from "react";
+import { preloadable } from "@/lib/preload";
+import { memo, Suspense, useState, type ReactNode } from "react";
 import { UserRoundPen, Pin, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +19,10 @@ import {
 } from "@/stores/session";
 import { avatarTone } from "@/stores/appearance";
 import { categories, department, directoryContacts } from "./contactDirectory";
+
+const ImagePolicy = preloadable(
+  async () => (await import("@/features/chat/ImagePolicy")).ImagePolicy,
+);
 
 const empty: Details = {
   alias: "",
@@ -97,10 +101,13 @@ const CategorySuggestions = memo(function CategorySuggestions() {
 export function ContactEditor({
   person,
   children,
+  label = "联系人资料",
 }: {
   person: Contact;
   /** The trigger's face: the chat header passes the avatar. */
   children?: ReactNode;
+  /** Accessible name; null when the face is visible text that names it. */
+  label?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState(empty);
@@ -134,8 +141,8 @@ export function ContactEditor({
       <button
         type="button"
         className="contact-trigger"
-        aria-label="联系人资料"
-        title="联系人资料"
+        aria-label={label ?? undefined}
+        title={label ?? "编辑备注"}
         onClick={() => {
           setValues(person.details ?? empty);
           setError("");
@@ -298,11 +305,13 @@ export function ContactEditor({
         </DialogContent>
       </Dialog>
       {policy && person.nwt_uid && (
-        <ImagePolicy
-          thread={person.key}
-          scope={person.nwt_uid}
-          close={() => setPolicy(false)}
-        />
+        <Suspense fallback={null}>
+          <ImagePolicy
+            thread={person.key}
+            scope={person.nwt_uid}
+            close={() => setPolicy(false)}
+          />
+        </Suspense>
       )}
     </>
   );
@@ -371,7 +380,7 @@ export function ContactPage({
         </dd>
         <dt>备注</dt>
         <dd>
-          <ContactEditor person={person}>
+          <ContactEditor person={person} label={null}>
             <span data-empty={!alias}>{alias || "添加备注"}</span>
           </ContactEditor>
         </dd>

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { screen } from "../support/screen.mjs";
+import { screen, isMac, mod } from "../support/screen.mjs";
 import { pasteImages } from "../support/actions.mjs";
 
 test("单聊断线重连不重建编辑器，保留焦点、选区、附件和撤销记录", async (t) => {
@@ -34,7 +34,7 @@ test("单聊断线重连不重建编辑器，保留焦点、选区、附件和�
   assert.deepEqual(await selection(), before);
   await page.keyboard.insertText("新的");
   assert.match(await edit.textContent(), /^新的丙丁/);
-  await edit.press("ControlOrMeta+z");
+  await edit.press(mod + "+z");
   assert.match(await edit.textContent(), /^甲乙丙丁/);
   await edit.getByText("排期.xlsx").waitFor();
   await click("发送");
@@ -106,7 +106,7 @@ test("编辑器拖动附件改变顺序且可以撤销", async (t) => {
       .locator(".compose-attachment")
       .evaluateAll((els) => els.map((e) => e.title.split(" · ")[0]));
   assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
-  await edit.press("ControlOrMeta+z");
+  await edit.press(mod + "+z");
   assert.deepEqual(await cards(), ["QG0.png", "QG1.png"]);
   assert.equal(await page.locator(".compose-drop-marker").count(), 0);
 });
@@ -139,7 +139,7 @@ test("编辑器图文混排、调整顺序、跨会话和部分提交后重试",
   await shot("rich-editor");
   await page.getByTitle("移除 QG1.png").click();
   assert.deepEqual(await cards(), ["QG0.png"]);
-  await edit.press("ControlOrMeta+z");
+  await edit.press(mod + "+z");
   assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
   await click("发送");
   await page.evaluate(
@@ -169,7 +169,7 @@ test("编辑器图文混排、调整顺序、跨会话和部分提交后重试",
 test("编辑器快捷键、输入法确认和重启后的附件提示", async (t) => {
   const { page, click, edit, open } = await screen(t);
   await click("发送快捷键");
-  await click(`${process.platform === "darwin" ? "⌘" : "Ctrl"} + Enter 发送`);
+  await click(`${isMac ? "⌘" : "Ctrl"} + Enter 发送`);
   await edit.fill("第一行");
   await edit.press("End");
   await edit.press("Enter");

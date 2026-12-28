@@ -19,6 +19,7 @@ export const defaults: Appearance = {
 };
 const key = "utalk.appearance.v1";
 const orderKey = "utalk.pins.v1";
+const rosterKey = "utalk.roster.v1";
 function stored(name: string) {
   try {
     return JSON.parse(localStorage.getItem(name) ?? "null");
@@ -56,12 +57,16 @@ function apply(a: Appearance) {
 const initial = read();
 apply(initial);
 const order: unknown = stored(orderKey);
+const rosterChoice: unknown = stored(rosterKey);
 export const useAppearance = create<{
   value: Appearance;
   pins: string[];
   issue: string;
   update: (patch: Partial<Appearance>) => void;
   reorder: (keys: string[]) => void;
+  /** Whether a group's member list stands open beside the chat. */
+  roster: boolean;
+  showRoster: (open: boolean) => void;
 }>((set, get) => {
   function save(name: string, value: unknown) {
     try {
@@ -83,6 +88,12 @@ export const useAppearance = create<{
       set({ value, issue: save(key, value) });
     },
     reorder: (pins) => set({ pins, issue: save(orderKey, pins) }),
+    // Design: the member list stands open on wide windows until closed.
+    roster:
+      typeof rosterChoice === "boolean"
+        ? rosterChoice
+        : window.matchMedia("(min-width: 1200px)").matches,
+    showRoster: (roster) => set({ roster, issue: save(rosterKey, roster) }),
   };
 });
 const followSystem = () => resolveTheme(useAppearance.getState().value.theme);

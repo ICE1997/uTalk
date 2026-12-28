@@ -1,6 +1,5 @@
 import { Titlebar } from "./Titlebar";
 import { preloadable, preloadSplitModules } from "@/lib/preload";
-import { ContactPage } from "@/features/contacts/ContactEditor";
 import { composeIntent } from "@/lib/composeIntent";
 import { isMac } from "@/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
@@ -33,6 +32,9 @@ import { useTransferTime } from "@/features/transfers/useTransferTime";
 import { selectInvited, selectUnread } from "./navigation";
 import bubbles from "@/bubbles.svg";
 
+const ContactPage = preloadable(
+  async () => (await import("@/features/contacts/ContactEditor")).ContactPage,
+);
 const Conversation = preloadable(
   async () => (await import("@/features/chat/Conversation")).Conversation,
 );
@@ -334,14 +336,16 @@ export function App() {
         </div>
         <main>
           {contact && profile === contact.key ? (
-            <ContactPage
-              person={contact}
-              message={() => setProfile("")}
-              sendFile={() => {
-                composeIntent.file = true;
-                setProfile("");
-              }}
-            />
+            <Suspense fallback={null}>
+              <ContactPage
+                person={contact}
+                message={() => setProfile("")}
+                sendFile={() => {
+                  composeIntent.file = true;
+                  setProfile("");
+                }}
+              />
+            </Suspense>
           ) : contact ? (
             <Suspense
               fallback={
