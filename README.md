@@ -552,7 +552,7 @@ pnpm tauri build --no-bundle
 
 也可从项目根目录运行 `.\scripts\release.ps1`，在 `releases` 下生成带版本号的 Windows x64 目录、ZIP 压缩包和 SHA-256 校验文件。在 macOS 上运行 `scripts/release-macos.sh`（加 `--universal` 可同时支持 Apple 芯片和 Intel），生成包含 MCP 桥接程序的 DMG、命令行压缩包、SHA-256 校验文件和记录提交号的清单。设置 `APPLE_SIGNING_IDENTITY` 后由 Tauri 签名，否则为临时签名，首次打开需在「隐私与安全性」中确认。原生会话和传输均由 Rust 实现，构建和运行均无需 Python。目标电脑需有 WebView2。
 
-手动构建生成的可执行文件位于 `target/release`。需要 Windows 安装包时可运行 `pnpm tauri build`，配置为打包 NSIS 和 WebView2 离线安装程序，首次构建需要联网获取安装工具。单独构建的 NSIS 安装包未包含 MCP 桥接程序。如需 MCP，请将同版本 `utalk-mcp.exe` 放到已安装的 `uTalk.exe` 旁，或直接使用上述便携包。
+手动构建生成的可执行文件位于 `target/release`。Windows 安装包请运行 `.\scripts\release.ps1 -Installer`：在便携包之外生成带 WebView2 离线安装程序的 NSIS 安装包，并把同版本 `utalk-mcp.exe` 装在 `uTalk.exe` 旁；加 `-RequireWebView2` 生成不带运行时的小安装包。首次构建需要联网获取安装工具。直接运行 `pnpm tauri build` 得到的 NSIS 安装包不含 MCP 桥接程序。
 
 ## 命令行
 

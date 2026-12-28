@@ -1,4 +1,4 @@
-# Run in PowerShell 7 after pnpm install --frozen-lockfile.
+# Run in Windows PowerShell 5.1 or PowerShell 7 after pnpm install --frozen-lockfile.
 # -Installer also builds NSIS with a bundled WebView2 runtime.
 # -Installer -RequireWebView2 targets machines that already have the runtime.
 [CmdletBinding()]
@@ -24,10 +24,15 @@ function Write-UtalkChecksum([string]$Path) {
 }
 
 function Write-UtalkManifest([string]$Path, $Manifest) {
-    $Manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath $Path
+    # UTF-8 without BOM on Windows PowerShell 5.1 as well as PowerShell 7.
+    $json = $Manifest | ConvertTo-Json -Depth 8
+    $full = if ([IO.Path]::IsPathRooted($Path)) { $Path } else { Join-Path (Get-Location) $Path }
+    [IO.File]::WriteAllText($full, $json, [Text.UTF8Encoding]::new($false))
 }
 
 function Compress-UtalkPortable([string]$Folder, [string[]]$Names) {
+    # PowerShell 7 loads these itself; Windows PowerShell 5.1 does not.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     # Use an explicit allowlist even if an earlier build left unrelated files in docs/.
     $stream = [IO.File]::Create("$Folder.zip")
     try {
