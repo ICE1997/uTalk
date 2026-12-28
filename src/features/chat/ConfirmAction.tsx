@@ -1,4 +1,5 @@
 import { messageApi } from "@/api/messages";
+import { flattenFaces } from "@/lib/faces";
 import { ForwardDialog } from "./ForwardDialog";
 import { useState } from "react";
 import {
@@ -30,7 +31,9 @@ const localDate = (date: string, next = false) => {
 };
 function describe(m: Message) {
   const file = m.transfer;
-  return file ? file.path?.split(/[\\/]/).pop() || file.file.name : m.text;
+  return file
+    ? file.path?.split(/[\\/]/).pop() || file.file.name
+    : flattenFaces(m.text);
 }
 
 export function ConfirmAction({

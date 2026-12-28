@@ -1,4 +1,5 @@
 import { Folder, FileText, Send } from "lucide-react";
+import { FaceText } from "@/components/shared/FaceText";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -75,7 +76,9 @@ function ReviewList({ dialog }: { dialog: DialogState }) {
     <div className="draft-list compose-review">
       {confirm.map((item, i) =>
         item.kind === "text" ? (
-          <p key={i}>{item.text}</p>
+          <p key={i}>
+            <FaceText text={item.text} />
+          </p>
         ) : (
           <div key={i} className="file-top">
             {item.url ? (

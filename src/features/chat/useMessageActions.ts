@@ -1,4 +1,6 @@
 import { transferApi } from "@/api/transfers";
+import { flattenFaces } from "@/lib/faces";
+import { faceName } from "@/stores/faces";
 import { usePersonal, mark } from "@/stores/personal";
 import { favoriteImage } from "./stickers";
 import { useDrafts } from "@/stores/drafts";
@@ -105,7 +107,11 @@ export function useMessageActions(
       if (action === "copy") {
         void navigator.clipboard
           .writeText(
-            items.map((m) => m.transfer?.file.name || m.text).join("\n"),
+            items
+              .map(
+                (m) => m.transfer?.file.name || flattenFaces(m.text, faceName),
+              )
+              .join("\n"),
           )
           .then(() => setSaved("已复制"))
           .catch(reportError);
@@ -128,7 +134,7 @@ export function useMessageActions(
                 ? m.transfer.uid
                 : undefined,
             // 和 Quote::excerpt 一致，附件的正文也包括原有的类型标记。
-            excerpt: Array.from(m.text.replace(/[\r\n]/g, " "))
+            excerpt: Array.from(flattenFaces(m.text).replace(/[\r\n]/g, " "))
               .slice(0, 120)
               .join(""),
           },

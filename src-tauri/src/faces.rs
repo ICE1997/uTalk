@@ -19,7 +19,6 @@ const MAX_FILE: u64 = 512 * 1024;
 const MAX_TABLE: u64 = 1024 * 1024;
 /// Written when an automatic import succeeded or the user removed the set.
 const AUTO_MARKER: &str = "classic-faces.auto";
-pub const EVENT: &str = "utalk-faces";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -382,7 +381,7 @@ pub fn auto_import(app: &AppHandle) {
         for dir in candidates(&app) {
             if locate(&dir).is_some() && library.import(&dir).is_ok() {
                 let _ = std::fs::write(&marker, b"");
-                let _ = app.emit(EVENT, library.status());
+                let _ = app.emit("utalk-faces", library.status());
                 return;
             }
         }
@@ -407,7 +406,7 @@ pub async fn import_classic_faces(
         .await
         .map_err(CommandError::from)?
         .map_err(CommandError::invalid)?;
-    let _ = app.emit(EVENT, &faces);
+    let _ = app.emit("utalk-faces", &faces);
     Ok(Some(faces))
 }
 
@@ -425,7 +424,7 @@ pub async fn remove_classic_faces(app: AppHandle) -> CommandResult<()> {
     .await
     .map_err(CommandError::from)?
     .map_err(CommandError::io)?;
-    let _ = app.emit(EVENT, Faces::default());
+    let _ = app.emit("utalk-faces", Faces::default());
     Ok(())
 }
 
