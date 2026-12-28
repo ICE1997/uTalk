@@ -189,6 +189,7 @@ async fn populate(db: &mut SqliteConnection, name: &str) {
         member: ME.into(),
         ticket: None,
         post: "p9".into(),
+        resume_dir: None,
     };
     let promo = "好的--我在用内网通，比飞鸽改进了很多，你看看。http://www.51nwt.com/feige.htm";
     let at = |i: i64| T0 + i * 1000;

@@ -323,12 +323,26 @@ pub async fn retry_file(
     } else if recipient.is_some() {
         return Err(Error::Invalid("接收任务不支持转发"));
     }
+    // 继续: an interrupted incoming card receives into the directory that
+    // holds its checkpoint, so the transfer layer can resume from it.
+    let resume = continue_dir(&item);
     if to_direct {
         handle.retry_group_as_direct(item).await?;
     } else {
         handle.retry_group(item).await?;
     }
+    if let Some(dir) = resume {
+        handle.accept(uid.to_owned(), dir).await?;
+    }
     Ok(())
+}
+
+/// Where an interrupted incoming group card can continue, if that
+/// directory still exists.
+fn continue_dir(item: &utalk_core::Transfer) -> Option<std::path::PathBuf> {
+    item.continue_dir()
+        .filter(|dir| dir.is_dir())
+        .map(ToOwned::to_owned)
 }
 
 pub async fn cancel_group_job(

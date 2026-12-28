@@ -208,6 +208,7 @@ impl Engine {
                     snapshot: offer.snapshot,
                     addresses,
                 })),
+                resume_dir: None,
             })),
         };
         let mut author = seat.room.member(&seat.me).unwrap().clone();
@@ -315,6 +316,7 @@ impl Engine {
             durable: true,
             auto_until: target.auto_until,
             plan: None,
+            resume_dir: None,
         }));
         let active = self.pool.active.get_mut(&item.uid).unwrap();
         active.snapshot = Some(offer.snapshot);

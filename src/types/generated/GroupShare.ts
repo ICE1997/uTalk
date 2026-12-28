@@ -11,4 +11,9 @@ export type GroupShare = {
    */
   ticket: string | null;
   post: string;
+  /**
+   * Where an interrupted incoming download kept its checkpoint. 继续
+   * receives into it again. Set by the engine, never by the UI.
+   */
+  resume_dir?: string;
 };

@@ -311,7 +311,9 @@ impl Engine {
                     None => codec::folder_op(&task, true, 2),
                 },
             )?;
-            self.pool.active.get_mut(&uid).unwrap().waiting_folder = Some(tx);
+            let a = self.pool.active.get_mut(&uid).unwrap();
+            a.waiting_folder = Some(tx);
+            a.save_dir = Some(dir.clone());
             self.enqueue(uid.clone(), async move {
                 let result = async {
                     let (tcp, hello) = tokio::time::timeout(Duration::from_secs(45), rx)

@@ -115,6 +115,7 @@ impl Engine {
         let addr = a.item.addr;
         let port = n.port;
         a.save_as = name;
+        a.save_dir = Some(dir.clone());
         // A rejected automatic request must not cap a later manual download.
         a.count.image_limit = image_limit;
         let size = a.item.file.size;

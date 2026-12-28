@@ -390,6 +390,7 @@ mod receive_again {
                     member: DEVICE.into(),
                     ticket: None,
                     post: "p".into(),
+                    resume_dir: None,
                 }))
             }),
         ] {
@@ -541,4 +542,47 @@ mod serve_again {
         kept.sort();
         assert_eq!(kept, [1, 2]);
     }
+}
+
+// An interrupted incoming group card remembers where its checkpoint is, so
+// 继续 can receive into the same directory. Nothing kept, nothing recorded.
+#[test]
+fn an_interrupted_group_card_keeps_its_checkpoint_directory() {
+    use utalk_domain::GroupShare;
+    let mut engine = engine();
+    let meta = FileMeta {
+        name: "a.bin".into(),
+        size: 9000,
+        id: 0,
+        image: false,
+        modified: 0,
+    };
+    let mut item = engine.invite(Addr::new(Ipv4Addr::LOCALHOST, 2425), 3, meta, None, None);
+    item.group_share = Some(Box::new(GroupShare {
+        durable: false,
+        auto_until: 0,
+        plan: None,
+        repeated: false,
+        room: "r".into(),
+        member: "m".into(),
+        ticket: Some("t".into()),
+        post: "p".into(),
+        resume_dir: None,
+    }));
+    let dir = std::path::PathBuf::from("/downloads/uTalk");
+    let a = engine.pool.active.get_mut(&item.uid).unwrap();
+    a.item = item;
+    a.save_dir = Some(dir.clone());
+    let snapshot = |a: &super::Active, stage| {
+        a.terminal_snapshot(stage, None)
+            .group_share
+            .unwrap()
+            .resume_dir
+    };
+    assert_eq!(snapshot(a, Stage::Failed), None);
+    a.count.saved(4096);
+    assert_eq!(snapshot(a, Stage::Failed), Some(dir.clone()));
+    assert_eq!(snapshot(a, Stage::Completed), None);
+    a.item.outgoing = true;
+    assert_eq!(snapshot(a, Stage::Failed), None);
 }
