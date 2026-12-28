@@ -1,6 +1,6 @@
 import { Titlebar } from "./Titlebar";
 import { preloadable, preloadSplitModules } from "@/lib/preload";
-import { composeIntent } from "@/lib/composeIntent";
+import { composeIntent, requestComposeFocus } from "@/lib/composeIntent";
 import { isMac } from "@/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { Reminders } from "@/features/history/Reminders";
@@ -339,7 +339,10 @@ export function App() {
             <Suspense fallback={null}>
               <ContactPage
                 person={contact}
-                message={() => setProfile("")}
+                message={() => {
+                  requestComposeFocus();
+                  setProfile("");
+                }}
                 sendFile={() => {
                   composeIntent.file = true;
                   setProfile("");

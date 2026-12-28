@@ -47,6 +47,7 @@ import { mod } from "@/lib/platform";
 import { markUnread } from "@/features/chat/markUnread";
 import type { ReactNode } from "react";
 import type { Contact } from "@/types/session";
+import { requestComposeFocus } from "@/lib/composeIntent";
 import { displayName, useSession } from "@/stores/session";
 
 const RoomForm = preloadable(
@@ -333,10 +334,7 @@ export function Contacts({
           if (tab === "contacts") return onProfile(p.key);
           onSelect(p.key);
           // Mouse clicks move on to the composer; keyboard users stay here.
-          if (e.detail > 0)
-            requestAnimationFrame(() =>
-              dispatchEvent(new Event("utalk:compose")),
-            );
+          if (e.detail > 0) requestComposeFocus();
         }}
       >
         <ContactSummary

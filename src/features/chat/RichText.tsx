@@ -17,7 +17,23 @@ import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import type { Seat } from "@/types/rooms";
 import { joined, mention } from "@/features/groups/rooms";
 import type { Block, Media } from "@/stores/drafts";
+import { composeIntent } from "@/lib/composeIntent";
 import { formatSize } from "@/features/transfers/Transfers";
+
+/**
+ * Give the editor the caret a chat-opening click asked for. A lazy part of
+ * the chat can suspend right after mount, hiding the tree and dropping focus
+ * to <body>, so keep retrying for a moment while nobody else holds focus.
+ */
+function takeCaret(e: Editor, attempt = 0): number {
+  if (e.isDestroyed || performance.now() > composeIntent.focus) return 0;
+  const held = document.activeElement;
+  const idle = !held || held === document.body || held === composeIntent.from;
+  if (idle || e.view.hasFocus()) e.view.focus();
+  else return (composeIntent.focus = 0);
+  if (attempt >= 8) return (composeIntent.focus = 0);
+  return window.setTimeout(() => takeCaret(e, attempt + 1), 60 * (attempt + 1));
+}
 
 export type EditorControl = {
   insert: (text: string) => void;
@@ -322,7 +338,9 @@ export default function RichText(props: Props) {
   );
   // A chat opened with the mouse takes the caret straight away.
   useEffect(() => {
-    const take = () => editor.current?.view.focus();
+    const take = () => {
+      if (editor.current) takeCaret(editor.current);
+    };
     addEventListener("utalk:compose", take);
     return () => removeEventListener("utalk:compose", take);
   }, []);
@@ -459,7 +477,11 @@ export default function RichText(props: Props) {
       onSelectionUpdate: ({ editor }) => updateOptions(editor),
     });
     editor.current = e;
+    // The click that opened this chat asked for the caret before we existed.
+    // The editor may still sit in a suspended (hidden) tree: retry next frame.
+    const retry = takeCaret(e);
     return () => {
+      clearTimeout(retry);
       editor.current = null;
       e.destroy();
     };

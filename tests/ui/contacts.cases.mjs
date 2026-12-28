@@ -516,4 +516,22 @@ test("联系人标签打开联系人页，发消息进入会话，备注打开�
   await page
     .getByRole("article", { name: "陈松" })
     .waitFor({ state: "hidden" });
+  // The chat opened from the card, and from a recent row, takes the caret.
+  const focused = () =>
+    page.waitForFunction(() =>
+      document.activeElement?.classList.contains("ProseMirror"),
+    );
+  await focused();
+});
+
+test("点击会话列表进入聊天时光标直接落在输入框", async (t) => {
+  const { page, click } = await screen(t);
+  // 林清 writes first, so the recent tab lists the chat.
+  await page.evaluate(() => window.receiveText("在吗"));
+  await click("会话");
+  await page.locator(".searchbox input").focus();
+  await page.getByLabel("最近会话").getByText("林清").click();
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("ProseMirror"),
+  );
 });
