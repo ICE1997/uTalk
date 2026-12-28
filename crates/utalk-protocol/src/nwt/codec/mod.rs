@@ -73,6 +73,8 @@ pub enum Payload {
     /// X_HEARTBEAT (1016) on an established session. Carries nothing but
     /// shows the session is alive.
     Heartbeat,
+    /// X_SEND_FLASH_SCREEN (1007): the peer shook our window. No receipt.
+    Shake,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -193,6 +195,7 @@ pub fn tag(code: u32) -> Option<&'static str> {
         1003 => "X_CHANGE_INFO",
         1004 => "X_SEND_MSG",
         1005 => "X_SEND_MSG_ACK",
+        1007 => "X_SEND_FLASH_SCREEN",
         1009 => "X_SEND_FILE",
         1010 => "X_OPERATE_SEND_FILE",
         1011 => "X_OPERATE_RECV_FILE",
@@ -250,6 +253,7 @@ mod folder;
 mod legacy_tests;
 mod profile;
 mod session;
+mod shake;
 #[cfg(test)]
 mod tests;
 
@@ -264,6 +268,7 @@ pub use document::{
 pub use folder::{folder_offer, folder_op, reverse_folder};
 pub use profile::{capability_versions, changed_card, hello, hello_card};
 pub use session::Session;
+pub use shake::shake;
 
 use document::{content, file, rich_text};
 use folder::parse_folder;
