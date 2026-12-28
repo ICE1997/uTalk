@@ -577,6 +577,10 @@ async fn fixtures_upgrade_to_the_fresh_schema_and_keep_their_data() {
         for (table, n) in &before {
             assert_eq!(count(&path, table).await, *n, "{name}: rows of {table}");
         }
+        // The first table rebuild copied the baseline database aside.
+        let backup = schema::backup_path(&path, 2);
+        assert_eq!(cookie(&backup).await.0, 1, "{name}: backup is the baseline");
+        assert_eq!(count(&backup, "messages").await, 10);
 
         // Reopening runs no migration and leaves the schema untouched.
         let cookie_before = cookie(&path).await;

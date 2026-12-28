@@ -375,11 +375,11 @@ async fn transfers_hide_local_paths_and_preserve_mixed_group_results() {
         INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
         (10,'192.0.2.10:2425','raw','[图片] 机密.png',200,null),
         (11,'room:internal','raw','[文件] 机密报告',220,'timeout');
-        INSERT INTO attachments VALUES
+        INSERT INTO attachment_json(message_id,uid,data) VALUES
         (10,'hidden1','{"file":{"name":"机密.png","size":200,"image":true},"stage":"waiting","done":1,"path":"D:/机密","addr":"192.0.2.10:2425"}'),
         (11,'hidden2','{"file":{"name":"机密报告","size":160},"stage":"completed","done":160,"detail":"机密报告"}'),
-        (7,'hidden3','{"file":{"size":1},"stage":"completed","done":1}'),
-        (8,'hidden4','{"file":{"size":1},"stage":"completed","done":1}');
+        (7,'hidden3','{"file":{"name":"a","size":1},"stage":"completed","done":1}'),
+        (8,'hidden4','{"file":{"name":"b","size":1},"stage":"completed","done":1}');
         INSERT INTO message_context(id,details) VALUES(11,'{"author":{"nick":"192.0.2.10:2425"},"deliveries":[{"member":"hidden","status":"delivered"},{"member":"hidden","status":"failed"},{"member":"hidden","status":"pending"}]}');
     "#).execute(&db.0).await.unwrap();
     let page = query(&db, "list_transfers", json!({"status":"failed"})).await;
@@ -466,7 +466,7 @@ async fn classic_image_acknowledgements_do_not_count_as_downloads() {
             "classic_document":(!deliveries.is_empty() || id>=19).then_some("hidden"),
             "interrupted":stage=="cancelled" && id!=22,"path":"C:/机密.png","detail":"机密"
         });
-        sqlx::query("INSERT INTO attachments VALUES(?,?,?)")
+        sqlx::query("INSERT INTO attachment_json(message_id,uid,data) VALUES(?,?,?)")
             .bind(id)
             .bind(format!("hidden-{id}"))
             .bind(data.to_string())

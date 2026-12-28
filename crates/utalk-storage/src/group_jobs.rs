@@ -152,7 +152,7 @@ impl History {
             "SELECT j.*,s.source,s.auto_until,m.thread,x.details,a.data
             FROM group_jobs j JOIN group_sources s ON j.message_id=s.message_id
             JOIN messages m ON m.id=j.message_id JOIN message_context x ON x.id=m.id
-            JOIN attachments a ON a.message_id=m.id
+            JOIN attachment_json a ON a.message_id=m.id
             WHERE m.status IS NOT NULL AND x.recalled=0 AND m.thread LIKE 'room:nwt:%'
             AND (?1 IS NULL OR a.uid=?1) AND (?2 IS NULL OR j.uid=?2)
             AND (?3 IS NULL OR j.member=?3) AND (?4 IS NULL OR m.thread=?4)
@@ -293,14 +293,11 @@ impl History {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE attachments SET data=json_set(data,'$.stage',?)
-             WHERE uid=? AND json_extract(data,'$.stage')='queued'",
-        )
-        .bind(attachment_stage)
-        .bind(uid)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE attachments SET stage=? WHERE uid=? AND stage='queued'")
+            .bind(attachment_stage)
+            .bind(uid)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "UPDATE messages SET status='timeout' WHERE id=? AND status='pending' AND NOT EXISTS
              (SELECT 1 FROM group_jobs WHERE message_id=? AND state IN ('queued','pending','claimed'))",

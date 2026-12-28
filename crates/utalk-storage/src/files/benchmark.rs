@@ -26,7 +26,7 @@ async fn seed(db: &History) -> Result<()> {
         "group_share":{"room":"test","member":"m","post":"p","durable":true}
     });
     sqlx::query(
-        "INSERT INTO attachments(message_id,uid,data)
+        "INSERT INTO attachment_json(message_id,uid,data)
          SELECT id,id,json_set(?1,'$.uid',CAST(id AS TEXT),'$.packet',id,'$.file.name','样例-'||id||'.bin')
          FROM messages",
     ).bind(data.to_string()).execute(&mut *tx).await?;

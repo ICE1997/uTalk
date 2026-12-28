@@ -4,6 +4,39 @@ use serde_json::json;
 use tokio::time::timeout;
 use utalk_domain::Peer;
 
+/// Drop the fault only while the pending future is between attempts. It is
+/// polled in small steps; a busy-timeout-free connection tells whether it is
+/// still inside a write transaction (a fixed delay is flaky on a busy host).
+async fn drop_between_attempts<F: std::future::Future>(
+    path: &std::path::Path,
+    mut pending: std::pin::Pin<&mut F>,
+    trigger: &str,
+) {
+    use sqlx::Connection;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .busy_timeout(Duration::ZERO);
+    let mut conn = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    for _ in 0..1000 {
+        assert!(
+            timeout(Duration::from_millis(2), &mut pending)
+                .await
+                .is_err()
+        );
+        if sqlx::query(&format!("DROP TRIGGER {trigger}"))
+            .execute(&mut conn)
+            .await
+            .is_ok()
+        {
+            conn.close().await.unwrap();
+            return;
+        }
+    }
+    panic!("the write transaction never ended");
+}
+
 fn peer() -> Peer {
     let mut peer = Peer::nwt_device("192.0.2.9:2425".parse().unwrap());
     peer.nwt_uid = Some("a".repeat(32));
@@ -30,7 +63,8 @@ async fn offer(journal: &mut Journal, uid: &str) -> Result<Transfer> {
 #[tokio::test]
 async fn single_offer_and_completion_survive_temporary_write_failures() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
-    let db = History::open(&tmp.path().join("temporary.db")).await?;
+    let path = tmp.path().join("temporary.db");
+    let db = History::open(&path).await?;
     let mut journal = Journal::new(db.clone(), None);
     // The engine does not repeat either event. Drop the fault while the
     // original future is pending, without calling transfer a second time.
@@ -39,14 +73,7 @@ async fn single_offer_and_completion_survive_temporary_write_failures() -> Resul
     let item = {
         let first = offer(&mut journal, "once");
         tokio::pin!(first);
-        assert!(
-            timeout(Duration::from_millis(25), &mut first)
-                .await
-                .is_err()
-        );
-        sqlx::query("DROP TRIGGER fail_offer")
-            .execute(&db.0)
-            .await?;
+        drop_between_attempts(&path, first.as_mut(), "fail_offer").await;
         first.await?
     };
     sqlx::query("CREATE TRIGGER fail_finish BEFORE UPDATE ON attachments BEGIN SELECT raise(ABORT,'test'); END")
@@ -54,14 +81,12 @@ async fn single_offer_and_completion_survive_temporary_write_failures() -> Resul
     let completion = journal.transfer(item);
     tokio::pin!(completion);
     assert!(
-        timeout(Duration::from_millis(25), &mut completion)
+        timeout(Duration::from_millis(2), &mut completion)
             .await
             .is_err()
     );
     assert_eq!(db.transfer("once").await?.stage, Stage::Waiting);
-    sqlx::query("DROP TRIGGER fail_finish")
-        .execute(&db.0)
-        .await?;
+    drop_between_attempts(&path, completion.as_mut(), "fail_finish").await;
     assert!(matches!(completion.await?, Some(Notice::Transfer { .. })));
     assert_eq!(db.transfer("once").await?.stage, Stage::Completed);
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
@@ -127,7 +152,7 @@ async fn concurrent_phrase_updates_leave_no_waiting_files() -> Result<()> {
     tokio::try_join!(completions, updates)?;
     let completed: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM messages m JOIN attachments a ON a.message_id=m.id
-         WHERE m.status='delivered' AND json_extract(a.data,'$.stage')='completed'",
+         WHERE m.status='delivered' AND a.stage='completed'",
     )
     .fetch_one(&db.0)
     .await?;

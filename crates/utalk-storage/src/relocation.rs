@@ -68,8 +68,14 @@ impl History {
         {
             return Err(Error::PendingTexts);
         }
-        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM message_details WHERE thread=? AND
-            (status='pending' OR json_extract(data,'$.stage') IN ('queued','waiting','transferring')))").bind(&from).fetch_one(&mut *tx).await?{
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM message_details WHERE thread=? AND
+            (status='pending' OR stage IN ('queued','waiting','transferring')))",
+        )
+        .bind(&from)
+        .fetch_one(&mut *tx)
+        .await?
+        {
             return Err(Error::Active);
         }
         let mut profiles = Vec::new();

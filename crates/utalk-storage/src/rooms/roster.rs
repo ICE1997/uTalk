@@ -99,8 +99,7 @@ async fn cancel_recipient(
     // 旧版群文件卡片只投影第一位成员的传输。取消其他成员不能改动这张卡片。
     if position == 0 {
         sqlx::query(
-            "UPDATE attachments SET data=json_set(data,'$.stage','cancelled')
-             WHERE message_id=? AND json_extract(data,'$.stage')='queued'",
+            "UPDATE attachments SET stage='cancelled' WHERE message_id=? AND stage='queued'",
         )
         .bind(message_id)
         .execute(&mut *connection)

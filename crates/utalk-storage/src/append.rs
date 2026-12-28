@@ -137,7 +137,7 @@ impl Content {
         let Some(item) = &self.transfer else {
             return Ok(());
         };
-        sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")
+        sqlx::query("INSERT INTO attachment_json(message_id,uid,data) VALUES(?,?,?)")
             .bind(id)
             .bind(&item.uid)
             .bind(serde_json::to_string(item)?)

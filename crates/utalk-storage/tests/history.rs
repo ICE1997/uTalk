@@ -20,6 +20,26 @@ fn attachment(path: std::path::PathBuf) -> FileSnapshot {
     }
 }
 
+/// A database as 1.7/1.8 left it: the frozen baseline tables, unversioned.
+async fn legacy_db(path: &std::path::Path) -> sqlx::SqlitePool {
+    let old = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("../src/schema/baseline.sql"))
+        .execute(&old)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO installation VALUES(1,'legacy')")
+        .execute(&old)
+        .await
+        .unwrap();
+    old
+}
+
 fn peer(port: u16) -> Peer {
     Peer {
         addr: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
@@ -1235,39 +1255,36 @@ async fn legacy_nwt_directory_survives_without_chat_and_never_grants_online_stat
 
 #[tokio::test]
 async fn older_chat_seeds_last_nwt_user_once_and_clear_keeps_history() {
-    use sqlx::Connection;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("older.db");
-    let db = History::open(&path).await.unwrap();
-    let mut j = Journal::new(db.clone(), None);
+    // An old database without the address book table.
+    let old = legacy_db(&path).await;
     let mut p = peer(2425);
     p.addr = "192.0.2.35:2425".parse().unwrap();
     for (id, user) in [(1, "first"), (2, "last")] {
         p.user = user.into();
-        online(&mut j, p.clone()).await;
-        j.push(Event::Outgoing {
-            batch_item: None,
-            document: None,
-            addr: p.addr,
-            id,
-            text: "保留".into(),
-        })
+        let key = utalk_storage::journal::peer_key(&p).unwrap();
+        sqlx::query("INSERT INTO conversations(thread,peer_json) VALUES(?,?)")
+            .bind(&key)
+            .bind(serde_json::to_string(&p).unwrap())
+            .execute(&old)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO messages(id,thread,packet,body,sent_at,status)
+             VALUES(?,?,'1','保留',1,'delivered')",
+        )
+        .bind(id)
+        .bind(&key)
+        .execute(&old)
         .await
         .unwrap();
     }
-    db.close().await;
-    let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
-    let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
     sqlx::query("DROP TABLE nwt_contacts")
-        .execute(&mut conn)
+        .execute(&old)
         .await
         .unwrap();
-    // Simulate a database from before the versioned schema.
-    sqlx::query("PRAGMA user_version=0")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    conn.close().await.unwrap();
+    old.close().await;
     let db = History::open(&path).await.unwrap();
     let entries = db.nwt_contacts().await.unwrap();
     assert_eq!(entries.len(), 1);
@@ -1396,23 +1413,24 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
     );
     db.close().await;
 
-    // Simulate a pre-filter database, with no derived metadata.
-    let old =
-        sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path))
-            .await
-            .unwrap();
-    let body: String = sqlx::query_scalar("SELECT body FROM messages WHERE id=?")
-        .bind(id)
-        .fetch_one(&old)
-        .await
-        .unwrap();
-    assert_eq!(body, raw);
-    sqlx::query("DROP TABLE nwt_promotion")
+    // A pre-filter database with no derived metadata keeps the raw body.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    let old = legacy_db(&path).await;
+    sqlx::query("INSERT INTO conversations(thread,peer_json) VALUES(?,?)")
+        .bind(&key)
+        .bind(serde_json::to_string(&a).unwrap())
         .execute(&old)
         .await
         .unwrap();
-    // Simulate a database from before the versioned schema.
-    sqlx::query("PRAGMA user_version=0")
+    sqlx::query("INSERT INTO messages(id,thread,packet,body,sent_at) VALUES(?,?,'5',?,1)")
+        .bind(id)
+        .bind(&key)
+        .bind(raw)
+        .execute(&old)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE nwt_promotion")
         .execute(&old)
         .await
         .unwrap();
@@ -2157,7 +2175,7 @@ async fn recover_large_history_after_abrupt_exit() {
               "outgoing":false,"stage":stage,"paused":stage=="transferring","bps":0,
               "done":512,"retained":retained
             });
-            sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")
+            sqlx::query("INSERT INTO attachment_json(message_id,uid,data) VALUES(?,?,?)")
                 .bind(id)
                 .bind(uid)
                 .bind(item.to_string())

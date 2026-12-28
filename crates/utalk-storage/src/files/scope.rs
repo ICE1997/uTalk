@@ -13,8 +13,8 @@ pub(super) const TAB: &str = "
                     ELSE CASE
                         WHEN json_extract(x.details,d.fullkey||'.status') NOT IN ('offline','interrupted') THEN 2
                         WHEN json_extract(x.details,d.fullkey||'.individual')
-                            AND json_extract(a.data,'$.group_share.durable')
-                            AND json_extract(a.data,'$.group_share.auto_until')>unixepoch() THEN 3
+                            AND a.durable
+                            AND json_extract(a.extra,'$.group_share.auto_until')>unixepoch() THEN 3
                         ELSE 4
                     END
                 END
@@ -28,19 +28,19 @@ pub(super) const TAB: &str = "
             WHERE coalesce(json_extract(x.details,d.fullkey||'.uid'),'')<>''
         ) END,
         CASE
-            WHEN json_extract(data,'$.stage')='completed' THEN 'completed'
-            WHEN json_extract(data,'$.stage') IN ('transferring','queued') THEN 'active'
-            WHEN json_extract(data,'$.stage')='waiting' AND m.status IS NULL THEN 'attention'
-            WHEN json_extract(data,'$.outbox_managed') THEN ''
-            WHEN m.status IS NOT NULL AND json_extract(data,'$.file.image') AND json_extract(data,'$.done')=0
-                AND (json_extract(data,'$.stage') IN ('waiting','expired')
-                     OR (json_extract(data,'$.stage')='cancelled' AND json_extract(data,'$.interrupted')))
-                AND json_extract(data,'$.image_acknowledged') THEN 'completed'
-            WHEN json_extract(data,'$.stage')='waiting' THEN 'active'
-            WHEN json_extract(data,'$.stage')='failed' THEN 'attention'
-            WHEN json_extract(data,'$.stage')='cancelled' AND json_extract(data,'$.interrupted')
-                AND NOT (m.status IS NOT NULL AND json_extract(data,'$.file.image')
-                         AND json_extract(data,'$.done')=0 AND coalesce(json_extract(data,'$.classic_document'),'')<>'')
+            WHEN a.stage='completed' THEN 'completed'
+            WHEN a.stage IN ('transferring','queued') THEN 'active'
+            WHEN a.stage='waiting' AND m.status IS NULL THEN 'attention'
+            WHEN a.outbox_managed THEN ''
+            WHEN m.status IS NOT NULL AND a.image AND a.done=0
+                AND (a.stage IN ('waiting','expired')
+                     OR (a.stage='cancelled' AND a.interrupted))
+                AND a.acknowledged THEN 'completed'
+            WHEN a.stage='waiting' THEN 'active'
+            WHEN a.stage='failed' THEN 'attention'
+            WHEN a.stage='cancelled' AND a.interrupted
+                AND NOT (m.status IS NOT NULL AND a.image
+                         AND a.done=0 AND coalesce(a.classic_document,'')<>'')
                 THEN 'attention'
             ELSE ''
         END
@@ -55,8 +55,8 @@ pub(super) const RAW: &str = "
             OR (?6='live' AND json_extract(d.value,'$.status') IN ('queued','pending'))
             OR (?6='waiting' AND json_extract(d.value,'$.status')='pending'))
     ELSE
-        (?6='live' AND json_extract(data,'$.stage') IN ('queued','waiting','transferring'))
-        OR (?6='interrupted' AND (json_extract(data,'$.interrupted')=1 OR
-            (json_extract(data,'$.stage')='failed' AND json_extract(data,'$.retained')>0)))
-        OR json_extract(data,'$.stage')=?6 OR (?6='failed' AND json_extract(data,'$.stage')='expired')
+        (?6='live' AND a.stage IN ('queued','waiting','transferring'))
+        OR (?6='interrupted' AND (a.interrupted OR
+            (a.stage='failed' AND a.retained>0)))
+        OR a.stage=?6 OR (?6='failed' AND a.stage='expired')
     END";

@@ -19,6 +19,9 @@ CREATE INDEX outbox_deadlines ON outbox(expires) WHERE expires IS NOT NULL;
 CREATE INDEX outbox_reply ON outbox_content(reply) WHERE reply IS NOT NULL;
 CREATE INDEX forward_sources ON outbox_forwards(source);
 CREATE INDEX group_pending ON group_jobs(state,member);
+-- Startup recovery, deletion guards and the transfer center look for live transfers.
+CREATE INDEX active_attachments ON attachments(stage)
+    WHERE stage IN ('queued','waiting','transferring');
 CREATE INDEX room_text_online ON room_text_jobs(member,auto_until) WHERE claim IS NULL;
 CREATE INDEX pending_reminders ON message_marks(due) WHERE due IS NOT NULL AND notified=0;
 CREATE INDEX pending_actions ON message_actions(due) WHERE due IS NOT NULL AND notified=0;
@@ -31,13 +34,70 @@ SELECT m.id, m.thread, CASE WHEN x.device LIKE 'nwt:%' AND x.details IS NULL
 FROM messages m LEFT JOIN message_context x ON x.id=m.id
 WHERE m.status IS NULL;
 
+-- The serialized Transfer, reassembled from columns and `extra`. Writers
+-- insert or update `data` here; the triggers below split it again.
+CREATE VIEW attachment_json AS
+SELECT a.*, json_set(a.extra,
+    -- Only a group share has a durable flag; otherwise rewrite uid (a no-op).
+    iif(a.durable IS NULL,'$.uid','$.group_share.durable'),
+    iif(a.durable IS NULL,a.uid,json(iif(a.durable,'true','false'))),
+    '$.uid',a.uid,'$.stage',a.stage,
+    '$.file.name',a.name,'$.file.size',a.size,'$.file.image',json(iif(a.image,'true','false')),
+    '$.folder',json(iif(a.folder,'true','false')),
+    '$.outgoing',json(iif(a.outgoing,'true','false')),
+    '$.done',a.done,'$.retained',a.retained,
+    '$.interrupted',json(iif(a.interrupted,'true','false')),
+    '$.image_acknowledged',json(iif(a.acknowledged,'true','false')),
+    '$.outbox_managed',json(iif(a.outbox_managed,'true','false')),
+    '$.classic_document',a.classic_document) AS data
+FROM attachments a;
+CREATE TRIGGER attachment_json_insert INSTEAD OF INSERT ON attachment_json BEGIN
+    INSERT INTO attachments(message_id,uid,stage,name,size,image,folder,outgoing,done,retained,
+        interrupted,acknowledged,outbox_managed,classic_document,durable,extra)
+    VALUES(NEW.message_id,NEW.uid,
+        json_extract(NEW.data,'$.stage'),json_extract(NEW.data,'$.file.name'),
+        json_extract(NEW.data,'$.file.size'),coalesce(json_extract(NEW.data,'$.file.image'),0),
+        coalesce(json_extract(NEW.data,'$.folder'),0),coalesce(json_extract(NEW.data,'$.outgoing'),0),
+        coalesce(json_extract(NEW.data,'$.done'),0),coalesce(json_extract(NEW.data,'$.retained'),0),
+        coalesce(json_extract(NEW.data,'$.interrupted'),0),
+        coalesce(json_extract(NEW.data,'$.image_acknowledged'),0),
+        coalesce(json_extract(NEW.data,'$.outbox_managed'),0),
+        json_extract(NEW.data,'$.classic_document'),
+        CASE WHEN json_type(NEW.data,'$.group_share')='object'
+             THEN coalesce(json_extract(NEW.data,'$.group_share.durable'),0) END,
+        json_remove(NEW.data,'$.uid','$.stage','$.file.name','$.file.size','$.file.image',
+            '$.folder','$.outgoing','$.done','$.retained','$.interrupted','$.image_acknowledged',
+            '$.outbox_managed','$.classic_document','$.group_share.durable'));
+END;
+CREATE TRIGGER attachment_json_update INSTEAD OF UPDATE OF data ON attachment_json BEGIN
+    UPDATE attachments SET
+        stage=json_extract(NEW.data,'$.stage'),name=json_extract(NEW.data,'$.file.name'),
+        size=json_extract(NEW.data,'$.file.size'),
+        image=coalesce(json_extract(NEW.data,'$.file.image'),0),
+        folder=coalesce(json_extract(NEW.data,'$.folder'),0),
+        outgoing=coalesce(json_extract(NEW.data,'$.outgoing'),0),
+        done=coalesce(json_extract(NEW.data,'$.done'),0),
+        retained=coalesce(json_extract(NEW.data,'$.retained'),0),
+        interrupted=coalesce(json_extract(NEW.data,'$.interrupted'),0),
+        acknowledged=coalesce(json_extract(NEW.data,'$.image_acknowledged'),0),
+        outbox_managed=coalesce(json_extract(NEW.data,'$.outbox_managed'),0),
+        classic_document=json_extract(NEW.data,'$.classic_document'),
+        durable=CASE WHEN json_type(NEW.data,'$.group_share')='object'
+            THEN coalesce(json_extract(NEW.data,'$.group_share.durable'),0) END,
+        extra=json_remove(NEW.data,'$.uid','$.stage','$.file.name','$.file.size','$.file.image',
+            '$.folder','$.outgoing','$.done','$.retained','$.interrupted','$.image_acknowledged',
+            '$.outbox_managed','$.classic_document','$.group_share.durable')
+    WHERE message_id=OLD.message_id;
+END;
+
 CREATE VIEW message_details AS
 SELECT m.id,m.thread,m.packet,
     CASE WHEN p.id IS NULL THEN m.body ELSE substr(m.body,1,p.visible_chars) END AS body,
     CASE WHEN p.id IS NOT NULL THEN m.body END AS original_text,
-    m.sent_at,m.status,a.data,b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt,
+    m.sent_at,m.status,a.data,a.stage,a.classic_document,a.image,a.folder,
+    b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt,
     x.device,x.details,coalesce(x.recalled,0) AS recalled
-FROM messages m LEFT JOIN attachments a ON a.message_id=m.id
+FROM messages m LEFT JOIN attachment_json a ON a.message_id=m.id
 LEFT JOIN bookmarks b ON b.id=m.id LEFT JOIN replies r ON r.id=m.id
 LEFT JOIN message_context x ON x.id=m.id
 LEFT JOIN nwt_promotion p ON p.id=m.id;

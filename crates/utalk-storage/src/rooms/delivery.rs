@@ -37,7 +37,7 @@ impl History {
                 .as_ref()
                 .is_some_and(|first| first.uid == item.uid)
         {
-            sqlx::query("UPDATE attachments SET data=? WHERE uid=?")
+            sqlx::query("UPDATE attachment_json SET data=? WHERE uid=?")
                 .bind(serde_json::to_string(item)?)
                 .bind(&item.uid)
                 .execute(&mut *tx)

@@ -177,7 +177,7 @@ impl History {
                 };
                 let predicate = "thread=?1 AND (id<=?2 OR id IN (SELECT value FROM json_each(?3)))";
                 let blocked:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM message_details WHERE {predicate}
-                    AND (status='pending' OR json_extract(data,'$.stage') IN ('queued','waiting','transferring')
+                    AND (status='pending' OR stage IN ('queued','waiting','transferring')
                     OR EXISTS(SELECT 1 FROM room_text_jobs j WHERE j.message_id=message_details.id AND j.claim IS NOT NULL)))"))
                     .bind(key).bind(through).bind(&ids).fetch_one(&mut *tx).await?;
                 if blocked {

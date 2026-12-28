@@ -37,8 +37,8 @@ const COLUMNS: &str = "
 s.ordinal, m.id, m.sent_at, m.status IS NOT NULL AS outgoing,
 CASE WHEN m.thread LIKE 'room:%' THEN substr(json_extract(m.details,'$.author.nick'),1,64) END AS author,
 CASE WHEN m.data IS NULL THEN 'text'
-     WHEN json_extract(m.data,'$.folder') THEN 'folder'
-     WHEN json_extract(m.data,'$.file.image') THEN 'image'
+     WHEN m.folder THEN 'folder'
+     WHEN m.image THEN 'image'
      ELSE 'file' END AS kind";
 
 const VISIBLE: &str = "
@@ -158,9 +158,9 @@ fn transfers(exact: bool, filtered: bool) -> String {
     };
     let extra = if exact {
         ",
-        coalesce(json_extract(m.data,'$.paused'),0) AS paused,
-        coalesce(json_extract(m.data,'$.resumed'),0) AS resumed,
-        coalesce(json_extract(m.data,'$.bps'),0) AS bps"
+        coalesce(json_extract(a.extra,'$.paused'),0) AS paused,
+        coalesce(json_extract(a.extra,'$.resumed'),0) AS resumed,
+        coalesce(json_extract(a.extra,'$.bps'),0) AS bps"
     } else {
         ""
     };
@@ -176,12 +176,9 @@ fn transfers(exact: bool, filtered: bool) -> String {
     format!(",
     cards AS (
         SELECT {COLUMNS},
-            CAST(json_extract(m.data,'$.file.size') AS INTEGER) AS size,
-            CAST(json_extract(m.data,'$.done') AS INTEGER) AS done,
-            json_extract(m.data,'$.stage') AS stage,
-            coalesce(json_extract(m.data,'$.image_acknowledged'),0) AS acknowledged,
-            coalesce(json_extract(m.data,'$.interrupted'),0) AS interrupted,
-            json_extract(m.data,'$.classic_document') IS NOT NULL AS classic,
+            a.size AS size, a.done AS done, a.stage AS stage,
+            a.acknowledged AS acknowledged, a.interrupted AS interrupted,
+            a.classic_document IS NOT NULL AS classic,
             CASE WHEN m.status IS NOT NULL THEN json_extract(m.details,'$.deliveries') END AS deliveries
             {extra}
         FROM attachments a CROSS JOIN message_details m ON m.id=a.message_id

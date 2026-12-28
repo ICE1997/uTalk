@@ -6,12 +6,22 @@ pub(super) struct Step {
     pub version: i64,
     /// Rebuilds a table: back up the file first and disable foreign keys.
     pub rebuild: bool,
+    /// Executed inside the step's transaction. Version 1 runs Rust instead.
+    sql: &'static str,
 }
 
-const STEPS: &[Step] = &[Step {
-    version: 1,
-    rebuild: false,
-}];
+const STEPS: &[Step] = &[
+    Step {
+        version: 1,
+        rebuild: false,
+        sql: "",
+    },
+    Step {
+        version: 2,
+        rebuild: true,
+        sql: include_str!("v2_attachments.sql"),
+    },
+];
 
 pub(super) const LATEST: i64 = STEPS[STEPS.len() - 1].version;
 
@@ -19,9 +29,12 @@ pub(super) fn pending(version: i64) -> impl Iterator<Item = &'static Step> {
     STEPS.iter().filter(move |step| step.version > version)
 }
 
-pub(super) async fn run(db: &mut SqliteConnection, version: i64, fts: bool) -> Result<()> {
-    match version {
+pub(super) async fn run(db: &mut SqliteConnection, step: &Step, fts: bool) -> Result<()> {
+    match step.version {
         1 => super::baseline(db, fts).await,
-        _ => unreachable!("unknown schema version {version}"),
+        _ => {
+            sqlx::raw_sql(step.sql).execute(&mut *db).await?;
+            Ok(())
+        }
     }
 }

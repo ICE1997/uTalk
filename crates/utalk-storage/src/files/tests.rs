@@ -26,7 +26,7 @@ async fn card(db: &History, id: i64, outgoing: bool, stage: &str, extra: Value) 
         .bind(outgoing.then_some("pending"))
         .execute(&db.0)
         .await?;
-    sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")
+    sqlx::query("INSERT INTO attachment_json(message_id,uid,data) VALUES(?,?,?)")
         .bind(id)
         .bind(id.to_string())
         .bind(data.to_string())

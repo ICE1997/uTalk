@@ -37,7 +37,7 @@ pub enum FileStatus {
     Rejected,
 }
 
-const IMAGE_SQL: &str = "(NOT coalesce(json_extract(data,'$.folder'),0) AND (json_extract(data,'$.file.image') OR lower(substr(json_extract(data,'$.file.name'),-4)) IN ('.png','.jpg') OR lower(substr(json_extract(data,'$.file.name'),-5)) IN ('.jpeg','.webp')))";
+const IMAGE_SQL: &str = "(NOT a.folder AND (a.image OR lower(substr(a.name,-4)) IN ('.png','.jpg') OR lower(substr(a.name,-5)) IN ('.jpeg','.webp')))";
 
 impl History {
     pub(super) async fn group_recipient(
@@ -91,7 +91,7 @@ impl History {
     }
 
     pub(super) async fn record_image_ack(&self, item: &Transfer) -> Result<()> {
-        sqlx::query("UPDATE attachments SET data=? WHERE uid=?")
+        sqlx::query("UPDATE attachment_json SET data=? WHERE uid=?")
             .bind(serde_json::to_string(item)?)
             .bind(&item.uid)
             .execute(&self.0)
@@ -104,11 +104,11 @@ impl History {
     pub async fn adjacent_images(&self, uid: &str) -> Result<[Option<Transfer>; 2]> {
         let mut pair = [None, None];
         for (index, (op, order)) in [("<", "DESC"), (">", "ASC")].iter().enumerate() {
-            let sql = format!("SELECT data FROM attachments JOIN messages ON message_id=id
-                WHERE thread=(SELECT thread FROM messages JOIN attachments ON id=message_id WHERE uid=?1)
-                AND id {op} (SELECT message_id FROM attachments WHERE uid=?1)
-                AND json_extract(data,'$.stage')='completed' AND json_extract(data,'$.file.size')<=16777216
-                AND {IMAGE_SQL} ORDER BY id {order} LIMIT 1");
+            let sql = format!("SELECT a.data FROM attachment_json a JOIN messages m ON a.message_id=m.id
+                WHERE m.thread=(SELECT thread FROM messages JOIN attachments ON id=message_id WHERE uid=?1)
+                AND m.id {op} (SELECT message_id FROM attachments WHERE uid=?1)
+                AND a.stage='completed' AND a.size<=16777216
+                AND {IMAGE_SQL} ORDER BY m.id {order} LIMIT 1");
             let json: Option<String> = sqlx::query_scalar(&sql)
                 .bind(uid)
                 .fetch_optional(&self.0)
@@ -142,10 +142,10 @@ impl History {
             _ => scope::RAW,
         };
         let sql = format!(
-            "SELECT m.id,thread,sent_at,data,x.details FROM attachments a JOIN messages m ON message_id=m.id
+            "SELECT m.id,thread,sent_at,a.data,x.details FROM attachment_json a JOIN messages m ON message_id=m.id
              LEFT JOIN message_context x ON x.id=m.id AND m.status IS NOT NULL
              WHERE m.id < ?1 AND (?2 IS NULL OR thread=?2)
-             AND (?3='' OR instr(lower(json_extract(data,'$.file.name')),lower(?3))>0)
+             AND (?3='' OR instr(lower(a.name),lower(?3))>0)
              AND (?4 IS NULL OR (status IS NOT NULL)=?4)
              AND (?5=0 OR {IMAGE_SQL})
              AND (?6='' OR {predicate})
@@ -205,7 +205,7 @@ impl History {
                 .bind(status).bind(&item.uid)
                 .execute(&mut *tx).await?;
         }
-        sqlx::query("UPDATE attachments SET data=? WHERE uid=?")
+        sqlx::query("UPDATE attachment_json SET data=? WHERE uid=?")
             .bind(serde_json::to_string(item)?)
             .bind(&item.uid)
             .execute(&mut *tx)
@@ -241,7 +241,7 @@ impl History {
     }
 
     pub async fn transfer(&self, uid: &str) -> Result<Transfer> {
-        let row = sqlx::query("SELECT data FROM attachments WHERE uid=?")
+        let row = sqlx::query("SELECT data FROM attachment_json WHERE uid=?")
             .bind(uid)
             .fetch_one(&self.0)
             .await?;

@@ -1,6 +1,6 @@
 //! The file container lives in the desktop crate. Only this module knows
 //! which tables are archived. Values never supply table names or SQL.
-use super::{Error, History, Result, TABLES};
+use super::{Error, History, Result, TABLES, Table};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
@@ -57,12 +57,14 @@ async fn plan_table(
     table: usize,
     ranges: &mut Vec<Range>,
 ) -> Result<()> {
-    let (name, columns) = TABLES[table];
-    // Read lengths in rowid order, including non-contiguous and negative IDs.
+    let Table {
+        view, columns, key, ..
+    } = TABLES[table];
+    // Read lengths in key order, including non-contiguous and negative IDs.
     // Keeping at most one descriptor per block avoids retaining message text.
     let sql = format!(
-        "SELECT rowid, length(CAST(json_array({columns}) AS BLOB)) FROM {name}
-         WHERE rowid >= ? ORDER BY rowid LIMIT 4096"
+        "SELECT {key}, length(CAST(json_array({columns}) AS BLOB)) FROM {view}
+         WHERE {key} >= ? ORDER BY {key} LIMIT 4096"
     );
     let mut cursor = i64::MIN;
     let mut count = 0;
@@ -132,9 +134,11 @@ impl History {
         emit(ArchiveBlock::Manifest(&manifest))?;
         for range in ranges {
             let table = range.table;
-            let (name, columns) = TABLES[table];
+            let Table {
+                view, columns, key, ..
+            } = TABLES[table];
             let sql = format!(
-                "SELECT json_group_array(json_array({columns})) FROM {name} WHERE rowid BETWEEN ? AND ?"
+                "SELECT json_group_array(json_array({columns})) FROM {view} WHERE {key} BETWEEN ? AND ?"
             );
             let json: String = sqlx::query_scalar(&sql)
                 .bind(range.start)

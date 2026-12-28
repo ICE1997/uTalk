@@ -8,22 +8,48 @@ pub use blocks::{ArchiveBlock, ArchiveManifest, MAX_BLOCK};
 #[cfg(test)]
 mod tests;
 
+/// One archived table. The archive keeps the logical row of the original
+/// format: `columns` are read from and written to `view`, which may be a view
+/// whose triggers split the row into the current tables.
+pub(super) struct Table {
+    /// The table cleared before a restore.
+    pub name: &'static str,
+    pub columns: &'static str,
+    pub view: &'static str,
+    /// Integer key used to cut the export into batches.
+    pub key: &'static str,
+}
+
+const fn table(name: &'static str, columns: &'static str) -> Table {
+    Table {
+        name,
+        columns,
+        view: name,
+        key: "rowid",
+    }
+}
+
 // Append only. Old archives use a prefix of the current table list.
 const VERSION: u32 = 3;
-const TABLES: &[(&str, &str)] = &[
-    ("conversations", "thread,peer_json,read_through"),
-    ("messages", "id,thread,packet,body,sent_at,status"),
-    ("attachments", "message_id,uid,data"),
-    ("contact_profiles", "thread,data"),
-    ("thread_flags", "thread,muted,hidden"),
-    ("bookmarks", "id"),
-    ("replies", "id,target,mine,excerpt"),
-    ("rooms", "id,data"),
-    ("message_context", "id,device,details,recalled"),
-    ("received_posts", "thread,author,post"),
-    ("nwt_contacts", "addr,peer_json"),
-    ("message_marks", "id,pinned,due,notified"),
-    ("message_actions", "id,title,due,notified"),
+pub(super) const TABLES: &[Table] = &[
+    table("conversations", "thread,peer_json,read_through"),
+    table("messages", "id,thread,packet,body,sent_at,status"),
+    Table {
+        name: "attachments",
+        columns: "message_id,uid,data",
+        view: "attachment_json",
+        key: "message_id",
+    },
+    table("contact_profiles", "thread,data"),
+    table("thread_flags", "thread,muted,hidden"),
+    table("bookmarks", "id"),
+    table("replies", "id,target,mine,excerpt"),
+    table("rooms", "id,data"),
+    table("message_context", "id,device,details,recalled"),
+    table("received_posts", "thread,author,post"),
+    table("nwt_contacts", "addr,peer_json"),
+    table("message_marks", "id,pinned,due,notified"),
+    table("message_actions", "id,title,due,notified"),
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -147,19 +173,27 @@ impl History {
         {
             return Err(Error::PendingGroup);
         }
-        for (name, _) in TABLES.iter().rev() {
+        for Table { name, .. } in TABLES.iter().rev() {
             sqlx::query(&format!("DELETE FROM {name}"))
                 .execute(&mut *tx)
                 .await?;
         }
         let mut remaining = archive.bytes();
-        for ((name, cols), batches) in TABLES.iter().zip(archive.blocks) {
+        for (
+            Table {
+                view,
+                columns: cols,
+                ..
+            },
+            batches,
+        ) in TABLES.iter().zip(archive.blocks)
+        {
             let count = cols.split(',').count();
             let values = (0..count)
                 .map(|i| format!("json_extract(value,'$[{i}]')"))
                 .collect::<Vec<_>>()
                 .join(",");
-            let insert = format!("INSERT INTO {name}({cols}) SELECT {values} FROM json_each(?)");
+            let insert = format!("INSERT INTO {view}({cols}) SELECT {values} FROM json_each(?)");
             for _ in 0..batches {
                 let bytes = read()?;
                 let rows = std::str::from_utf8(bytes.as_ref()).map_err(|_| Error::Archive)?;
@@ -206,16 +240,18 @@ impl History {
              SELECT json_group_array(json(CASE WHEN json_extract(d.value,'$.status')
                 IN ('queued','pending','offline','interrupted') THEN json_set(d.value,'$.status','cancelled')
                 ELSE d.value END)) FROM json_each(message_context.details,'$.deliveries') d))
-             WHERE id IN (SELECT message_id FROM attachments WHERE json_extract(data,'$.group_share.durable')=1)")
-            .execute(&mut *tx).await?;
-        sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending' AND id IN
-            (SELECT message_id FROM attachments WHERE json_extract(data,'$.group_share.durable')=1)")
+             WHERE id IN (SELECT message_id FROM attachments WHERE durable=1)")
             .execute(&mut *tx).await?;
         sqlx::query(
-            "UPDATE attachments SET data=json_remove(
-            CASE WHEN json_extract(data,'$.stage') IN ('waiting','queued','transferring')
-                 THEN json_set(data,'$.stage','cancelled') ELSE data END,'$.group_share')
-            WHERE json_extract(data,'$.group_share.durable')=1",
+            "UPDATE messages SET status='timeout' WHERE status='pending' AND id IN
+            (SELECT message_id FROM attachments WHERE durable=1)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE attachments SET durable=NULL,extra=json_remove(extra,'$.group_share'),
+                stage=CASE WHEN stage IN ('waiting','queued','transferring') THEN 'cancelled' ELSE stage END
+            WHERE durable=1",
         )
         .execute(&mut *tx)
         .await?;
@@ -232,7 +268,7 @@ impl History {
     pub async fn expire_before(&self, cutoff_ms: i64) -> Result<u64> {
         let result=sqlx::query("DELETE FROM messages WHERE id IN (
             SELECT id FROM message_details WHERE sent_at<? AND status IS NOT 'pending'
-            AND (data IS NULL OR json_extract(data,'$.stage') NOT IN ('waiting','transferring','queued'))
+            AND (stage IS NULL OR stage NOT IN ('waiting','transferring','queued'))
             AND NOT EXISTS(SELECT 1 FROM room_text_jobs j WHERE j.message_id=message_details.id
                 AND (j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000))
             AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)

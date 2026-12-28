@@ -59,10 +59,10 @@ impl History {
                (details IS NULL AND data IS NULL AND device=?4 AND packet=?5 AND ?4 NOT LIKE 'nwt:%')
                OR (details IS NULL AND ?4 LIKE 'nwt:%'
                    AND (device=?6 OR instr(device,?6||':t')=1)
-                   AND (data IS NULL OR json_extract(data,'$.classic_document')=?5))
+                   AND (data IS NULL OR classic_document=?5))
                OR (json_extract(details,'$.author.id')=?4
                    AND coalesce(json_extract(details,'$.document'),json_extract(details,'$.id'))=?5
-                   AND (data IS NULL OR (thread LIKE 'room:nwt:%' AND json_extract(data,'$.classic_document')=?5)))
+                   AND (data IS NULL OR (thread LIKE 'room:nwt:%' AND classic_document=?5)))
              ) ORDER BY id DESC LIMIT 256")
             .bind(key)
             .bind(outgoing)

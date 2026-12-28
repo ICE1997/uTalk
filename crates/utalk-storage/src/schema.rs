@@ -38,39 +38,60 @@ pub(crate) async fn migrate(db: &mut SqliteConnection, path: &Path) -> Result<bo
         .fetch_one(&mut *db)
         .await?;
     // Table rebuilds rename tables, which SQLite refuses while a view or
-    // trigger refers to the old name. Objects are recreated below.
-    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    drop_objects(&mut tx).await?;
-    tx.commit().await?;
+    // trigger refers to the old name, so the first step drops every object
+    // and the last one recreates them, each inside its own transaction.
+    let steps: Vec<_> = migrations::pending(version).collect();
     let mut backed_up = fresh;
-    for step in migrations::pending(version) {
+    for (i, step) in steps.iter().enumerate() {
         if step.rebuild && !backed_up {
             backup(db, path, step.version).await?;
             backed_up = true;
         }
-        apply(db, step, fts).await?;
+        let objects = Objects {
+            drop: i == 0,
+            create: (i + 1 == steps.len()).then_some(hash.as_str()),
+            fts,
+        };
+        apply(db, step, objects).await?;
     }
-    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    drop_objects(&mut tx).await?;
-    sqlx::raw_sql(OBJECTS).execute(&mut *tx).await?;
+    if steps.is_empty() {
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+        drop_objects(&mut tx).await?;
+        create_objects(&mut tx, fts, &hash).await?;
+        tx.commit().await?;
+    }
+    Ok(fts)
+}
+
+struct Objects<'a> {
+    drop: bool,
+    create: Option<&'a str>,
+    fts: bool,
+}
+
+async fn create_objects(db: &mut SqliteConnection, fts: bool, hash: &str) -> Result<()> {
+    sqlx::raw_sql(OBJECTS).execute(&mut *db).await?;
     if fts {
-        sqlx::raw_sql(SEARCH).execute(&mut *tx).await?;
+        sqlx::raw_sql(SEARCH).execute(&mut *db).await?;
     }
     sqlx::query(
         "INSERT INTO schema_meta(key,value) VALUES('objects',?)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
     )
-    .bind(&hash)
-    .execute(&mut *tx)
+    .bind(hash)
+    .execute(&mut *db)
     .await?;
-    tx.commit().await?;
-    Ok(fts)
+    Ok(())
 }
 
 /// One migration, its version bump and (for rebuilds) the foreign key check
 /// commit together. Rebuilds follow SQLite's 12-step procedure, which needs
 /// foreign key enforcement switched off outside the transaction.
-async fn apply(db: &mut SqliteConnection, step: &migrations::Step, fts: bool) -> Result<()> {
+async fn apply(
+    db: &mut SqliteConnection,
+    step: &migrations::Step,
+    objects: Objects<'_>,
+) -> Result<()> {
     if step.rebuild {
         sqlx::query("PRAGMA foreign_keys=OFF")
             .execute(&mut *db)
@@ -78,7 +99,10 @@ async fn apply(db: &mut SqliteConnection, step: &migrations::Step, fts: bool) ->
     }
     let result = async {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-        migrations::run(&mut tx, step.version, fts).await?;
+        if objects.drop {
+            drop_objects(&mut tx).await?;
+        }
+        migrations::run(&mut tx, step, objects.fts).await?;
         if step.rebuild {
             let broken: Option<String> =
                 sqlx::query_scalar("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1")
@@ -87,6 +111,9 @@ async fn apply(db: &mut SqliteConnection, step: &migrations::Step, fts: bool) ->
             if let Some(table) = broken {
                 return Err(Error::Migration(step.version, table));
             }
+        }
+        if let Some(hash) = objects.create {
+            create_objects(&mut tx, objects.fts, hash).await?;
         }
         sqlx::raw_sql(&format!("PRAGMA user_version={}", step.version))
             .execute(&mut *tx)
