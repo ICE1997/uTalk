@@ -3,7 +3,10 @@
 //! IDs are used as pagination cursors, read markers and delivery update keys.
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    sqlite::{
+        SqliteAutoVacuum, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions,
+        SqliteSynchronous,
+    },
 };
 #[cfg(test)]
 use std::time::SystemTime;
@@ -124,16 +127,32 @@ fn connect_options(path: &Path) -> SqliteConnectOptions {
         // Outbox claims rely on a committed claim surviving power loss.
         .synchronous(SqliteSynchronous::Full)
         .busy_timeout(Duration::from_secs(5))
+        // Truncate the WAL after a checkpoint instead of keeping its peak size.
+        .pragma("journal_size_limit", (64 * 1024 * 1024).to_string())
+        .optimize_on_close(true, 400)
 }
 
 impl History {
     pub async fn open(path: &Path) -> Result<Self> {
+        if !path.try_exists().map_err(Error::Backup)? {
+            // auto_vacuum only sticks when set before WAL mode on an empty
+            // file (sqlx sends it first). It is no pool option: on an existing
+            // file the pragma waits for writers. schema::compact converts
+            // older files.
+            let options = connect_options(path).auto_vacuum(SqliteAutoVacuum::Incremental);
+            use sqlx::Connection;
+            sqlx::SqliteConnection::connect_with(&options)
+                .await?
+                .close()
+                .await?;
+        }
         let db = SqlitePoolOptions::new()
             .max_connections(3)
             .connect_with(connect_options(path))
             .await?;
         let mut conn = db.acquire().await?;
         let fts = schema::migrate(&mut conn, path).await?;
+        schema::compact(&mut conn, path).await?;
         let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         bootstrap::recover(&mut tx).await?;
         tx.commit().await?;

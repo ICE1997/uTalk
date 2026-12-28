@@ -208,3 +208,40 @@ async fn stream_roundtrip_exceeds_the_legacy_archive_limit() -> Result<()> {
     assert_eq!(rows, 33000);
     Ok(())
 }
+
+#[tokio::test]
+async fn expiry_runs_in_batches_prunes_seen_posts_and_returns_pages() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("expire.db")).await?;
+    let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+        .fetch_one(&db.0)
+        .await?;
+    assert_eq!(mode, 2, "new files use incremental auto-vacuum");
+    sqlx::raw_sql(
+        "INSERT INTO conversations(thread,peer_json) VALUES('a','{}');
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12001)
+         INSERT INTO messages(id,thread,packet,body,sent_at)
+         SELECT i,'a',i,printf('%.200c', 'x'),i FROM n;
+         INSERT INTO message_rows(id,thread,packet,body,sent_at,status)
+             VALUES(12002,'a','p','pending',1,'pending');
+         INSERT INTO received_posts(thread,author,post,seen_at)
+             VALUES('a','b','old',5),('a','b','new',20000);",
+    )
+    .execute(&db.0)
+    .await?;
+    assert_eq!(db.expire_before(12_001).await?, 12_000);
+    let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM messages ORDER BY id")
+        .fetch_all(&db.0)
+        .await?;
+    assert_eq!(left, [12_001, 12_002], "newer and pending rows stay");
+    let posts: Vec<String> = sqlx::query_scalar("SELECT post FROM received_posts")
+        .fetch_all(&db.0)
+        .await?;
+    assert_eq!(posts, ["new"]);
+    let free: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+        .fetch_one(&db.0)
+        .await?;
+    assert_eq!(free, 0, "freed pages went back to the file system");
+    db.close().await;
+    Ok(())
+}

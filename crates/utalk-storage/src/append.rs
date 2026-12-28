@@ -99,7 +99,8 @@ impl Content {
         at: i64,
     ) -> Result<()> {
         if let Some(d) = &self.details {
-            sqlx::query("INSERT INTO received_posts VALUES(?,?,?)")
+            // seen_at defaults to the local clock, not the sender's.
+            sqlx::query("INSERT INTO received_posts(thread,author,post) VALUES(?,?,?)")
                 .bind(key)
                 .bind(&d.author.id)
                 .bind(&d.id)

@@ -265,3 +265,98 @@ async fn baseline(db: &mut SqliteConnection, fts: bool) -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// Switch a database created before version 7 to incremental auto-vacuum.
+/// This needs a one-time VACUUM, which rewrites the whole file outside any
+/// transaction; it is skipped (and retried at the next start) when the disk
+/// cannot hold a second copy plus its WAL.
+pub(crate) async fn compact(db: &mut SqliteConnection, path: &Path) -> Result<()> {
+    let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+        .fetch_one(&mut *db)
+        .await?;
+    if mode == 2 {
+        return Ok(());
+    }
+    let (pages, size): (i64, i64) =
+        sqlx::query_as("SELECT page_count,page_size FROM pragma_page_count, pragma_page_size")
+            .fetch_one(&mut *db)
+            .await?;
+    let bytes = u64::try_from(pages.saturating_mul(size)).unwrap_or(u64::MAX);
+    let needed = bytes.saturating_mul(2).saturating_add(64 * 1024 * 1024);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    match space::available(dir) {
+        Ok(free) if free >= needed => {}
+        Ok(free) => {
+            eprintln!("磁盘可用空间不足（{free} 字节，需要 {needed} 字节），暂不整理聊天记录文件");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("无法检查磁盘空间，暂不整理聊天记录文件：{e}");
+            return Ok(());
+        }
+    }
+    sqlx::raw_sql("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")
+        .execute(&mut *db)
+        .await?;
+    Ok(())
+}
+
+/// Return free pages to the file system in bounded steps, so a writer never
+/// waits long behind a large cleanup.
+pub(crate) async fn reclaim(pool: &sqlx::SqlitePool) -> Result<()> {
+    loop {
+        let free: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+            .fetch_one(pool)
+            .await?;
+        if free == 0 {
+            return Ok(());
+        }
+        sqlx::raw_sql("PRAGMA incremental_vacuum(2048)")
+            .execute(pool)
+            .await?;
+        let after: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+            .fetch_one(pool)
+            .await?;
+        // Not in incremental mode (a skipped conversion): nothing to do.
+        if after >= free {
+            return Ok(());
+        }
+    }
+}
+
+mod space {
+    use std::{io, path::Path};
+
+    #[cfg(unix)]
+    pub(super) fn available(dir: &Path) -> io::Result<u64> {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let path = CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: `path` is NUL-terminated and `stat` is written on success.
+        if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: statvfs returned 0, so the struct is initialised.
+        let stat = unsafe { stat.assume_init() };
+        #[allow(clippy::unnecessary_cast)]
+        Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn available(dir: &Path) -> io::Result<u64> {
+        use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free = 0;
+        // SAFETY: `path` is NUL-terminated; the other outputs are optional.
+        if unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(free)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub(super) fn available(_: &Path) -> io::Result<u64> {
+        Err(io::Error::other("unsupported platform"))
+    }
+}

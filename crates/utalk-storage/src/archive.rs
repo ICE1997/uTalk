@@ -281,23 +281,55 @@ impl History {
         Ok(())
     }
 
+    /// Delete finished history older than the cutoff in batches of 5000
+    /// messages, each in its own write transaction, then give the freed
+    /// pages back to the file system.
     pub async fn expire_before(&self, cutoff_ms: i64) -> Result<u64> {
-        let result = sqlx::query(
-            "DELETE FROM messages WHERE id IN (
-            SELECT id FROM message_details WHERE sent_at<? AND status IS NOT 'pending'
-            AND (stage IS NULL OR stage NOT IN ('waiting','transferring','queued'))
-            AND NOT EXISTS(SELECT 1 FROM room_text_jobs j WHERE j.message_id=message_details.id
-                AND (j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000))
-            AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
-                WHERE j.message_id=message_details.id AND (j.state IN ('queued','claimed','pending')
-                OR (j.state IN ('offline','interrupted') AND s.auto_until_ms>unixepoch()*1000)))
-            AND NOT EXISTS(SELECT 1 FROM message_deliveries d
-                WHERE d.message_id=message_details.id AND d.status='pending')
-        )",
-        )
-        .bind(cutoff_ms)
-        .execute(&self.0)
-        .await?;
-        Ok(result.rows_affected())
+        const BATCH: usize = 5000;
+        let mut total = 0;
+        let mut after = i64::MIN;
+        loop {
+            let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+            let ids: Vec<i64> = sqlx::query_scalar(
+                "SELECT m.id FROM messages m LEFT JOIN attachments a ON a.message_id=m.id
+                 WHERE m.id>?2 AND m.sent_at<?1 AND m.status IS NOT 'pending'
+                 AND (a.stage IS NULL OR a.stage NOT IN ('waiting','transferring','queued'))
+                 AND NOT EXISTS(SELECT 1 FROM room_text_jobs j WHERE j.message_id=m.id
+                     AND (j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000))
+                 AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
+                     WHERE j.message_id=m.id AND (j.state IN ('queued','claimed','pending')
+                     OR (j.state IN ('offline','interrupted') AND s.auto_until_ms>unixepoch()*1000)))
+                 AND NOT EXISTS(SELECT 1 FROM message_deliveries d
+                     WHERE d.message_id=m.id AND d.status='pending')
+                 ORDER BY m.id LIMIT ?3",
+            )
+            .bind(cutoff_ms)
+            .bind(after)
+            .bind(BATCH as i64)
+            .fetch_all(&mut *tx)
+            .await?;
+            let Some(&last) = ids.last() else {
+                tx.commit().await?;
+                break;
+            };
+            total +=
+                sqlx::query("DELETE FROM messages WHERE id IN (SELECT value FROM json_each(?))")
+                    .bind(serde_json::to_string(&ids)?)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+            tx.commit().await?;
+            after = last;
+            if ids.len() < BATCH {
+                break;
+            }
+        }
+        // The replay guard of group posts follows the same retention.
+        sqlx::query("DELETE FROM received_posts WHERE seen_at<?")
+            .bind(cutoff_ms)
+            .execute(&self.0)
+            .await?;
+        crate::schema::reclaim(&self.0).await?;
+        Ok(total)
     }
 }
