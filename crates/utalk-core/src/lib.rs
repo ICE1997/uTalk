@@ -48,7 +48,7 @@ pub fn publish_download(
     tmp: tempfile::TempPath,
     name: &str,
 ) -> std::io::Result<std::path::PathBuf> {
-    ipmsg::streams::publish(tmp, name, transfer::Conflict::Rename)
+    transfer::publish(tmp, name, transfer::Conflict::Rename)
 }
 
 type Addr = SocketAddrV4;

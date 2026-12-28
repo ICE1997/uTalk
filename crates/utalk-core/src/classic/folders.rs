@@ -2,15 +2,11 @@
 //! channel between uTalk peers. The latter never opens a plaintext listener.
 use crate::{
     folders::{self, Folder, Names, invalid},
-    ipmsg::streams::Counter,
     resume,
     secure::Link,
+    transfer::{Blocks, CHUNK as BLOCK, Counter, IDLE},
 };
-use std::{
-    io,
-    path::Path,
-    time::{Duration, UNIX_EPOCH},
-};
+use std::{io, path::Path, time::UNIX_EPOCH};
 use tempfile::TempDir;
 use tokio::{
     fs::{self, File},
@@ -21,9 +17,6 @@ pub(crate) use utalk_protocol::nwt::stream::folder::Hello;
 use utalk_protocol::nwt::stream::folder::{
     self as wire, ACK, DATA, END, ENTRY, HELLO, Kind, LIST, MAX_FRAME, Op, REPLY,
 };
-
-const IDLE: Duration = Duration::from_secs(30);
-const BLOCK: usize = 32768;
 
 fn checked<T>(r: utalk_protocol::nwt::stream::Result<T>) -> io::Result<T> {
     r.map_err(|_| invalid())
@@ -125,16 +118,11 @@ pub(crate) async fn upload(
                 count.reused(if skip == 1 { e.size } else { offset });
                 if skip == 0 {
                     send(&mut link, &wire::data(index, Op::Start, 1)).await?;
-                    let mut left = e.size - offset;
-                    while left > 0 {
-                        count.ready().await;
-                        let n = left.min(BLOCK as u64) as usize;
+                    let mut blocks = Blocks::new(&count, offset, e.size);
+                    while let Some((at, n)) = blocks.next().await {
                         let mut b = wire::data(index, Op::Bytes, n);
-                        timeout(IDLE, file.read_at(e.size - left, &mut b[DATA..])).await??;
-                        count.pace(n).await;
-                        send(&mut link, &b).await?;
-                        left -= n as u64;
-                        count.advance(n as u64);
+                        blocks.read(file.read_at(at, &mut b[DATA..])).await?;
+                        blocks.commit(n, send(&mut link, &b)).await?;
                     }
                 }
             }
@@ -193,24 +181,22 @@ async fn receive_entry(
         return Err(invalid());
     }
     if let Some((mut f, part)) = target {
-        let mut left = bytes - offset;
         let receive = async {
-            while left > 0 {
-                count.ready().await;
+            let mut blocks = Blocks::new(count, offset, bytes);
+            while let Some((at, _)) = blocks.next().await {
                 let data = read(link, Kind::Data, DATA + 1, DATA + BLOCK).await?;
                 let header = checked(wire::parse_data(&data))?;
                 let n = header.len as u64;
                 if header.index != index
                     || header.op != Op::Bytes as u32
                     || n != data.len() as u64 - DATA as u64
-                    || n > left
+                    || n > bytes - at
                 {
                     return Err(invalid());
                 }
-                count.pace(n as usize).await;
-                timeout(IDLE, part.write(&mut f, &data[DATA..])).await??;
-                count.advance(n);
-                left -= n;
+                blocks
+                    .commit(n as usize, part.write(&mut f, &data[DATA..]))
+                    .await?;
             }
             Ok::<_, io::Error>(())
         }

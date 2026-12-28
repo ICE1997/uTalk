@@ -1,6 +1,6 @@
 //! IPMsg 邀请先按联系人限流，接收方实际拉取后才进入 TCP 调度队列。
 use super::{Active, Conflict, Pool, Source, Stage, Transfer, Upload};
-use crate::{Addr, Body, Engine, Error, Event, Result, ipmsg::streams};
+use crate::{Addr, Body, Engine, Error, Event, Result};
 use std::path::PathBuf;
 use tokio::time::Instant;
 use utalk_protocol::FileMeta;
@@ -93,7 +93,7 @@ impl Pool {
                 created: Instant::now(),
                 running: None,
                 save_as: None,
-                count: streams::Counter::limited(self.bandwidth.select(item.outgoing)),
+                count: crate::transfer::Counter::limited(self.bandwidth.select(item.outgoing)),
                 task: None,
             },
         );

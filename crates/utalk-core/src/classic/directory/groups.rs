@@ -103,8 +103,8 @@ async fn checkpoint(
     data: &[u8],
 ) {
     use crate::{
-        ipmsg::streams::Counter,
         resume::{Cache, Source},
+        transfer::Counter,
     };
     let mut cache = Cache::new(out, Counter::default().with_source(Source::Classic(sender))).await;
     let (file, path) = tempfile::NamedTempFile::new_in(out).unwrap().into_parts();

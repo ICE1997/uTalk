@@ -5,7 +5,7 @@ use crate::nwt_codec::{
     group,
     share::{self, Attachment, Control},
 };
-use crate::{Action, Addr, Engine, Error, Event, Handle, Result, Signal, ipmsg::streams, rooms};
+use crate::{Action, Addr, Engine, Error, Event, Handle, Result, Signal, rooms};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -32,7 +32,7 @@ impl Pool {
         a.item.resumed = 0;
         a.running = None;
         a.item.elapsed_ms = 0;
-        a.count = streams::Counter::limited(self.bandwidth.select(true));
+        a.count = crate::transfer::Counter::limited(self.bandwidth.select(true));
         a.count.set_items(a.item.items as usize);
         a.since = Instant::now();
         a.native.as_mut().unwrap().fid = 0;

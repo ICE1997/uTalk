@@ -7,6 +7,8 @@ pub(super) mod classic;
 mod completion;
 #[cfg(test)]
 mod completion_tests;
+mod copy;
+mod counter;
 mod durable;
 mod failure;
 mod folder;
@@ -16,6 +18,7 @@ mod jobs;
 mod lifecycle;
 mod peer_stream;
 mod progress;
+mod publish;
 mod scheduler;
 mod share;
 mod source;
@@ -23,10 +26,13 @@ mod upload;
 
 pub(crate) use acceptance::{Acceptance, PendingDestination};
 pub use checked::{CheckedOffer, FileSnapshot};
+pub(crate) use copy::{Blocks, CHUNK, IDLE};
+pub(crate) use counter::Counter;
 pub use durable::{GroupPlan, GroupTarget};
 pub(crate) use failure::SourceChange;
 pub(crate) use group_file::{FileAccess, GroupFile, GroupFiles};
 use jobs::{Job, Jobs};
+pub(crate) use publish::publish;
 pub(crate) use upload::Upload;
 pub use utalk_domain::{GroupShare, Stage, Transfer};
 
@@ -124,7 +130,7 @@ struct Active {
     save_as: Option<String>,
     source: Option<Upload>,
     snapshot: Option<FileSnapshot>,
-    count: streams::Counter,
+    count: Counter,
     task: Option<AbortHandle>,
 }
 

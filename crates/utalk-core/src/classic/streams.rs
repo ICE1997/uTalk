@@ -1,6 +1,9 @@
 //! Direct Classic file and inline image transport. Control frames use ENet,
 //! bytes flow only on an explicitly offered or accepted TCP connection.
-use crate::{Addr, Ipv4Addr, ipmsg::streams::Counter, resume, secure};
+use crate::{
+    Addr, Ipv4Addr, resume, secure,
+    transfer::{Blocks, CHUNK, Counter, IDLE},
+};
 use md5::{Digest, Md5};
 use std::{io, path::Path, time::Duration};
 use tempfile::{NamedTempFile, TempPath};
@@ -12,9 +15,7 @@ use tokio::{
 };
 use utalk_protocol::nwt::stream::{self as wire, file};
 
-const IDLE: Duration = Duration::from_secs(30);
 const IMAGE_MAX: u64 = 16 * 1024 * 1024;
-const CHUNK: usize = 32768;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, wire::Mismatch)
@@ -94,20 +95,18 @@ pub(crate) async fn upload(
     )
     .await?;
     let req = receive(&mut tcp, file::Kind::Resume, file::CONTROL).await?;
-    let (id, mut offset) = checked(file::parse_resume(&req))?;
+    let (id, offset) = checked(file::parse_resume(&req))?;
     if id != fid || offset >= size {
         return Err(invalid());
     }
     count.reused(offset);
-    while offset < size {
-        count.ready().await;
-        let n = (size - offset).min(CHUNK as u64) as usize;
-        let mut b = file::data(fid, size, offset, n);
-        timeout(IDLE, source.read_at(offset, &mut b[file::DATA..])).await??;
-        count.pace(n).await;
-        send(&mut tcp, &b).await?;
-        offset += n as u64;
-        count.advance(n as u64);
+    let mut blocks = Blocks::new(&count, offset, size);
+    while let Some((at, n)) = blocks.next().await {
+        let mut b = file::data(fid, size, at, n);
+        blocks
+            .read(source.read_at(at, &mut b[file::DATA..]))
+            .await?;
+        blocks.commit(n, tcp.write_all(&b)).await?;
     }
     tcp.shutdown().await
 }
@@ -269,25 +268,24 @@ pub(crate) async fn download(
     let mut file = File::from_std(file);
     let mut cache = resume::Cache::new(dir, count.clone()).await;
     let id = cache.prepare(&path, &mut file, "", size, modified).await?;
-    let mut offset = cache.part(id).offset();
+    let offset = cache.part(id).offset();
     let work = async {
         send(&mut tcp, &file::resume(fid, offset)).await?;
         count.reused(offset);
         let mut hash = Md5::new();
         let mut signature = Vec::with_capacity(12);
-        while offset < size {
-            count.ready().await;
-            let b = chunk(&mut tcp, fid, size, offset).await?;
-            let part = &b[file::DATA..];
-            let n = part.len();
+        let part = cache.part(id);
+        let mut blocks = Blocks::new(&count, offset, size);
+        while let Some((at, _)) = blocks.next().await {
+            let b = blocks.read(chunk(&mut tcp, fid, size, at)).await?;
+            let payload = &b[file::DATA..];
             if digest.is_some() {
-                signature.extend_from_slice(&part[..n.min(12 - signature.len())]);
-                hash.update(part);
+                signature.extend_from_slice(&payload[..payload.len().min(12 - signature.len())]);
+                hash.update(payload);
             }
-            count.pace(n).await;
-            timeout(IDLE, cache.part(id).write(&mut file, part)).await??;
-            offset += n as u64;
-            count.advance(n as u64);
+            blocks
+                .commit(payload.len(), part.write(&mut file, payload))
+                .await?;
         }
         let extension = if let Some(expected) = digest {
             // MD5 here is Classic's image identifier, never a peer authentication check.

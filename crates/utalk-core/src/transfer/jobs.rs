@@ -2,8 +2,7 @@
 //! transfer keeps the same journal UID across retries.
 use super::{Conflict, Pool, Stage};
 use crate::{
-    Engine, classic::folders as classic_folders, classic::streams as tcp, folders, ipmsg::streams,
-    secure,
+    Engine, classic::folders as classic_folders, classic::streams as tcp, folders, secure,
 };
 use std::{io, path::PathBuf, time::Duration};
 use tokio::{
@@ -146,7 +145,7 @@ impl Engine {
         };
         let result = result.and_then(|tmp| {
             if let Some(tmp) = tmp {
-                active.item.path = Some(streams::publish(
+                active.item.path = Some(super::publish(
                     tmp,
                     active.save_as.as_deref().unwrap_or(&active.item.file.name),
                     active.conflict,

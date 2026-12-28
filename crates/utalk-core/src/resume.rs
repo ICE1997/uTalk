@@ -1,8 +1,8 @@
 //! A checkpoint only becomes visible after an interrupted network read. Its
 //! contents are never appended to in place, or published as the finished file.
 use crate::{
-    ipmsg::streams::Counter,
     secure::{Channel, Link},
+    transfer::Counter,
 };
 use sha2::{Digest, Sha256};
 use std::{

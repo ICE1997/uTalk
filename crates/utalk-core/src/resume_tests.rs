@@ -2,8 +2,8 @@ use super::*;
 use crate::Folder;
 use crate::{
     classic::folders as tree,
-    ipmsg::streams::Counter,
     resume::{Cache, Source},
+    transfer::Counter,
 };
 use std::fs;
 use std::time::UNIX_EPOCH;
