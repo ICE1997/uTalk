@@ -226,7 +226,7 @@ test("小窗口可选择成员并取消创建，未发出邀请", async (t) => {
   );
 });
 
-test("群文字按次开启自动补发，成员详情仅向勾选成员重试", async (t) => {
+test("群文字自动补发给离线成员，成员详情仅向勾选成员重试", async (t) => {
   const { page, click, edit, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.testOfflineText = true;
@@ -239,11 +239,7 @@ test("群文字按次开启自动补发，成员详情仅向勾选成员重试",
   await dialog.getByRole("button", { name: /^创建 · \d+ 人$/ }).click();
   await page.getByText("@我", { exact: true }).waitFor();
   await edit.fill("请周五反馈。");
-  const automatic = page.getByRole("checkbox", {
-    name: /24 小时内补发给离线成员（仅本条）/,
-  });
-  assert.equal(await automatic.isChecked(), false);
-  await automatic.check();
+  assert.equal(await page.getByText(/补发给离线成员/).count(), 0);
   await click("发送");
   await page.getByText("已送达 0/1").click();
   await dialog.getByText(/等待上线 · .*自动补发/).waitFor();
@@ -270,8 +266,6 @@ test("群文字按次开启自动补发，成员详情仅向勾选成员重试",
     ["a".repeat(32)],
   );
   await page.keyboard.press("Escape");
-  await edit.fill("新的草稿");
-  assert.equal(await automatic.isChecked(), false);
 });
 
 test("从会话列表进入原生群，停止未确认文字补发，不影响单聊和其他成员", async (t) => {

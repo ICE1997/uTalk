@@ -16,15 +16,7 @@ import type { Composition } from "./useComposition";
 type DialogState = Composition["dialog"];
 
 function MemberOptions({ dialog }: { dialog: DialogState }) {
-  const {
-    busy,
-    individually,
-    setIndividually,
-    automatic,
-    setAutomatic,
-    remember,
-    setRemember,
-  } = dialog;
+  const { busy, individually, setIndividually, remember, setRemember } = dialog;
   return (
     <div className="rounded-md border px-3 py-2 text-left">
       <label className="flex items-center gap-2 text-sm font-medium">
@@ -34,27 +26,15 @@ function MemberOptions({ dialog }: { dialog: DialogState }) {
           checked={individually}
           onChange={(e) => {
             setIndividually(e.target.checked);
-            setAutomatic(false);
           }}
         />
         可靠传输 · 逐人发送，支持续传
       </label>
       <p className="hint mt-1">
         {individually
-          ? "成员在单聊接收，邀请无法撤回"
+          ? "成员在单聊接收，离线成员 24 小时内补发"
           : "离线成员不补发，重试可能从头下载"}
       </p>
-      {individually && (
-        <label className="mt-2 flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            disabled={busy}
-            checked={automatic}
-            onChange={(e) => setAutomatic(e.target.checked)}
-          />
-          24 小时内补发给离线成员（仅本次）
-        </label>
-      )}
       <label className="mt-2 flex items-center gap-2 text-sm">
         <input
           type="checkbox"

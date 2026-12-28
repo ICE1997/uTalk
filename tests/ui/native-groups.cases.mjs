@@ -206,9 +206,10 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
       await shot("native-group-folder");
     }
     await dialog.getByText(/成员在单聊接收/).waitFor();
-    const auto = dialog.getByLabel(/24 小时内补发给离线成员（仅本次）/);
-    assert.equal(await auto.isChecked(), false);
-    if (token === "picked") await auto.check();
+    assert.equal(
+      await dialog.getByRole("checkbox", { name: /补发/ }).count(),
+      0,
+    );
     await click("确认发送");
     await dialog.waitFor({ state: "hidden" });
     const args = await page.evaluate(
@@ -218,7 +219,7 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
     );
     assert.equal(args.parts[0].text, "附件说明 " + token);
     assert.equal(args.parts[1].kind, "memberFile");
-    assert.equal(args.parts[1].automatic, token === "picked");
+    assert.equal(args.parts[1].automatic, true);
     assert.equal(args.room.id, create.id);
     assert.equal(args.room.version, create.version + 1);
     assert.deepEqual(

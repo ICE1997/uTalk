@@ -112,7 +112,8 @@ export function useComposition({
   const [individually, setIndividually] = useState(false);
   const preference = "utalk.groupFileMode." + key;
   const [remember, setRemember] = useState(false);
-  const [automatic, setAutomatic] = useState(false);
+  // Individually sent members who were offline get the offer again for 24 h.
+  const automatic = individually;
   // Classic's reliable option uses individual plaintext offers. A uTalk
   // member in a mixed room only accepts the group attachment protocol.
   const mixed = useSession((s) => {
@@ -161,7 +162,6 @@ export function useComposition({
     const saved = nativeRoom ? localStorage.getItem(preference) : null;
     setIndividually(saved === "direct");
     setRemember(!!saved);
-    setAutomatic(false);
     setPreview({
       contact,
       draft,
@@ -298,8 +298,6 @@ export function useComposition({
       nativeRoom,
       individually,
       setIndividually,
-      automatic,
-      setAutomatic,
       remember,
       setRemember,
       send,

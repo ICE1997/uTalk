@@ -196,14 +196,6 @@ export function ConversationComposer({
   const queuedDraft =
     waiting || !!(canWait && draft?.parts && needsQueue(contact, draft.parts));
   const tooLong = lengthError(contact, blocksOf(draft), reply, queuedDraft);
-  const [automatic, setAutomatic] = useState(false);
-  useEffect(() => {
-    if (!text.trim() || draft?.parts || !contact.online) setAutomatic(false);
-  }, [text, draft?.parts, contact.online]);
-  useEffect(
-    () => setAutomatic(false),
-    [contact.key, contact.seat?.room.version],
-  );
   const canSend =
     !!(text.trim() || draft?.parts) &&
     !incompatible &&
@@ -246,9 +238,7 @@ export function ConversationComposer({
             schedule: { id: null, manual: false, ttl: 0 },
           });
         }
-      } else if (
-        !(await send(contact.key, text, reply?.id, !!contact.seat && automatic))
-      ) {
+      } else if (!(await send(contact.key, text, reply?.id, !!contact.seat))) {
         const current = useSession.getState();
         if (
           canWait &&
@@ -261,7 +251,6 @@ export function ConversationComposer({
         }
         return;
       }
-      setAutomatic(false);
       if (useDrafts.getState().entries[contact.key] === draft)
         update(contact, "");
       if (useView.getState().selected === contact.key) jump();
@@ -323,17 +312,6 @@ export function ConversationComposer({
         )}
         {waiting && contact.key === "local:echo" && draft?.parts && (
           <p className="hint">回声助手仅在线时接收附件</p>
-        )}
-        {contact.seat && !draft?.parts && !!text.trim() && (
-          <label className="flex items-center gap-2 px-1 pb-1 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={automatic}
-              disabled={sending}
-              onChange={(e) => setAutomatic(e.target.checked)}
-            />
-            24 小时内补发给离线成员（仅本条）
-          </label>
         )}
         {reply && (
           <section className="reply-draft">
