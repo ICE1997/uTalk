@@ -125,70 +125,72 @@ export function Emoji({
               </button>
             ))}
           </div>
-          {category === "全部" && sticker && items.length > 0 && (
-            <div>
-              <strong>自定义表情</strong>
-              <div className="sticker-tiles">
-                {items.map((url, i) => (
-                  <span key={url}>
-                    <button
-                      aria-label={"发送自定义表情 " + (i + 1)}
-                      onClick={() => {
-                        setOpen(false);
-                        sticker(url);
-                      }}
-                    >
-                      <img src={url} alt="" />
-                    </button>
-                    <button
-                      aria-label={"移除自定义表情 " + (i + 1)}
-                      onClick={() => save(items.filter((s) => s !== url))}
-                    >
-                      <X />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-          {(category === "全部" || category === CLASSIC) &&
-            faces.length > 0 && (
+          <div className="emoji-body">
+            {category === "全部" && sticker && items.length > 0 && (
               <div>
-                <strong>内网通表情</strong>
-                <div className="classic-faces">
-                  {faces.map((face) => (
-                    <FaceButton
-                      key={face.image}
-                      face={face}
-                      choose={(f) => insert(faceToken(f.image))}
-                    />
+                <strong>自定义表情</strong>
+                <div className="sticker-tiles">
+                  {items.map((url, i) => (
+                    <span key={url}>
+                      <button
+                        aria-label={"发送自定义表情 " + (i + 1)}
+                        onClick={() => {
+                          setOpen(false);
+                          sticker(url);
+                        }}
+                      >
+                        <img src={url} alt="" />
+                      </button>
+                      <button
+                        aria-label={"移除自定义表情 " + (i + 1)}
+                        onClick={() => save(items.filter((s) => s !== url))}
+                      >
+                        <X />
+                      </button>
+                    </span>
                   ))}
                 </div>
               </div>
             )}
-          {legacy && <p className="hint">对方使用 GBK，建议用兼容符号</p>}
-          {[
-            ...(used.length ? [["最近使用", used.join(" ")]] : []),
-            ...(legacy ? [groups[3], ...groups.slice(0, 3)] : groups),
-          ]
-            .filter(([name]) => category === "全部" || name === category)
-            .map(([title, list]) => (
-              <div key={title}>
-                <strong>{title}</strong>
+            {(category === "全部" || category === CLASSIC) &&
+              faces.length > 0 && (
                 <div>
-                  {list.split(" ").map((icon) => (
-                    <button
-                      key={icon}
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => choose(icon)}
-                    >
-                      {icon}
-                    </button>
-                  ))}
+                  <strong>内网通表情</strong>
+                  <div className="classic-faces">
+                    {faces.map((face) => (
+                      <FaceButton
+                        key={face.image}
+                        face={face}
+                        choose={(f) => insert(faceToken(f.image))}
+                      />
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
+              )}
+            {legacy && <p className="hint">对方使用 GBK，建议用兼容符号</p>}
+            {[
+              ...(used.length ? [["最近使用", used.join(" ")]] : []),
+              ...(legacy ? [groups[3], ...groups.slice(0, 3)] : groups),
+            ]
+              .filter(([name]) => category === "全部" || name === category)
+              .map(([title, list]) => (
+                <div key={title}>
+                  <strong>{title}</strong>
+                  <div>
+                    {list.split(" ").map((icon) => (
+                      <button
+                        key={icon}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => choose(icon)}
+                      >
+                        {icon}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+          </div>
         </section>
       )}
     </span>

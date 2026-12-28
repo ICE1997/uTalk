@@ -165,10 +165,18 @@
   left: -0.4rem;
   bottom: calc(100% + 0.55rem);
   width: min(19rem, calc(100vw - 6rem));
-  /* No top padding: a sticky bar sticks inside it and lets emoji show above. */
-  padding: 0 0.78rem 0.78rem;
   max-height: min(21rem, 60vh);
+  /* Only the body scrolls, so nothing passes under or beside the tabs. */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.emoji-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   overscroll-behavior: contain;
+  padding: 0 0.78rem 0.78rem;
 }
 .emoji-picker strong {
   font-size: 0.76rem;
@@ -176,7 +184,7 @@
   display: block;
   margin: 0.25rem 0.1rem;
 }
-.emoji-picker > div > div {
+.emoji-body > div > div {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 0.16rem;
@@ -208,15 +216,18 @@
 }
 .emoji-categories {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   gap: 0.25rem;
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--color-background);
-  padding: 0.78rem 0 0.3rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0.78rem 0.78rem 0.3rem;
+}
+.emoji-categories::-webkit-scrollbar {
+  display: none;
 }
 .emoji-categories button {
+  flex: none;
+  white-space: nowrap;
   font-size: 0.78rem;
   padding: 0.28rem 0.36rem;
   color: var(--hint);

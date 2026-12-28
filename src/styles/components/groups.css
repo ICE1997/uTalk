@@ -267,7 +267,7 @@ button.room-row:disabled {
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.16);
   z-index: 8;
 }
-.emoji-picker > div > div.sticker-tiles {
+.emoji-body > div > div.sticker-tiles {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.42rem;
 }
