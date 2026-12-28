@@ -47,7 +47,8 @@ function Results({
   const peers = useSession((s) => s.peers);
   const manage = useSession((s) => s.manage);
   const [hits, setHits] = useState<SearchHit[]>([]);
-  const [more, setMore] = useState(false);
+  // Where the next page starts; null when nothing older remains.
+  const [more, setMore] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const contactQuery =
@@ -61,7 +62,7 @@ function Results({
     setBusy(true);
     setError("");
     try {
-      const rows = await messageApi.search({
+      const page = await messageApi.search({
         filter: {
           query,
           before,
@@ -69,8 +70,8 @@ function Results({
           files: kind === "all" ? null : kind === "files",
         },
       });
-      setHits((old) => (before ? [...old, ...rows] : rows));
-      setMore(rows.length === 50);
+      setHits((old) => (before ? [...old, ...page.hits] : page.hits));
+      setMore(page.next);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -202,12 +203,12 @@ function Results({
             : "未找到匹配的内容"}
         </div>
       )}
-      {(busy || more) && (
+      {(busy || more !== null) && (
         <Button
           variant="ghost"
           className="w-full"
           disabled={busy}
-          onClick={() => search(hits.at(-1)?.message.id)}
+          onClick={() => more !== null && search(more)}
         >
           {busy ? "查找中…" : "加载更多结果"}
         </Button>

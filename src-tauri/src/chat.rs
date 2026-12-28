@@ -10,7 +10,7 @@ use utalk_core::{Charset, Peer};
 use utalk_service::attachments;
 pub(crate) use utalk_service::compose::ForwardSource;
 use utalk_storage::{
-    Change, History, Hit, Message, Page, Search,
+    Change, History, Message, Page, Search, SearchPage,
     journal::{ECHO_KEY, peer_key},
 };
 
@@ -65,8 +65,8 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-pub async fn search_messages(db: State<'_, History>, filter: Search) -> Result<Vec<Hit>, String> {
-    db.search(filter).await.map_err(err)
+pub async fn search_messages(db: State<'_, History>, filter: Search) -> Result<SearchPage, String> {
+    db.search_page(filter).await.map_err(err)
 }
 #[tauri::command]
 pub async fn history_day(

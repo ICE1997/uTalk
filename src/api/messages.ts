@@ -27,7 +27,11 @@ export const messageApi = {
   ),
   after: command<ThreadKey & { after: number }, Page>("history_after"),
   day: command<ThreadKey & { start: number; end: number }, Day>("history_day"),
-  search: command<{ filter: Search }, SearchHit[]>("search_messages"),
+  /** One page of hits; pass `next` as `before` to continue, null at the end. */
+  search: command<
+    { filter: Search },
+    { hits: SearchHit[]; next: number | null }
+  >("search_messages"),
   manage: command<ThreadKey & { change: Change }>("manage_messages"),
   read: command<ThreadKey & { through: number }, number>("mark_read"),
   unread: command<ThreadKey, number>("mark_unread"),

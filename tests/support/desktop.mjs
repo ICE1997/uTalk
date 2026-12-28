@@ -1408,16 +1408,19 @@ export function desktop() {
             );
           return;
         case "search_messages":
-          return Object.entries(messages).flatMap(([key, rows]) =>
-            rows
-              .filter(
-                (m) =>
-                  (!filter.starred || m.starred) &&
-                  (filter.files == null || !!m.transfer === filter.files) &&
-                  m.text.includes(filter.query),
-              )
-              .map((message) => ({ key, message })),
-          );
+          return {
+            hits: Object.entries(messages).flatMap(([key, rows]) =>
+              rows
+                .filter(
+                  (m) =>
+                    (!filter.starred || m.starred) &&
+                    (filter.files == null || !!m.transfer === filter.files) &&
+                    m.text.includes(filter.query),
+                )
+                .map((message) => ({ key, message })),
+            ),
+            next: null,
+          };
         case "export_chat":
           return { count: 4, path: "D:/临时/聊天记录.html" };
         case "send_message": {
