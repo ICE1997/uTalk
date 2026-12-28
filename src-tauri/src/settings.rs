@@ -1,7 +1,7 @@
 //! Only fixed, typed preferences cross IPC. Startup never accepts a path or
 //! command-line argument from the WebView.
 //!
-//! Two preferences live in `desktop.json` in the app config directory.
+//! Three preferences live in `desktop.json` in the app config directory.
 //! Launch at login goes through the autostart plugin: the current user's Run
 //! key on Windows, a LaunchAgent on macOS.
 use crate::error::{CommandError, CommandResult};
@@ -17,6 +17,7 @@ pub struct Settings {
     notifications: bool,
     tray_available: bool,
     autostart: bool,
+    accept_shake: bool,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +26,7 @@ pub enum Setting {
     CloseToTray,
     Notifications,
     Autostart,
+    AcceptShake,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -32,12 +34,15 @@ pub enum Setting {
 struct Prefs {
     close_to_tray: bool,
     notifications: bool,
+    /// 接受振屏: shake the window when a 内网通 contact sends one.
+    accept_shake: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             close_to_tray: true,
             notifications: true,
+            accept_shake: true,
         }
     }
 }
@@ -102,6 +107,7 @@ mod legacy {
         Ok(Some(Prefs {
             close_to_tray: flag(&key, "CloseToTray")?,
             notifications: flag(&key, "Notifications")?,
+            ..Prefs::default()
         }))
     }
 
@@ -207,10 +213,11 @@ pub fn startup(app: &AppHandle) {
 }
 
 fn read(app: &AppHandle) -> CommandResult<Settings> {
-    let (close_to_tray, notifications) = preferences(app).map_err(CommandError::from)?;
+    let prefs = load(app).map_err(CommandError::from)?.unwrap_or_default();
     Ok(Settings {
-        close_to_tray,
-        notifications,
+        close_to_tray: prefs.close_to_tray,
+        notifications: prefs.notifications,
+        accept_shake: prefs.accept_shake,
         tray_available: app.state::<crate::tray::Tray>().available(),
         autostart: app.autolaunch().is_enabled().map_err(CommandError::text)?,
     })
@@ -230,12 +237,12 @@ fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> CommandResult<Sett
             }
             .map_err(CommandError::text)?;
         }
-        Setting::Notifications | Setting::CloseToTray => {
+        Setting::Notifications | Setting::CloseToTray | Setting::AcceptShake => {
             let mut prefs = load(app).map_err(CommandError::from)?.unwrap_or_default();
-            if matches!(setting, Setting::Notifications) {
-                prefs.notifications = enabled;
-            } else {
-                prefs.close_to_tray = enabled;
+            match setting {
+                Setting::Notifications => prefs.notifications = enabled,
+                Setting::CloseToTray => prefs.close_to_tray = enabled,
+                _ => prefs.accept_shake = enabled,
             }
             store(app, prefs).map_err(CommandError::from)?;
             app.state::<crate::tray::Tray>()
@@ -273,7 +280,8 @@ mod tests {
             partial,
             Prefs {
                 close_to_tray: true,
-                notifications: false
+                notifications: false,
+                accept_shake: true,
             }
         );
         assert_eq!(
