@@ -60,6 +60,13 @@ fn publish_names(faces: &[Face]) {
             .or_insert_with(|| f.name.clone());
     }
     utalk_domain::faces::set_names(names);
+    utalk_domain::faces::set_ids(
+        faces
+            .iter()
+            .filter(|f| f.id != 0)
+            .map(|f| (f.id, f.image.clone()))
+            .collect(),
+    );
     utalk_domain::faces::set_files(
         faces
             .iter()
@@ -546,6 +553,7 @@ mod tests {
         assert!(library.image(&md5(&gif(9))).is_none());
         assert!(library.image("../index.json").is_none());
         assert_eq!(utalk_domain::faces::by_file("101.gif"), Some(md5(&gif(1))));
+        assert_eq!(utalk_domain::faces::by_id(1251), Some(md5(&gif(1))));
 
         // The index survives a restart.
         let reopened = Library::open(dir.clone());

@@ -292,21 +292,21 @@ fn supported_parts_only() {
             parts: vec![Part::Text("「同事：@李川 资料」\n收到\n谢谢".into())]
         }]
     );
-    // Built-in faces arrive as "sys" images named by file, saved faces as
-    // "md5". Keep the message so it is acknowledged instead of reported as
+    // Built-in faces arrive as "feihu" images carrying only their Id (seen
+    // from 3.4.3055), or "sys" named by file; saved faces as "md5". Keep the message so it is acknowledged instead of reported as
     // lost; a face outside the imported library reads [表情].
     library();
     assert_eq!(
         s.receive(
             "",
-            raw(json!([{"img":{"t":"sys","v":"101.gif"}},{"img":{"t":"md5","v":"0123456789ABCDEF0123456789abcdef"}},{"txt":"好"},{"img":{"t":"p2p","v":"x"}},{"img":{"t":"md5","v":"101.gif"}},{"img":{"t":"sys","v":"999.gif"}}]))
+            raw(json!([{"img":{"t":"feihu","v":"1251"}},{"img":{"t":"feihu","v":"1326"}},{"img":{"t":"sys","v":"101.gif"}},{"img":{"t":"md5","v":"0123456789ABCDEF0123456789abcdef"}},{"txt":"好"},{"img":{"t":"p2p","v":"x"}},{"img":{"t":"md5","v":"101.gif"}},{"img":{"t":"sys","v":"999.gif"}}]))
         )
         .unwrap(),
         [Payload::Message {
             message: 3,
             document: None,
             parts: vec![Part::Text(
-                "[表情:9192084c38f8edfb1579381efd8ad654][表情:0123456789abcdef0123456789abcdef]好[图片][表情][表情]".into()
+                "[表情:9192084c38f8edfb1579381efd8ad654][表情][表情:9192084c38f8edfb1579381efd8ad654][表情:0123456789abcdef0123456789abcdef]好[图片][表情][表情]".into()
             )]
         }]
     );
@@ -505,6 +505,7 @@ fn library() {
     use std::collections::HashMap;
     let d = "9192084c38f8edfb1579381efd8ad654".to_owned();
     utalk_domain::faces::set_files(HashMap::from([(d.clone(), "101.gif".to_owned())]));
+    utalk_domain::faces::set_ids(HashMap::from([(1251, d.clone())]));
     utalk_domain::faces::set_names(HashMap::from([(d, "微笑".to_owned())]));
 }
 

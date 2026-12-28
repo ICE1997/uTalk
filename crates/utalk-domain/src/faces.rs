@@ -131,6 +131,21 @@ pub fn set_files(map: HashMap<String, String>) {
     };
 }
 
+/// Install the imported face Ids from Emotion.xml (Id → digest).
+pub fn set_ids(map: HashMap<u32, String>) {
+    *ids().write().unwrap() = map;
+}
+
+fn ids() -> &'static RwLock<HashMap<u32, String>> {
+    static IDS: OnceLock<RwLock<HashMap<u32, String>>> = OnceLock::new();
+    IDS.get_or_init(Default::default)
+}
+
+/// The digest for a face Id, which 3.4.3055 sends for its built-in faces.
+pub fn by_id(id: u32) -> Option<String> {
+    ids().read().unwrap().get(&id).cloned()
+}
+
 /// The file name 内网通 knows a face by.
 pub fn file(digest: &str) -> Option<String> {
     files().read().unwrap().by_digest.get(digest).cloned()
@@ -198,6 +213,9 @@ mod tests {
         assert_eq!(by_file("101.GIF").as_deref(), Some(D));
         assert_eq!(by_file("Emotion\\101.gif").as_deref(), Some(D));
         assert_eq!(by_file("102.gif"), None);
+        set_ids(HashMap::from([(1251, D.to_owned())]));
+        assert_eq!(by_id(1251).as_deref(), Some(D));
+        assert_eq!(by_id(1252), None);
     }
 
     #[test]

@@ -213,11 +213,27 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
             return None;
         }
         if let Some(img) = part.get("img") {
-            // 3.4.3055 also sends "sys" (built-in faces, by file name), "md5"
+            // 3.4.3055 sends its built-in faces as "feihu" with only the
+            // face's Emotion.xml Id ({"t":"feihu","v":"1326"}), unlike a
+            // picture's "<fid>|<md5>". It also reads "sys" (by file name,
+            // what uTalk sends), "md5"
             // (the user's own saved faces, by digest) and "p2p". A face
             // becomes an inline token the desktop draws from the imported
             // library.
             match img["t"].as_str() {
+                Some("feihu")
+                    if img["v"].as_str().is_some_and(|v| {
+                        !v.is_empty() && v.len() <= 9 && v.bytes().all(|b| b.is_ascii_digit())
+                    }) =>
+                {
+                    let face = img["v"]
+                        .as_str()
+                        .and_then(|v| v.trim().parse().ok())
+                        .and_then(utalk_domain::faces::by_id)
+                        .and_then(|d| utalk_domain::faces::token(&d));
+                    text.push_str(face.as_deref().unwrap_or(utalk_domain::faces::FALLBACK));
+                    continue;
+                }
                 Some("sys") => {
                     match img["v"].as_str().and_then(utalk_domain::faces::by_file) {
                         Some(digest) => text.push_str(
