@@ -17,7 +17,8 @@
       "minimumSystemVersion": "11.0",
       "files": {
         "MacOS/utalk-mcp": "../target/macos-sidecar/utalk-mcp"
-      }
+      },
+      "signingIdentity": "-"
     }
   },
   "app": {
