@@ -309,6 +309,11 @@ test("草稿跨会话、重载、引用回复定位和 GBK 表情检查", async 
   );
   await page.locator(".reply-draft").waitFor();
   await click("表情");
+  // 最近使用 leads 全部, ahead of stickers and 内网通 faces.
+  assert.equal(
+    await page.locator(".emoji-body > div > strong").first().innerText(),
+    "最近使用",
+  );
   await shot("emoji");
   await page.keyboard.press("Escape");
   await click("发送");

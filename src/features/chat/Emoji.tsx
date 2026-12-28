@@ -126,6 +126,23 @@ export function Emoji({
             ))}
           </div>
           <div className="emoji-body">
+            {category === "全部" && used.length > 0 && (
+              <div>
+                <strong>最近使用</strong>
+                <div>
+                  {used.map((icon) => (
+                    <button
+                      key={icon}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => choose(icon)}
+                    >
+                      {icon}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {category === "全部" && sticker && items.length > 0 && (
               <div>
                 <strong>自定义表情</strong>
@@ -168,10 +185,7 @@ export function Emoji({
                 </div>
               )}
             {legacy && <p className="hint">对方使用 GBK，建议用兼容符号</p>}
-            {[
-              ...(used.length ? [["最近使用", used.join(" ")]] : []),
-              ...(legacy ? [groups[3], ...groups.slice(0, 3)] : groups),
-            ]
+            {(legacy ? [groups[3], ...groups.slice(0, 3)] : groups)
               .filter(([name]) => category === "全部" || name === category)
               .map(([title, list]) => (
                 <div key={title}>
