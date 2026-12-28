@@ -1035,3 +1035,25 @@ async fn directory_loopback_native_ports_retry_in_place() {
     );
     h.stop().await.unwrap();
 }
+
+#[test]
+fn passing_network_errors_keep_the_native_service() {
+    use std::io::{Error, ErrorKind};
+    for kind in [
+        ErrorKind::ConnectionReset,
+        ErrorKind::HostUnreachable,
+        ErrorKind::NetworkUnreachable,
+        ErrorKind::NetworkDown,
+        ErrorKind::AddrNotAvailable,
+    ] {
+        assert!(transient(&Error::from(kind)), "{kind:?}");
+    }
+    // A LAN address that stopped answering (macOS EHOSTDOWN) and a full
+    // buffer during a Wi-Fi change must not end the service either.
+    #[cfg(target_os = "macos")]
+    for code in [64, 55] {
+        assert!(transient(&Error::from_raw_os_error(code)), "{code}");
+    }
+    assert!(!transient(&Error::from(ErrorKind::InvalidInput)));
+    assert!(!transient(&Error::from(ErrorKind::PermissionDenied)));
+}

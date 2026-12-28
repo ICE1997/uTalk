@@ -262,6 +262,33 @@ struct Directory {
     sessions: HashMap<Ipv4Addr, Connection>,
     tx: mpsc::Sender<NativeEvent>,
 }
+/// UDP send and receive errors that concern one destination or a passing
+/// network change. ENet retries or times the peer out on its own, so the
+/// service goes on; only other errors stop it. Windows reports ICMP port
+/// unreachable as a reset; macOS refuses sends to a LAN address that stopped
+/// answering ARP (EHOSTDOWN) and to a network that went away, and runs out of
+/// buffers (ENOBUFS) during Wi-Fi changes.
+pub(crate) fn transient(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    #[cfg(target_os = "macos")]
+    const OS: [i32; 2] = [64, 55]; // EHOSTDOWN, ENOBUFS
+    #[cfg(target_os = "linux")]
+    const OS: [i32; 2] = [112, 105]; // EHOSTDOWN, ENOBUFS
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    const OS: [i32; 2] = [10065, 10055]; // WSAEHOSTUNREACH, WSAENOBUFS
+    matches!(
+        e.kind(),
+        ConnectionReset
+            | ConnectionRefused
+            | HostUnreachable
+            | NetworkUnreachable
+            | NetworkDown
+            | AddrNotAvailable
+            | Interrupted
+            | TimedOut
+    ) || e.raw_os_error().is_some_and(|code| OS.contains(&code))
+}
+
 impl Directory {
     fn close(&mut self, ip: Ipv4Addr, notify: bool) {
         if let Some(conn) = self.sessions.remove(&ip) {
@@ -443,7 +470,7 @@ impl Directory {
                     self.event(event)
                 }
                 Ok(None) => break,
-                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                Err(e) if transient(&e) => continue,
                 Err(e) => return Err(e),
             }
         }
