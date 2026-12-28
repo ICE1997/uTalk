@@ -103,6 +103,14 @@ pub(crate) async fn auto_image(app: &AppHandle, h: &utalk_core::Handle, key: &st
         .receive_image(uid, None, dir, bytes(DEFAULT_IMAGE_MIB))
         .await;
 }
+/// A pushed 内网通 file or folder goes to the receive directory, renamed on
+/// a name clash, as if the user had clicked 接收.
+pub(crate) async fn accept_pushed(app: &AppHandle, h: &utalk_core::Handle, uid: String) {
+    let db = app.state::<History>();
+    if let Ok(dir) = download_root(app, &db).await {
+        let _ = h.accept(uid, dir).await;
+    }
+}
 async fn download_root(app: &AppHandle, db: &History) -> CommandResult<PathBuf> {
     match db.download_dir().await.map_err(CommandError::from)? {
         Some(dir) => Ok(PathBuf::from(dir)),
@@ -401,6 +409,16 @@ pub(crate) async fn pause_file(
     node(&state)
         .await?
         .pause(uid, paused)
+        .await
+        .map_err(CommandError::from)
+}
+
+/// 主动发送 a pending 内网通 file or folder.
+#[tauri::command]
+pub(crate) async fn push_file(state: State<'_, Connection>, uid: String) -> CommandResult<()> {
+    node(&state)
+        .await?
+        .push(uid)
         .await
         .map_err(CommandError::from)
 }

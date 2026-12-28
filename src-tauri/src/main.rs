@@ -250,6 +250,7 @@ fn main() {
             files::pause_file,
             files::tune_transfer,
             files::cancel_file,
+            files::push_file,
             files::recent_transfers,
             files::preview,
             files::native_avatar,
