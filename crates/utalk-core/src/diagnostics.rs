@@ -42,6 +42,10 @@ pub enum Signal {
     FileInvalid,
     FileCancelled,
     FileRejected,
+    ReverseRequested,
+    ReverseConnected,
+    ReverseFailed,
+    ReverseDialed,
 }
 
 #[derive(Debug, Serialize)]

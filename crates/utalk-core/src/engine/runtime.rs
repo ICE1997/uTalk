@@ -93,12 +93,17 @@ impl Engine {
     }
 
     fn accept_native_header(&mut self, stream: TcpStream, remote: Addr) {
-        let avatar = self.discovery.card.image.is_some()
+        let avatar = self.serves_avatar(*remote.ip());
+        self.pool.native_header(stream, *remote.ip(), avatar);
+    }
+
+    /// Our card photo is served to any current 内网通 chat peer at `ip`.
+    pub(crate) fn serves_avatar(&self, ip: std::net::Ipv4Addr) -> bool {
+        self.discovery.card.image.is_some()
             && self
                 .peers
                 .values()
-                .any(|(p, _)| p.native_chat && !p.changed && p.addr.ip() == remote.ip());
-        self.pool.native_header(stream, *remote.ip(), avatar);
+                .any(|(p, _)| p.native_chat && !p.changed && *p.addr.ip() == ip)
     }
 
     async fn native_datagram(&mut self, result: Datagram, buf: &[u8]) {

@@ -268,6 +268,13 @@ impl Worker {
     pub fn file(&self, ip: Ipv4Addr, uid: &str, id: Option<u64>, bytes: Vec<u8>) -> Result<()> {
         self.send(ip, uid, id, true, bytes)
     }
+    /// A handle a stream task can use to queue one file command.
+    pub fn sender(&self) -> Sender {
+        Sender {
+            requests: self.requests.clone(),
+            thread: self.thread.as_ref().map(|t| t.thread().clone()),
+        }
+    }
     pub fn reset(&self) -> bool {
         self.queue(Command::Reset).is_ok()
     }
@@ -275,6 +282,34 @@ impl Worker {
         self.answers.try_recv()
     }
 }
+/// Queues file commands for the ENet thread from outside the engine task.
+/// The thread still checks the session before anything is sent.
+#[derive(Clone)]
+pub(crate) struct Sender {
+    requests: pipe::SyncSender<Command>,
+    thread: Option<thread::Thread>,
+}
+impl Sender {
+    pub fn file(&self, ip: Ipv4Addr, uid: &str, bytes: Vec<u8>) -> Result<()> {
+        if bytes.len() > codec::LIMIT {
+            return Err(Error::Full);
+        }
+        self.requests
+            .try_send(Command::Send {
+                ip,
+                uid: uid.into(),
+                id: None,
+                file: true,
+                bytes,
+            })
+            .map_err(|_| Error::Full)?;
+        if let Some(thread) = &self.thread {
+            thread.unpark()
+        }
+        Ok(())
+    }
+}
+
 // Never join here: a drop can run on the engine task. The thread notices the
 // closed queue within one park interval and releases the port by itself.
 impl Drop for Worker {
