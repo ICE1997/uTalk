@@ -62,6 +62,7 @@
 /* A dragged height is a floor, not a cap: an attachment card or more text
    still grows the box, since macOS hides the scrollbar that would show it. */
 .rich-editor {
+  position: relative;
   min-height: max(3.2rem, var(--composer-height, 0px));
   display: flex;
   flex-direction: column;
@@ -88,11 +89,18 @@
   height: 0;
   margin: 0;
 }
-.rich-editor[data-empty="true"] .tiptap::before {
-  content: attr(aria-placeholder);
+.rich-mount {
+  display: contents;
+}
+.rich-placeholder {
   position: absolute;
+  top: 0.35rem;
+  left: 0.25rem;
+  font-size: var(--message-size);
+  line-height: 1.6;
   color: var(--hint);
   pointer-events: none;
+  user-select: none;
 }
 .compose-attachment {
   display: inline-flex;
@@ -290,6 +298,10 @@
 .composer .rich-editor .tiptap {
   min-height: 2.6rem;
   padding: 0;
+}
+.composer .rich-placeholder {
+  top: 0;
+  left: 0;
 }
 .composer .compose-toolbar {
   justify-content: flex-end;

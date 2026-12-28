@@ -303,11 +303,16 @@ export default function RichText(props: Props) {
           ))}
         </div>
       )}
-      <div
-        ref={root}
-        className="rich-editor"
-        data-empty={!props.initial.length}
-      />
+      <div className="rich-editor" data-empty={!props.initial.length}>
+        {/* A sibling, not ::before on the editable: WebKit draws no caret in an
+            empty contenteditable that carries generated content. */}
+        {!props.initial.length && (
+          <span className="rich-placeholder" aria-hidden="true">
+            {props.placeholder ?? "输入消息…"}
+          </span>
+        )}
+        <div ref={root} className="rich-mount" />
+      </div>
     </section>
   );
 }
