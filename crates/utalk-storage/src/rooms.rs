@@ -54,15 +54,15 @@ impl History {
         let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
             "SELECT id, CASE WHEN details IS NULL AND ?4 LIKE 'nwt:%'
                                 THEN ?5 ELSE json_extract(details,'$.document') END
-             FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2
+             FROM message_details WHERE thread=?1 AND outgoing=?2
              AND sent_at>=?3 AND recalled=0 AND (
                (details IS NULL AND data IS NULL AND device=?4 AND packet=?5 AND ?4 NOT LIKE 'nwt:%')
                OR (details IS NULL AND ?4 LIKE 'nwt:%'
                    AND (device=?6 OR instr(device,?6||':t')=1)
-                   AND (data IS NULL OR json_extract(data,'$.classic_document')=?5))
+                   AND (data IS NULL OR classic_document=?5))
                OR (json_extract(details,'$.author.id')=?4
                    AND coalesce(json_extract(details,'$.document'),json_extract(details,'$.id'))=?5
-                   AND (data IS NULL OR (thread LIKE 'room:nwt:%' AND json_extract(data,'$.classic_document')=?5)))
+                   AND (data IS NULL OR (thread LIKE 'room:nwt:%' AND classic_document=?5)))
              ) ORDER BY id DESC LIMIT 256")
             .bind(key)
             .bind(outgoing)
@@ -93,7 +93,11 @@ impl History {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("UPDATE message_context SET recalled=1, details=CASE WHEN details IS NOT NULL THEN json_set(details,'$.reply',null,'$.mentions',json('[]')) END WHERE id=?").bind(id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE message_context SET recalled=1, details=CASE WHEN details IS NOT NULL THEN json_set(details,'$.reply',null) END WHERE id=?").bind(id).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM message_mentions WHERE message_id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("DELETE FROM replies WHERE id=?")
                 .bind(id)
                 .execute(&mut *tx)

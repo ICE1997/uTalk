@@ -5514,6 +5514,7 @@ dependencies = [
 name = "utalk-storage"
 version = "1.8.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "sqlx",
@@ -5522,6 +5523,7 @@ dependencies = [
  "tokio",
  "utalk-domain",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

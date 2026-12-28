@@ -13,7 +13,7 @@ async fn seed(db: &History) -> Result<()> {
          WITH RECURSIVE seq(n) AS (
             SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000
          )
-         INSERT INTO messages(id,thread,packet,body,sent_at,status)
+         INSERT INTO message_rows(id,thread,packet,body,sent_at,status)
          SELECT n,'room:test',n,'[文件]',n,CASE WHEN n%80=0 THEN 'timeout' ELSE 'delivered' END
          FROM seq;",
     )
@@ -26,7 +26,7 @@ async fn seed(db: &History) -> Result<()> {
         "group_share":{"room":"test","member":"m","post":"p","durable":true}
     });
     sqlx::query(
-        "INSERT INTO attachments(message_id,uid,data)
+        "INSERT INTO attachment_json(message_id,uid,data)
          SELECT id,id,json_set(?1,'$.uid',CAST(id AS TEXT),'$.packet',id,'$.file.name','样例-'||id||'.bin')
          FROM messages",
     ).bind(data.to_string()).execute(&mut *tx).await?;
@@ -42,7 +42,7 @@ async fn seed(db: &History) -> Result<()> {
     let completed = details.to_string();
     details["deliveries"][7]["status"] = json!("failed");
     sqlx::query(
-        "INSERT INTO message_context(id,details)
+        "INSERT INTO message_context_json(id,details)
          SELECT id, CASE WHEN id%?1=0 THEN ?2 ELSE ?3 END FROM messages",
     )
     .bind(EVERY)

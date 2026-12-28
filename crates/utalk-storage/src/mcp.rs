@@ -31,14 +31,14 @@ JOIN messages m ON m.id=(
    WHERE i.thread=s.thread AND i.sent_at>=?3 AND i.sent_at<?4 AND coalesce(x.recalled,0)=0
    ORDER BY i.id DESC LIMIT 1)
 WHERE (?5 IS NULL OR m.id<?5)
-  AND (?6='' OR instr(lower(json_extract(c.peer_json,'$.nick')),lower(?6))>0)";
+  AND (?6='' OR instr(lower(c.nick),lower(?6))>0)";
 
 const COLUMNS: &str = "
-s.ordinal, m.id, m.sent_at, m.status IS NOT NULL AS outgoing,
+s.ordinal, m.id, m.sent_at, m.outgoing AS outgoing,
 CASE WHEN m.thread LIKE 'room:%' THEN substr(json_extract(m.details,'$.author.nick'),1,64) END AS author,
 CASE WHEN m.data IS NULL THEN 'text'
-     WHEN json_extract(m.data,'$.folder') THEN 'folder'
-     WHEN json_extract(m.data,'$.file.image') THEN 'image'
+     WHEN m.folder THEN 'folder'
+     WHEN m.image THEN 'image'
      ELSE 'file' END AS kind";
 
 const VISIBLE: &str = "
@@ -88,15 +88,15 @@ fn mentions() -> String {
         "SELECT {COLUMNS},
         CASE WHEN m.data IS NULL THEN substr(m.body,1,240) END AS text,
         m.data IS NULL AND length(m.body)>240 AS truncated
-        FROM message_context x INDEXED BY mentioned_posts
+        FROM (SELECT DISTINCT message_id FROM message_mentions) k
+        CROSS JOIN message_context x ON x.id=k.message_id
         CROSS JOIN message_details m ON m.id=x.id
         JOIN scope s ON s.thread=m.thread
-        WHERE x.recalled=0 AND x.details IS NOT NULL AND json_valid(x.details)
-        AND json_array_length(x.details,'$.mentions')>0
-        AND m.thread GLOB 'room:*' AND m.status IS NULL AND m.sent_at>=?3 AND m.sent_at<?4
+        WHERE x.recalled=0 AND x.details IS NOT NULL
+        AND m.thread GLOB 'room:*' AND m.outgoing=0 AND m.sent_at>=?3 AND m.sent_at<?4
         AND x.id<={UPPER}
-        AND EXISTS(SELECT 1 FROM json_each(x.details,'$.mentions') j
-            WHERE j.type='text' AND j.value=coalesce(
+        AND EXISTS(SELECT 1 FROM message_mentions j
+            WHERE j.message_id=x.id AND j.member=coalesce(
                 (SELECT json_extract(r.data,'$.me') FROM rooms r WHERE r.id=substr(m.thread,6)),
                 (SELECT device FROM installation WHERE singleton=1)))
         ORDER BY x.id DESC LIMIT ?7"
@@ -131,7 +131,7 @@ fn messages(tool: &str, indexed: bool) -> String {
     );
     if tool == "list_unread" {
         sql.push_str(
-            " AND m.status IS NULL AND m.id>(
+            " AND m.outgoing=0 AND m.id>(
              SELECT read_through FROM conversations WHERE thread=s.thread)",
         );
     }
@@ -158,9 +158,9 @@ fn transfers(exact: bool, filtered: bool) -> String {
     };
     let extra = if exact {
         ",
-        coalesce(json_extract(m.data,'$.paused'),0) AS paused,
-        coalesce(json_extract(m.data,'$.resumed'),0) AS resumed,
-        coalesce(json_extract(m.data,'$.bps'),0) AS bps"
+        coalesce(json_extract(a.extra,'$.paused'),0) AS paused,
+        coalesce(json_extract(a.extra,'$.resumed'),0) AS resumed,
+        coalesce(json_extract(a.extra,'$.bps'),0) AS bps"
     } else {
         ""
     };
@@ -176,13 +176,9 @@ fn transfers(exact: bool, filtered: bool) -> String {
     format!(",
     cards AS (
         SELECT {COLUMNS},
-            CAST(json_extract(m.data,'$.file.size') AS INTEGER) AS size,
-            CAST(json_extract(m.data,'$.done') AS INTEGER) AS done,
-            json_extract(m.data,'$.stage') AS stage,
-            coalesce(json_extract(m.data,'$.image_acknowledged'),0) AS acknowledged,
-            coalesce(json_extract(m.data,'$.interrupted'),0) AS interrupted,
-            json_extract(m.data,'$.classic_document') IS NOT NULL AS classic,
-            CASE WHEN m.status IS NOT NULL THEN json_extract(m.details,'$.deliveries') END AS deliveries
+            a.size AS size, a.done AS done, a.stage AS stage,
+            a.acknowledged AS acknowledged, a.interrupted AS interrupted,
+            a.classic_document IS NOT NULL AS classic
             {extra}
         FROM attachments a CROSS JOIN message_details m ON m.id=a.message_id
         JOIN scope s ON s.thread=m.thread
@@ -190,13 +186,14 @@ fn transfers(exact: bool, filtered: bool) -> String {
         {cap}
     ),
     totals AS (
-        SELECT c.*, count(d.key) AS recipients,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status')='delivered') AS completed,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status')='sent') AS sent,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status')='queued') AS queued,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status')='pending') AS pending,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status') IN ('pending','offline')) AS waiting
-        FROM cards c LEFT JOIN json_each(c.deliveries) d GROUP BY c.id
+        SELECT c.*, count(d.position) AS recipients,
+            count(*) FILTER(WHERE d.status='delivered') AS completed,
+            count(*) FILTER(WHERE d.status='sent') AS sent,
+            count(*) FILTER(WHERE d.status='queued') AS queued,
+            count(*) FILTER(WHERE d.status='pending') AS pending,
+            count(*) FILTER(WHERE d.status IN ('pending','offline')) AS waiting
+        FROM cards c LEFT JOIN message_deliveries d ON d.message_id=c.id AND c.outgoing
+        GROUP BY c.id
     ),
     summary AS (
         SELECT *, CASE

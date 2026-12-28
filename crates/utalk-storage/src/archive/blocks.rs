@@ -1,20 +1,21 @@
 //! The file container lives in the desktop crate. Only this module knows
 //! which tables are archived. Values never supply table names or SQL.
-use super::{Error, History, Result, TABLES};
+use super::{Error, History, Result, TABLES, Table, tables_in};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 pub const MAX_BLOCK: usize = 8 * 1024 * 1024;
 const TARGET_BYTES: usize = 1024 * 1024;
 const TARGET_ROWS: usize = 1024;
-pub(super) const STREAM_VERSION: u32 = 4;
+pub(super) const STREAM_VERSION: u32 = 5;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ArchiveManifest {
     pub(super) version: u32,
     pub(super) device: String,
     pub(super) sequence: i64,
-    pub(super) blocks: [u64; TABLES.len()],
+    /// Batches per archived table, a prefix of TABLES fixed by the version.
+    pub(super) blocks: Vec<u64>,
     pub(super) bytes: u64,
 }
 
@@ -28,7 +29,7 @@ impl ArchiveManifest {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.version != STREAM_VERSION
+        if tables_in(self.version, true) != Some(self.blocks.len())
             || self.block_count() > self.bytes / 5 // shortest nonempty table batch is [[0]]
             || self.bytes > self.block_count().saturating_mul(MAX_BLOCK as u64)
         {
@@ -57,12 +58,14 @@ async fn plan_table(
     table: usize,
     ranges: &mut Vec<Range>,
 ) -> Result<()> {
-    let (name, columns) = TABLES[table];
-    // Read lengths in rowid order, including non-contiguous and negative IDs.
+    let Table {
+        view, columns, key, ..
+    } = TABLES[table];
+    // Read lengths in key order, including non-contiguous and negative IDs.
     // Keeping at most one descriptor per block avoids retaining message text.
     let sql = format!(
-        "SELECT rowid, length(CAST(json_array({columns}) AS BLOB)) FROM {name}
-         WHERE rowid >= ? ORDER BY rowid LIMIT 4096"
+        "SELECT {key}, length(CAST(json_array({columns}) AS BLOB)) FROM {view}
+         WHERE {key} >= ? ORDER BY {key} LIMIT 4096"
     );
     let mut cursor = i64::MIN;
     let mut count = 0;
@@ -119,7 +122,7 @@ impl History {
             version: STREAM_VERSION,
             device,
             sequence,
-            blocks: [0; TABLES.len()],
+            blocks: vec![0; TABLES.len()],
             bytes: 0,
         };
         let mut ranges = Vec::new();
@@ -132,9 +135,11 @@ impl History {
         emit(ArchiveBlock::Manifest(&manifest))?;
         for range in ranges {
             let table = range.table;
-            let (name, columns) = TABLES[table];
+            let Table {
+                view, columns, key, ..
+            } = TABLES[table];
             let sql = format!(
-                "SELECT json_group_array(json_array({columns})) FROM {name} WHERE rowid BETWEEN ? AND ?"
+                "SELECT json_group_array(json_array({columns})) FROM {view} WHERE {key} BETWEEN ? AND ?"
             );
             let json: String = sqlx::query_scalar(&sql)
                 .bind(range.start)

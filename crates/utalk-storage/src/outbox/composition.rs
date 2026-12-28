@@ -162,7 +162,7 @@ impl History {
         let mut tx = self.reserve_outbox(key, entries.len()).await?;
         let expires: Option<i64> = if media {
             Some(
-                sqlx::query_scalar("SELECT unixepoch()+86400")
+                sqlx::query_scalar("SELECT (unixepoch()+86400)*1000")
                     .fetch_one(&mut *tx)
                     .await?,
             )
@@ -189,7 +189,7 @@ impl History {
                 _ => &content,
             };
             let id: i64 = sqlx::query_scalar(
-                "INSERT INTO outbox(thread,identity,body,state,expires) VALUES(?,?,?,'waiting',?) RETURNING id",
+                "INSERT INTO outbox(thread,identity,body,state,expires_ms) VALUES(?,?,?,'waiting',?) RETURNING id",
             )
             .bind(key).bind(identity).bind(body).bind(expires)
             .fetch_one(&mut *tx).await?;
@@ -242,7 +242,7 @@ impl History {
         let mut tx = self.0.begin().await?;
         let body = sqlx::query_scalar::<_, String>(
             "UPDATE outbox SET state='sending' WHERE id=?1 AND thread=?2 AND identity=?3
-             AND (expires IS NULL OR expires>unixepoch())
+             AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000)
              AND (state='waiting' OR (?4 AND state IN ('manual','failed')))
              AND EXISTS(SELECT 1 FROM outbox_content WHERE id=?1 AND (images=0 OR ?5))
              RETURNING body",

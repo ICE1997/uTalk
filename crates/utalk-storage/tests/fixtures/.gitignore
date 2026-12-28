@@ -1,0 +1,2 @@
+# Committed upgrade fixtures (see tests/migrations.rs).
+!history-v*.sqlite3

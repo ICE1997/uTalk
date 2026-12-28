@@ -19,14 +19,16 @@ async fn card(db: &History, id: i64, outgoing: bool, stage: &str, extra: Value) 
         .bind(thread)
         .execute(&db.0)
         .await?;
-    sqlx::query("INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES(?,?,?,'',1,?)")
-        .bind(id)
-        .bind(thread)
-        .bind(id)
-        .bind(outgoing.then_some("pending"))
-        .execute(&db.0)
-        .await?;
-    sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")
+    sqlx::query(
+        "INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES(?,?,?,'',1,?)",
+    )
+    .bind(id)
+    .bind(thread)
+    .bind(id)
+    .bind(outgoing.then_some("pending"))
+    .execute(&db.0)
+    .await?;
+    sqlx::query("INSERT INTO attachment_json(message_id,uid,data) VALUES(?,?,?)")
         .bind(id)
         .bind(id.to_string())
         .bind(data.to_string())
@@ -79,7 +81,7 @@ async fn archive_matches_the_desktop_classification_fixture() -> Result<()> {
             }).collect();
             deliveries.push(json!({"member":member,"uid":null,"status":"failed"}));
             let details = json!({"author":member,"id":"p","mentions":[],"deliveries":deliveries});
-            sqlx::query("INSERT INTO message_context(id,details) VALUES(?,?)")
+            sqlx::query("INSERT INTO message_context_json(id,details) VALUES(?,?)")
                 .bind(id)
                 .bind(details.to_string())
                 .execute(&db.0)
@@ -197,7 +199,7 @@ async fn mixed_group_cards_use_member_outcomes_and_automatic_deadlines() -> Resu
                 {"member":member,"uid":null,"status":"failed"}
             ]
         });
-        sqlx::query("INSERT INTO message_context(id,details) VALUES(?,?)")
+        sqlx::query("INSERT INTO message_context_json(id,details) VALUES(?,?)")
             .bind(id)
             .bind(details.to_string())
             .execute(&db.0)

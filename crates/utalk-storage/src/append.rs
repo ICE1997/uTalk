@@ -99,7 +99,8 @@ impl Content {
         at: i64,
     ) -> Result<()> {
         if let Some(d) = &self.details {
-            sqlx::query("INSERT INTO received_posts VALUES(?,?,?)")
+            // seen_at defaults to the local clock, not the sender's.
+            sqlx::query("INSERT INTO received_posts(thread,author,post) VALUES(?,?,?)")
                 .bind(key)
                 .bind(&d.author.id)
                 .bind(&d.id)
@@ -107,7 +108,7 @@ impl Content {
                 .await?;
         }
         if self.details.is_some() || self.device.is_some() {
-            sqlx::query("INSERT INTO message_context(id,device,details) VALUES(?,?,?)")
+            sqlx::query("INSERT INTO message_context_json(id,device,details) VALUES(?,?,?)")
                 .bind(id)
                 .bind(&self.device)
                 .bind(
@@ -137,7 +138,7 @@ impl Content {
         let Some(item) = &self.transfer else {
             return Ok(());
         };
-        sqlx::query("INSERT INTO attachments(message_id,uid,data) VALUES(?,?,?)")
+        sqlx::query("INSERT INTO attachment_json(message_id,uid,data) VALUES(?,?,?)")
             .bind(id)
             .bind(&item.uid)
             .bind(serde_json::to_string(item)?)
@@ -153,7 +154,8 @@ impl Content {
 async fn open_thread(tx: &mut SqliteConnection, key: &str, peer: &Peer) -> Result<()> {
     sqlx::query(
         "INSERT INTO conversations(thread,peer_json) VALUES(?1,?2)
-        ON CONFLICT(thread) DO UPDATE SET peer_json=excluded.peer_json",
+        ON CONFLICT(thread) DO UPDATE SET peer_json=excluded.peer_json
+        WHERE peer_json IS NOT excluded.peer_json",
     )
     .bind(key)
     .bind(serde_json::to_string(peer)?)
@@ -171,7 +173,7 @@ impl History {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(
                SELECT 1 FROM message_context c JOIN messages m ON m.id=c.id
-               WHERE c.device=? AND m.thread=? AND m.status IS NULL
+               WHERE c.device=? AND m.thread=? AND m.outgoing=0
             )",
         )
         .bind(scope)
@@ -205,20 +207,17 @@ impl History {
             sqlx::query_scalar("UPDATE message_sequence SET value=value+1 RETURNING value")
                 .fetch_one(&mut *tx)
                 .await?;
-        // The legacy table stores "delivered" for a Classic send. Reading
-        // reconstructs the public "sent" status from recipient details.
         sqlx::query(
-            "INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO messages(id,thread,packet,body,sent_at,status,outgoing)
+             VALUES(?,?,?,?,?,?,?)",
         )
         .bind(id)
         .bind(key)
         .bind(&packet)
         .bind(&content.text)
         .bind(at)
-        .bind(match status {
-            Some("sent") => Some("delivered"),
-            other => other,
-        })
+        .bind(status)
+        .bind(mine)
         .execute(&mut *tx)
         .await?;
 

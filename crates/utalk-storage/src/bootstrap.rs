@@ -1,81 +1,15 @@
-//! Called inside one startup transaction, before the connection is visible.
-use crate::{Result, directory, group_jobs, promotion, room_text};
+//! Runtime recovery after an unclean exit. Called in one startup transaction,
+//! after migrations and before the connection is visible.
+use crate::{Result, group_jobs, room_text};
 use sqlx::SqliteConnection;
-
-/// Return whether this SQLite installation supports full text indexing.
-pub(super) async fn initialize(db: &mut SqliteConnection) -> Result<bool> {
-    let existing_directory: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='nwt_contacts')",
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    let existing_promotions: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='nwt_promotion')",
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    sqlx::raw_sql(include_str!("schema.sql"))
-        .execute(&mut *db)
-        .await?;
-    if !existing_promotions {
-        promotion::rebuild(db).await?;
-    }
-    if !existing_directory {
-        directory::from_old_chats(db).await?;
-    }
-    let fts: bool = sqlx::query_scalar("SELECT sqlite_compileoption_used('ENABLE_FTS5')")
-        .fetch_one(&mut *db)
-        .await?;
-    if fts
-        && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='message_fts')",
-        )
-        .fetch_one(&mut *db)
-        .await?
-    {
-        sqlx::raw_sql(include_str!("search.sql"))
-            .execute(&mut *db)
-            .await?;
-    }
-    if fts {
-        sqlx::raw_sql(
-            "CREATE TRIGGER IF NOT EXISTS search_edit AFTER UPDATE OF body ON messages BEGIN
-                INSERT INTO message_fts(message_fts,rowid,body) VALUES('delete',old.id,old.body);
-                INSERT INTO message_fts(rowid,body) VALUES(new.id,new.body);
-            END;",
-        )
-        .execute(&mut *db)
-        .await?;
-    }
-    sqlx::query("INSERT OR IGNORE INTO installation VALUES(1,?)")
-        .bind(crate::new_id())
-        .execute(&mut *db)
-        .await?;
-    Ok(fts)
-}
 
 /// Restore durable jobs before clearing the delivery states of the old session.
 pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
     group_jobs::recover(db).await?;
     room_text::recover(db).await?;
     sqlx::query(
-        r#"UPDATE message_context SET details=replace(details,'"status":"pending"','"status":"failed"')
-           WHERE id IN (SELECT id FROM messages WHERE status='pending')"#,
-    )
-    .execute(&mut *db)
-    .await?;
-    if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name='expires')",
-    )
-    .fetch_one(&mut *db)
-    .await?
-    {
-        sqlx::query("ALTER TABLE outbox ADD COLUMN expires INTEGER")
-            .execute(&mut *db)
-            .await?;
-    }
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS outbox_deadlines ON outbox(expires) WHERE expires IS NOT NULL",
+        "UPDATE message_deliveries SET status='failed' WHERE status='pending'
+         AND message_id IN (SELECT id FROM messages WHERE status='pending')",
     )
     .execute(&mut *db)
     .await?;
@@ -90,10 +24,10 @@ pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
     // 崩溃前已交接的待发文件只有待发任务能报告结果未知。不要再把同一次
     // 邀请显示为可手动续传的中断。关联严格使用这次认领的传输 UID。
     sqlx::query(
-        "UPDATE attachments SET data=json_set(data,'$.outbox_managed',json('true'))
+        "UPDATE attachments SET outbox_managed=1
          WHERE uid IN (SELECT transfer_uid FROM outbox_files JOIN outbox USING(id)
                        WHERE state='sending' AND transfer_uid IS NOT NULL)
-           AND json_extract(data,'$.stage') IN ('queued','waiting','transferring')",
+           AND stage IN ('queued','waiting','transferring')",
     )
     .execute(&mut *db)
     .await?;
@@ -107,9 +41,9 @@ pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
         .execute(&mut *db)
         .await?;
     sqlx::query(
-        "UPDATE attachments SET data=json_set(data,
-             '$.stage','cancelled','$.interrupted',json('true'),'$.paused',json('false'),'$.bps',0)
-         WHERE json_extract(data,'$.stage') IN ('queued','waiting','transferring')",
+        "UPDATE attachments SET stage='cancelled',interrupted=1,
+             extra=json_set(extra,'$.paused',json('false'),'$.bps',0)
+         WHERE stage IN ('queued','waiting','transferring')",
     )
     .execute(&mut *db)
     .await?;

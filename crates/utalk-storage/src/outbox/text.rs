@@ -37,12 +37,12 @@ impl History {
             // 不指定 TTL 时保留原截止时间。更新与引用校验一起提交，失败时整条回滚。
             let mut tx = self.0.begin().await?;
             let reply: Option<i64> = sqlx::query_scalar(
-                "UPDATE outbox SET body=?1,state=?2,expires=CASE WHEN ?3 IS NULL THEN expires
-                    WHEN ?3>0 THEN unixepoch()+?3 ELSE NULL END
+                "UPDATE outbox SET body=?1,state=?2,expires_ms=CASE WHEN ?3 IS NULL THEN expires_ms
+                    WHEN ?3>0 THEN (unixepoch()+?3)*1000 ELSE NULL END
                 WHERE id=?4 AND thread=?5 AND state IN ('waiting','manual')
                 AND (identity=?6 OR (identity='content:'||?6 AND EXISTS (
                     SELECT 1 FROM outbox_content WHERE id=?4 AND images=0 AND reply IS NOT NULL)))
-                AND (expires IS NULL OR expires>unixepoch())
+                AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000)
                 RETURNING (SELECT reply FROM outbox_content WHERE id=?4)",
             )
             .bind(text)
@@ -62,8 +62,8 @@ impl History {
         }
         let mut tx = self.reserve_outbox(key, 1).await?;
         sqlx::query(
-            "INSERT INTO outbox(thread,identity,body,state,expires)
-            VALUES(?1,?2,?3,?4,CASE WHEN ?5>0 THEN unixepoch()+?5 END)",
+            "INSERT INTO outbox(thread,identity,body,state,expires_ms)
+            VALUES(?1,?2,?3,?4,CASE WHEN ?5>0 THEN (unixepoch()+?5)*1000 END)",
         )
         .bind(key)
         .bind(target)
@@ -117,7 +117,7 @@ impl History {
         };
         Ok(sqlx::query_as(
             "UPDATE outbox SET state='sending' WHERE id=(
-            SELECT id FROM outbox WHERE thread=?1 AND identity=?2 AND (expires IS NULL OR expires>unixepoch())
+            SELECT id FROM outbox WHERE thread=?1 AND identity=?2 AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000)
             AND (?3 IS NULL OR id=?3)
             AND (state='waiting' OR (?4 AND state IN ('manual','failed')))
             ORDER BY id LIMIT 1) RETURNING id,body",
@@ -134,7 +134,7 @@ impl History {
     /// request channel may follow a successful send and must never be retried.
     pub async fn release_unsubmitted_text(&self, id: i64) -> Result<()> {
         sqlx::query(
-            "UPDATE outbox SET state=CASE WHEN expires<=unixepoch() THEN 'expired' ELSE 'waiting' END
+            "UPDATE outbox SET state=CASE WHEN expires_ms<=unixepoch()*1000 THEN 'expired' ELSE 'waiting' END
              WHERE id=? AND state='sending' AND NOT EXISTS (SELECT 1 FROM outbox_files WHERE id=outbox.id)",
         )
         .bind(id)

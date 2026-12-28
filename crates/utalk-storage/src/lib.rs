@@ -3,7 +3,10 @@
 //! IDs are used as pagination cursors, read markers and delivery update keys.
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{
+        SqliteAutoVacuum, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions,
+        SqliteSynchronous,
+    },
 };
 #[cfg(test)]
 use std::time::SystemTime;
@@ -28,11 +31,12 @@ mod promotion;
 mod relocation;
 pub mod room_text;
 mod rooms;
+pub mod schema;
 mod timeline;
 
 use append::Extra;
 pub use archive::{ArchiveBlock, ArchiveManifest, MAX_ARCHIVE, MAX_BLOCK};
-pub use chat::{Change, Hit, ReplyRef, Search};
+pub use chat::{Change, Hit, ReplyRef, SCAN_WINDOW, Search, SearchPage};
 pub use directory::DirectoryEntry;
 pub use files::{FileFilter, FileStatus};
 pub use preferences::Profile;
@@ -68,14 +72,22 @@ pub enum Error {
     InvalidPhrase,
     #[error("请选择未来的提醒时间")]
     InvalidReminder,
-    #[error("备份版本或设备不匹配，请使用本机本次安装生成的备份")]
+    #[error("备份版本不受支持或内容已损坏")]
     Archive,
+    #[error("这份备份来自其他设备或其他安装，只能恢复到还没有聊天记录的新安装中")]
+    ArchiveOtherInstall,
     #[error("旧格式备份数据超过 128 MiB")]
     ArchiveSize,
     #[error("单条备份记录超过 8 MiB")]
     ArchiveRow,
     #[error("读写备份失败，{0}")]
     ArchiveIo(std::io::Error),
+    #[error("聊天记录由更新版本的 uTalk 创建（数据库版本 {0}），请安装新版后再打开")]
+    SchemaTooNew(i64),
+    #[error("聊天记录升级失败（版本 {0}：{1}），原数据未改动")]
+    Migration(i64, String),
+    #[error("升级前无法备份聊天记录，{0}")]
+    Backup(std::io::Error),
     #[error("历史数据库错误：{0}")]
     Database(#[from] sqlx::Error),
     #[error("无法读写联系人信息：{0}")]
@@ -106,22 +118,47 @@ pub use utalk_domain::{Message, Page, Thread, TransferRecord};
 #[derive(Clone)]
 pub struct History(SqlitePool, bool);
 
+/// The single place every connection is configured. A future SQLCipher
+/// `PRAGMA key` must be set here; sqlx always sends it as the first pragma.
+fn connect_options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .foreign_keys(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        // Outbox claims rely on a committed claim surviving power loss.
+        .synchronous(SqliteSynchronous::Full)
+        .busy_timeout(Duration::from_secs(5))
+        // Truncate the WAL after a checkpoint instead of keeping its peak size.
+        .pragma("journal_size_limit", (64 * 1024 * 1024).to_string())
+        .optimize_on_close(true, 400)
+}
+
 impl History {
     pub async fn open(path: &Path) -> Result<Self> {
-        let opts = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .foreign_keys(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(5));
+        if !path.try_exists().map_err(Error::Backup)? {
+            // auto_vacuum only sticks when set before WAL mode on an empty
+            // file (sqlx sends it first). It is no pool option: on an existing
+            // file the pragma waits for writers. schema::compact converts
+            // older files.
+            let options = connect_options(path).auto_vacuum(SqliteAutoVacuum::Incremental);
+            use sqlx::Connection;
+            sqlx::SqliteConnection::connect_with(&options)
+                .await?
+                .close()
+                .await?;
+        }
         let db = SqlitePoolOptions::new()
             .max_connections(3)
-            .connect_with(opts)
+            .connect_with(connect_options(path))
             .await?;
-        let mut tx = db.begin().await?;
-        let fts = bootstrap::initialize(&mut tx).await?;
+        let mut conn = db.acquire().await?;
+        let fts = schema::migrate(&mut conn, path).await?;
+        schema::compact(&mut conn, path).await?;
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         bootstrap::recover(&mut tx).await?;
         tx.commit().await?;
+        drop(conn);
         Ok(Self(db, fts))
     }
 

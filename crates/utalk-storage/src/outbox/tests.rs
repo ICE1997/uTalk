@@ -77,7 +77,7 @@ async fn file_projection_excludes_text_and_submitted_offers_and_expires_only_fil
         db.claim_attachment(&key, &p, ids[0], "first", SubmissionMode::Automatic)
             .await?
     );
-    sqlx::query("UPDATE outbox SET expires=1 WHERE state='waiting'")
+    sqlx::query("UPDATE outbox SET expires_ms=1000 WHERE state='waiting'")
         .execute(&db.0)
         .await?;
     assert_eq!(db.queued_thread_keys().await?, [key.as_str()]);
@@ -203,7 +203,7 @@ async fn only_desktop_intent_survives_a_restart_and_expired_mcp_rows_never_dispa
     db.cancel_text(key, id).await?;
     assert!(db.mcp_waiting().await?.is_empty());
     db.queue_mcp_text(key, &p, "expired", &first, 60).await?;
-    sqlx::query("UPDATE outbox SET expires=unixepoch()-1 WHERE expires IS NOT NULL")
+    sqlx::query("UPDATE outbox SET expires_ms=(unixepoch()-1)*1000 WHERE expires_ms IS NOT NULL")
         .execute(&db.0)
         .await?;
     assert!(db.mcp_waiting().await?.is_empty());

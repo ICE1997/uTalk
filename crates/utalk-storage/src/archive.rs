@@ -8,23 +8,90 @@ pub use blocks::{ArchiveBlock, ArchiveManifest, MAX_BLOCK};
 #[cfg(test)]
 mod tests;
 
+/// One archived table. The archive keeps the logical row of the original
+/// format: `columns` are read from and written to `view`, which may be a view
+/// whose triggers split the row into the current tables.
+pub(super) struct Table {
+    /// The table cleared before a restore.
+    pub name: &'static str,
+    pub columns: &'static str,
+    pub view: &'static str,
+    /// Integer key used to cut the export into batches.
+    pub key: &'static str,
+}
+
+const fn table(name: &'static str, columns: &'static str) -> Table {
+    Table {
+        name,
+        columns,
+        view: name,
+        key: "rowid",
+    }
+}
+
 // Append only. Old archives use a prefix of the current table list.
-const VERSION: u32 = 3;
-const TABLES: &[(&str, &str)] = &[
-    ("conversations", "thread,peer_json,read_through"),
-    ("messages", "id,thread,packet,body,sent_at,status"),
-    ("attachments", "message_id,uid,data"),
-    ("contact_profiles", "thread,data"),
-    ("thread_flags", "thread,muted,hidden"),
-    ("bookmarks", "id"),
-    ("replies", "id,target,mine,excerpt"),
-    ("rooms", "id,data"),
-    ("message_context", "id,device,details,recalled"),
-    ("received_posts", "thread,author,post"),
-    ("nwt_contacts", "addr,peer_json"),
-    ("message_marks", "id,pinned,due,notified"),
-    ("message_actions", "id,title,due,notified"),
+const VERSION: u32 = 4;
+/// The chat history tables. A restore always replaces them; the settings
+/// tables after them only when the archive contains them.
+const HISTORY: usize = 13;
+pub(super) const TABLES: &[Table] = &[
+    table("conversations", "thread,peer_json,read_through"),
+    Table {
+        name: "messages",
+        columns: "id,thread,packet,body,sent_at,status",
+        view: "message_rows",
+        key: "id",
+    },
+    Table {
+        name: "attachments",
+        columns: "message_id,uid,data",
+        view: "attachment_json",
+        key: "message_id",
+    },
+    table("contact_profiles", "thread,data"),
+    table("thread_flags", "thread,muted,hidden"),
+    table("bookmarks", "id"),
+    table("replies", "id,target,mine,excerpt"),
+    table("rooms", "id,data"),
+    Table {
+        name: "message_context",
+        columns: "id,device,details,recalled",
+        view: "message_context_json",
+        key: "id",
+    },
+    table("received_posts", "thread,author,post"),
+    Table {
+        name: "nwt_contacts",
+        columns: "addr,peer_json",
+        view: "nwt_contact_json",
+        key: "seq",
+    },
+    table("message_marks", "id,pinned,due,notified"),
+    table("message_actions", "id,title,due,notified"),
+    // Settings, archived since legacy version 4 and stream version 5.
+    table("quick_replies", "id,category,body"),
+    Table {
+        name: "own_card",
+        columns: "singleton,status,signature,png_hex",
+        view: "own_card_rows",
+        key: "singleton",
+    },
+    table("image_rules", "thread,scope,mib"),
+    table("transfer_limits", "id,data"),
+    table("network_preferences", "id,data"),
+    table("downloads", "id,directory"),
 ];
+
+/// Tables in an archive of the given format, by version.
+pub(super) fn tables_in(version: u32, stream: bool) -> Option<usize> {
+    match (stream, version) {
+        (false, 1) => Some(10), // before the address book
+        (false, 2) => Some(11), // before personal marks and tasks
+        (false, 3) | (true, 4) => Some(HISTORY),
+        (false, VERSION) | (true, blocks::STREAM_VERSION) => Some(TABLES.len()),
+        _ => None,
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Archive {
@@ -80,25 +147,18 @@ impl History {
             return Err(Error::ArchiveSize);
         }
         let archive: Archive = serde_json::from_slice(data).map_err(|_| Error::Archive)?;
-        let supported = match archive.version {
-            1 => archive.rows.len() == 10, // before the address book
-            2 => archive.rows.len() == 11, // before personal marks and tasks
-            VERSION => archive.rows.len() == TABLES.len(),
-            _ => false,
-        };
-        if !supported {
+        if tables_in(archive.version, false) != Some(archive.rows.len()) {
             return Err(Error::Archive);
         }
-        let mut index = ArchiveManifest {
+        let index = ArchiveManifest {
             version: archive.version,
             device: archive.device,
             sequence: archive.sequence,
-            blocks: [0; TABLES.len()],
+            blocks: vec![1; archive.rows.len()],
             bytes: archive.rows.iter().map(|s| s.len() as u64).sum(),
         };
-        index.blocks[..archive.rows.len()].fill(1);
         let mut tables = archive.rows.into_iter();
-        self.import(&index, || tables.next().ok_or(Error::Archive))
+        self.import(&index, false, || tables.next().ok_or(Error::Archive))
             .await
     }
 
@@ -110,12 +170,13 @@ impl History {
         read: impl FnMut() -> Result<B>,
     ) -> Result<()> {
         header.validate()?;
-        self.import(header, read).await
+        self.import(header, true, read).await
     }
 
     async fn import<B: AsRef<[u8]>>(
         &self,
         archive: &ArchiveManifest,
+        stream: bool,
         mut read: impl FnMut() -> Result<B>,
     ) -> Result<()> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
@@ -123,11 +184,23 @@ impl History {
             .fetch_one(&mut *tx)
             .await?;
         if archive.device != me {
-            return Err(Error::Archive);
+            // Another installation's history may only replace an empty one,
+            // which then continues as that installation (its own messages and
+            // group seats are keyed by the device ID). Never merge two.
+            if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM messages)")
+                .fetch_one(&mut *tx)
+                .await?
+            {
+                return Err(Error::ArchiveOtherInstall);
+            }
+            sqlx::query("UPDATE installation SET device=?")
+                .bind(&archive.device)
+                .execute(&mut *tx)
+                .await?;
         }
         // A pending send must stay visible and cancellable after a restore.
         if sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state='sending' OR (state IN ('waiting','manual') AND (expires IS NULL OR expires>unixepoch())))
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE state='sending' OR (state IN ('waiting','manual') AND (expires_ms IS NULL OR expires_ms>unixepoch()*1000)))
                 OR EXISTS(SELECT 1 FROM room_text_jobs j JOIN messages m ON j.message_id=m.id
                     WHERE j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000 OR m.status='pending')",
         )
@@ -140,33 +213,42 @@ impl History {
             "SELECT EXISTS(
             SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
             WHERE j.state IN ('queued','claimed','pending')
-               OR (j.state IN ('offline','interrupted') AND s.auto_until>unixepoch()))",
+               OR (j.state IN ('offline','interrupted') AND s.auto_until_ms>unixepoch()*1000))",
         )
         .fetch_one(&mut *tx)
         .await?
         {
             return Err(Error::PendingGroup);
         }
-        for (name, _) in TABLES.iter().rev() {
+        let included = archive.blocks.len();
+        for Table { name, .. } in TABLES[..included.max(HISTORY)].iter().rev() {
             sqlx::query(&format!("DELETE FROM {name}"))
                 .execute(&mut *tx)
                 .await?;
         }
         let mut remaining = archive.bytes();
-        for ((name, cols), batches) in TABLES.iter().zip(archive.blocks) {
+        for (
+            Table {
+                view,
+                columns: cols,
+                ..
+            },
+            batches,
+        ) in TABLES.iter().zip(archive.blocks.iter().copied())
+        {
             let count = cols.split(',').count();
             let values = (0..count)
                 .map(|i| format!("json_extract(value,'$[{i}]')"))
                 .collect::<Vec<_>>()
                 .join(",");
-            let insert = format!("INSERT INTO {name}({cols}) SELECT {values} FROM json_each(?)");
+            let insert = format!("INSERT INTO {view}({cols}) SELECT {values} FROM json_each(?)");
             for _ in 0..batches {
                 let bytes = read()?;
                 let rows = std::str::from_utf8(bytes.as_ref()).map_err(|_| Error::Archive)?;
                 remaining = remaining
                     .checked_sub(rows.len() as u64)
                     .ok_or(Error::Archive)?;
-                if archive.version == blocks::STREAM_VERSION && rows.len() > MAX_BLOCK {
+                if stream && rows.len() > MAX_BLOCK {
                     return Err(Error::ArchiveRow);
                 }
                 let ok: bool = sqlx::query_scalar(
@@ -184,7 +266,7 @@ impl History {
         }
         // Keep overdue reminders visible, but never dispatch a historical
         // notification a second time. Future reminders keep their saved state.
-        if archive.version >= 3 {
+        if included > 11 {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -202,25 +284,28 @@ impl History {
         // authorize opening local paths or silently scheduling new sends.
         // A group can have an already completed primary transfer and other
         // pending recipients. None of those invitations survive a restore.
-        sqlx::query("UPDATE message_context SET details=json_set(details,'$.deliveries',(
-             SELECT json_group_array(json(CASE WHEN json_extract(d.value,'$.status')
-                IN ('queued','pending','offline','interrupted') THEN json_set(d.value,'$.status','cancelled')
-                ELSE d.value END)) FROM json_each(message_context.details,'$.deliveries') d))
-             WHERE id IN (SELECT message_id FROM attachments WHERE json_extract(data,'$.group_share.durable')=1)")
-            .execute(&mut *tx).await?;
-        sqlx::query("UPDATE messages SET status='timeout' WHERE status='pending' AND id IN
-            (SELECT message_id FROM attachments WHERE json_extract(data,'$.group_share.durable')=1)")
-            .execute(&mut *tx).await?;
         sqlx::query(
-            "UPDATE attachments SET data=json_remove(
-            CASE WHEN json_extract(data,'$.stage') IN ('waiting','queued','transferring')
-                 THEN json_set(data,'$.stage','cancelled') ELSE data END,'$.group_share')
-            WHERE json_extract(data,'$.group_share.durable')=1",
+            "UPDATE message_deliveries SET status='cancelled'
+             WHERE status IN ('queued','pending','offline','interrupted')
+               AND message_id IN (SELECT message_id FROM attachments WHERE durable=1)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE messages SET status='timeout' WHERE status='pending' AND id IN
+            (SELECT message_id FROM attachments WHERE durable=1)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE attachments SET durable=NULL,extra=json_remove(extra,'$.group_share'),
+                stage=CASE WHEN stage IN ('waiting','queued','transferring') THEN 'cancelled' ELSE stage END
+            WHERE durable=1",
         )
         .execute(&mut *tx)
         .await?;
         promotion::rebuild(&mut tx).await?;
-        if archive.version == 1 {
+        if included == 10 {
             directory::from_old_chats(&mut tx).await?;
         }
         sqlx::query("UPDATE message_sequence SET value=max(value,?,coalesce((SELECT max(id) FROM messages),0))")
@@ -229,17 +314,55 @@ impl History {
         Ok(())
     }
 
+    /// Delete finished history older than the cutoff in batches of 5000
+    /// messages, each in its own write transaction, then give the freed
+    /// pages back to the file system.
     pub async fn expire_before(&self, cutoff_ms: i64) -> Result<u64> {
-        let result=sqlx::query("DELETE FROM messages WHERE id IN (
-            SELECT id FROM message_details WHERE sent_at<? AND status IS NOT 'pending'
-            AND (data IS NULL OR json_extract(data,'$.stage') NOT IN ('waiting','transferring','queued'))
-            AND NOT EXISTS(SELECT 1 FROM room_text_jobs j WHERE j.message_id=message_details.id
-                AND (j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000))
-            AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
-                WHERE j.message_id=message_details.id AND (j.state IN ('queued','claimed','pending')
-                OR (j.state IN ('offline','interrupted') AND s.auto_until>unixepoch())))
-            AND NOT EXISTS(SELECT 1 FROM json_each(details,'$.deliveries') WHERE json_extract(value,'$.status')='pending')
-        )").bind(cutoff_ms).execute(&self.0).await?;
-        Ok(result.rows_affected())
+        const BATCH: usize = 5000;
+        let mut total = 0;
+        let mut after = i64::MIN;
+        loop {
+            let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+            let ids: Vec<i64> = sqlx::query_scalar(
+                "SELECT m.id FROM messages m LEFT JOIN attachments a ON a.message_id=m.id
+                 WHERE m.id>?2 AND m.sent_at<?1 AND m.status IS NOT 'pending'
+                 AND (a.stage IS NULL OR a.stage NOT IN ('waiting','transferring','queued'))
+                 AND NOT EXISTS(SELECT 1 FROM room_text_jobs j WHERE j.message_id=m.id
+                     AND (j.claim IS NOT NULL OR j.auto_until>unixepoch()*1000))
+                 AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
+                     WHERE j.message_id=m.id AND (j.state IN ('queued','claimed','pending')
+                     OR (j.state IN ('offline','interrupted') AND s.auto_until_ms>unixepoch()*1000)))
+                 AND NOT EXISTS(SELECT 1 FROM message_deliveries d
+                     WHERE d.message_id=m.id AND d.status='pending')
+                 ORDER BY m.id LIMIT ?3",
+            )
+            .bind(cutoff_ms)
+            .bind(after)
+            .bind(BATCH as i64)
+            .fetch_all(&mut *tx)
+            .await?;
+            let Some(&last) = ids.last() else {
+                tx.commit().await?;
+                break;
+            };
+            total +=
+                sqlx::query("DELETE FROM messages WHERE id IN (SELECT value FROM json_each(?))")
+                    .bind(serde_json::to_string(&ids)?)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+            tx.commit().await?;
+            after = last;
+            if ids.len() < BATCH {
+                break;
+            }
+        }
+        // The replay guard of group posts follows the same retention.
+        sqlx::query("DELETE FROM received_posts WHERE seen_at<?")
+            .bind(cutoff_ms)
+            .execute(&self.0)
+            .await?;
+        crate::schema::reclaim(&self.0).await?;
+        Ok(total)
     }
 }

@@ -1,7 +1,7 @@
 //! The address book is separate from chat history, profiles and trust.
 //! A cached address can supply a display hint, never permission to send.
 use super::{Error, History, Result, journal};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 use utalk_domain::{Client, Peer};
 
@@ -14,15 +14,9 @@ pub struct DirectoryEntry {
     pub last_seen: Option<i64>,
 }
 
-// Metadata belongs to the local cache, never the wire Peer. The flat JSON
-// keeps existing backups, the UID index and pre-0.9.9 cards readable.
-#[derive(Deserialize, Serialize)]
-struct Card {
-    #[serde(flatten)]
-    peer: Peer,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_seen: Option<i64>,
-}
+// Metadata belongs to the local cache, never the wire Peer: the observation
+// time is a column. Older rows and archives carried it inside the JSON; it is
+// ignored when parsing the peer.
 
 pub(crate) fn trackable(p: &Peer) -> bool {
     p.client == Client::Nwt && !p.changed && p.node.is_none() && p.fingerprint.is_none()
@@ -32,26 +26,23 @@ fn known_group(group: &str) -> bool {
     !matches!(group.trim(), "" | "内网通联系人" | "内网通" | "未分组")
 }
 
-fn stored(raw: &str) -> Result<Card> {
-    let card: Card = serde_json::from_str(raw)?;
-    let p = &card.peer;
+fn stored(raw: &str) -> Result<Peer> {
+    let p: Peer = serde_json::from_str(raw)?;
     if p.client != Client::Nwt || p.fingerprint.is_some() || p.node.is_some() {
         return Err(Error::InvalidDirectoryEntry);
     }
-    Ok(card)
+    Ok(p)
 }
 impl History {
     pub async fn nwt_contacts(&self) -> Result<Vec<DirectoryEntry>> {
-        let rows: Vec<String> =
-            sqlx::query_scalar("SELECT peer_json FROM nwt_contacts ORDER BY rowid DESC")
+        let rows: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT peer_json,last_seen FROM nwt_contacts ORDER BY rowid DESC")
                 .fetch_all(&self.0)
                 .await?;
         rows.iter()
-            .map(|s| {
-                let Card {
-                    mut peer,
-                    last_seen,
-                } = stored(s)?;
+            .map(|(s, last_seen)| {
+                let mut peer = stored(s)?;
+                let last_seen = *last_seen;
                 // An address book row is not an active session. Older versions
                 // persisted the sender's ephemeral file port as part of the peer.
                 peer.native_chat = false;
@@ -69,10 +60,10 @@ impl History {
     // A delayed disconnect cannot update a different occupant of a reused IP.
     pub(crate) async fn seen_until(&self, peer: &Peer, at: i64) -> Result<()> {
         sqlx::query(
-            "UPDATE nwt_contacts SET peer_json=json_set(peer_json,'$.last_seen',?)
-                     WHERE addr=? AND json_extract(peer_json,'$.nwt_uid') IS ?
+            "UPDATE nwt_contacts SET last_seen=?
+                     WHERE addr=? AND nwt_uid IS ?
                        AND json_extract(peer_json,'$.user')=? AND json_extract(peer_json,'$.host')=?
-                       AND coalesce(json_extract(peer_json,'$.last_seen'),0) < ?",
+                       AND coalesce(last_seen,0) < ?",
         )
         .bind(at)
         .bind(peer.addr.to_string())
@@ -96,7 +87,7 @@ impl History {
                 .bind(&addr)
                 .fetch_optional(&mut *tx)
                 .await?;
-        let mut previous = raw.as_deref().map(stored).transpose()?.map(|c| c.peer);
+        let mut previous = raw.as_deref().map(stored).transpose()?;
         // A different IPMsg login may occupy this slot before any Classic
         // announcement arrives. Preserve the known UID's offline card in
         // that case too. It can be recovered at either address on return.
@@ -116,10 +107,14 @@ impl History {
         }
         if let Some(uid) = &peer.nwt_uid {
             let moved: Option<String> = sqlx::query_scalar(
-                "DELETE FROM nwt_contacts WHERE addr<>? AND json_extract(peer_json,'$.nwt_uid')=? RETURNING peer_json",
-            ).bind(&addr).bind(uid).fetch_optional(&mut *tx).await?;
+                "DELETE FROM nwt_contacts WHERE addr<>? AND nwt_uid=? RETURNING peer_json",
+            )
+            .bind(&addr)
+            .bind(uid)
+            .fetch_optional(&mut *tx)
+            .await?;
             if let Some(moved) = moved {
-                previous = Some(stored(&moved)?.peer);
+                previous = Some(stored(&moved)?);
             }
         }
         let mut saved = peer.clone();
@@ -196,12 +191,19 @@ impl History {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        let json = serde_json::to_string(&Card {
-            peer: cached,
-            last_seen: Some(at),
-        })?;
-        sqlx::query("INSERT INTO nwt_contacts(addr,peer_json) SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM nwt_contacts WHERE addr=?1) OR (SELECT count(*) FROM nwt_contacts)<?3 ON CONFLICT(addr) DO UPDATE SET peer_json=excluded.peer_json")
-                .bind(addr).bind(json).bind(MAX_DIRECTORY).execute(&mut *tx).await?;
+        let json = serde_json::to_string(&cached)?;
+        sqlx::query(
+            "INSERT INTO nwt_contacts(addr,peer_json,last_seen) SELECT ?1,?2,?4
+             WHERE EXISTS(SELECT 1 FROM nwt_contacts WHERE addr=?1) OR (SELECT count(*) FROM nwt_contacts)<?3
+             ON CONFLICT(addr) DO UPDATE SET last_seen=excluded.last_seen,
+                 peer_json=CASE WHEN peer_json IS excluded.peer_json THEN peer_json ELSE excluded.peer_json END",
+        )
+        .bind(addr)
+        .bind(json)
+        .bind(MAX_DIRECTORY)
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(saved)
     }
@@ -215,7 +217,8 @@ impl History {
 }
 
 /// Seed once on upgrade or v1 restore. Clearing the directory stays effective
-/// across restarts, even when older conversations are retained.
+/// across restarts, even when older conversations are retained. Also run by
+/// the baseline migration, so only use SQL valid for every schema version.
 pub(super) async fn from_old_chats(db: &mut sqlx::SqliteConnection) -> Result<()> {
     let peers: Vec<String> = sqlx::query_scalar(
         "SELECT c.peer_json FROM conversations c
@@ -227,7 +230,7 @@ pub(super) async fn from_old_chats(db: &mut sqlx::SqliteConnection) -> Result<()
     .fetch_all(&mut *db)
     .await?;
     for raw in peers {
-        let Ok(Card { peer, .. }) = stored(&raw) else {
+        let Ok(peer) = stored(&raw) else {
             continue;
         };
         if peer.changed || peer.addr.ip().is_loopback() {
@@ -302,7 +305,7 @@ mod tests {
         sqlx::query(
             "WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<?),
             peers(addr) AS (SELECT printf('10.0.%d.%d:2425',i/250,i%250+1) FROM slots)
-            INSERT INTO nwt_contacts SELECT addr,json_set(?,'$.addr',addr) FROM peers",
+            INSERT INTO nwt_contacts(addr,peer_json) SELECT addr,json_set(?,'$.addr',addr) FROM peers",
         )
         .bind(MAX_DIRECTORY - 1)
         .bind(serde_json::to_string(&peer)?)
@@ -321,7 +324,7 @@ mod tests {
                 .fetch_all(&db.0)
                 .await?;
         assert_eq!(cached.len(), 1);
-        assert_eq!(stored(&cached[0])?.peer, peer);
+        assert_eq!(stored(&cached[0])?, peer);
         assert_eq!(db.clear_nwt().await?, MAX_DIRECTORY as u64);
         db.close().await;
         Ok(())

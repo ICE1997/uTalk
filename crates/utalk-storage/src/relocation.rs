@@ -68,8 +68,14 @@ impl History {
         {
             return Err(Error::PendingTexts);
         }
-        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM message_details WHERE thread=? AND
-            (status='pending' OR json_extract(data,'$.stage') IN ('queued','waiting','transferring')))").bind(&from).fetch_one(&mut *tx).await?{
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM message_details WHERE thread=? AND
+            (status='pending' OR stage IN ('queued','waiting','transferring')))",
+        )
+        .bind(&from)
+        .fetch_one(&mut *tx)
+        .await?
+        {
             return Err(Error::Active);
         }
         let mut profiles = Vec::new();
@@ -111,7 +117,7 @@ impl History {
         // reply targets). Never advance the read cursor past an unread message.
         let first: Option<i64> = sqlx::query_scalar(
             "SELECT min(m.id) FROM messages m JOIN conversations c ON c.thread=m.thread
-            WHERE m.thread IN (?,?) AND m.status IS NULL AND m.id>c.read_through",
+            WHERE m.thread IN (?,?) AND m.outgoing=0 AND m.id>c.read_through",
         )
         .bind(&from)
         .bind(&to)

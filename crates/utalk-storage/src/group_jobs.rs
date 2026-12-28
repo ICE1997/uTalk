@@ -52,10 +52,10 @@ pub(super) async fn record(
         return Err(Error::Missing);
     }
     let source = serde_json::to_string(&plan.snapshot)?;
-    sqlx::query("INSERT INTO group_sources(message_id,source,auto_until) VALUES(?,?,?)")
+    sqlx::query("INSERT INTO group_sources(message_id,source,auto_until_ms) VALUES(?,?,?)")
         .bind(id)
         .bind(source)
-        .bind(link.auto_until)
+        .bind(link.auto_until.saturating_mul(1000))
         .execute(&mut *tx)
         .await?;
     for (i, delivery) in d.deliveries.iter().enumerate() {
@@ -63,12 +63,11 @@ pub(super) async fn record(
             Some(addr.to_string())
         } else {
             // Pin the last unambiguous native address when the user is offline.
-            let matches: Vec<String> = sqlx::query_scalar(
-                "SELECT addr FROM nwt_contacts WHERE json_extract(peer_json,'$.nwt_uid')=? LIMIT 2",
-            )
-            .bind(&delivery.member.id)
-            .fetch_all(&mut *tx)
-            .await?;
+            let matches: Vec<String> =
+                sqlx::query_scalar("SELECT addr FROM nwt_contacts WHERE nwt_uid=? LIMIT 2")
+                    .bind(&delivery.member.id)
+                    .fetch_all(&mut *tx)
+                    .await?;
             if matches.len() == 1 {
                 matches.into_iter().next()
             } else {
@@ -85,18 +84,12 @@ pub(super) async fn record(
 // A crash in the gap between committing a claim and journaling the invitation
 // leaves delivery uncertain. Such a task must not silently send on startup.
 pub(super) async fn recover(tx: &mut sqlx::SqliteConnection) -> Result<()> {
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT message_id,position FROM group_jobs WHERE state IN ('queued','claimed','pending')",
+    sqlx::query(
+        "UPDATE message_deliveries SET status='failed' WHERE (message_id,position) IN
+         (SELECT message_id,position FROM group_jobs WHERE state IN ('queued','claimed','pending'))",
     )
-    .fetch_all(&mut *tx)
+    .execute(&mut *tx)
     .await?;
-    for (row, pos) in rows {
-        sqlx::query("UPDATE message_context SET details=json_set(details,?,'failed') WHERE id=?")
-            .bind(format!("$.deliveries[{pos}].status"))
-            .bind(row)
-            .execute(&mut *tx)
-            .await?;
-    }
     sqlx::query(
         "UPDATE group_jobs SET state='failed' WHERE state IN ('queued','claimed','pending')",
     )
@@ -137,7 +130,7 @@ impl History {
         let scope = match trigger {
             Trigger::Initial => "j.state='queued'",
             Trigger::Online => {
-                "j.state IN ('offline','interrupted') AND j.individual=1 AND s.auto_until>unixepoch()"
+                "j.state IN ('offline','interrupted') AND j.individual=1 AND s.auto_until_ms>unixepoch()*1000"
             }
             Trigger::Manual => "j.state IN ('failed','offline','interrupted','delivered')",
             Trigger::Batch => "j.state IN ('failed','offline','interrupted')",
@@ -149,11 +142,11 @@ impl History {
             return Err(Error::Missing);
         }
         let query = format!(
-            "SELECT j.*,s.source,s.auto_until,m.thread,x.details,a.data
+            "SELECT j.*,s.source,s.auto_until_ms/1000 AS auto_until,m.thread,x.details,a.data
             FROM group_jobs j JOIN group_sources s ON j.message_id=s.message_id
-            JOIN messages m ON m.id=j.message_id JOIN message_context x ON x.id=m.id
-            JOIN attachments a ON a.message_id=m.id
-            WHERE m.status IS NOT NULL AND x.recalled=0 AND m.thread LIKE 'room:nwt:%'
+            JOIN messages m ON m.id=j.message_id JOIN message_context_json x ON x.id=m.id
+            JOIN attachment_json a ON a.message_id=m.id
+            WHERE m.outgoing=1 AND x.recalled=0 AND m.thread LIKE 'room:nwt:%'
             AND (?1 IS NULL OR a.uid=?1) AND (?2 IS NULL OR j.uid=?2)
             AND (?3 IS NULL OR j.member=?3) AND (?4 IS NULL OR m.thread=?4)
             AND {scope} ORDER BY j.message_id,j.position"
@@ -232,7 +225,7 @@ impl History {
             WHERE uid=? AND message_id=? AND member=? AND state=? AND generation=?
             AND EXISTS (SELECT 1 FROM message_context x WHERE x.id=group_jobs.message_id AND x.recalled=0)
             AND (?=0 OR (individual=1 AND state IN ('offline','interrupted') AND message_id IN
-                (SELECT message_id FROM group_sources WHERE auto_until>unixepoch())))
+                (SELECT message_id FROM group_sources WHERE auto_until_ms>unixepoch()*1000)))
             RETURNING generation",
         )
         .bind(&job.target.uid)
@@ -286,21 +279,19 @@ impl History {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "UPDATE message_context SET details=json_set(details,?,?) WHERE id=? AND recalled=0",
+            "UPDATE message_deliveries SET status=? WHERE message_id=? AND position=?
+             AND message_id IN (SELECT id FROM message_context WHERE recalled=0)",
         )
-        .bind(format!("$.deliveries[{pos}].status"))
         .bind(status.as_str())
         .bind(id)
+        .bind(pos)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE attachments SET data=json_set(data,'$.stage',?)
-             WHERE uid=? AND json_extract(data,'$.stage')='queued'",
-        )
-        .bind(attachment_stage)
-        .bind(uid)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE attachments SET stage=? WHERE uid=? AND stage='queued'")
+            .bind(attachment_stage)
+            .bind(uid)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "UPDATE messages SET status='timeout' WHERE id=? AND status='pending' AND NOT EXISTS
              (SELECT 1 FROM group_jobs WHERE message_id=? AND state IN ('queued','pending','claimed'))",
@@ -605,7 +596,7 @@ mod tests {
             .await?
             .pop()
             .unwrap();
-        sqlx::query("UPDATE group_sources SET auto_until=1")
+        sqlx::query("UPDATE group_sources SET auto_until_ms=1000")
             .execute(&db.0)
             .await?;
         assert!(db.claim_group(&expired, Trigger::Online).await?.is_none());

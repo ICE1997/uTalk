@@ -17,7 +17,7 @@ async fn db() -> (tempfile::TempDir, History) {
         ('192.0.2.10:2425','{"nick":"小李","host":"hidden"}',2),
         ('room:internal','{"nick":"项目进度群"}',0),
         ('other','{"nick":"范围外"}',0);
-        INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
+        INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES
         (1,'192.0.2.10:2425','raw','项目进度早期',99,null),
         (2,'192.0.2.10:2425','raw','项目进度a',100,null),
         (3,'room:internal','raw','项目进度历史',50,null),
@@ -28,7 +28,7 @@ async fn db() -> (tempfile::TempDir, History) {
         (8,'other','raw','项目进度未授权',165,null),
         (9,'other','raw','项目进度未授权',166,null);
         INSERT INTO nwt_promotion VALUES(4,5);
-        INSERT INTO message_context(id,device,details,recalled) VALUES
+        INSERT INTO message_context_json(id,device,details,recalled) VALUES
         (4,'nwt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',null,0),
         (5,'device','{"author":{"nick":"小张","id":"hidden"},"reply":{"excerpt":"隐藏引用"}}',0),
         (6,'nwt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:t2',null,0),
@@ -304,18 +304,18 @@ async fn mentions_are_structured_incoming_group_events_for_the_local_member() {
     sqlx::raw_sql(r#"
         UPDATE installation SET device='me';
         INSERT INTO rooms(id,data) VALUES('internal','{"me":"local-member"}');
-        INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
+        INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES
         (10,'room:internal','raw','请查阅',180,NULL),
         (11,'room:internal','raw','@我',190,NULL),
         (12,'room:internal','raw','我发的',200,'delivered'),
         (13,'room:internal','raw','确认',210,NULL),
         (14,'room:internal','raw','其他成员',220,NULL),
         (15,'room:internal','raw','无效格式',230,NULL);
-        INSERT INTO message_context(id,details)
+        INSERT INTO message_context_json(id,details)
         SELECT id,'{"mentions":["local-member","local-member"]}' FROM messages WHERE id IN(3,8,10,12,13);
-        INSERT INTO message_context(id,details) VALUES
+        INSERT INTO message_context_json(id,details) VALUES
         (14,'{"mentions":["me"]}'),(15,'{"mentions":"local-member"}');
-        UPDATE message_context SET details='{"mentions":["local-member"]}' WHERE id IN(4,7);
+        UPDATE message_context_json SET details='{"mentions":["local-member"]}' WHERE id IN(4,7);
     "#).execute(&db.0).await.unwrap();
     let tool = "list_mentions";
     let first = query(&db, tool, json!({"limit":1})).await;
@@ -372,15 +372,15 @@ async fn pending_actions_include_notified_and_undated_but_not_standalone_reminde
 async fn transfers_hide_local_paths_and_preserve_mixed_group_results() {
     let (_dir, db) = db().await;
     sqlx::raw_sql(r#"
-        INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
+        INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES
         (10,'192.0.2.10:2425','raw','[图片] 机密.png',200,null),
         (11,'room:internal','raw','[文件] 机密报告',220,'timeout');
-        INSERT INTO attachments VALUES
+        INSERT INTO attachment_json(message_id,uid,data) VALUES
         (10,'hidden1','{"file":{"name":"机密.png","size":200,"image":true},"stage":"waiting","done":1,"path":"D:/机密","addr":"192.0.2.10:2425"}'),
         (11,'hidden2','{"file":{"name":"机密报告","size":160},"stage":"completed","done":160,"detail":"机密报告"}'),
-        (7,'hidden3','{"file":{"size":1},"stage":"completed","done":1}'),
-        (8,'hidden4','{"file":{"size":1},"stage":"completed","done":1}');
-        INSERT INTO message_context(id,details) VALUES(11,'{"author":{"nick":"192.0.2.10:2425"},"deliveries":[{"member":"hidden","status":"delivered"},{"member":"hidden","status":"failed"},{"member":"hidden","status":"pending"}]}');
+        (7,'hidden3','{"file":{"name":"a","size":1},"stage":"completed","done":1}'),
+        (8,'hidden4','{"file":{"name":"b","size":1},"stage":"completed","done":1}');
+        INSERT INTO message_context_json(id,details) VALUES(11,'{"author":{"nick":"192.0.2.10:2425"},"deliveries":[{"member":{"id":"h1","nick":"h","joined":true},"status":"delivered","uid":null},{"member":{"id":"h2","nick":"h","joined":true},"status":"failed","uid":null},{"member":{"id":"h3","nick":"h","joined":true},"status":"pending","uid":null}]}');
     "#).execute(&db.0).await.unwrap();
     let page = query(&db, "list_transfers", json!({"status":"failed"})).await;
     let tool = "get_transfer_status";
@@ -458,7 +458,7 @@ async fn classic_image_acknowledgements_do_not_count_as_downloads() {
         (23, "cancelled", 5, true, vec![]),
     ] {
         let thread = if deliveries.is_empty() { DIRECT } else { ROOM };
-        sqlx::query("INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES(?,?,'raw','机密',300,'delivered')")
+        sqlx::query("INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES(?,?,'raw','机密',300,'delivered')")
             .bind(id).bind(thread).execute(&db.0).await.unwrap();
         let data = json!({
             "file":{"name":"机密.png","size":32,"image":true},
@@ -466,7 +466,7 @@ async fn classic_image_acknowledgements_do_not_count_as_downloads() {
             "classic_document":(!deliveries.is_empty() || id>=19).then_some("hidden"),
             "interrupted":stage=="cancelled" && id!=22,"path":"C:/机密.png","detail":"机密"
         });
-        sqlx::query("INSERT INTO attachments VALUES(?,?,?)")
+        sqlx::query("INSERT INTO attachment_json(message_id,uid,data) VALUES(?,?,?)")
             .bind(id)
             .bind(format!("hidden-{id}"))
             .bind(data.to_string())
@@ -474,8 +474,8 @@ async fn classic_image_acknowledgements_do_not_count_as_downloads() {
             .await
             .unwrap();
         if !deliveries.is_empty() {
-            let details = json!({"deliveries":deliveries.iter().map(|status|json!({"member":"hidden","status":status})).collect::<Vec<_>>()});
-            sqlx::query("INSERT INTO message_context(id,details) VALUES(?,?)")
+            let details = json!({"deliveries":deliveries.iter().map(|status|json!({"member":{"id":"hidden","nick":"h","joined":true},"status":status,"uid":null})).collect::<Vec<_>>()});
+            sqlx::query("INSERT INTO message_context_json(id,details) VALUES(?,?)")
                 .bind(id)
                 .bind(details.to_string())
                 .execute(&db.0)
