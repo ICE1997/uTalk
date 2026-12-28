@@ -63,7 +63,7 @@ impl Session {
             .replace("&nbsp;", " ");
 
         // Classic clients use an inconsistent closing tag in group metadata.
-        let xml = if (3000..=3011).contains(&code) {
+        let xml = if (3000..=3012).contains(&code) {
             xml.replace("</GROUP_INFO_VER>", "</QGROUP_INFO_VER>")
         } else {
             xml
@@ -198,7 +198,7 @@ impl Session {
                     .into_iter()
                     .collect());
             }
-            3000..=3011 if self.chat && self.info.groups => {
+            3000..=3012 if self.chat && self.info.groups => {
                 return Ok(group::parse(code, root)
                     .map(Box::new)
                     .map(Payload::Group)

@@ -1542,6 +1542,128 @@ async fn classic_push() {
     local.stop().await.unwrap();
 }
 #[tokio::test]
+#[ignore = "requires three loopback addresses with UDP 9011/9012"]
+async fn directory_loopback_classic_member_invite() {
+    tokio::time::timeout(Duration::from_secs(20), member_invite())
+        .await
+        .unwrap();
+}
+// A Classic member asks uTalk, the owner, to invite a third device (3012).
+async fn member_invite() {
+    use crate::nwt_codec::group;
+    use crate::rooms::{Classic, Member, Room};
+    let [a, b, c] = [1, 2, 3].map(|n| Ipv4Addr::new(127, 0, 0, n));
+    let subnet = Ipv4Addr::new(127, 255, 255, 255);
+    let [x, z] = [new_id(), new_id()];
+    let y = "b".repeat(32);
+    let id = format!("nwt:{}", new_id());
+    let member = |id: &str| Member {
+        id: id.into(),
+        nick: id[..4].into(),
+        joined: true,
+    };
+    let mut book = Book {
+        me: x.clone(),
+        ..Default::default()
+    };
+    book.seats.insert(
+        id.clone(),
+        Seat {
+            me: x.clone(),
+            state: State::Active,
+            native: Some(Classic {
+                confirmed: true,
+                synced: true,
+                ..Default::default()
+            }),
+            room: Room {
+                id: id.clone(),
+                version: 1,
+                owner: x.clone(),
+                name: "代邀".into(),
+                announcement: String::new(),
+                members: vec![member(&x), member(&y)],
+            },
+        },
+    );
+    let classic = Worker::start(Settings {
+        bind: b,
+        device: [b'b'; 32],
+        instance: [b'f'; 16],
+        port: 0,
+        diagnostics: Default::default(),
+        name: "经典成员".into(),
+        department: String::new(),
+    })
+    .await
+    .unwrap();
+    let announce = UdpSocket::bind((b, wire::PORT)).await.unwrap();
+    let (owner, mut tx) = cluster_node(
+        Addr::new(a, PORT),
+        vec![Addr::new(b, PORT), Addr::new(c, PORT)],
+        book,
+    )
+    .await;
+    let mut beacon = wire::encode(wire::Presence::Entry, subnet, &[b'b'; 32], &[b'f'; 16]);
+    beacon[280..].fill(0);
+    let mut interval = tokio::time::interval(Duration::from_secs(3));
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                classic.observe(a, &x, subnet);
+                announce.send_to(&beacon, (a, wire::PORT)).await.unwrap();
+            }
+            _ = live(&mut tx) => break,
+        }
+    }
+    let (invitee, mut rx) = node(Addr::new(c, PORT), Addr::new(a, PORT), z.clone()).await;
+    owner.discover().await.unwrap();
+    invitee.discover().await.unwrap();
+    while !matches!(tx.recv().await.unwrap(), Event::Online { peer } if *peer.addr.ip() == c && peer.native_info.groups)
+    {
+    }
+    live(&mut rx).await;
+    // The owner and duplicates are ignored. No reply goes back to the member.
+    classic
+        .send(
+            a,
+            &x,
+            None,
+            false,
+            group::other_invite(&id, &[member(&z), member(&x), member(&z)]),
+        )
+        .unwrap();
+    classic
+        .send(
+            a,
+            &x,
+            None,
+            false,
+            group::other_invite(&id, &[member(&z), member(&x)]),
+        )
+        .unwrap();
+    let mut seat = roster(&mut tx).await;
+    while seat.room.member(&z).is_none() {
+        seat = roster(&mut tx).await;
+    }
+    assert_eq!(seat.room.members.len(), 3);
+    assert!(!seat.room.joined(&z));
+    let invited = roster(&mut rx).await;
+    assert_eq!(
+        (invited.state, invited.room.owner.as_str()),
+        (State::Invited, x.as_str())
+    );
+    invitee
+        .edit_room(Edit::Join { id: id.clone() })
+        .await
+        .unwrap();
+    while !seat.room.joined(&z) {
+        seat = roster(&mut tx).await;
+    }
+    owner.stop().await.unwrap();
+    invitee.stop().await.unwrap();
+}
+#[tokio::test]
 #[ignore = "requires loopback UDP 9011/9012"]
 async fn directory_loopback_restart_resync_and_exit() {
     tokio::time::timeout(Duration::from_secs(15), resync())

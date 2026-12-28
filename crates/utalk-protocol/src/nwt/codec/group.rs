@@ -3,7 +3,7 @@ use super::*;
 use std::collections::HashSet;
 use utalk_domain::{Seat, rooms::Member};
 
-pub(super) const TAGS: [&str; 12] = [
+pub(super) const TAGS: [&str; 13] = [
     "X_QGROUP_INVITE",
     "X_QGROUP_INVITE_RSP",
     "X_QGROUP_PUSH_INFO",
@@ -16,6 +16,7 @@ pub(super) const TAGS: [&str; 12] = [
     "X_QGROUP_EXIT",
     "X_QGROUP_KICK",
     "X_QGROUP_SEND_MSG",
+    "X_QGROUP_OTHER_INVITE",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +38,8 @@ pub enum Body {
     Exit,
     Message(u64, Option<String>, Vec<Part>),
     Retrieve(String),
+    /// 3012: a member asks the owner to invite these users.
+    Invite(Vec<Member>),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
@@ -47,6 +50,34 @@ pub struct Frame {
 
 fn uid(s: &str) -> Option<String> {
     wire::device_id(s.as_bytes())
+}
+
+fn members(list: Node) -> Option<Vec<Member>> {
+    let mut seen = HashSet::new();
+    let mut members = Vec::new();
+    for item in list.children().filter(Node::is_element) {
+        if !item.has_tag_name("ID") || members.len() >= 256 {
+            return None;
+        }
+        let id = uid(item.text()?)?;
+        if !seen.insert(id.clone()) {
+            return None;
+        }
+        let nick = item
+            .attribute("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&id);
+        if nick.chars().count() > 128 || nick.chars().any(char::is_control) {
+            return None;
+        }
+        members.push(Member {
+            nick: nick.into(),
+            id,
+            joined: true,
+        });
+    }
+    Some(members)
 }
 
 fn metadata(node: Node, users: Option<Node>) -> Option<Info> {
@@ -60,37 +91,15 @@ fn metadata(node: Node, users: Option<Node>) -> Option<Info> {
     {
         return None;
     }
-    let users = if let Some(list) = users {
-        let mut seen = HashSet::new();
-        let mut members = Vec::new();
-        for item in list.children().filter(Node::is_element) {
-            if !item.has_tag_name("ID") || members.len() >= 256 {
+    let users = match users {
+        Some(list) => {
+            let members = members(list)?;
+            if !members.iter().any(|m| m.id == owner) {
                 return None;
             }
-            let id = uid(item.text()?)?;
-            if !seen.insert(id.clone()) {
-                return None;
-            }
-            let nick = item
-                .attribute("name")
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .unwrap_or(&id);
-            if nick.chars().count() > 128 || nick.chars().any(char::is_control) {
-                return None;
-            }
-            members.push(Member {
-                nick: nick.into(),
-                id,
-                joined: true,
-            });
+            Some(members)
         }
-        if !seen.contains(&owner) {
-            return None;
-        }
-        Some(members)
-    } else {
-        None
+        None => None,
     };
     Some(Info {
         owner,
@@ -129,6 +138,13 @@ pub(super) fn parse(code: u32, root: Node) -> Option<Frame> {
                 None
             },
         )?),
+        3012 => {
+            let users = members(child(root, "USER")?)?;
+            if users.is_empty() {
+                return None;
+            }
+            Body::Invite(users)
+        }
         3011 => {
             let mid = number(field(root, "MSG_ID")?)?;
             match content(root, mid, true)? {
@@ -166,6 +182,15 @@ pub fn response(id: &str, nick: &str, accept: bool) -> Vec<u8> {
 }
 pub fn removed(id: &str, code: u32) -> Vec<u8> {
     encode(code, format!("<RET>10</RET>{}", identifier(id)))
+}
+/// Sent by a member to the owner. Classic 3.4 sends no reply.
+pub fn other_invite(id: &str, users: &[Member]) -> Vec<u8> {
+    let mut body = format!("{}<USER>", identifier(id));
+    for m in users {
+        body.push_str(&format!(r#"<ID name="{}">{}</ID>"#, escape(&m.nick), m.id));
+    }
+    body.push_str("</USER>");
+    encode(3012, body)
 }
 pub fn roster(code: u32, seat: &Seat) -> Vec<u8> {
     let room = &seat.room;
@@ -238,6 +263,50 @@ mod tests {
             matches!(session.receive(&uid,message(&id,52,part)).unwrap().as_slice(),
             [Payload::Group(f)] if f.id==id && matches!(&f.body,Body::Message(52,Some(_),parts) if parts==&expected))
         );
+    }
+    #[test]
+    fn other_invite_round_trips_and_rejects_bad_lists() {
+        let uid = "1".repeat(32);
+        let id = format!("nwt:{}", "2".repeat(32));
+        let mut session = Session {
+            sent: true,
+            chat: true,
+            ..Default::default()
+        };
+        let users = [("3", "王 & 李"), ("4", "4444")].map(|(c, nick)| Member {
+            id: c.repeat(32),
+            nick: nick.into(),
+            joined: true,
+        });
+        let packet = other_invite(&id, &users);
+        // Ignored until the sender advertises Classic groups.
+        assert!(session.receive(&uid, packet.clone()).unwrap().is_empty());
+        session.info.groups = true;
+        assert!(
+            matches!(session.receive(&uid,packet).unwrap().pop(),Some(Payload::Group(f)) if f.id==id && f.code==3012 && f.body==Body::Invite(users.to_vec()))
+        );
+        // Classic 3.4 writes the same shape (FUN_00662920).
+        let raw = |user: &str| {
+            encode(
+                3012,
+                format!(
+                    "<QGROUP_ID>{}</QGROUP_ID><USER>{user}</USER>",
+                    "2".repeat(32)
+                ),
+            )
+        };
+        let one = format!(r#"<ID name="">{}</ID>"#, "3".repeat(32));
+        assert!(
+            matches!(session.receive(&uid,raw(&one)).unwrap().pop(),Some(Payload::Group(f)) if matches!(&f.body,Body::Invite(m) if m.len()==1 && m[0].nick==m[0].id))
+        );
+        for bad in [
+            String::new(),
+            one.repeat(2),
+            "<ID>x</ID>".into(),
+            format!("<NAME>{}</NAME>", "3".repeat(32)),
+        ] {
+            assert!(session.receive(&uid, raw(&bad)).unwrap().is_empty());
+        }
     }
     #[test]
     fn classic_group_wire_is_gated_and_scoped() {

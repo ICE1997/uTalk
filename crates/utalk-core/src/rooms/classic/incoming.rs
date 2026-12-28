@@ -1,7 +1,7 @@
 //! Validate the live sender and group scope before applying a frame.
 use super::{
     current,
-    roster::{change_members, revise, update_members},
+    roster::{add_invitees, change_members, revise, update_members},
     session::group_port,
 };
 use crate::nwt_codec::{
@@ -58,6 +58,18 @@ impl Engine {
                     m.nick = peer.nick;
                 } else {
                     s.room.members.retain(|m| m.id != uid);
+                }
+                change_members(&mut s);
+                self.push_group(&s, true);
+                s
+            }
+            Body::Invite(users) => {
+                let Some(mut s) = old.filter(|s| s.room.owner == me) else {
+                    return;
+                };
+                let online = |id: &str| self.group_peer(id).map(|p| p.nick.clone());
+                if !add_invitees(&mut s, uid, users, online) {
+                    return;
                 }
                 change_members(&mut s);
                 self.push_group(&s, true);

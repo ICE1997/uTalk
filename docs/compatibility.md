@@ -19,7 +19,7 @@ uTalk 通过局域网公告和在线名片更新通讯录。升级保留已保�
 | 1000 名片只要求根元素 `X_HANDSHARK`、`FEATURE`、非空的 `APP` 和 `MSG`、`INFO`，缺任一项则整份忽略。`MAJOR`、`MINOR`、`BUILD`、`NET` 和其余功能项均可缺省 | `FUN_00669cc0` | 高 | 已兼容。uTalk 只要求 `INFO`，缺功能项只关闭对应功能 |
 | 从不读取 `docver`。程序里没有单独的 `docver` 字符串，发出的 41 种文档模板都写 `docver="%u"`，取值 1 | 字符串表，`FUN_00669370` 等 | 高 | 已兼容，加了 `docver` 缺省、为 0、为 2 和非数字的测试 |
 | 功能值是冒号分隔的版本列表。按 `:` 切分，逐项按 `_wtoi` 转整数，丢弃 0 和与上一项相同的值，列表非空即视为支持。本机默认值 `MSG`、`FOLDER_TRAN`、`QGROUP`、`QGROUP_MSG` 为 `1:2`，其余 8 项为 `1`，发出时写成 `2:1` | `FUN_005b9da0`、`FUN_005ba160`（分隔符 0x3a）、`FUN_0043f8b0` | 高 | 已实现 `capability_versions`。`0:1` 视为支持，`0:0`、`abc` 视为不支持 |
-| 需要判断版本时只看列表第一项，即对端写在最前的最高版本。只找到 5 处：`FILE_SHARE`；`OFFLINE_MSG`、`OFFLINE_FILE` 非空才把离线消息和离线文件推给对端；`HIDE_RECORD` 为空时提示对方不支持；普通成员经群主邀请他人时要求群主的 `QGROUP` 第一项大于 1，否则提示群主版本过低 | `FUN_005b8d60`、`FUN_0060bfd0`、`FUN_00516a30`、`FUN_004affc0` | 中。结构体复制后的读取无法逐一追踪 | uTalk 仍按功能有无开关文字、文件、文件夹和群。未实现成员经群主邀请（`X_QGROUP_OTHER_INVITE`） |
+| 需要判断版本时只看列表第一项，即对端写在最前的最高版本。只找到 5 处：`FILE_SHARE`；`OFFLINE_MSG`、`OFFLINE_FILE` 非空才把离线消息和离线文件推给对端；`HIDE_RECORD` 为空时提示对方不支持；普通成员经群主邀请他人时要求群主的 `QGROUP` 第一项大于 1，否则提示群主版本过低 | `FUN_005b8d60`、`FUN_0060bfd0`、`FUN_00516a30`、`FUN_004affc0` | 中。结构体复制后的读取无法逐一追踪 | uTalk 仍按功能有无开关文字、文件、文件夹和群。uTalk 作群主时处理成员代邀 3012，见下方「内网通成员代邀」 |
 | `MSG`、`FILE_TRAN`、`FOLDER_TRAN`、`QGROUP_MSG` 只保存，没找到读取，经典版不据此拒收 | 对端功能表 +0x288 起，`FUN_005b90a0` 写入 | 中 | 无需改动 |
 | `MAJOR`、`MINOR`、`BUILD` 按字符串保存，只用于显示 `%s.%s.%s`，没找到数值比较 | `FUN_005b90a0`、`FUN_004afc70` | 中 | 无需改动 |
 | 连接建立后对端处于状态 1，经典版先发自己的名片。收到对端名片后转为状态 2，随即回 1018 READY。其余文档的处理函数只检查状态 2，不在状态 2 就断开连接。READY 不改变状态，经典版不要求对端发 READY | `FUN_005bd4c0`、`FUN_005bdd30`、`FUN_0060fbe0`（类型 0x3fa）、`FUN_005bde30` 等，断开为 `FUN_006135e0` | 中高 | 已实现：收到有效名片 6 秒后仍无 READY，按已就绪处理，不再超时断开 |
@@ -44,8 +44,44 @@ uTalk 通过局域网公告和在线名片更新通讯录。升级保留已保�
 - 是否真有旧版不发 READY、缺功能项、缺 `MAJOR` 或使用不同的偏移 8 值。目前只能确定 3.4.3055 会接受这些情况。
 - 旧版用 TCP 端口（偏移 26）还是 ENet 端口（偏移 28）建立会话。3.4.3055 只要求其一非 0。uTalk 仍只用偏移 26 且要求为 9012。
 - 旧版是否使用其他 UDP 端口、其他 XTEA 密钥或明文图文。3.4.3055 中没有相关分支。
-- `QGROUP` 版本 1 的群主能否处理成员邀请。uTalk 声明 `2:1` 但不处理 `X_QGROUP_OTHER_INVITE`，经典版成员经 uTalk 群主邀请他人时可能没有回应，待实测。
 - `LAN_UPDATE` 和 `LAN_UPDATE_HTTP_PORT` 是否用于旧版从新版对端升级。只确认了从服务器取 `UpdateVersion.xml` 的路径，uTalk 不声明此功能。
+
+## 2026-12-28 内网通成员代邀（3012）
+
+对经典版 3.4.3055（`BCC48A1B`）的只读静态分析，尚未实测。
+
+**成员端。** 群成员点「邀请」时（`FUN_00447f20`、`FUN_005103b0`），自己不是群主才走代邀，先由 `FUN_004affc0` 检查：
+
+1. 群主离线：提示 `IDS_QGROUP_INVITE_MASTER_OFFLINE_TIPS`。
+2. 群主名片 `QGROUP` 第一项不大于 1：提示 `IDS_QGROUP_INVITE_MASTER_VERSION_TIPS`。
+3. 群资料 `QGROUP_ALLOW_OTHER_ADD` 非 0：提示 `IDS_QGROUP_INVITE_MASTER_ALLOW_TIPS`。该字段非 0 表示禁止代邀，群主端同样据此拒绝。
+4. 否则打开选人窗口，选定后 `CQGroupMgr::OtherInvite`（`FUN_00616ba0`）向群主发一次 3012，群主离线时只写日志。
+
+报文由 `FUN_00662920` 组装：
+
+```xml
+<X_QGROUP_OTHER_INVITE docver="1"><QGROUP_ID>群标识</QGROUP_ID><USER><ID name="昵称">设备标识</ID>…</USER></X_QGROUP_OTHER_INVITE>
+```
+
+程序中没有 3012 的应答模板，成员端也不等待、不重试、无超时提示。结果只能从群主随后推送的名单看出。
+
+**群主端。** `FUN_00662d40` 解析后经事件交给 `CQGroupMgr::OnQGroupOtherInvite`（`FUN_00618c40`）。要求本机是群主，发送者在群内，`QGROUP_ALLOW_OTHER_ADD` 为 0。满足后直接调用群主自己的 `CQGroupMgr::Invite`（`FUN_006163a0`，经 `FUN_004da130` 绑定），不询问群主。`Invite` 跳过离线和已在群内的用户，给其余用户发 3000 邀请，两个版本号各加 1 并向成员推送名单。
+
+**uTalk 的处理。** uTalk 声明 `QGROUP` 为 `2:1`，群资料里 `QGROUP_ALLOW_OTHER_ADD` 固定为 0，所以经典版成员会发 3012。uTalk 作群主时按经典版规则处理：
+
+- 只接受已加入成员发来、群名单已同步的请求。
+- 跳过群主、已在群内或待确认的用户、离线或不支持原生群的用户。群满 32 人后不再添加。
+- 昵称取自本机通讯录，不用请求里的 `name`。
+- 新用户按待确认成员加入名单，与群主自己邀请相同：向其发 3000，向已加入成员推送 3003。对方确认后才算入群。
+- 不回包，界面无新增提示，群主在成员列表里看到待确认成员。
+
+uTalk 不提供禁止代邀的开关，也不发 3012。uTalk 作成员时仍只能由群主邀请他人。
+
+**复测。**
+
+1. `cargo test --locked -p utalk-protocol --lib nwt::codec::group` 检查报文解析和拒收，`cargo test --locked -p utalk-core --lib rooms::classic::roster` 检查准入规则。
+2. 在可绑定 127.0.0.1–3 的环境（Linux 或容器）运行 `cargo test --locked -p utalk-core --lib directory_loopback_classic_member_invite -- --ignored --test-threads=1`。模拟经典版成员发 3012，检查被邀请的 uTalk 端收到邀请并加入。
+3. 实机：uTalk 群主 192.0.2.10，经典版成员 192.0.2.20 和 192.0.2.30。uTalk 建群只邀请 192.0.2.20，对方加入。192.0.2.20 在群资料里点「邀请」，选 192.0.2.30。预期不出现版本或权限提示，192.0.2.30 弹出入群邀请，uTalk 成员列表出现待确认的 192.0.2.30，接受后三方名单均为 3 人。让 192.0.2.30 离线后重试，预期没有任何变化。
 
 ## 2026-12-28 内网通文件夹反向连接、会话保活与群卡片继续
 
