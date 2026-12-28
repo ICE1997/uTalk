@@ -137,7 +137,7 @@ export function App() {
                   role="status"
                   className="m-auto text-sm text-muted-foreground"
                 >
-                  正在打开会话…
+                  加载中…
                 </span>
               }
             >
@@ -193,7 +193,7 @@ export function App() {
             }
           >
             {library ? (
-              <Suspense fallback={<span role="status">正在加载记录…</span>}>
+              <Suspense fallback={<span role="status">加载中…</span>}>
                 <Library
                   starred={view === "stars"}
                   open={(key, id) => {
@@ -209,7 +209,7 @@ export function App() {
                 <Transfers thread={fileKey} recovery={recoveryOnly} />
               </Suspense>
             ) : settings ? (
-              <Suspense fallback={<span role="status">正在加载设置…</span>}>
+              <Suspense fallback={<span role="status">加载中…</span>}>
                 <Preferences
                   addContact={view === "addresses"}
                   locate={locate}

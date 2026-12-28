@@ -241,7 +241,7 @@ export function Contacts({
       )}
       {warning && (
         <p className="pending-warning" role="alert">
-          部分待发送记录暂时不可用
+          部分待发记录不可用
         </p>
       )}
       <section
@@ -265,7 +265,7 @@ export function Contacts({
                       : "暂无会话"
                     : f.favorite || selectedGroup || f.presence !== "全部"
                       ? "没有符合条件的联系人"
-                      : "暂无联系人，可刷新或手动添加"}
+                      : "暂无联系人"}
             </Empty>
           )
         ) : !grouped ? (

@@ -254,7 +254,7 @@ test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
     await page.getByLabel("联系人列表").getByText(name).click();
     await click("联系人资料");
     await click("置顶会话");
-    await click("保存资料");
+    await click("保存");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
   }
   await click("会话");

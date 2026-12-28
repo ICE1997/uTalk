@@ -82,9 +82,7 @@ export function HistoryDate({ thread, at }: { thread: string; at?: number }) {
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>按日期跳转</DialogTitle>
-            <DialogDescription>
-              按本机日期定位消息，箭头会跳过没有记录的日子。
-            </DialogDescription>
+            <DialogDescription>箭头跳过无记录的日期</DialogDescription>
           </DialogHeader>
           <div className="flex items-center gap-2">
             <Button
