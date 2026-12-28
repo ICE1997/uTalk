@@ -50,6 +50,30 @@ test("全局文件检索、收藏、定位、复制、多选与转发确认", as
   );
 });
 
+test("全局搜索边输入边查找，结果不闪成空白或“未找到”", async (t) => {
+  const { page } = await screen(t);
+  await page.keyboard.press("Control+k");
+  const box = page.getByRole("searchbox", { name: "全局搜索" });
+  await box.waitFor();
+  await page.evaluate(() => {
+    window.flashes = [];
+    new MutationObserver(() => {
+      const text = document.querySelector(".palette")?.textContent ?? "";
+      if (/未找到匹配的内容|查找中/.test(text)) window.flashes.push(text);
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+  await box.pressSequentially("周五可以", { delay: 60 });
+  await page.locator(".result-row").first().waitFor();
+  await box.press("End");
+  await box.pressSequentially("发", { delay: 60 });
+  await page.waitForTimeout(400);
+  assert.deepEqual(await page.evaluate(() => window.flashes), []);
+});
+
 test("导出、免打扰、删除确认与移除会话", async (t) => {
   const { page, click, entry, menu } = await screen(t);
   await click("会话设置");

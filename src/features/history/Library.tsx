@@ -1,5 +1,5 @@
 import { messageApi, type SearchHit } from "@/api/messages";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   Search,
@@ -51,6 +51,10 @@ function Results({
   const [more, setMore] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The query the shown hits belong to. Old hits stay up while the next
+  // search runs, so typing doesn't flash "no results" between keystrokes.
+  const [shown, setShown] = useState<string | null>(null);
+  const seq = useRef(0);
   const contactQuery =
     !starred && (kind === "all" || kind === "contacts") ? query : "";
   const match = useContactSearch(contactQuery);
@@ -59,6 +63,7 @@ function Results({
     [contactQuery, match, peers],
   );
   async function search(before?: number) {
+    const run = ++seq.current;
     setBusy(true);
     setError("");
     try {
@@ -70,16 +75,24 @@ function Results({
           files: kind === "all" ? null : kind === "files",
         },
       });
+      if (run !== seq.current) return;
       setHits((old) => (before ? [...old, ...page.hits] : page.hits));
       setMore(page.next);
+      setShown(query);
     } catch (e) {
-      setError(String(e));
+      if (run === seq.current) setError(String(e));
     } finally {
-      setBusy(false);
+      if (run === seq.current) setBusy(false);
     }
   }
   useEffect(() => {
-    if (kind === "contacts" || (!query && !starred) || !isTauri()) return;
+    if (kind === "contacts" || (!query && !starred) || !isTauri()) {
+      seq.current++;
+      setHits([]);
+      setMore(null);
+      setShown(query);
+      return;
+    }
     const timer = setTimeout(() => void search(), query ? 150 : 0);
     return () => clearTimeout(timer);
   }, [query, kind, starred]);
@@ -195,7 +208,7 @@ function Results({
           {error}
         </p>
       )}
-      {!error && !contacts.length && !hits.length && !busy && (
+      {!error && !contacts.length && !hits.length && shown === query && (
         <div className="library-empty">
           <Star />
           {starred && !query
@@ -203,12 +216,12 @@ function Results({
             : "未找到匹配的内容"}
         </div>
       )}
-      {(busy || more !== null) && (
+      {more !== null && shown === query && (
         <Button
           variant="ghost"
           className="w-full"
           disabled={busy}
-          onClick={() => more !== null && search(more)}
+          onClick={() => search(more)}
         >
           {busy ? "查找中…" : "加载更多结果"}
         </Button>
@@ -224,6 +237,7 @@ export function Library({
   starred: boolean;
   open: (key: string, id?: number) => void;
 }) {
+  const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<Kind>("all");
   const field = (
@@ -232,8 +246,14 @@ export function Library({
       type="search"
       aria-label={starred ? "搜索收藏" : "全局搜索"}
       placeholder={starred ? "搜索" : "搜索联系人、消息、文件"}
-      value={query}
-      onChange={(e) => setQuery(e.target.value)}
+      value={text}
+      // Pinyin typed into an IME isn't a query yet: search on commit.
+      onChange={(e) => {
+        setText(e.target.value);
+        if (!(e.nativeEvent as InputEvent).isComposing)
+          setQuery(e.target.value);
+      }}
+      onCompositionEnd={(e) => setQuery(e.currentTarget.value)}
     />
   );
   return (
@@ -287,7 +307,7 @@ export function Library({
           ))}
       </div>
       <Results
-        key={JSON.stringify([kind, query.trim()])}
+        key={kind}
         kind={kind}
         query={query.trim()}
         starred={starred}
