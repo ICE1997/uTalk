@@ -57,6 +57,8 @@ struct Gate {
 pub struct Vault {
     pub device: Identity,
     pub bot: Identity,
+    /// Seals this vault's records and, for the MCP host, the grant registry.
+    pub protection: Arc<protection::Protection>,
     path: PathBuf,
     inner: Arc<Mutex<StateData>>,
     gate: Arc<Gate>,
@@ -114,10 +116,10 @@ impl StateData {
     }
 }
 impl Vault {
-    pub fn open(dir: &Path) -> io::Result<Self> {
+    pub fn open(dir: &Path, protection: Arc<protection::Protection>) -> io::Result<Self> {
         let path = dir.join("privacy.dat");
         let settings: Settings = if path.try_exists()? {
-            serde_json::from_slice(&protection::crypt(&std::fs::read(&path)?, DOMAIN, false)?)?
+            serde_json::from_slice(&protection.crypt(&std::fs::read(&path)?, DOMAIN, false)?)?
         } else {
             Settings::default()
         };
@@ -133,8 +135,9 @@ impl Vault {
         };
         state.publish();
         Ok(Self {
-            device: protection::identity(dir, "device.key")?,
-            bot: protection::identity(dir, "echo.key")?,
+            device: protection.identity(dir, "device.key")?,
+            bot: protection.identity(dir, "echo.key")?,
+            protection,
             path,
             inner: Arc::new(Mutex::new(state)),
             gate,
@@ -206,7 +209,7 @@ impl Vault {
         let bytes = Zeroizing::new(serde_json::to_vec(&settings).map_err(err)?);
         protection::save(
             &self.path,
-            &protection::crypt(&bytes, DOMAIN, true).map_err(err)?,
+            &self.protection.crypt(&bytes, DOMAIN, true).map_err(err)?,
             true,
         )
         .map_err(err)?;
@@ -420,7 +423,11 @@ mod tests {
     #[test]
     fn pin_locks_on_timeout_and_restart_and_limits_failed_attempts() {
         let dir = tempfile::tempdir().unwrap();
-        let v = Vault::open(dir.path()).unwrap();
+        let v = Vault::open(
+            dir.path(),
+            protection::Protection::prepare(dir.path()).unwrap(),
+        )
+        .unwrap();
         assert!(hash("short").is_err());
         v.change(|s| {
             s.minutes = 1;
@@ -443,7 +450,11 @@ mod tests {
         assert!(v.is_locked());
         assert!(read().is_none());
         assert!(v.locked());
-        let reopened = Vault::open(dir.path()).unwrap();
+        let reopened = Vault::open(
+            dir.path(),
+            protection::Protection::prepare(dir.path()).unwrap(),
+        )
+        .unwrap();
         assert!(reopened.locked());
         assert!(reopened.is_locked());
         assert!(reopened.verify_pin("000000", |_| ()).is_err());
@@ -455,7 +466,11 @@ mod tests {
     #[test]
     fn guard_state_does_not_wait_for_the_vault_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let v = Vault::open(dir.path()).unwrap();
+        let v = Vault::open(
+            dir.path(),
+            protection::Protection::prepare(dir.path()).unwrap(),
+        )
+        .unwrap();
         assert!(!v.is_locked());
         let held = v.inner.lock().unwrap();
         // A PIN check or settings write holding the lock must not block IPC.

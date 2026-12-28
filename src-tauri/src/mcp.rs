@@ -12,15 +12,15 @@ use utalk_storage::{History, journal::Notice};
 
 pub use utalk_mcp_host::Bridge;
 
-struct Protection;
+struct Sealer(Arc<protection::Protection>);
 
-impl Seal for Protection {
+impl Seal for Sealer {
     fn seal(&self, data: &[u8], purpose: &[u8]) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
-        protection::crypt(data, purpose, true)
+        self.0.crypt(data, purpose, true)
     }
 
     fn open(&self, data: &[u8], purpose: &[u8]) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
-        protection::crypt(data, purpose, false)
+        self.0.crypt(data, purpose, false)
     }
 }
 
@@ -34,7 +34,7 @@ pub fn open(dir: &Path, db: History, vault: &Vault, handoffs: utalk_service::Han
             db,
             handoffs,
             access: Box::new(vault.mcp_access()),
-            seal: Box::new(Protection),
+            seal: Box::new(Sealer(vault.protection.clone())),
             bot: vault.bot.fingerprint(),
             relocate,
         },

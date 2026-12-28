@@ -42,8 +42,8 @@ fn open_data(dir: &Path) -> Result<(History, security::Vault), String> {
         .map_err(|e| {
             format!("无法打开聊天记录（history.sqlite3）。{e}\n请确认磁盘空间充足，且没有其他程序占用该文件。")
         })?;
-    let vault = protection::prepare(dir)
-        .and_then(|()| security::Vault::open(dir))
+    let vault = protection::Protection::prepare(dir)
+        .and_then(|protection| security::Vault::open(dir, protection))
         .map_err(|e| {
             format!(
                 "无法读取本机加密数据。{e}\n\n\
