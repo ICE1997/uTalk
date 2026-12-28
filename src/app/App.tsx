@@ -1,11 +1,12 @@
 import { Titlebar } from "./Titlebar";
+import { preloadable, preloadSplitModules } from "@/lib/preload";
 import { ContactPage } from "@/features/contacts/ContactEditor";
 import { composeIntent } from "@/lib/composeIntent";
 import { isMac } from "@/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { Reminders } from "@/features/history/Reminders";
 import { Portrait, loadPortrait } from "@/features/settings/OwnCard";
-import { lazy, Suspense, useState, useEffect, useRef } from "react";
+import { Suspense, useState, useEffect, useRef } from "react";
 import {
   Star,
   ArrowDownUp,
@@ -32,16 +33,18 @@ import { useTransferTime } from "@/features/transfers/useTransferTime";
 import { selectInvited, selectUnread } from "./navigation";
 import bubbles from "@/bubbles.svg";
 
-const Conversation = lazy(async () => ({
-  default: (await import("@/features/chat/Conversation")).Conversation,
-}));
-const Preferences = lazy(async () => ({
-  default: (await import("@/features/settings/Preferences")).Preferences,
-}));
-const Library = lazy(async () => ({
-  default: (await import("@/features/history/Library")).Library,
-}));
-const Transfers = lazy(() => import("@/features/transfers/TransferCenter"));
+const Conversation = preloadable(
+  async () => (await import("@/features/chat/Conversation")).Conversation,
+);
+const Preferences = preloadable(
+  async () => (await import("@/features/settings/Preferences")).Preferences,
+);
+const Library = preloadable(
+  async () => (await import("@/features/history/Library")).Library,
+);
+const Transfers = preloadable(
+  async () => (await import("@/features/transfers/TransferCenter")).default,
+);
 
 function SelfCard({ open }: { open: () => void }) {
   useEffect(loadPortrait, []);
@@ -196,6 +199,8 @@ export function App() {
   const tab = useSession((s) => s.tab);
   const unreadJump = useSession((s) => s.unreadJump);
   const error = useSession((s) => s.error);
+  // Fetch dialogs and pages after the first screen, so first opens are instant.
+  useEffect(preloadSplitModules, []);
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {

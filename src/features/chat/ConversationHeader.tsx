@@ -1,4 +1,5 @@
 import { Pinned, Schedule } from "@/features/history/Reminders";
+import { preloadable } from "@/lib/preload";
 import {
   RecoveryHint,
   ContactHint,
@@ -20,7 +21,7 @@ import {
 import { RoomPanel } from "@/features/groups/RoomActions";
 import { joined, groupType, groupStatus } from "@/features/groups/rooms";
 import { Popup, ImagePolicy, ConfirmAction } from "./ChatActions";
-import { lazy, Suspense, useRef, useState } from "react";
+import { Suspense, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
 import {
@@ -201,7 +202,7 @@ export function ConversationHeader({
   );
 }
 
-const Outbox = lazy(() => import("./Outbox"));
+const Outbox = preloadable(async () => (await import("./Outbox")).default);
 
 export function ConversationNotices({
   contact,

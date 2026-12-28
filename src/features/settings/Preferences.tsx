@@ -1,5 +1,6 @@
 import { settingsApi, type Settings } from "@/api/settings";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { preloadable } from "@/lib/preload";
+import { Suspense, useEffect, useState } from "react";
 import { SettingsNavigation, SettingsPage } from "./SettingsPage";
 import type { NetworkPage } from "./NetworkPanel";
 import {
@@ -37,13 +38,13 @@ import { Separator } from "@/components/ui/separator";
 import { useSession } from "@/stores/session";
 import { isMac, tray } from "@/lib/platform";
 
-const NetworkPanel = lazy(async () => ({
-  default: (await import("./NetworkPanel")).NetworkPanel,
-}));
-const Security = lazy(async () => ({
-  default: (await import("./Security")).Security,
-}));
-const McpPanel = lazy(() => import("@/features/mcp/McpPanel"));
+const NetworkPanel = preloadable(
+  async () => (await import("./NetworkPanel")).NetworkPanel,
+);
+const Security = preloadable(async () => (await import("./Security")).Security);
+const McpPanel = preloadable(
+  async () => (await import("@/features/mcp/McpPanel")).default,
+);
 
 const options = [
   {

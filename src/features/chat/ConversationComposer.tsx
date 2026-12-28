@@ -1,16 +1,19 @@
 import { transferApi } from "@/api/transfers";
+import { preloadable } from "@/lib/preload";
 import { messageApi } from "@/api/messages";
 import { outboxApi } from "@/api/outbox";
 import { X } from "lucide-react";
 import { states, localRoom, waitingForOwner } from "@/features/groups/rooms";
 import { blocksOf, useDrafts } from "@/stores/drafts";
 import { lengthError, sameRecipient, needsQueue } from "./attachments/delivery";
-import { lazy, Suspense, useMemo, useEffect, useState } from "react";
+import { Suspense, useMemo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
 import { useSession, canText, peerInfo, displayName } from "@/stores/session";
 
-const Composer = lazy(() => import("./Attachments"));
+const Composer = preloadable(
+  async () => (await import("./Attachments")).default,
+);
 function ReplyImage({ uid }: { uid: string }) {
   const [url, set] = useState("");
   useEffect(() => {

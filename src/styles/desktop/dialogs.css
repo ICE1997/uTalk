@@ -815,3 +815,20 @@
     padding-right: 64px;
   }
 }
+
+/* Design: 文件传输 toolbar — search, direction and 图片 share one field look. */
+.archive-search input,
+.archive-search select,
+.archive-search > [data-slot="button"] {
+  height: 34px;
+  border-radius: 10px;
+}
+.archive-search select {
+  background-color: transparent;
+  border-color: var(--color-border);
+  font-size: 13px;
+}
+.archive-search > [data-slot="button"][aria-pressed="false"] {
+  border-color: var(--color-border);
+  background: transparent;
+}

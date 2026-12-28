@@ -1,11 +1,11 @@
 import { Select } from "@/components/ui/select";
+import { preloadable } from "@/lib/preload";
 import { usePinnedRows } from "@/components/shared/PaneControls";
 import { useAppearance } from "@/stores/appearance";
 import { RoomForm } from "@/features/groups/RoomActions";
 import { ContactSummary } from "./ContactSummary";
 import { useDrafts, type Draft } from "@/stores/drafts";
 import {
-  lazy,
   memo,
   Suspense,
   useDeferredValue,
@@ -46,7 +46,9 @@ import type { ReactNode } from "react";
 import type { Contact } from "@/types/session";
 import { displayName, useSession } from "@/stores/session";
 
-const Outbox = lazy(() => import("@/features/chat/Outbox"));
+const Outbox = preloadable(
+  async () => (await import("@/features/chat/Outbox")).default,
+);
 const collate = new Intl.Collator("zh-CN", { numeric: true });
 const filters = [
   ["全部", "全部会话"],
