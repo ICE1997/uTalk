@@ -215,6 +215,7 @@ fn main() {
             chat::export_chat,
             timeline::threads,
             timeline::history,
+            timeline::relocations,
             outbox::queued_texts,
             outbox::queued_thread_keys,
             outbox::queued_files,

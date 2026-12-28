@@ -33,6 +33,7 @@ export type { Profile } from "./Profile";
 export type { QueuedFile } from "./QueuedFile";
 export type { QueuedItem } from "./QueuedItem";
 export type { Relocated } from "./Relocated";
+export type { Relocation } from "./Relocation";
 export type { ReplyRef } from "./ReplyRef";
 export type { ReplySnippet } from "./ReplySnippet";
 export type { Room } from "./Room";
