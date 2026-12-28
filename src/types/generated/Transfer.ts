@@ -40,6 +40,12 @@ export type Transfer = {
    * 本机已把这次中断交还给待发任务，历史记录不再单独提示重试。
    */
   outbox_managed?: boolean;
+  /**
+   * 内网通「主动发送」: the sender asked the receiver to take a pending
+   * file or folder without confirmation (1010/1014 OP 2). Set on both
+   * sides while the invitation waits.
+   */
+  pushed?: boolean;
   items: number;
   items_done: number;
   stage: TransferStage;

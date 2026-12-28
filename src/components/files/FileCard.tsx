@@ -40,12 +40,26 @@ export function FileCard({
       ),
   );
   const online = useSession((s) => !!s.peers[thread]?.online);
+  const pushAllowed = useSession(
+    (s) =>
+      !!s.peers[thread]?.online && !!s.peers[thread]?.native_info?.active_send,
+  );
   const { busy, error, saved, run } = useFileCommand(item);
   const { stage, file, done, outgoing } = item;
   const groupUpload = outgoing && thread.startsWith("room:");
   const ask = stage === "waiting" && !outgoing;
   const delivered = compact && deliveredImage(item);
   const active = inProgress(item) && !delivered;
+  // 内网通「主动发送」: the receiver takes the file without confirming.
+  const canPush =
+    pushAllowed &&
+    !thread.startsWith("room:") &&
+    outgoing &&
+    stage === "waiting" &&
+    !item.pushed &&
+    !moved &&
+    !item.group_share &&
+    (item.folder || !file.image);
   const { label, imageConfirmed, unconfirmedGroupImage } = fileStatus(item);
   const image = isImage(item);
   const { Icon, kind } = fileKind(item);
@@ -107,6 +121,16 @@ export function FileCard({
             onClick={() => run("pause_file")}
           >
             {item.paused ? "继续" : "暂停"}
+          </Button>
+        )}
+        {canPush && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => run("push_file")}
+          >
+            主动发送
           </Button>
         )}
         {active && !ask && !groupUpload && (

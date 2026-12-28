@@ -17,7 +17,7 @@ import {
 export { BATCH_LIMIT, selectable } from "./batchTargets";
 export { TransferBatch } from "./TransferBatch";
 
-const defaults: Limits = { parallel: 3, uploadKib: 0, downloadKib: 0 };
+const defaults = { parallel: 3, uploadKib: 0, downloadKib: 0 };
 
 function LimitsForm({ close }: { close: () => void }) {
   const [values, set] = useState<Limits | null>(null);
@@ -111,7 +111,8 @@ function LimitsForm({ close }: { close: () => void }) {
           type="button"
           variant="ghost"
           disabled={busy}
-          onClick={() => set(defaults)}
+          // 允许对方主动发送 lives in 设置 → 桌面与文件 and keeps its value.
+          onClick={() => values && set({ ...values, ...defaults })}
         >
           恢复默认
         </Button>

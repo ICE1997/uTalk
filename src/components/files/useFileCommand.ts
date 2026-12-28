@@ -6,6 +6,7 @@ export type FileCommand =
   | "accept_file"
   | "pause_file"
   | "cancel_file"
+  | "push_file"
   | "reveal"
   | "save_copy"
   | "retry_group_file"
@@ -39,6 +40,9 @@ export function useFileCommand(item: Transfer) {
           break;
         case "cancel_file":
           await transferApi.cancel({ uid });
+          break;
+        case "push_file":
+          await transferApi.push({ uid });
           break;
         case "retry_group_file":
           await transferApi.retryGroupFile({ uid });

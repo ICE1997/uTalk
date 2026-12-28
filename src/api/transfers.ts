@@ -33,6 +33,7 @@ export const transferApi = {
   retry: command<FileRef & { key: string }>("retry_file"),
   receiveAgain: command<FileRef>("receive_again"),
   cancel: command<FileRef>("cancel_file"),
+  push: command<FileRef>("push_file"),
   pause: command<FileRef & { paused: boolean }>("pause_file"),
   accept: command<FileRef & { collision: string; saveAs?: boolean }>(
     "accept_file",
