@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "NetworkPrefs"))]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     pub native_only: bool,
@@ -30,6 +32,7 @@ impl Default for Preferences {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TransferLimits {
     pub parallel: u8,

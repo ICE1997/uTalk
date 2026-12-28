@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::net::SocketAddrV4 as Addr;
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Client {
     #[serde(rename = "IPMsg")]
     IpMsg,
@@ -10,6 +11,7 @@ pub enum Client {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Charset {
     Gbk,
     Utf8,
@@ -17,6 +19,7 @@ pub enum Charset {
 
 /// Self-reported Classic metadata. It never grants online or sending capabilities.
 #[derive(Clone, Debug, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct NativeInfo {
     pub signature: String,
@@ -25,8 +28,10 @@ pub struct NativeInfo {
     // A dual-stack peer keeps encrypted direct messaging. Its Classic
     // transfer endpoints are usable only within a validated group.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub group_port: Option<u16>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub group_folder_port: Option<u16>,
     pub groups: bool,
     pub status: Option<NativeStatus>,
@@ -36,6 +41,7 @@ pub struct NativeInfo {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum NativeStatus {
     Available,
@@ -45,6 +51,7 @@ pub enum NativeStatus {
 }
 
 #[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Peer {
     #[serde(default)]
     pub discovery_only: bool,

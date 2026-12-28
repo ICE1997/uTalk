@@ -19,6 +19,8 @@ pub(crate) struct Authorization {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "RoomTextTask"))]
 pub struct Task {
     pub key: String,
     pub id: i64,

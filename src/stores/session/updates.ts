@@ -14,9 +14,10 @@ function withTransfer(
 ) {
   if (!message.transfer) return current;
   const { id, transfer: item, details, at } = message;
-  return [{ id, key, item, details, at }, ...current].filter(
-    (record, index) => index < 100 || activeRecord(record),
-  );
+  return [
+    { id, key, item, details: details ?? undefined, at },
+    ...current,
+  ].filter((record, index) => index < 100 || activeRecord(record));
 }
 
 export function reviseMessage(

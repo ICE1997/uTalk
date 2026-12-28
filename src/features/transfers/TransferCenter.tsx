@@ -110,7 +110,7 @@ function GroupProgress({
   return (
     <div className="group-task">
       <div className="flex flex-wrap items-center gap-2">
-        <DeliveryInfo m={{ transfer: item, details: row.details }} />
+        <DeliveryInfo m={{ transfer: item, details: row.details ?? null }} />
         {active.length > 0 && <span>{active.length} 人进行中</span>}
         {waiting > 0 && <span>{waiting} 人等待上线</span>}
         {failed > 0 && (

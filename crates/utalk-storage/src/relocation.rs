@@ -6,6 +6,7 @@ use std::net::SocketAddrV4;
 use utalk_domain::Peer;
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Relocated {
     pub profile: Option<Profile>,
     pub muted: bool,

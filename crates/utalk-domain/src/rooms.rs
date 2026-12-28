@@ -8,12 +8,14 @@ pub fn label(s: &str, max: usize) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Member {
     pub id: String,
     pub nick: String,
     pub joined: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Room {
     pub id: String,
     pub owner: String,
@@ -45,6 +47,8 @@ impl Room {
     }
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "SeatState"))]
 #[serde(rename_all = "camelCase")]
 pub enum State {
     Active,
@@ -54,6 +58,8 @@ pub enum State {
     Closed,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ReplySnippet"))]
 pub struct Snippet {
     pub id: String,
     pub author: String,
@@ -87,6 +93,7 @@ impl Post {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TransferSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -96,6 +103,7 @@ pub struct TransferSummary {
     pub repeated: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Delivery {
     /// This recipient gets an individual invitation, not a downloadable card.
     #[serde(default)]
@@ -109,6 +117,8 @@ pub struct Delivery {
     pub route: Option<(Addr, u64)>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "PostDetails"))]
 pub struct Details {
     /// One Classic document can render as several local rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]

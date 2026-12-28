@@ -7,6 +7,7 @@ use std::fmt;
 /// A closed set: add a code only when a command produces it and the window
 /// has a reason to tell it apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
     /// The app is locked; unlock first.
@@ -29,6 +30,7 @@ pub enum ErrorCode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CommandError {
     pub code: ErrorCode,
     pub message: String,

@@ -6,12 +6,16 @@ mod calendar;
 
 pub use utalk_domain::ReplyRef;
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "SearchHit"))]
 pub struct Hit {
     pub key: String,
     pub message: Message,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "SearchFilter", optional_fields = nullable))]
 #[serde(default)]
 pub struct Search {
     pub query: String,
@@ -24,6 +28,7 @@ pub struct Search {
 pub const SCAN_WINDOW: i64 = 5000;
 
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SearchPage {
     pub hits: Vec<Hit>,
     /// Pass as `before` to continue; `None` when nothing older remains.
@@ -31,6 +36,7 @@ pub struct SearchPage {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Change {
     Star { ids: Vec<i64>, value: bool },

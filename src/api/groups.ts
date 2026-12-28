@@ -1,6 +1,7 @@
 import { command, query } from "./transport";
 import type { Peer } from "@/types/session";
 import type { Seat } from "@/types/rooms";
+import type { RoomTextTask } from "@/types/generated";
 import type { RoomTarget, Origin } from "./messages";
 type Edit =
   | ({
@@ -12,11 +13,9 @@ type Edit =
   | { action: "join" | "leave"; id: string };
 type RoomMessage = { key: string; id: number };
 type Recipients = RoomMessage & { members: string[] };
-export type RoomTask = RoomMessage & {
-  nick: string;
-  member: string;
+/** A member's group text awaiting a retry. The desktop sends `status` as text. */
+export type RoomTask = Omit<RoomTextTask, "status"> & {
   status: "offline" | "failed";
-  auto_until: number;
 };
 export const groupApi = {
   rooms: query<Seat[]>("room_list"),

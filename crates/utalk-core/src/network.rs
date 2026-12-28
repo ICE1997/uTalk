@@ -5,6 +5,8 @@ use serde::Serialize;
 use std::{collections::HashSet, io, net::Ipv4Addr};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "Adapter"))]
 pub struct Interface {
     pub id: String,
     pub name: String,

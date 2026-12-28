@@ -29,6 +29,8 @@ utalk-mcp-host = { path = "crates/utalk-mcp-host" }
 tokio = { version = "1", features = ["net", "fs", "io-util", "sync", "rt-multi-thread", "macros", "time"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+# TypeScript bindings for IPC types, behind each crate's `ts` feature.
+ts-rs = { version = "12", features = ["no-serde-warnings"] }
 
 [profile.dev]
 debug = 0

@@ -7,8 +7,13 @@ publish.workspace = true
 [build-dependencies]
 tauri-build = {version = "2", features = [] }
 
+[features]
+# Exports the IPC types to TypeScript: pnpm gen:types
+ts = ["dep:ts-rs", "utalk-domain/ts", "utalk-core/ts", "utalk-storage/ts"]
+
 [dependencies]
 utalk-domain.workspace = true
+ts-rs = { workspace = true, optional = true }
 utalk-mcp-host.workspace = true
 utalk-service = { workspace = true, features = ["history"] }
 argon2 = "0.5"

@@ -31,6 +31,8 @@ struct Settings {
     verifier: Option<String>,
 }
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "SecurityInfo"))]
 pub struct Info {
     fingerprint: String,
     policy: Policy,

@@ -5,12 +5,14 @@ use sqlx::Row;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Phrase {
     pub id: i64,
     pub category: String,
     pub body: String,
 }
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Mark {
     pub key: String,
     pub id: i64,
@@ -21,6 +23,7 @@ pub struct Mark {
     pub action: Option<String>,
 }
 #[derive(Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Marker {
     FinishAction,

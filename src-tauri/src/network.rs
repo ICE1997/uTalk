@@ -39,6 +39,8 @@ struct Recovery {
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "LinkStatus"))]
 pub struct Status {
     profiles: bool,
     nwt: bool,
@@ -48,6 +50,8 @@ pub struct Status {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "NetworkInfo"))]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
     prefs: Preferences,

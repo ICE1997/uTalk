@@ -1,16 +1,19 @@
 import type { ErrorCode } from "@/types/errors";
 export type { ErrorCode } from "@/types/errors";
 
-const codes: readonly ErrorCode[] = [
-  "locked",
-  "notFound",
-  "offline",
-  "invalid",
-  "conflict",
-  "busy",
-  "io",
-  "internal",
-];
+// Every generated code must be listed, so a new Rust code fails type checking here.
+const codes: Record<ErrorCode, true> = {
+  locked: true,
+  notFound: true,
+  offline: true,
+  invalid: true,
+  conflict: true,
+  busy: true,
+  io: true,
+  internal: true,
+};
+const isCode = (code: unknown): code is ErrorCode =>
+  typeof code === "string" && Object.hasOwn(codes, code);
 
 /**
  * A rejected desktop command. `message` is the text to show; `String(error)`
@@ -32,10 +35,7 @@ export class CommandError extends Error {
     if (reason && typeof reason === "object") {
       const { code, message } = reason as { code?: unknown; message?: unknown };
       if (typeof message === "string")
-        return new CommandError(
-          codes.includes(code as ErrorCode) ? (code as ErrorCode) : "internal",
-          message,
-        );
+        return new CommandError(isCode(code) ? code : "internal", message);
     }
     return new CommandError("internal", String(reason));
   }

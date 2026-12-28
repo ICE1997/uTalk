@@ -1,6 +1,7 @@
 import { command, query } from "./transport";
-import type { Change, Message, Page, Peer, Thread } from "@/types/session";
+import type { Change, Page, Peer, Thread } from "@/types/session";
 import type { Mark, Marker, Phrase } from "@/types/personal";
+import type { SearchFilter, SearchPage } from "@/types/generated";
 type ThreadKey = { key: string };
 type MessageRef = ThreadKey & { id: number };
 type Day = {
@@ -9,13 +10,7 @@ type Day = {
   previous: number | null;
   next: number | null;
 };
-export type SearchHit = ThreadKey & { message: Message };
-type Search = {
-  query: string;
-  before?: number;
-  starred: boolean;
-  files: boolean | null;
-};
+export type { SearchHit } from "@/types/generated";
 export type Origin = ThreadKey & { ids: number[] };
 export type RoomTarget = { id: string; version: number };
 export const messageApi = {
@@ -28,10 +23,7 @@ export const messageApi = {
   after: command<ThreadKey & { after: number }, Page>("history_after"),
   day: command<ThreadKey & { start: number; end: number }, Day>("history_day"),
   /** One page of hits; pass `next` as `before` to continue, null at the end. */
-  search: command<
-    { filter: Search },
-    { hits: SearchHit[]; next: number | null }
-  >("search_messages"),
+  search: command<{ filter: SearchFilter }, SearchPage>("search_messages"),
   manage: command<ThreadKey & { change: Change }>("manage_messages"),
   read: command<ThreadKey & { through: number }, number>("mark_read"),
   unread: command<ThreadKey, number>("mark_unread"),
