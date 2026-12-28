@@ -3,10 +3,10 @@
 use super::{Discovery, Role};
 use crate::{
     Addr, REFRESH,
+    classic::directory::{TTL, Worker},
+    classic::text::RecentMessages,
     net_errors::transient,
     network,
-    nwt_directory::{TTL, Worker},
-    nwt_text::RecentMessages,
 };
 use std::{collections::HashMap, io, net::Ipv4Addr, time::Duration};
 use tokio::{net::UdpSocket, time::Instant};

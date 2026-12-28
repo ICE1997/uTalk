@@ -1,11 +1,11 @@
 //! Discovery state outlives individual native listeners and reconnect attempts.
-use crate::{Addr, OwnCard, network::Subnet, nwt};
+use crate::{Addr, OwnCard, classic, network::Subnet};
 use std::collections::HashSet;
 
 pub(crate) struct Discovery {
     pub(crate) card: OwnCard,
-    pub(crate) recovery: nwt::Recovery,
-    pub(crate) native: Option<nwt::Discovery>,
+    pub(crate) recovery: classic::Recovery,
+    pub(crate) native: Option<classic::Discovery>,
     pub(crate) port: u16,
     local: HashSet<Addr>,
     // Set when the IPMsg socket listens on 0.0.0.0 for one selected adapter.
@@ -13,7 +13,7 @@ pub(crate) struct Discovery {
 }
 
 impl Discovery {
-    pub(crate) fn new(port: u16, local: HashSet<Addr>, recovery: nwt::Recovery) -> Self {
+    pub(crate) fn new(port: u16, local: HashSet<Addr>, recovery: classic::Recovery) -> Self {
         Self {
             port,
             local,

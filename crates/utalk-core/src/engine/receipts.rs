@@ -1,6 +1,6 @@
 //! One ledger owns both acknowledgement correlation and retry deadlines.
 //! A native message has a deadline but cannot be retransmitted as IPMsg.
-use crate::{Addr, Event, Signal, diagnostics, net_errors::transient, nwt_text};
+use crate::{Addr, Event, Signal, classic::text, diagnostics, net_errors::transient};
 use std::{collections::HashMap, time::Duration};
 use tokio::task::AbortHandle;
 use tokio::{net::UdpSocket, sync::oneshot, time::Instant};
@@ -52,7 +52,7 @@ impl Receipts {
             addr,
             id,
             Delivery::Native {
-                deadline: Instant::now() + nwt_text::RECEIPT_WAIT,
+                deadline: Instant::now() + text::RECEIPT_WAIT,
             },
         );
     }
@@ -259,7 +259,7 @@ mod tests {
             }
         }
         out.poll(
-            start + nwt_text::RECEIPT_WAIT,
+            start + text::RECEIPT_WAIT,
             Some(&socket),
             &diagnostics,
             &emit,

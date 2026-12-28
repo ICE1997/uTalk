@@ -1,6 +1,6 @@
 //! Local commitments for deferred direct transfers. No protocol fields change.
 use super::{GroupPlan, Source};
-use crate::{Direct, Error, Folder, Handle, Peer, Result};
+use crate::{ClassicRoute, Direct, Error, Folder, Handle, Peer, Result, Route};
 use sha2::{Digest, Sha256};
 use std::io;
 use std::{path::Path, time::SystemTime};
@@ -187,26 +187,29 @@ impl CheckedOffer {
     }
 
     pub async fn submit(self, handle: &Handle, peer: &Peer) -> Result<()> {
-        if peer.changed || (peer.fingerprint.is_some() && !handle.files_enabled()) {
+        let route = Route::of(peer);
+        if peer.changed || (matches!(route, Route::Secure { .. }) && !handle.files_enabled()) {
             return Err(Error::Offline);
         }
         match self.content {
             Content::Folder(tree) => handle.send_tree(peer, tree, self.uid).await,
             Content::File(source) => {
                 let sender = handle.expecting(peer.fingerprint.clone());
-                let action = if peer.fingerprint.is_some() {
-                    Direct::Offer {
+                let action = match route {
+                    Route::Secure { .. } => Direct::Offer {
                         user: peer.user.clone(),
                         host: peer.host.clone(),
                         source: Box::new(source),
-                    }
-                } else {
+                    },
                     // A queued Classic attachment must never fall back to IPMsg.
-                    Direct::NativeOffer {
-                        device: peer.nwt_uid.clone().ok_or(Error::Offline)?,
+                    Route::Classic(ClassicRoute {
+                        uid: Some(device), ..
+                    }) => Direct::NativeOffer {
+                        device,
                         source: Box::new(source),
                         digest: None,
-                    }
+                    },
+                    Route::Classic(_) | Route::IpMsg => return Err(Error::Offline),
                 };
                 sender.direct(peer.addr, action).await
             }

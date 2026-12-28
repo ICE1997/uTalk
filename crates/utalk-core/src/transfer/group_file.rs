@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 use super::{Source, Upload};
-use crate::{Error, Result, nwt_streams};
+use crate::{Error, Result, classic::streams as tcp};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -111,7 +111,7 @@ impl GroupFiles {
         let (file, digest) = if matches!(self.protocol, GroupProtocol::Classic) && source.meta.image
         {
             // 经典版先发图片摘要，随后才按成员拉取。快照确保所有人拿到与摘要一致的内容。
-            let (snapshot, digest) = nwt_streams::snapshot_image(&mut source.file, size).await?;
+            let (snapshot, digest) = tcp::snapshot_image(&mut source.file, size).await?;
             let current = source.file.metadata().await?;
             if current.len() != size || current.modified()? != modified {
                 return Err(Error::File);

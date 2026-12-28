@@ -1,4 +1,5 @@
 //! Presence, text encoding and outbound packet dispatch.
+use super::{ClassicRoute, Route};
 use crate::{Addr, Engine, Error, Event, Quote, Result, Signal, net_errors::transient};
 use std::{io, sync::atomic::Ordering};
 use tokio::net::UdpSocket;
@@ -76,11 +77,11 @@ impl Engine {
         batch_item: Option<String>,
     ) -> Result<u64> {
         let peer = &self.peers.get(&to).ok_or(Error::Offline)?.0;
+        let route = Route::of(peer);
         if expected.is_none()
-            && peer.native_chat
-            && let Some(uid) = peer.nwt_uid.clone()
+            && let Some(Ok(uid)) = route.classic().and_then(ClassicRoute::chat_uid)
         {
-            return self.send_native(to, &uid, text, quote, batch_item);
+            return self.send_native(to, uid, text, quote, batch_item);
         }
         if expected.is_some_and(|(user, host)| peer.user != user || peer.host != host) {
             return Err(Error::Offline);

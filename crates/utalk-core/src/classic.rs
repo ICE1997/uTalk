@@ -1,16 +1,20 @@
 //! Optional parallel discovery channel. The UDP 2425 engine remains the only
 //! owner of chat endpoints. A 9011 announcement cannot replace that identity.
 mod beacons;
+pub(crate) mod directory;
 mod discovery;
+pub(crate) mod folders;
 mod lifecycle;
 mod presence;
 mod profile;
 mod session;
+pub(crate) mod streams;
+pub(crate) mod text;
 
 #[cfg(test)]
 mod tests;
 
-use crate::{Client, Peer, nwt_directory::Worker, nwt_text::RecentMessages};
+use crate::{Client, Peer, classic::directory::Worker, classic::text::RecentMessages};
 pub(crate) use profile::AvatarSource;
 use std::{
     collections::HashMap,

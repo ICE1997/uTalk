@@ -7,11 +7,13 @@ mod messaging;
 mod outgoing;
 mod peers;
 mod receipts;
+mod route;
 mod runtime;
 mod security;
 mod startup;
 
 pub(crate) use commands::{Action, Direct, ExpectedIdentity, Request, TextRoute, TextTracking};
+pub(crate) use route::{Classic as ClassicRoute, Route};
 #[cfg(test)]
 pub(crate) use startup::start_classic_fixture;
 pub(crate) use startup::{Services, launch};

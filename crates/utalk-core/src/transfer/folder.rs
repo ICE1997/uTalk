@@ -1,10 +1,11 @@
 //! Folder offers are distinct from ordinary files and never silently fall back
 //! to a file, a compressed archive, or an unauthenticated uTalk connection.
-use super::{CheckedOffer, FOLDER_MARKER, Job, Stage, Transfer, native};
+use super::{CheckedOffer, FOLDER_MARKER, Job, Stage, Transfer, classic};
 use crate::{
-    Addr, Body, Charset, Direct, Engine, Error, Event, Folder, Handle, Peer, Result, resume, secure,
+    Addr, Body, Charset, ClassicRoute, Direct, Engine, Error, Event, Folder, Handle, Peer, Result,
+    Route, resume, secure,
 };
-use crate::{nwt_codec as codec, nwt_folders as wire, secure::Link};
+use crate::{classic::folders as wire, nwt_codec as codec, secure::Link};
 use std::{io, net::SocketAddr, path::PathBuf, time::Duration};
 use tokio::{net::TcpStream, sync::oneshot};
 use utalk_protocol::FileMeta;
@@ -18,14 +19,10 @@ impl Handle {
     }
     pub(super) async fn send_tree(&self, peer: &Peer, folder: Folder, uid: Uuid) -> Result<()> {
         folder.verify().await?;
-        let device = if peer.fingerprint.is_none() {
-            Some(
-                peer.nwt_uid
-                    .clone()
-                    .ok_or(Error::Folder("对方未启用文件夹传输"))?,
-            )
-        } else {
-            None
+        let device = match Route::of(peer) {
+            Route::Secure { .. } => None,
+            Route::Classic(ClassicRoute { uid: Some(uid), .. }) => Some(uid),
+            Route::Classic(_) | Route::IpMsg => return Err(Error::Folder("对方未启用文件夹传输")),
         };
         self.expecting(peer.fingerprint.clone())
             .direct(
@@ -72,7 +69,7 @@ impl Engine {
         {
             w.hold(*item.addr.ip(), true)
         }
-        self.pool.active.get_mut(&item.uid).unwrap().native = Some(native::Native {
+        self.pool.active.get_mut(&item.uid).unwrap().native = Some(classic::Native {
             share: None,
             device,
             port,

@@ -1,9 +1,9 @@
 use super::*;
 use crate::Folder;
 use crate::{
-    nwt_folders as tree,
+    classic::folders as tree,
     resume::{Cache, Source},
-    streams::Counter,
+    transfer::Counter,
 };
 use std::fs;
 use std::time::UNIX_EPOCH;

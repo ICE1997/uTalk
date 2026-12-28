@@ -1,7 +1,9 @@
 //! Every queued stream attempt has a unique Tokio task ID even when the
 //! transfer keeps the same journal UID across retries.
 use super::{Conflict, Pool, Stage};
-use crate::{Engine, folders, nwt_folders, nwt_streams, secure, streams};
+use crate::{
+    Engine, classic::folders as classic_folders, classic::streams as tcp, folders, secure,
+};
 use std::{io, path::PathBuf, time::Duration};
 use tokio::{
     net::TcpStream,
@@ -10,10 +12,10 @@ use tokio::{
 
 pub(crate) enum Job {
     Avatar,
-    NativeHeader(io::Result<(TcpStream, nwt_streams::Request)>),
-    FolderDownload(String, io::Result<nwt_folders::Download>),
+    NativeHeader(io::Result<(TcpStream, tcp::Request)>),
+    FolderDownload(String, io::Result<classic_folders::Download>),
     CachedImage(String, PathBuf, u64),
-    NativeDownload(String, io::Result<nwt_streams::Download>),
+    NativeDownload(String, io::Result<tcp::Download>),
     Header(io::Result<(TcpStream, Vec<u8>)>),
     Done(String, io::Result<Option<tempfile::TempPath>>),
 }
@@ -77,17 +79,17 @@ impl Engine {
                 }
             }
             Job::Avatar | Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
-            Job::NativeHeader(Ok((stream, nwt_streams::Request::File(fid)))) => {
+            Job::NativeHeader(Ok((stream, tcp::Request::File(fid)))) => {
                 self.serve_native(stream, fid)
             }
-            Job::NativeHeader(Ok((stream, nwt_streams::Request::Folder(hello)))) => {
+            Job::NativeHeader(Ok((stream, tcp::Request::Folder(hello)))) => {
                 self.folder_stream(stream, hello)
             }
             Job::FolderDownload(uid, result) => {
                 let Some(active) = self.pool.active.get_mut(&uid) else {
                     return;
                 };
-                let result = result.and_then(|nwt_folders::Download(staging, link)| {
+                let result = result.and_then(|classic_folders::Download(staging, link)| {
                     active.item.path = Some(folders::publish(
                         staging,
                         &active.item.file.name,
@@ -101,7 +103,7 @@ impl Engine {
                         // Publication is irreversible, even if the sender disconnected.
                         let _ = tokio::time::timeout(
                             Duration::from_millis(500),
-                            nwt_folders::finish(link),
+                            classic_folders::finish(link),
                         )
                         .await;
                         self.end(&uid, Stage::Completed, None)
@@ -165,7 +167,7 @@ impl Engine {
         };
         let result = result.and_then(|tmp| {
             if let Some(tmp) = tmp {
-                active.item.path = Some(streams::publish(
+                active.item.path = Some(super::publish(
                     tmp,
                     active.save_as.as_deref().unwrap_or(&active.item.file.name),
                     active.conflict,

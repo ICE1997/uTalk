@@ -1,19 +1,15 @@
 //! Public API for the communication engine. The actor owns each live session.
 mod bandwidth;
+mod classic;
 pub mod diagnostics;
 mod engine;
 mod folders;
+mod ipmsg;
 mod net_errors;
 pub mod network;
-mod nwt;
-mod nwt_directory;
-mod nwt_folders;
-mod nwt_streams;
-mod nwt_text;
 mod resume;
 pub mod rooms;
 pub mod secure;
-mod streams;
 mod transfer;
 
 pub use bandwidth::TransferLimits;
@@ -29,7 +25,8 @@ use diagnostics::Signal;
 #[cfg(test)]
 use engine::start_classic_fixture;
 use engine::{
-    Action, Direct, Engine, ExpectedIdentity, Request, Services, TextRoute, TextTracking, launch,
+    Action, ClassicRoute, Direct, Engine, ExpectedIdentity, Request, Route, Services, TextRoute,
+    TextTracking, launch,
 };
 use std::{
     io,
@@ -53,7 +50,7 @@ pub fn publish_download(
     tmp: tempfile::TempPath,
     name: &str,
 ) -> std::io::Result<std::path::PathBuf> {
-    streams::publish(tmp, name, transfer::Conflict::Rename)
+    transfer::publish(tmp, name, transfer::Conflict::Rename)
 }
 
 type Addr = SocketAddrV4;
@@ -225,13 +222,12 @@ impl Handle {
         quote: Option<Quote>,
         tracking: Option<TextTracking>,
     ) -> Result<()> {
-        let route = if peer.native_chat {
-            TextRoute::Classic(peer.nwt_uid.clone().ok_or(Error::Offline)?)
-        } else {
-            TextRoute::Login {
+        let route = match Route::of(peer).classic().and_then(ClassicRoute::chat_uid) {
+            Some(uid) => TextRoute::Classic(uid?.to_owned()),
+            None => TextRoute::Login {
                 user: peer.user.clone(),
                 host: peer.host.clone(),
-            }
+            },
         };
         self.expecting(peer.fingerprint.clone())
             .text(peer.addr, route, text, quote, tracking)

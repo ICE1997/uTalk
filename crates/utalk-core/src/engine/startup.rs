@@ -2,8 +2,8 @@
 //! IPMsg socket, but still use the configured logical address for history.
 use super::{Discovery, Engine, ExpectedIdentity, Groups, Messaging, Security};
 use crate::{
-    Addr, Config, Error, Event, Handle, PORT, Result, check_targets, network, nwt, rooms, secure,
-    transfer,
+    Addr, Config, Error, Event, Handle, PORT, Result, check_targets, classic, network, rooms,
+    secure, transfer,
 };
 #[cfg(test)]
 use std::net::Ipv4Addr;
@@ -316,11 +316,15 @@ pub(crate) async fn launch(
     Config::validate_nick(&cfg.nick)?;
     check_targets(cfg.bind, &cfg.targets)?;
     let (key, policy, role) = match services {
-        Services::Standard => (None, secure::Policy::default(), nwt::Role::Legacy),
-        Services::Secure(id, policy) => (Some(id), policy, nwt::Role::GroupPeer),
-        Services::NativeOnly(policy) => (None, policy, nwt::Role::Standalone),
+        Services::Standard => (None, secure::Policy::default(), classic::Role::Legacy),
+        Services::Secure(id, policy) => (Some(id), policy, classic::Role::GroupPeer),
+        Services::NativeOnly(policy) => (None, policy, classic::Role::Standalone),
         #[cfg(test)]
-        Services::ClassicFixture => (None, secure::Policy::default(), nwt::Role::ClassicFixture),
+        Services::ClassicFixture => (
+            None,
+            secure::Policy::default(),
+            classic::Role::ClassicFixture,
+        ),
     };
     let native_only = role.native_only();
     let mut bound = BoundSockets::bind(&cfg, native_only, codec.is_none(), key.is_some()).await?;
@@ -342,7 +346,7 @@ pub(crate) async fn launch(
     let files = pool.listener.is_some();
     let faulty = Arc::new(AtomicBool::new(false));
 
-    let recovery = nwt::Recovery::new(seed.as_ref().map(|s| s.me.clone()), role);
+    let recovery = classic::Recovery::new(seed.as_ref().map(|s| s.me.clone()), role);
     let nwt = recovery.enabled.clone();
     let profiles = recovery.active.clone();
     let mut discovery = Discovery::new(addr.port(), local, recovery);

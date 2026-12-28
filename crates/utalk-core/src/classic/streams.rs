@@ -1,6 +1,9 @@
 //! Direct Classic file and inline image transport. Control frames use ENet,
 //! bytes flow only on an explicitly offered or accepted TCP connection.
-use super::{Addr, Ipv4Addr, resume, secure, streams::Counter};
+use crate::{
+    Addr, Ipv4Addr, resume, secure,
+    transfer::{Blocks, CHUNK, Counter, IDLE},
+};
 use md5::{Digest, Md5};
 use std::{io, path::Path, time::Duration};
 use tempfile::{NamedTempFile, TempPath};
@@ -10,43 +13,37 @@ use tokio::{
     net::TcpStream,
     time::timeout,
 };
+use utalk_protocol::nwt::stream::{self as wire, file};
 
-const IDLE: Duration = Duration::from_secs(30);
 const IMAGE_MAX: u64 = 16 * 1024 * 1024;
-const CHUNK: usize = 32768;
-const DATA: usize = 100;
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "内网通传输数据不匹配")
+    io::Error::new(io::ErrorKind::InvalidData, wire::Mismatch)
 }
-fn header(kind: u32, length: usize, fields: &[u64]) -> Vec<u8> {
-    let mut b = vec![0; length];
-    b[..4].copy_from_slice(&(length as u32).to_be_bytes());
-    b[4..8].copy_from_slice(&1u32.to_be_bytes());
-    b[8..12].copy_from_slice(&kind.to_be_bytes());
-    for (word, value) in b[52..].as_chunks_mut::<8>().0.iter_mut().zip(fields) {
-        word.copy_from_slice(&value.to_be_bytes())
-    }
-    b
-}
-// All accepted frames have at least 100 bytes, including the 12-byte prefix.
-fn field(b: &[u8], at: usize) -> u64 {
-    u64::from_be_bytes(b[at..at + 8].try_into().unwrap())
+fn checked<T>(r: wire::Result<T>) -> io::Result<T> {
+    r.map_err(|_| invalid())
 }
 
-async fn receive(tcp: &mut TcpStream, kind: u32, exact: usize) -> io::Result<Vec<u8>> {
+async fn read_prefix(tcp: &mut TcpStream) -> io::Result<[u8; wire::PREFIX]> {
+    let mut prefix = [0; wire::PREFIX];
+    tcp.read_exact(&mut prefix).await?;
+    Ok(prefix)
+}
+async fn read_rest(
+    tcp: &mut TcpStream,
+    prefix: [u8; wire::PREFIX],
+    len: usize,
+) -> io::Result<Vec<u8>> {
+    let mut b = vec![0; len];
+    b[..wire::PREFIX].copy_from_slice(&prefix);
+    tcp.read_exact(&mut b[wire::PREFIX..]).await?;
+    Ok(b)
+}
+async fn receive(tcp: &mut TcpStream, kind: file::Kind, exact: usize) -> io::Result<Vec<u8>> {
     timeout(IDLE, async {
-        let len = tcp.read_u32().await? as usize;
-        if !(DATA..=0x80000).contains(&len)
-            || (exact != 0 && len != exact)
-            || tcp.read_u32().await? != 1
-            || tcp.read_u32().await? != kind
-        {
-            return Err(invalid());
-        }
-        let mut b = vec![0; len];
-        tcp.read_exact(&mut b[12..]).await?;
-        Ok(b)
+        let prefix = read_prefix(tcp).await?;
+        let len = checked(file::check_prefix(&prefix, kind, exact))?;
+        read_rest(tcp, prefix, len).await
     })
     .await?
 }
@@ -54,39 +51,31 @@ async fn send(tcp: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
     timeout(IDLE, tcp.write_all(bytes)).await?
 }
 
-pub(super) enum Request {
+pub(crate) enum Request {
     File(u64),
-    Folder(crate::nwt_folders::Hello),
+    Folder(crate::classic::folders::Hello),
 }
-pub(super) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Request)> {
-    let b = timeout(Duration::from_secs(5), async {
-        let len = tcp.read_u32().await?;
-        let family = tcp.read_u32().await?;
-        if !matches!((family, len), (1, 500) | (2, 684)) || tcp.read_u32().await? != 1 {
-            return Err(invalid());
-        }
-        let mut b = vec![0; len as usize];
-        tcp.read_exact(&mut b[12..]).await?;
-        Ok(b)
+pub(crate) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Request)> {
+    let (opening, b) = timeout(Duration::from_secs(5), async {
+        let prefix = read_prefix(&mut tcp).await?;
+        let (opening, len) = checked(wire::opening(&prefix))?;
+        Ok::<_, io::Error>((opening, read_rest(&mut tcp, prefix, len).await?))
     })
     .await??;
-    if b.len() == 684 {
-        return Ok((tcp, Request::Folder(crate::nwt_folders::Hello::parse(&b)?)));
-    }
-    let id = field(&b, 52);
-    if id == 0 {
-        return Err(invalid());
-    }
-    Ok((tcp, Request::File(id)))
+    let request = match opening {
+        wire::Opening::Folder => Request::Folder(crate::classic::folders::hello(&b)?),
+        wire::Opening::File => Request::File(checked(file::parse_request(&b))?),
+    };
+    Ok((tcp, request))
 }
 #[cfg(test)]
-pub(super) async fn request(tcp: TcpStream) -> io::Result<(TcpStream, u64)> {
+pub(crate) async fn request(tcp: TcpStream) -> io::Result<(TcpStream, u64)> {
     match incoming(tcp).await? {
         (tcp, Request::File(id)) => Ok((tcp, id)),
         _ => Err(invalid()),
     }
 }
-pub(super) async fn upload(
+pub(crate) async fn upload(
     mut tcp: TcpStream,
     file: impl Into<crate::transfer::Upload>,
     fid: u64,
@@ -94,25 +83,30 @@ pub(super) async fn upload(
     modified: u64,
     count: Counter,
 ) -> io::Result<()> {
-    let file = file.into();
-    file.verify(size, Some(modified)).await?;
-    send(&mut tcp, &header(2, 108, &[fid, size, modified])).await?;
-    let req = receive(&mut tcp, 3, 108).await?;
-    let mut offset = field(&req, 60);
-    if field(&req, 52) != fid || offset >= size {
+    let source = file.into();
+    source.verify(size, Some(modified)).await?;
+    send(
+        &mut tcp,
+        &file::meta(file::Meta {
+            fid,
+            size,
+            modified,
+        }),
+    )
+    .await?;
+    let req = receive(&mut tcp, file::Kind::Resume, file::CONTROL).await?;
+    let (id, offset) = checked(file::parse_resume(&req))?;
+    if id != fid || offset >= size {
         return Err(invalid());
     }
     count.reused(offset);
-    while offset < size {
-        count.ready().await;
-        let n = (size - offset).min(CHUNK as u64) as usize;
-        let mut b = header(4, DATA + n, &[fid, size, offset]);
-        b[76..80].copy_from_slice(&(n as u32).to_be_bytes());
-        timeout(IDLE, file.read_at(offset, &mut b[DATA..])).await??;
-        count.pace(n).await;
-        send(&mut tcp, &b).await?;
-        offset += n as u64;
-        count.advance(n as u64);
+    let mut blocks = Blocks::new(&count, offset, size);
+    while let Some((at, n)) = blocks.next().await {
+        let mut b = file::data(fid, size, at, n);
+        blocks
+            .read(source.read_at(at, &mut b[file::DATA..]))
+            .await?;
+        blocks.commit(n, tcp.write_all(&b)).await?;
     }
     tcp.shutdown().await
 }
@@ -128,12 +122,12 @@ fn image_type(bytes: &[u8]) -> io::Result<&'static str> {
         Err(io::Error::other("不支持的原生图片格式"))
     }
 }
-pub(super) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 16]> {
+pub(crate) async fn image_digest(file: &mut File, size: u64) -> io::Result<[u8; 16]> {
     read_image(file, size, None).await
 }
 
 // Copy while hashing. Nothing is made visible in the destination directory.
-pub(super) async fn snapshot_image(file: &mut File, size: u64) -> io::Result<(File, [u8; 16])> {
+pub(crate) async fn snapshot_image(file: &mut File, size: u64) -> io::Result<(File, [u8; 16])> {
     let mut snapshot = File::from_std(tokio::task::spawn_blocking(tempfile::tempfile).await??);
     let digest = read_image(file, size, Some(&mut snapshot)).await?;
     snapshot.flush().await?;
@@ -179,66 +173,108 @@ async fn read_image(
     Ok(hash.finalize().into())
 }
 
-async fn begin(bind: Ipv4Addr, addr: Addr, fid: u64) -> io::Result<(TcpStream, u64, u64)> {
+/// The peer accepted the TCP connection and closed it without answering the
+/// request. Classic does this for an expired image or an unauthorised device,
+/// so it is reported apart from a transfer that broke off midway.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Refused {
+    #[error("对方拒绝了下载请求（图片可能已过期或对方未授权本机）")]
+    Image,
+    #[error("对方拒绝了下载请求（文件可能已取消或对方未授权本机）")]
+    File,
+}
+impl Refused {
+    fn error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::ConnectionRefused, self)
+    }
+}
+
+/// Read the sender's metadata. A close or reset before its first byte means
+/// the request was refused. Anything after that is an ordinary disconnect.
+async fn answer(tcp: &mut TcpStream, refused: Refused) -> io::Result<Vec<u8>> {
+    timeout(IDLE, async {
+        let mut prefix = [0; wire::PREFIX];
+        let first = match tcp.read(&mut prefix).await {
+            Ok(0) => return Err(refused.error()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                return Err(refused.error());
+            }
+            result => result?,
+        };
+        tcp.read_exact(&mut prefix[first..]).await?;
+        let len = checked(file::check_prefix(&prefix, file::Kind::Meta, file::CONTROL))?;
+        read_rest(tcp, prefix, len).await
+    })
+    .await?
+}
+
+async fn begin(
+    bind: Ipv4Addr,
+    addr: Addr,
+    fid: u64,
+    refused: Refused,
+) -> io::Result<(TcpStream, u64, u64)> {
     let mut tcp = secure::connect(bind, addr).await?;
-    send(&mut tcp, &header(1, 500, &[fid])).await?;
-    let b = receive(&mut tcp, 2, 108).await?;
-    let size = field(&b, 60);
-    if field(&b, 52) != fid || size == 0 {
+    send(&mut tcp, &file::request(fid)).await?;
+    let b = answer(&mut tcp, refused).await?;
+    let meta = checked(file::parse_meta(&b))?;
+    if meta.fid != fid || meta.size == 0 {
         return Err(invalid());
     }
-    Ok((tcp, size, field(&b, 68)))
+    Ok((tcp, meta.size, meta.modified))
 }
 
 async fn chunk(tcp: &mut TcpStream, fid: u64, size: u64, offset: u64) -> io::Result<Vec<u8>> {
-    let b = receive(tcp, 4, 0).await?;
-    let n = u32::from_be_bytes(b[76..80].try_into().unwrap()) as usize;
-    if field(&b, 52) != fid
-        || field(&b, 60) != size
-        || field(&b, 68) != offset
-        || n == 0
-        || n != b.len() - DATA
-        || n as u64 > size - offset
-    {
-        return Err(invalid());
-    }
+    let b = receive(tcp, file::Kind::Data, 0).await?;
+    checked(file::parse_data(&b, fid, size, offset))?;
     Ok(b)
 }
 
-pub(super) async fn send_avatar(mut tcp: TcpStream, fid: u64, data: &[u8]) -> io::Result<()> {
+pub(crate) async fn send_avatar(mut tcp: TcpStream, fid: u64, data: &[u8]) -> io::Result<()> {
     let size = data.len() as u64;
     timeout(Duration::from_secs(6), async {
-        send(&mut tcp, &header(2, 108, &[fid, size, 0])).await?;
-        let req = receive(&mut tcp, 3, 108).await?;
-        if field(&req, 52) != fid || field(&req, 60) != 0 {
+        let meta = file::Meta {
+            fid,
+            size,
+            modified: 0,
+        };
+        send(&mut tcp, &file::meta(meta)).await?;
+        let req = receive(&mut tcp, file::Kind::Resume, file::CONTROL).await?;
+        if checked(file::parse_resume(&req))? != (fid, 0) {
             return Err(invalid());
         }
         for (index, bytes) in data.chunks(CHUNK).enumerate() {
-            let mut frame = header(4, DATA + bytes.len(), &[fid, size, (index * CHUNK) as u64]);
-            frame[76..80].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
-            frame[DATA..].copy_from_slice(bytes);
+            let mut frame = file::data(fid, size, (index * CHUNK) as u64, bytes.len());
+            frame[file::DATA..].copy_from_slice(bytes);
             send(&mut tcp, &frame).await?;
         }
         tcp.shutdown().await
     })
     .await?
 }
-pub(super) async fn avatar(
+pub(crate) async fn avatar(
     bind: Ipv4Addr,
     addr: Addr,
     fid: u64,
     digest: [u8; 16],
 ) -> io::Result<Vec<u8>> {
     timeout(Duration::from_secs(6), async {
-        let (mut tcp, size, _) = begin(bind, addr, fid).await?;
+        let (mut tcp, size, _) = begin(bind, addr, fid, Refused::Image).await?;
         if size > 512 * 1024 {
             return Err(invalid());
         }
-        send(&mut tcp, &header(3, 108, &[fid, 0])).await?;
+        send(&mut tcp, &file::resume(fid, 0)).await?;
         let mut bytes = Vec::with_capacity(size as usize);
         while bytes.len() < size as usize {
             let block = chunk(&mut tcp, fid, size, bytes.len() as u64).await?;
-            bytes.extend_from_slice(&block[DATA..]);
+            bytes.extend_from_slice(&block[file::DATA..]);
         }
         if <[u8; 16]>::from(Md5::digest(&bytes)) != digest {
             return Err(invalid());
@@ -249,12 +285,12 @@ pub(super) async fn avatar(
     .await?
 }
 
-pub(super) struct Download {
+pub(crate) struct Download {
     pub path: TempPath,
     pub size: u64,
     pub extension: Option<&'static str>,
 }
-pub(super) async fn download(
+pub(crate) async fn download(
     bind: Ipv4Addr,
     addr: Addr,
     dir: &Path,
@@ -263,7 +299,12 @@ pub(super) async fn download(
     digest: Option<[u8; 16]>,
     count: Counter,
 ) -> io::Result<Download> {
-    let (mut tcp, size, modified) = begin(bind, addr, fid).await?;
+    let refused = if digest.is_some() {
+        Refused::Image
+    } else {
+        Refused::File
+    };
+    let (mut tcp, size, modified) = begin(bind, addr, fid, refused).await?;
     if let Some(limit) = count.image_limit
         && (size > limit || digest.is_none())
     {
@@ -279,25 +320,24 @@ pub(super) async fn download(
     let mut file = File::from_std(file);
     let mut cache = resume::Cache::new(dir, count.clone()).await;
     let id = cache.prepare(&path, &mut file, "", size, modified).await?;
-    let mut offset = cache.part(id).offset();
+    let offset = cache.part(id).offset();
     let work = async {
-        send(&mut tcp, &header(3, 108, &[fid, offset])).await?;
+        send(&mut tcp, &file::resume(fid, offset)).await?;
         count.reused(offset);
         let mut hash = Md5::new();
         let mut signature = Vec::with_capacity(12);
-        while offset < size {
-            count.ready().await;
-            let b = chunk(&mut tcp, fid, size, offset).await?;
-            let part = &b[DATA..];
-            let n = part.len();
+        let part = cache.part(id);
+        let mut blocks = Blocks::new(&count, offset, size);
+        while let Some((at, _)) = blocks.next().await {
+            let b = blocks.read(chunk(&mut tcp, fid, size, at)).await?;
+            let payload = &b[file::DATA..];
             if digest.is_some() {
-                signature.extend_from_slice(&part[..n.min(12 - signature.len())]);
-                hash.update(part);
+                signature.extend_from_slice(&payload[..payload.len().min(12 - signature.len())]);
+                hash.update(payload);
             }
-            count.pace(n).await;
-            timeout(IDLE, cache.part(id).write(&mut file, part)).await??;
-            offset += n as u64;
-            count.advance(n as u64);
+            blocks
+                .commit(payload.len(), part.write(&mut file, payload))
+                .await?;
         }
         let extension = if let Some(expected) = digest {
             // MD5 here is Classic's image identifier, never a peer authentication check.
@@ -326,6 +366,21 @@ pub(super) async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    const DATA: usize = file::DATA;
+    // Independent encoder for the peer side of these tests.
+    fn header(kind: u32, length: usize, fields: &[u64]) -> Vec<u8> {
+        let mut b = vec![0; length];
+        b[..4].copy_from_slice(&(length as u32).to_be_bytes());
+        b[4..8].copy_from_slice(&1u32.to_be_bytes());
+        b[8..12].copy_from_slice(&kind.to_be_bytes());
+        for (word, value) in b[52..].as_chunks_mut::<8>().0.iter_mut().zip(fields) {
+            word.copy_from_slice(&value.to_be_bytes())
+        }
+        b
+    }
+    fn field(b: &[u8], at: usize) -> u64 {
+        u64::from_be_bytes(b[at..at + 8].try_into().unwrap())
+    }
     #[tokio::test]
     async fn oversized_auto_image_stops_before_requesting_content() -> io::Result<()> {
         let ip = Ipv4Addr::LOCALHOST;
@@ -347,6 +402,53 @@ mod tests {
         task.await.unwrap();
         Ok(())
     }
+    #[tokio::test]
+    async fn peer_closing_after_the_request_is_a_refusal_not_a_disconnect() {
+        let ip = Ipv4Addr::LOCALHOST;
+        for (stage, digest) in [
+            ("refuse image", Some([0; 16])),
+            ("refuse file", None),
+            ("reset", Some([0; 16])),
+            ("after meta", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+            let addr = Addr::new(ip, listener.local_addr().unwrap().port());
+            let server = async {
+                let (mut tcp, id) = request(listener.accept().await.unwrap().0).await.unwrap();
+                assert_eq!(id, 42);
+                match stage {
+                    "reset" => tcp.set_zero_linger().unwrap(),
+                    "after meta" => {
+                        send(&mut tcp, &header(2, 108, &[id, 8, 1])).await.unwrap();
+                        receive(&mut tcp, file::Kind::Resume, 108).await.unwrap();
+                    }
+                    _ => {}
+                }
+            };
+            let ((), result) = tokio::join!(
+                server,
+                download(ip, addr, dir.path(), 42, 8, digest, Counter::default())
+            );
+            let error = result.err().unwrap();
+            let refusal = error.get_ref().and_then(|e| e.downcast_ref::<Refused>());
+            match stage {
+                "after meta" => {
+                    assert!(refusal.is_none(), "{stage}: {error}");
+                    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "{stage}");
+                }
+                _ => {
+                    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused, "{stage}");
+                    let expected = if digest.is_some() { "图片" } else { "文件" };
+                    assert!(error.to_string().contains("对方拒绝了下载请求"), "{error}");
+                    assert!(error.to_string().contains(expected), "{error}");
+                    assert!(refusal.is_some());
+                }
+            }
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0, "{stage}");
+        }
+    }
+
     #[tokio::test]
     async fn resume_classic_single_file_upload_honors_windows_offset() -> io::Result<()> {
         const OFFSET: u64 = 12 * 1024 * 1024;
@@ -372,7 +474,7 @@ mod tests {
         let (stream, _) = listener.accept().await?;
         let count = Counter::default();
         let sender = tokio::spawn(upload(stream, file, FID, size, modified, count.clone()));
-        let hello = receive(&mut peer, 2, 108).await?;
+        let hello = receive(&mut peer, file::Kind::Meta, 108).await?;
         assert_eq!(
             (field(&hello, 52), field(&hello, 60), field(&hello, 68)),
             (FID, size, modified)
@@ -386,7 +488,7 @@ mod tests {
         request[60..68].copy_from_slice(&OFFSET.to_be_bytes());
         request[68..].fill(0x5a);
         peer.write_all(&request).await?;
-        let block = receive(&mut peer, 4, 100 + tail.len()).await?;
+        let block = receive(&mut peer, file::Kind::Data, 100 + tail.len()).await?;
         assert_eq!(
             (field(&block, 52), field(&block, 60), field(&block, 68)),
             (FID, size, OFFSET)
@@ -440,7 +542,10 @@ mod tests {
                     send(&mut tcp, &header(2, 108, &[id, total, modified]))
                         .await
                         .unwrap();
-                    let offset = field(&receive(&mut tcp, 3, 108).await.unwrap(), 60) as usize;
+                    let offset = field(
+                        &receive(&mut tcp, file::Kind::Resume, 108).await.unwrap(),
+                        60,
+                    ) as usize;
                     assert_eq!(offset, expected, "{mode}");
                     if mode == "second disconnect" && attempt == 1 {
                         return;
@@ -534,10 +639,10 @@ mod tests {
                     .await
                     .unwrap();
                 if length > 512 * 1024 {
-                    assert!(receive(&mut socket, 3, 108).await.is_err());
+                    assert!(receive(&mut socket, file::Kind::Resume, 108).await.is_err());
                     return;
                 }
-                receive(&mut socket, 3, 108).await.unwrap();
+                receive(&mut socket, file::Kind::Resume, 108).await.unwrap();
                 let mut block = header(4, DATA + png.len(), &[id, length, 0]);
                 block[76..80].copy_from_slice(&(png.len() as u32).to_be_bytes());
                 block[DATA..].copy_from_slice(&png);
@@ -568,7 +673,7 @@ mod tests {
         send(&mut socket, &header(2, 108, &[id, total, 0]))
             .await
             .unwrap();
-        receive(&mut socket, 3, 108).await.unwrap();
+        receive(&mut socket, file::Kind::Resume, 108).await.unwrap();
         let mut first = header(4, DATA + CHUNK, &[id, total, 0]);
         first[76..80].copy_from_slice(&(CHUNK as u32).to_be_bytes());
         send(&mut socket, &first).await.unwrap();
@@ -595,7 +700,7 @@ mod tests {
                 let (mut tcp, id) = request(listener.accept().await.unwrap().0).await.unwrap();
                 assert_eq!(id, 7);
                 send(&mut tcp, &header(2, 108, &[id, 8, 0])).await.unwrap();
-                receive(&mut tcp, 3, 108).await.unwrap();
+                receive(&mut tcp, file::Kind::Resume, 108).await.unwrap();
                 let mut chunk = header(4, 108, &[id, 8, 0]);
                 chunk[79] = 8;
                 chunk[100..].copy_from_slice(b"\x89PNG\r\n\x1a\n");

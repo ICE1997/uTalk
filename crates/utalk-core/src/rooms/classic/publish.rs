@@ -1,8 +1,8 @@
 //! Classic shows text and images in one document, but a file card hides
 //! other parts. Validate once, then queue the correct frame sequence per member.
 use super::{classic_packet, current};
+use crate::classic::text::valid_text;
 use crate::nwt_codec::group;
-use crate::nwt_text::valid_text;
 use crate::rooms::{
     Attachment, Delivery, Details, Inline, Member, Post, Room, Update, check, new_id,
 };

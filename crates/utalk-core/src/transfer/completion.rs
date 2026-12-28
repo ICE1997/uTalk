@@ -1,7 +1,7 @@
 //! Terminal transitions are applied once. A transfer can report interruption
 //! to its caller while still retaining a failed Classic card for a later pull.
-use super::{Active, Pool, Stage, Transfer, failure, native::Native};
-use crate::{Engine, Event};
+use super::{Active, Pool, Stage, Transfer, classic::Native, failure};
+use crate::{Engine, Event, Signal};
 use std::io;
 use utalk_domain::TransferFailure;
 
@@ -94,7 +94,11 @@ impl Engine {
             active.item.interrupted = true;
         }
         if active.native.is_some() {
-            self.diagnostics.file_error(error.kind());
+            if failure::refused(&error) {
+                self.diagnostics.record(Signal::FileRejected);
+            } else {
+                self.diagnostics.file_error(error.kind());
+            }
         }
         let kind = failure::classify(&error);
         let message = failure::display_message(kind, &error);

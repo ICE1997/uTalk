@@ -2,8 +2,8 @@
 //! Only activity from that device may renew its discovery lease.
 use super::profile::RemoteProfile;
 use crate::{
-    Addr, Client, Engine, Event, Signal, Stage, nwt_codec::Payload, nwt_directory::NativeEvent,
-    rooms,
+    Addr, Client, Engine, Event, Signal, Stage, classic::directory::NativeEvent,
+    nwt_codec::Payload, rooms,
 };
 use tokio::{sync::mpsc::error::TryRecvError, time::Instant};
 

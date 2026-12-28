@@ -1,11 +1,11 @@
 //! A Classic group share is scoped to one member and a bounded retry window.
 //! The wire request has no room ID. Never look up files by name or path.
-use super::{Active, GroupFile, GroupShare, Pool, Stage, TTL, Transfer, native};
+use super::{Active, GroupFile, GroupShare, Pool, Stage, TTL, Transfer, classic};
 use crate::nwt_codec::{
     group,
     share::{self, Attachment, Control},
 };
-use crate::{Action, Addr, Engine, Error, Event, Handle, Result, Signal, rooms, streams};
+use crate::{Action, Addr, Engine, Error, Event, Handle, Result, Signal, rooms};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -32,7 +32,7 @@ impl Pool {
         a.item.resumed = 0;
         a.running = None;
         a.item.elapsed_ms = 0;
-        a.count = streams::Counter::limited(self.bandwidth.select(true));
+        a.count = crate::transfer::Counter::limited(self.bandwidth.select(true));
         a.count.set_items(a.item.items as usize);
         a.since = Instant::now();
         a.native.as_mut().unwrap().fid = 0;
@@ -247,7 +247,7 @@ impl Engine {
         }));
         let a = self.pool.active.get_mut(&item.uid).unwrap();
         a.item = item.clone();
-        a.native = Some(native::Native {
+        a.native = Some(classic::Native {
             share: Some(id),
             device,
             port,
@@ -265,7 +265,7 @@ impl Engine {
     ) -> Result<Transfer> {
         let source = file.for_member();
         let mut item =
-            self.queue_native(addr, device.clone(), source, native::Destination::File)?;
+            self.queue_native(addr, device.clone(), source, classic::Destination::File)?;
         item.group_share = Some(Box::new(GroupShare {
             durable: false,
             auto_until: 0,

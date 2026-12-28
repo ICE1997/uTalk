@@ -1,7 +1,9 @@
 //! Admit TCP streams against a live offer before starting file I/O.
 use super::Native;
 use crate::{
-    Addr, Engine, Error, Result, Stage, nwt_codec as codec, nwt_streams as tcp, resume,
+    Addr, Engine, Error, Result, Stage,
+    classic::streams as tcp,
+    nwt_codec as codec, resume,
     transfer::{Job, Pool},
 };
 use std::{

@@ -6,7 +6,7 @@ mod offers;
 mod rich;
 mod streams;
 
-use crate::{Addr, Client, Engine, Error, Result, Transfer, nwt_directory};
+use crate::{Addr, Engine, Error, Result, Route, Transfer, classic::directory};
 pub(crate) use rich::Prepared;
 use uuid::Uuid;
 
@@ -39,11 +39,7 @@ pub(super) struct Native {
 }
 
 impl Engine {
-    pub(crate) fn native_route(
-        &self,
-        addr: Addr,
-        uid: &str,
-    ) -> Result<(&nwt_directory::Worker, u16)> {
+    pub(crate) fn native_route(&self, addr: Addr, uid: &str) -> Result<(&directory::Worker, u16)> {
         self.native_endpoint(addr, uid, false)
     }
     pub(crate) fn native_endpoint(
@@ -51,25 +47,14 @@ impl Engine {
         addr: Addr,
         uid: &str,
         folder: bool,
-    ) -> Result<(&nwt_directory::Worker, u16)> {
+    ) -> Result<(&directory::Worker, u16)> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
-        if self.security.policy.require_secure
-            || peer.fingerprint.is_some()
-            || peer.changed
-            || self.security.policy.blocked(peer)
-            || self.security.policy.changed(peer)
-        {
-            return Err(Error::Identity);
-        }
-        if peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
-            return Err(Error::Offline);
-        }
-        let port = if folder {
-            peer.native_info.folder_port
-        } else {
-            peer.native_file_port
-        }
-        .ok_or(Error::Offline)?;
+        let port = match Route::checked(peer, &self.security.policy)? {
+            Route::Classic(classic) => classic.endpoint(uid, folder)?,
+            // Plaintext Classic transfers never reach a keyed peer.
+            Route::Secure { .. } => return Err(Error::Identity),
+            Route::IpMsg => return Err(Error::Offline),
+        };
         let service = self
             .discovery
             .native
@@ -85,7 +70,7 @@ impl Engine {
         addr: Addr,
         uid: &str,
         folder: bool,
-    ) -> Result<(&nwt_directory::Worker, u16)> {
+    ) -> Result<(&directory::Worker, u16)> {
         self.group_session(uid)
             .filter(|session| session.addr() == addr)
             .ok_or(Error::Offline)?
@@ -95,7 +80,7 @@ impl Engine {
         &self,
         item: &Transfer,
         device: &str,
-    ) -> Result<(&nwt_directory::Worker, u16)> {
+    ) -> Result<(&directory::Worker, u16)> {
         if let Some((room, member)) = self.groups.files.get(&item.uid) {
             if member != device {
                 return Err(Error::Identity);

@@ -2,7 +2,7 @@
 //! contents are never appended to in place, or published as the finished file.
 use crate::{
     secure::{Channel, Link},
-    streams::Counter,
+    transfer::Counter,
 };
 use sha2::{Digest, Sha256};
 use std::{
