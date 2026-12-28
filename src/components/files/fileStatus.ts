@@ -48,6 +48,18 @@ export function fileStatus(item: Transfer) {
   return { label, imageConfirmed, unconfirmedGroupImage };
 }
 
+/** A failed incoming 内网通 image the card can receive again by itself. */
+export function canReceiveAgain(item: Transfer) {
+  return (
+    !item.outgoing &&
+    !item.folder &&
+    item.file.image &&
+    !item.group_share &&
+    !!item.native_image &&
+    (item.stage === "failed" || item.stage === "cancelled")
+  );
+}
+
 /** Icon and colour key for a file card. */
 export function fileKind(item: Transfer) {
   const { file } = item;

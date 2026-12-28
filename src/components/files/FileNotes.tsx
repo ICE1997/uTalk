@@ -2,6 +2,7 @@ import { History } from "lucide-react";
 import type { Transfer } from "@/types/session";
 import { isImage } from "@/components/shared/ImagePreview";
 import { estimate, formatSize, metrics, reused } from "@/lib/fileSize";
+import { canReceiveAgain } from "./fileStatus";
 
 /** Progress bar, speed and resume notes under a file card's top row. */
 export function FileProgress({
@@ -100,6 +101,7 @@ export function FileHints({
         !retained &&
         !item.outbox_managed &&
         !delivered &&
+        !canReceiveAgain(item) &&
         (!compact ||
           (outgoing && item.folder) ||
           (!outgoing && !item.group_share)) && (

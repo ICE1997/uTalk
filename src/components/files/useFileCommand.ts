@@ -8,7 +8,8 @@ export type FileCommand =
   | "cancel_file"
   | "reveal"
   | "save_copy"
-  | "retry_group_file";
+  | "retry_group_file"
+  | "receive_again";
 
 /** Run one file action at a time, reporting its error or saved copy. */
 export function useFileCommand(item: Transfer) {
@@ -41,6 +42,9 @@ export function useFileCommand(item: Transfer) {
           break;
         case "retry_group_file":
           await transferApi.retryGroupFile({ uid });
+          break;
+        case "receive_again":
+          await transferApi.receiveAgain({ uid });
           break;
         case "reveal":
           await transferApi.reveal({ uid });
