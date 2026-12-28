@@ -161,14 +161,42 @@ export function desktop() {
     announce({ type: "message", key, message });
   };
   window.dropTest = (pos) => handlers["utalk-drag"]([pos, "drop-folder"]);
-  window.newAddress = (old) => {
+  // As the backend's native merge: history and queued rows follow the device,
+  // then every window hears about it.
+  const relocate = (old, current, uid = "a".repeat(32)) => {
+    const from = "nwt:" + old + ":" + uid;
+    const to = "nwt:" + current + ":" + uid;
+    messages[to] = [...(messages[from] ?? []), ...(messages[to] ?? [])];
+    delete messages[from];
+    let queued = 0;
+    for (const row of window.outbox ?? [])
+      if (row.key === from) {
+        row.key = to;
+        queued++;
+      }
+    const result = {
+      from,
+      to,
+      profile: null,
+      muted: false,
+      unread: 0,
+      first_unread: null,
+      queued,
+    };
+    handlers["utalk-relocated"]?.(result);
+    handlers["utalk-outbox"](from);
+    handlers["utalk-outbox"](to);
+    return result;
+  };
+  window.relocate = relocate;
+  window.newAddress = (old, nick = "赵凡") => {
     const addr = old ? "192.0.2.13:2425" : "192.0.2.22:2425";
     const key = "nwt:" + addr + ":" + "a".repeat(32);
     const peer = {
       ...peers.b,
       addr,
       nwt_uid: "a".repeat(32),
-      nick: "赵凡",
+      nick,
       user: "",
       host: "",
       native_profile: true,
@@ -1233,11 +1261,7 @@ export function desktop() {
           return window.imageRule ?? 8;
         case "merge_native": {
           const { old, current, uid } = args.request;
-          const source = "nwt:" + old + ":" + uid;
-          const dest = "nwt:" + current + ":" + uid;
-          messages[dest] = messages[source];
-          delete messages[source];
-          return { muted: false, unread: 0, first_unread: null };
+          return relocate(old, current, uid);
         }
         case "screen_clip":
           return;

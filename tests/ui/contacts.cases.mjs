@@ -165,12 +165,74 @@ test("仅发现的内网通设备不开放发送，收到有效名片才允许�
   await page.getByText("已加入待发 1 项").waitFor();
 });
 
-test("换址核对后合并历史和文字草稿，取消不会迁移", async (t) => {
+test("同一设备换址后自动合并历史、草稿、置顶和待发", async (t) => {
+  const { page, edit, shot } = await screen(t);
+  const uid = "a".repeat(32);
+  const [from, to] = ["192.0.2.13:2425", "192.0.2.22:2425"].map(
+    (a) => "nwt:" + a + ":" + uid,
+  );
+  await page.evaluate(() => window.newAddress(true));
+  await page.getByLabel("联系人列表").getByText("赵凡").click();
+  await edit.fill("旧地址草稿");
+  await page.waitForFunction((key) => localStorage["utalk.draft." + key], from);
+  await page.evaluate(async (key) => {
+    const { useAppearance } = await import("/src/stores/appearance.ts");
+    useAppearance.getState().reorder([key]);
+    window.outbox = [
+      { id: 1, key, body: "离线待发", state: "waiting", reply: null },
+    ];
+    window.queueChanged(key);
+    window.peerOffline(key);
+  }, from);
+  await page.locator(".queued-line").getByText("离线待发").waitFor();
+  await page.evaluate(async (key) => {
+    window.newAddress(false);
+    const { useSession } = await import("/src/stores/session.ts");
+    const { useDrafts } = await import("/src/stores/drafts.ts");
+    useDrafts.getState().update(useSession.getState().peers[key], "新地址草稿");
+  }, to);
+  assert.equal(await page.getByText("核对合并").count(), 0);
+  await page.evaluate(() =>
+    window.relocate("192.0.2.13:2425", "192.0.2.22:2425"),
+  );
+  await page
+    .locator(".bubble")
+    .filter({ hasText: "旧地址的记录" })
+    .first()
+    .waitFor();
+  await page.locator(".queued-line").getByText("离线待发").waitFor();
+  await edit.filter({ hasText: "旧地址草稿" }).first().waitFor();
+  await shot("address-auto-move");
+  const state = await page.evaluate(async () => {
+    const { useAppearance } = await import("/src/stores/appearance.ts");
+    const { useView } = await import("/src/stores/session.ts");
+    return {
+      selected: useView.getState().selected,
+      pins: useAppearance.getState().pins,
+      drafts: Object.keys(localStorage).filter((n) =>
+        n.startsWith("utalk.draft.nwt:"),
+      ),
+      calls: window.calls.filter((c) => c.cmd === "merge_native").length,
+    };
+  });
+  assert.equal(state.selected, to);
+  assert.deepEqual(state.pins, [to]);
+  assert.deepEqual(state.drafts, ["utalk.draft." + to]);
+  assert.equal(state.calls, 0);
+  const draft = await page.evaluate(
+    (key) => JSON.parse(localStorage["utalk.draft." + key]).text,
+    to,
+  );
+  assert.equal(draft, "新地址草稿\n旧地址草稿");
+  assert.equal(await page.getByText("核对合并").count(), 0);
+});
+
+test("换址后改名需核对合并历史和文字草稿，取消不会迁移", async (t) => {
   const { page, click, edit, shot, listMenu } = await screen(t);
   await page.evaluate(() => window.newAddress(true));
   await page.getByLabel("联系人列表").getByText("赵凡").click();
   await edit.fill("只保留在本机的草稿");
-  await page.evaluate(() => window.newAddress(false));
+  await page.evaluate(() => window.newAddress(false, "赵工"));
   await click("核对合并");
   await shot("address-move");
   await click("取消");
