@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { isTauri } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import {
@@ -17,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { SettingsPage } from "./SettingsPage";
 import type { NetworkPrefs } from "@/types/session";
-import { useSession, canText } from "@/stores/session";
+import { useSession, canText, discoveredPeers } from "@/stores/session";
 import { NativeDiagnostics } from "./NativeDiagnostics";
 import { NetworkAddresses } from "./NetworkAddresses";
 import { Directory } from "@/features/contacts/Directory";
@@ -67,7 +68,7 @@ function ConnectionStatus({
   const mode = useSession((s) => s.mode);
   const waiting = useSession((s) => s.waiting);
   const network = useSession((s) => s.network);
-  const peers = useSession((s) => s.peers);
+  const count = useSession((s) => discoveredPeers(s.peers).length);
   const local = mode === "local";
   const prefs = network?.prefs;
   const nativeOnly = !local && !!prefs?.nativeOnly;
@@ -81,7 +82,6 @@ function ConnectionStatus({
           ? "仅内网通原生"
           : "局域网已连接"
         : "未连接";
-  const count = Object.values(peers).filter((p) => p.online && !p.seat).length;
   function detail() {
     if (waiting) return waiting + "，每 5 秒自动重试";
     if (advanced && mode === "lan") return "断开后可切换网卡和协议";
@@ -252,7 +252,7 @@ function NetworkLogs({
   refreshing: boolean;
   refreshButton: React.ReactNode;
 }) {
-  const peers = useSession((s) => s.peers);
+  const discovered = useSession(useShallow((s) => discoveredPeers(s.peers)));
   const mode = useSession((s) => s.mode);
   const bound = useSession((s) => s.bound);
   const waiting = useSession((s) => s.waiting);
@@ -260,7 +260,6 @@ function NetworkLogs({
   const network = useSession((s) => s.network);
   const log = useSession((s) => s.log);
   const adapters = network?.interfaces ?? [];
-  const discovered = Object.values(peers).filter((p) => p.online && !p.seat);
   const online = discovered.filter(canText);
   const nwt = online.filter((p) => p.client === "内网通").length;
   const nativeOnly = mode === "lan" && network?.prefs.nativeOnly;

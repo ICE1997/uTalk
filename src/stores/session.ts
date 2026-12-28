@@ -1,13 +1,13 @@
 import { create } from "zustand";
-import type { Session } from "@/types/session";
+import type { Session, View } from "@/types/session";
 import { connectionActions } from "./session/connection";
-import { historyActions } from "./session/history";
+import { historyActions, readAction } from "./session/history";
 import { messageActions } from "./session/messages";
 import { settingsActions } from "./session/settings";
 import { acceptNotice } from "./session/notices";
 import { initialize, reload } from "./session/lifecycle";
-import { emptyPage, pageRequests } from "./session/paging";
 import type { SessionAccess } from "./session/access";
+import { emptyPage, pageRequests } from "./session/paging";
 import { isTauri } from "@tauri-apps/api/core";
 
 export {
@@ -23,50 +23,64 @@ export {
   inProgress,
   groupRecipients,
   activeRecord,
+  discoveredPeers,
 } from "./session/capabilities";
 export { watchNotices } from "./session/notices";
 
-const requests = pageRequests();
 let ready: Promise<void> | undefined;
+// Searches, jumps and paging share one window; see pageRequests.
+const requests = pageRequests();
 
-// 各模块只提供动作，仍由同一份 Zustand 状态原子更新联系人、消息和传输进度。
-export const useSession = create<Session>((set, get) => {
-  const access: SessionAccess = { set, get };
-  return {
-    muted: [],
-    anchor: 0,
-    unreadJump: 0,
-    mode: null,
-    busy: false,
-    bound: "",
-    waiting: "",
-    tcp: false,
-    nwt: false,
-    profiles: false,
-    error: "",
-    selected: "",
-    tab: "contacts",
-    peers: {},
-    progressByMember: {},
-    transfers: [],
-    directory: "下载 / uTalk",
-    log: [],
-    page: emptyPage,
-    loading: false,
-    query: "",
-    deviceNick: "uTalk",
-    customNick: localStorage.getItem("utalk.nick") || null,
+// 各模块只提供动作。两份 Zustand 状态：useSession 存领域数据（联系人、传输、
+// 连接），useView 存界面状态（标签页、打开的会话与消息窗口），各自订阅互不牵连。
+// Calls go through the stores defined below, so actions may be built first.
+const access: SessionAccess = {
+  set: (patch) => useSession.setState(patch),
+  get: () => useSession.getState(),
+  view: {
+    set: (patch) => useView.setState(patch),
+    get: () => useView.getState(),
+  },
+};
 
-    ...connectionActions(access, requests, () => ready),
-    ...historyActions(access, requests),
-    ...messageActions(access),
-    ...settingsActions(access),
-    accept: (event) => acceptNotice(access, event),
-  };
-});
+export const useSession = create<Session>(() => ({
+  muted: [],
+  mode: null,
+  busy: false,
+  bound: "",
+  waiting: "",
+  tcp: false,
+  nwt: false,
+  profiles: false,
+  error: "",
+  peers: {},
+  progressByMember: {},
+  transfers: [],
+  directory: "下载 / uTalk",
+  log: [],
+  deviceNick: "uTalk",
+  customNick: localStorage.getItem("utalk.nick") || null,
+
+  ...connectionActions(access, requests, () => ready),
+  ...readAction(access),
+  ...messageActions(access),
+  ...settingsActions(access),
+  accept: (event) => acceptNotice(access, event),
+}));
+
+export const useView = create<View>(() => ({
+  tab: "contacts",
+  selected: "",
+  query: "",
+  anchor: 0,
+  unreadJump: 0,
+  page: emptyPage,
+  loading: false,
+  ...historyActions(access, requests),
+}));
 
 export function reloadHistory() {
-  return reload(useSession, requests);
+  return reload(access, requests);
 }
 
 export function startSession() {
@@ -76,7 +90,7 @@ export function startSession() {
     .setDirectory()
     .catch((e) => useSession.setState({ error: String(e) }));
   // 先建立桌面事件订阅，再允许自动连接。StrictMode 重入时复用同一次初始化。
-  const startup = initialize(useSession);
+  const startup = initialize(access);
   ready = startup.then((auto) => {
     if (auto) void useSession.getState().connect("lan");
   });

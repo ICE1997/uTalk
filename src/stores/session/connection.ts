@@ -5,12 +5,18 @@ import { refreshRooms } from "@/features/groups/rooms";
 import { useDrafts } from "../drafts";
 import { loadPeers, preferredTab } from "./directory";
 import { retainedContacts } from "./presence";
-import { addLog, type SessionAccess } from "./access";
+import {
+  addLog,
+  commit,
+  update,
+  type SessionAccess,
+  type SessionState,
+} from "./access";
 import { emptyPage, type PageRequests } from "./paging";
 
 const preview = "请打开 uTalk 桌面程序使用局域网通信。浏览器仅支持界面预览。";
 
-export function offline(state: Session) {
+export function offline(state: SessionState) {
   const peers = retainedContacts(state.peers, useDrafts.getState().entries);
   return {
     anchor: 0,
@@ -36,10 +42,11 @@ type Actions = Pick<
 >;
 
 export function connectionActions(
-  { set, get }: SessionAccess,
+  access: SessionAccess,
   requests: PageRequests,
   whenReady: () => Promise<void> | undefined,
 ): Actions {
+  const { set, get } = access;
   return {
     async inspect() {
       const network = await networkApi.info();
@@ -59,7 +66,7 @@ export function connectionActions(
       try {
         await whenReady();
         requests.invalidate();
-        set({
+        commit(access, {
           mode,
           peers: refreshRooms(get().peers, mode, get().network?.prefs, true),
           anchor: 0,
@@ -83,7 +90,7 @@ export function connectionActions(
         }));
       } catch (e) {
         requests.invalidate();
-        set((s) => ({
+        update(access, (s) => ({
           ...offline(s),
           error: String(e),
           log: addLog(s.log, String(e)),
@@ -99,7 +106,7 @@ export function connectionActions(
         const peers = await loadPeers();
         // A history search may have started while the bridge was disconnecting.
         requests.invalidate();
-        set((s) => ({
+        update(access, (s) => ({
           ...offline(s),
           peers,
           tab: preferredTab(peers),
@@ -107,7 +114,7 @@ export function connectionActions(
         }));
       } catch (e) {
         requests.invalidate();
-        set((s) => ({ ...offline(s), error: String(e) }));
+        update(access, (s) => ({ ...offline(s), error: String(e) }));
       }
     },
     async refresh() {

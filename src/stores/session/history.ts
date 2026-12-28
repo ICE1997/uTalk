@@ -1,19 +1,25 @@
 import { messageApi } from "@/api/messages";
-import type { Session } from "@/types/session";
+import type { Session, View } from "@/types/session";
 import { mergeMessages } from "@/features/chat/messageUpdates";
 import type { SessionAccess } from "./access";
 import { emptyPage, type PageRequests } from "./paging";
 
-type Actions = Pick<Session, "locate" | "select" | "load" | "later" | "read">;
+type Actions = Pick<View, "locate" | "select" | "load" | "later">;
 
+/** The open conversation's window: which thread, which page, and where. */
 export function historyActions(
-  { set, get }: SessionAccess,
+  { set: setSession, view: { set, get } }: SessionAccess,
   requests: PageRequests,
 ): Actions {
+  const fail = (e: unknown) => {
+    set({ loading: false });
+    setSession({ error: String(e) });
+  };
   return {
     async locate(key, id) {
       const current = requests.begin();
-      set({ loading: true, error: "" });
+      set({ loading: true });
+      setSession({ error: "" });
       try {
         const page = await messageApi.around({ key, id });
         if (current())
@@ -26,7 +32,7 @@ export function historyActions(
             unreadJump: s.unreadJump + 1,
           }));
       } catch (e) {
-        if (current()) set({ loading: false, error: String(e) });
+        if (current()) fail(e);
       }
     },
     select(key) {
@@ -38,9 +44,9 @@ export function historyActions(
         anchor: 0,
         query: "",
         page: emptyPage,
-        error: "",
         loading: false,
       });
+      setSession({ error: "" });
       if (key) void get().load("");
     },
     async load(query, older = false) {
@@ -65,7 +71,7 @@ export function historyActions(
           },
         }));
       } catch (e) {
-        if (current()) set({ loading: false, error: String(e) });
+        if (current()) fail(e);
       }
     },
     async later() {
@@ -85,9 +91,14 @@ export function historyActions(
           },
         }));
       } catch (e) {
-        if (current()) set({ loading: false, error: String(e) });
+        if (current()) fail(e);
       }
     },
+  };
+}
+
+export function readAction({ set }: SessionAccess): Pick<Session, "read"> {
+  return {
     async read(key, through) {
       try {
         const changed = await messageApi.read({ key, through });

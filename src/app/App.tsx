@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/empty";
 import { Contacts } from "@/features/contacts/Contacts";
 import { ListDivider } from "@/components/shared/PaneControls";
-import { useSession } from "@/stores/session";
+import { useSession, useView } from "@/stores/session";
 import { transferStatus } from "@/features/transfers/transferStatus";
 import { useTransferTime } from "@/features/transfers/useTransferTime";
 import { selectInvited, selectUnread } from "./navigation";
@@ -190,11 +190,12 @@ export function App() {
   function locate(key: string, id: number) {
     setModal(null);
     setDrawer(false);
-    void useSession.getState().locate(key, id);
+    void useView.getState().locate(key, id);
   }
-  const contact = useSession((s) => s.peers[s.selected]);
-  const tab = useSession((s) => s.tab);
-  const unreadJump = useSession((s) => s.unreadJump);
+  const selected = useView((s) => s.selected);
+  const contact = useSession((s) => s.peers[selected]);
+  const tab = useView((s) => s.tab);
+  const unreadJump = useView((s) => s.unreadJump);
   const error = useSession((s) => s.error);
   // Fetch dialogs and pages after the first screen, so first opens are instant.
   useEffect(preloadSplitModules, []);
@@ -217,14 +218,14 @@ export function App() {
   const library = view === "search" || view === "stars";
   const settings = view === "settings" || view === "addresses";
   function show(next: "recent" | "contacts" | "rooms") {
-    useSession.setState({ tab: next });
+    useView.setState({ tab: next });
     if (window.matchMedia("(max-width: 700px)").matches)
       setDrawer(!drawer || tab !== next);
     else if (tab === next)
       document.querySelector<HTMLInputElement>(".searchbox input")?.focus();
   }
   function choose(key: string) {
-    useSession.getState().select(key);
+    useView.getState().select(key);
     setDrawer(false);
   }
   const linked = useSession((s) => !!s.mode && !s.waiting);
@@ -389,7 +390,7 @@ export function App() {
                   open={(key, id) => {
                     setModal(null);
                     setDrawer(false);
-                    if (id) void useSession.getState().locate(key, id);
+                    if (id) void useView.getState().locate(key, id);
                     else choose(key);
                   }}
                 />

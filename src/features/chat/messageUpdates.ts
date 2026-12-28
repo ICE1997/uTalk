@@ -1,4 +1,6 @@
-import type { Message, Session, Transfer } from "@/types/session";
+import type { Message, Session, Transfer, View } from "@/types/session";
+
+type State = Session & View;
 
 export function directDocument(m: Message) {
   return m.details ? undefined : m.document_id;
@@ -20,7 +22,7 @@ export function mergeMessages(older: Message[], latest: Message[]) {
 // A receipt, recall or transfer may refer to a message outside the loaded
 // window. Preserve both references unless that particular view changed.
 export function updateMessages(
-  state: Session,
+  state: State,
   key: string,
   update: (message: Message) => Message,
 ) {
@@ -44,7 +46,7 @@ export function updateMessages(
   };
 }
 
-export function updateTransfer(state: Session, key: string, item: Transfer) {
+export function updateTransfer(state: State, key: string, item: Transfer) {
   let { transfers, progressByMember } = state;
   const index = transfers.findIndex((r) => r.item.uid === item.uid);
   const previous = transfers[index];

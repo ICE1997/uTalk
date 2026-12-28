@@ -18,7 +18,7 @@ import { mayRecall, type MenuAt, type Act } from "./ChatActions";
 import { memo, useMemo, useState } from "react";
 import { ImagePreview } from "@/components/shared/ImagePreview";
 import { type Message } from "@/types/session";
-import { useSession } from "@/stores/session";
+import { useSession, useView } from "@/stores/session";
 import { FileCard } from "@/features/transfers/Transfers";
 
 const status = {
@@ -87,7 +87,7 @@ function MessageBubble({
           title={message.quote.target ? "定位原消息" : "本机没有对应的原消息"}
           onClick={() =>
             message.quote?.target &&
-            useSession.getState().locate(thread, message.quote.target)
+            useView.getState().locate(thread, message.quote.target)
           }
         >
           <b>

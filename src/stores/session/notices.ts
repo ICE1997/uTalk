@@ -1,9 +1,15 @@
 import { asRoom } from "@/features/groups/rooms";
 import { updateTransfer } from "@/features/chat/messageUpdates";
-import type { Contact, Notice, Session } from "@/types/session";
+import type { Contact, Notice } from "@/types/session";
 import { useDrafts } from "../drafts";
 import { refreshMarks } from "../personal";
-import { addLog, type SessionAccess } from "./access";
+import {
+  addLog,
+  snapshot,
+  update,
+  type SessionAccess,
+  type SessionState,
+} from "./access";
 import { displayEndpoint, charset, discoveryLabel } from "./capabilities";
 import { offlineFlags, onlineContacts } from "./presence";
 import { appendMessage, reviseMessage, confirmMessage } from "./updates";
@@ -26,7 +32,7 @@ function connectionDescription(peer: Contact) {
 }
 
 function markOffline(
-  state: Session,
+  state: SessionState,
   contact: Contact,
   lastSeen?: number | null,
 ) {
@@ -57,7 +63,8 @@ function clearRecalledReply(contact: Contact, id: number) {
     drafts.update(contact, draft.text, undefined, draft.parts);
 }
 
-export function acceptNotice({ get, set }: SessionAccess, event: Notice) {
+export function acceptNotice(access: SessionAccess, event: Notice) {
+  const { get, set, view } = access;
   if (!get().mode) return;
   for (const observer of observers) observer(event);
   if (event.type === "warning") {
@@ -77,7 +84,7 @@ export function acceptNotice({ get, set }: SessionAccess, event: Notice) {
 
   if (event.type === "online") {
     const { peers, contact, follow } = onlineContacts(
-      get(),
+      snapshot(access),
       event.key,
       event.peer,
       useDrafts.getState().entries,
@@ -89,8 +96,8 @@ export function acceptNotice({ get, set }: SessionAccess, event: Notice) {
         displayEndpoint(contact) + "  " + connectionDescription(contact),
       ),
     }));
-    if (follow || (get().mode === "local" && !get().selected))
-      get().select(event.key);
+    if (follow || (get().mode === "local" && !view.get().selected))
+      view.get().select(event.key);
     return;
   }
   const { key } = event;
@@ -98,16 +105,22 @@ export function acceptNotice({ get, set }: SessionAccess, event: Notice) {
   if (!current) return;
   switch (event.type) {
     case "offline":
-      return set((state) => markOffline(state, current, event.last_seen));
+      return update(access, (state) =>
+        markOffline(state, current, event.last_seen),
+      );
     case "message":
-      return set((state) => appendMessage(state, current, event.message));
+      return update(access, (state) =>
+        appendMessage(state, current, event.message),
+      );
     case "revised":
       if (event.message.recalled) clearRecalledReply(current, event.message.id);
-      return set((state) => reviseMessage(state, key, event.message));
+      return update(access, (state) =>
+        reviseMessage(state, key, event.message),
+      );
     case "transfer":
-      return set((state) => updateTransfer(state, key, event.item));
+      return update(access, (state) => updateTransfer(state, key, event.item));
     case "receipt":
-      return set((state) =>
+      return update(access, (state) =>
         confirmMessage(state, current, event.id, event.delivered),
       );
   }

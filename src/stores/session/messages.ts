@@ -8,7 +8,7 @@ import type { SessionAccess } from "./access";
 import { canText, peerInfo } from "./capabilities";
 
 type Actions = Pick<Session, "manage" | "send">;
-export function messageActions({ set, get }: SessionAccess): Actions {
+export function messageActions({ set, get, view }: SessionAccess): Actions {
   return {
     async manage(key, change) {
       await messageApi.manage({ key, change });
@@ -24,7 +24,7 @@ export function messageActions({ set, get }: SessionAccess): Actions {
         return;
       }
       if (change.action === "star") {
-        set((s) =>
+        view.set((s) =>
           s.selected === key
             ? {
                 page: {
@@ -100,9 +100,10 @@ export function messageActions({ set, get }: SessionAccess): Actions {
         );
         return { peers, transfers };
       });
-      if (get().selected === key) {
-        if (change.action === "hide") get().select("");
-        else await get().load(get().query);
+      const shown = view.get();
+      if (shown.selected === key) {
+        if (change.action === "hide") shown.select("");
+        else await shown.load(shown.query);
       }
     },
     async send(key, text, reply, automatic = false) {

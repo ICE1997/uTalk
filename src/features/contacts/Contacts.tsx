@@ -42,7 +42,7 @@ import { markUnread } from "@/features/chat/markUnread";
 import type { ReactNode } from "react";
 import type { Contact } from "@/types/session";
 import { requestComposeFocus } from "@/lib/composeIntent";
-import { displayName, useSession } from "@/stores/session";
+import { displayName, useSession, useView } from "@/stores/session";
 
 const RoomForm = preloadable(
   async () => (await import("@/features/groups/RoomForm")).RoomForm,
@@ -162,16 +162,16 @@ export function Contacts({
     };
   }, [menu]);
   const [roomAction, setRoomAction] = useState<"batch" | "create" | null>(null);
-  const { mode, busy, peers, tab, selected, refresh } = useSession(
+  const { mode, busy, peers, refresh } = useSession(
     useShallow((s) => ({
       mode: s.mode,
       busy: s.busy,
       peers: s.peers,
-      tab: s.tab,
-      selected: s.selected,
       refresh: s.refresh,
     })),
   );
+  const tab = useView((s) => s.tab);
+  const selected = useView((s) => s.selected);
   const rooms = tab === "rooms";
   const recent = tab === "recent";
   const drafts = useDrafts((s) => (recent ? s.entries : noDrafts));

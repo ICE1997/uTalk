@@ -18,7 +18,13 @@ import {
 } from "@/stores/drafts";
 import { target, mentionsFor, utalkNodes } from "@/features/groups/rooms";
 import type { Contact } from "@/types/session";
-import { useSession, canFiles, canFolders, peerInfo } from "@/stores/session";
+import {
+  useSession,
+  canFiles,
+  canFolders,
+  peerInfo,
+  useView,
+} from "@/stores/session";
 
 // 会话切换会卸载编辑器，按联系人防止尚未返回的请求重复发送。
 const pending = new Set<string>();
@@ -164,7 +170,8 @@ export function useComposition({
   }
   async function send() {
     if (!confirm || busy || !canSend || tooLong || pending.has(key)) return;
-    const { peers, selected } = useSession.getState();
+    const { peers } = useSession.getState();
+    const { selected } = useView.getState();
     const current = peers[key];
     if (
       !preview ||
@@ -203,7 +210,7 @@ export function useComposition({
         if (store.entries[key] === draft) store.update(contact, "");
         review(null);
         reset((v) => v + 1);
-        if (useSession.getState().selected === key) jump();
+        if (useView.getState().selected === key) jump();
         return;
       }
       const result = await transferApi.sendComposition({
@@ -234,7 +241,7 @@ export function useComposition({
         }
         review(null);
         reset((v) => v + 1);
-        if (useSession.getState().selected === key) jump();
+        if (useView.getState().selected === key) jump();
       }
       if (result.error)
         report(

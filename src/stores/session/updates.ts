@@ -3,13 +3,8 @@ import {
   mergeMessages,
   updateMessages,
 } from "../../features/chat/messageUpdates.ts";
-import type {
-  Contact,
-  Message,
-  Session,
-  TransferRecord,
-} from "@/types/session";
-import { addLog } from "./access.ts";
+import type { Contact, Message, TransferRecord } from "@/types/session";
+import { addLog, type SessionState } from "./access.ts";
 import { activeRecord, displayEndpoint } from "./capabilities.ts";
 
 function withTransfer(
@@ -25,10 +20,10 @@ function withTransfer(
 }
 
 export function reviseMessage(
-  state: Session,
+  state: SessionState,
   key: string,
   message: Message,
-): Partial<Session> {
+): Partial<SessionState> {
   let progressByMember = state.progressByMember;
   for (const delivery of message.details?.deliveries ?? []) {
     const uid = delivery.uid;
@@ -48,7 +43,7 @@ export function reviseMessage(
       return { ...old, quote: { ...old.quote, target: null } };
     return old;
   }
-  const updated: Partial<Session> = {
+  const updated: Partial<SessionState> = {
     progressByMember,
     ...updateMessages(state, key, refresh),
   };
@@ -67,10 +62,10 @@ export function reviseMessage(
 }
 
 export function appendMessage(
-  state: Session,
+  state: SessionState,
   current: Contact,
   message: Message,
-): Partial<Session> {
+): Partial<SessionState> {
   const { key } = current;
   const incoming = message.status === null;
   // 内网通图文会拆成多条记录，连续收到的同一文档只计一次未读。
@@ -94,7 +89,7 @@ export function appendMessage(
         message.details?.mentions.includes(current.seat.me)
       ),
   };
-  const updated: Partial<Session> = {
+  const updated: Partial<SessionState> = {
     peers: { ...state.peers, [key]: contact },
     transfers: withTransfer(state.transfers, key, message),
     log: addLog(
@@ -120,11 +115,11 @@ export function appendMessage(
 }
 
 export function confirmMessage(
-  state: Session,
+  state: SessionState,
   contact: Contact,
   id: number,
   delivered: boolean,
-): Partial<Session> {
+): Partial<SessionState> {
   const update = (message: Message): Message =>
     message.id === id
       ? { ...message, status: delivered ? "delivered" : "timeout" }

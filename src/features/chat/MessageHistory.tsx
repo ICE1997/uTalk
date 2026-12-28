@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { type Contact, type Message } from "@/types/session";
-import { useSession, canText, displayName } from "@/stores/session";
+import { canText, displayName, useView } from "@/stores/session";
 import { messageTime, MessageRow } from "./MessageRow";
 import { type ConversationHistory } from "./useConversationHistory";
 import { type MessageActions } from "./useMessageActions";
@@ -273,7 +273,7 @@ export function MessageHistory({
             size="sm"
             className="self-center"
             disabled={loading}
-            onClick={() => void useSession.getState().later()}
+            onClick={() => void useView.getState().later()}
           >
             加载后续消息
           </Button>

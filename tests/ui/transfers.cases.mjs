@@ -172,7 +172,7 @@ test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映�
   const { page, edit, listMenu } = await screen(t);
   await edit.fill("输入中的草稿");
   await page.evaluate(async () => {
-    const { useSession } = await import("/src/stores/session.ts");
+    const { useView } = await import("/src/stores/session.ts");
     const messages = Array.from({ length: 600 }, (_, i) => ({
       id: 1000 + i,
       text: "历史记录 " + i,
@@ -180,7 +180,7 @@ test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映�
       status: "delivered",
       at: 1700000000000 + i * 3000,
     }));
-    useSession.setState({ page: { messages, more: false } });
+    useView.setState({ page: { messages, more: false } });
     window.sample = {
       uid: "progress",
       file: { name: "计划.bin", size: 1048576, image: false },
@@ -195,15 +195,18 @@ test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映�
   const card = page.locator('.line[data-id="1601"]');
   await card.getByText("发送中 0%").waitFor();
   const invalidations = await page.evaluate(async () => {
-    const { useSession } = await import("/src/stores/session.ts");
+    const { useSession, useView } = await import("/src/stores/session.ts");
     const counts = { list: 0, history: 0 };
-    const stop = useSession.subscribe((next, old) => {
+    const stopView = useView.subscribe((next, old) => {
       if (next.page !== old.page) counts.history++;
+    });
+    const stop = useSession.subscribe((next, old) => {
       if (next.peers !== old.peers) counts.list++;
     });
     for (let i = 1; i <= 40; i++)
       window.mockProgress({ ...window.sample, done: i * 20480 });
     stop();
+    stopView();
     return counts;
   });
   assert.deepEqual(invalidations, { list: 0, history: 0 });

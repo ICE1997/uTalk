@@ -1,7 +1,7 @@
 import { messageApi } from "@/api/messages";
 import { groupApi } from "@/api/groups";
 import type { Contact, Message } from "@/types/session";
-import { peerInfo, useSession } from "@/stores/session";
+import { peerInfo, useSession, useView } from "@/stores/session";
 import {
   destination,
   directCandidate,
@@ -100,9 +100,10 @@ async function submit(key: string, job: Job) {
   const p = state.peers[job.peer.key];
   if (!state.mode || !unchanged(job.peer, p, job.text === undefined))
     throw Error("接收方离线或身份、群成员已变化，请重新核对");
+  const view = useView.getState();
   if (
-    state.selected !== key ||
-    job.ids.some((id) => state.page.messages.find((m) => m.id === id)?.recalled)
+    view.selected !== key ||
+    job.ids.some((id) => view.page.messages.find((m) => m.id === id)?.recalled)
   )
     throw Error("原消息已撤回或会话已切换");
   const room = p.seat && target(p.seat);
@@ -156,7 +157,7 @@ export async function submitSelection(
     if (
       !allowed.has(p) ||
       !unchanged(first.peer, p, files) ||
-      state.selected !== key
+      useView.getState().selected !== key
     )
       return list.map((job) => ({
         job,

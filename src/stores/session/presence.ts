@@ -1,5 +1,5 @@
 // 地址是历史记录的索引，UID 才用于识别经典版设备。两者不能互换。
-import type { Contact, Peer, Session } from "@/types/session";
+import type { Contact, Peer, Session, View } from "@/types/session";
 
 export const offlineFlags = {
   online: false,
@@ -10,7 +10,7 @@ export const offlineFlags = {
 type Drafts = Readonly<Record<string, unknown>>;
 
 export function onlineContacts(
-  state: Pick<Session, "peers" | "selected">,
+  state: Pick<Session, "peers"> & Pick<View, "selected">,
   key: string,
   peer: Peer,
   drafts: Drafts,

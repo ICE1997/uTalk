@@ -4,21 +4,21 @@ import { networkApi } from "@/api/network";
 import { desktopEvents } from "@/api/events";
 import { refreshRooms } from "@/features/groups/rooms";
 import type { LinkStatus } from "@/types/session";
-import { addLog, type SessionStore } from "./access";
+import { addLog, update, type SessionAccess } from "./access";
 import { loadPeers, preferredTab } from "./directory";
 import { offline } from "./connection";
 import { useDrafts } from "../drafts";
 import type { PageRequests } from "./paging";
 import { offlineFlags } from "./presence";
 
-export async function reload(store: SessionStore, requests: PageRequests) {
+export async function reload(access: SessionAccess, requests: PageRequests) {
   const [peers, transfers, muted] = await Promise.all([
     loadPeers(),
     transferApi.recent(),
     messageApi.muted(),
   ]);
   requests.invalidate();
-  store.setState((s) => ({
+  update(access, (s) => ({
     ...offline(s),
     peers,
     transfers,
@@ -27,9 +27,9 @@ export async function reload(store: SessionStore, requests: PageRequests) {
   }));
 }
 
-function updateLink(store: SessionStore, status: LinkStatus) {
-  if (store.getState().mode !== "lan") return;
-  store.setState((state) => ({
+function updateLink({ set, get }: SessionAccess, status: LinkStatus) {
+  if (get().mode !== "lan") return;
+  set((state) => ({
     ...status,
     peers: status.waiting
       ? Object.fromEntries(
@@ -43,13 +43,13 @@ function updateLink(store: SessionStore, status: LinkStatus) {
   }));
 }
 
-function openUnread(store: SessionStore) {
-  const state = store.getState();
-  const target = Object.values(state.peers)
+function openUnread({ get, view }: SessionAccess) {
+  const target = Object.values(get().peers)
     .filter((contact) => contact.unread > 0)
     .sort((a, b) => (b.last?.id ?? 0) - (a.last?.id ?? 0))[0];
   if (!target) return;
-  store.setState({ tab: "recent" });
+  const state = view.get();
+  view.set({ tab: "recent" });
   // 通知不能覆盖编辑中的草稿或关闭未处理的文件弹窗。
   if (
     document.querySelector('[role="dialog"]') ||
@@ -59,35 +59,30 @@ function openUnread(store: SessionStore) {
   state.select(target.key);
   if (state.selected === target.key && (state.query || state.anchor))
     void state.load("");
-  store.setState({ unreadJump: state.unreadJump + 1 });
+  view.set({ unreadJump: state.unreadJump + 1 });
 }
 
-export async function initialize(store: SessionStore) {
+export async function initialize(access: SessionAccess) {
+  const { set, get } = access;
   // 手动刷新 WebView 后旧订阅已经失效。先断开旧会话，再载入数据并注册新监听器。
   await networkApi.disconnect();
   const [peers, transfers, network, muted, deviceNick] = await Promise.all([
     loadPeers(),
     transferApi.recent(),
     networkApi.initialize({ initialize: true }).catch((e) => {
-      store.setState({ error: String(e) });
+      set({ error: String(e) });
       return undefined;
     }),
     messageApi.muted().catch(() => []),
     networkApi.nickname().catch(() => "uTalk"),
   ]);
-  store.setState({
-    deviceNick,
-    muted,
-    transfers,
-    peers,
-    network,
-    tab: preferredTab(peers),
-  });
+  set({ deviceNick, muted, transfers, peers, network });
+  access.view.set({ tab: preferredTab(peers) });
 
   const [stop, stopLink, stopUnread] = await Promise.all([
-    desktopEvents.notice(({ payload }) => store.getState().accept(payload)),
-    desktopEvents.link(({ payload }) => updateLink(store, payload)),
-    desktopEvents.unread(() => openUnread(store)),
+    desktopEvents.notice(({ payload }) => get().accept(payload)),
+    desktopEvents.link(({ payload }) => updateLink(access, payload)),
+    desktopEvents.unread(() => openUnread(access)),
   ]);
   if (import.meta.hot)
     import.meta.hot.dispose(() => {

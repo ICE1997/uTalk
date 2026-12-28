@@ -118,3 +118,8 @@ export function discoveryLabel(peer: Peer) {
 
 export const charset = (peer: Peer) =>
   peer.native_chat || peer.charset === "Utf8" ? "UTF-8" : "GBK";
+
+/** Devices found on the network right now; groups are not devices. */
+export function discoveredPeers(peers: Record<string, Contact>) {
+  return Object.values(peers).filter((p) => p.online && !p.seat);
+}

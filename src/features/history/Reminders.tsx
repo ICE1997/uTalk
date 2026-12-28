@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { displayName, useSession } from "@/stores/session";
+import { displayName, useSession, useView } from "@/stores/session";
 import {
   mark,
   refreshMarks,
@@ -30,7 +30,7 @@ export function Pinned({ thread }: { thread: string }) {
     <div className="personal-pin">
       <button
         title="定位到置顶消息"
-        onClick={() => void useSession.getState().locate(thread, row.id)}
+        onClick={() => void useView.getState().locate(thread, row.id)}
       >
         <Pin size={15} />
         <b>个人置顶</b>
@@ -206,7 +206,7 @@ export function Reminders({ onJump }: { onJump: () => void }) {
   function jump(row: Mark) {
     show(false);
     onJump();
-    void useSession.getState().locate(row.key, row.id);
+    void useView.getState().locate(row.key, row.id);
   }
   return (
     <>

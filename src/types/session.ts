@@ -184,10 +184,9 @@ export type Change =
   | { action: "hide" | "clear"; through: number }
   | { action: "mute"; value: boolean };
 
+/** Domain data shared by every screen: devices, contacts, transfers, the link. */
 export type Session = {
-  anchor: number;
   muted: string[];
-  locate: (key: string, id: number) => Promise<void>;
   manage: (key: string, change: Change) => Promise<void>;
   deviceNick: string;
   customNick: string | null;
@@ -203,9 +202,6 @@ export type Session = {
   configure: (prefs: NetworkPrefs) => Promise<void>;
   edit: (key: string, details: Details) => Promise<void>;
   error: string;
-  selected: string;
-  unreadJump: number;
-  tab: Tab;
   peers: Record<string, Contact>;
   progressByMember: Record<string, Transfer>;
   transfers: TransferRecord[];
@@ -213,13 +209,7 @@ export type Session = {
   directory: string;
   setDirectory: (action?: "choose" | "reset") => Promise<void>;
   log: string[];
-  page: Page;
-  loading: boolean;
-  query: string;
   save: (nick: string | null) => void;
-  select: (key: string) => void;
-  load: (query: string, older?: boolean) => Promise<void>;
-  later: () => Promise<void>;
   read: (key: string, through: number) => Promise<void>;
   connect: (mode: Mode) => Promise<void>;
   disconnect: () => Promise<void>;
@@ -231,6 +221,23 @@ export type Session = {
     automatic?: boolean,
   ) => Promise<boolean>;
   accept: (event: Notice) => void;
+};
+
+/** What the window shows: the list tab and the open conversation's window. */
+export type View = {
+  tab: Tab;
+  selected: string;
+  /** The history search typed in the open conversation. */
+  query: string;
+  /** The message the window is centred on; 0 follows the newest. */
+  anchor: number;
+  unreadJump: number;
+  page: Page;
+  loading: boolean;
+  locate: (key: string, id: number) => Promise<void>;
+  select: (key: string) => void;
+  load: (query: string, older?: boolean) => Promise<void>;
+  later: () => Promise<void>;
 };
 
 export type DirectoryEntry = {

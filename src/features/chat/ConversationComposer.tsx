@@ -9,7 +9,13 @@ import { lengthError, sameRecipient, needsQueue } from "./attachments/delivery";
 import { Suspense, useMemo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
-import { useSession, canText, peerInfo, displayName } from "@/stores/session";
+import {
+  useSession,
+  canText,
+  peerInfo,
+  displayName,
+  useView,
+} from "@/stores/session";
 
 const Composer = preloadable(
   async () => (await import("./Attachments")).default,
@@ -69,7 +75,8 @@ function OfflinePanel({
   relocated?: Contact;
   openPanel: () => void;
 }) {
-  const { connect, select } = useSession.getState();
+  const { connect } = useSession.getState();
+  const { select } = useView.getState();
   const mode = useSession((s) => s.mode);
   const busy = useSession((s) => s.busy);
   const local = contact.seat
@@ -209,7 +216,8 @@ export function ConversationComposer({
     !sending &&
     !busy;
   async function submit() {
-    const { selected, peers } = useSession.getState();
+    const { peers } = useSession.getState();
+    const { selected } = useView.getState();
     if (
       !canSend ||
       !draft ||
@@ -246,7 +254,7 @@ export function ConversationComposer({
         const current = useSession.getState();
         if (
           canWait &&
-          current.selected === contact.key &&
+          useView.getState().selected === contact.key &&
           !current.peers[contact.key]?.online
         ) {
           useSession.setState({
@@ -258,7 +266,7 @@ export function ConversationComposer({
       setAutomatic(false);
       if (useDrafts.getState().entries[contact.key] === draft)
         update(contact, "");
-      if (useSession.getState().selected === contact.key) jump();
+      if (useView.getState().selected === contact.key) jump();
     } catch (error) {
       useSession.setState({ error: String(error) });
     } finally {

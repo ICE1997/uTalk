@@ -14,18 +14,19 @@ test("托盘未读通知不打断草稿，清空输入后可定位未读会话",
   await edit.fill("");
   await page.evaluate(() => window.openUnread());
   await page.waitForFunction(async () => {
-    const { useSession } = await import("/src/stores/session.ts");
-    return useSession.getState().selected === "b";
+    const { useView } = await import("/src/stores/session.ts");
+    return useView.getState().selected === "b";
   });
 });
 
 test("断开连接期间发起的定位迟到时不能重新选中旧会话", async (t) => {
   const { page, listMenu } = await screen(t);
   const result = await page.evaluate(async () => {
-    const { useSession } = await import("/src/stores/session.ts");
+    const { useSession, useView } = await import("/src/stores/session.ts");
     const { networkApi } = await import("/src/api/network.ts");
     const { messageApi } = await import("/src/api/messages.ts");
-    const { disconnect, locate } = useSession.getState();
+    const { disconnect } = useSession.getState();
+    const { locate } = useView.getState();
     const reset = networkApi.disconnect;
     for (const fail of [false, true]) {
       networkApi.disconnect = fail
@@ -43,7 +44,7 @@ test("断开连接期间发起的定位迟到时不能重新选中旧会话", as
       await closing;
       finish({ messages: [], more: false });
       await locating;
-      const { selected, anchor, loading } = useSession.getState();
+      const { selected, anchor, loading } = useView.getState();
       if (selected || anchor || loading) return { selected, anchor, loading };
     }
     return null;

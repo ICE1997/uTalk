@@ -5,7 +5,7 @@ import { useDrafts } from "@/stores/drafts";
 import { type MenuAt, type Act, type Prompt } from "./ChatActions";
 import { useCallback, useEffect, useState } from "react";
 import { isImage } from "@/components/shared/ImagePreview";
-import { useSession } from "@/stores/session";
+import { useSession, useView } from "@/stores/session";
 import { markUnread } from "./markUnread";
 
 function reportError(error: unknown) {
@@ -18,7 +18,8 @@ export function useMessageActions(
   outbox: boolean,
   setOutbox: (open: boolean) => void,
 ) {
-  const { manage, load } = useSession.getState();
+  const { manage } = useSession.getState();
+  const { load } = useView.getState();
   const update = useDrafts.getState().update;
   const silent = useSession((s) => s.muted.includes(thread));
   const [saved, setSaved] = useState("");
@@ -34,7 +35,7 @@ export function useMessageActions(
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [checks, setChecks] = useState<number[] | null>(null);
   const toggle = useCallback((id: number, range: boolean) => {
-    const visible = useSession
+    const visible = useView
       .getState()
       .page.messages.filter((m) => !m.recalled)
       .map((m) => m.id);
@@ -134,7 +135,7 @@ export function useMessageActions(
         );
         resetSearch();
         setChecks(null);
-        if (useSession.getState().query || useSession.getState().anchor)
+        if (useView.getState().query || useView.getState().anchor)
           void load("");
         requestAnimationFrame(() =>
           document

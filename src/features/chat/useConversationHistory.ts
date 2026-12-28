@@ -7,7 +7,7 @@ import {
   type UIEvent,
 } from "react";
 import { type Contact } from "@/types/session";
-import { useSession } from "@/stores/session";
+import { useSession, useView } from "@/stores/session";
 
 /** 同步滚动、定位和已读边界。翻页期间保留当前视口，避免图片加载后跳回底部。 */
 export function useConversationHistory(
@@ -23,11 +23,12 @@ export function useConversationHistory(
   const [atBottom, setBottom] = useState(true);
   const viewport = useRef<HTMLDivElement>(null);
   const oldHeight = useRef<number | null>(null);
-  const { load, read } = useSession.getState();
-  const page = useSession((s) => s.page);
-  const loading = useSession((s) => s.loading);
-  const query = useSession((s) => s.query);
-  const anchor = useSession((s) => s.anchor);
+  const { read } = useSession.getState();
+  const { load } = useView.getState();
+  const page = useView((s) => s.page);
+  const loading = useView((s) => s.loading);
+  const query = useView((s) => s.query);
+  const anchor = useView((s) => s.anchor);
   const last = page.messages.at(-1)?.id;
   const lastStage = page.messages.at(-1)?.transfer?.stage;
   const resetSearch = useCallback(() => {
@@ -181,7 +182,7 @@ export function useConversationHistory(
       '[data-id="' + firstUnread + '"]',
     );
     if (el) el.scrollIntoView({ block: "center" });
-    else void useSession.getState().locate(contact.key, firstUnread);
+    else void useView.getState().locate(contact.key, firstUnread);
   }
   return {
     page,

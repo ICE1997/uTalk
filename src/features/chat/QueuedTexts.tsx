@@ -13,7 +13,7 @@ import { formatSize } from "@/features/transfers/Transfers";
 import { Portrait } from "@/features/settings/OwnCard";
 import type { Attachment, Item } from "@/types/outbox";
 import type { Contact } from "@/types/session";
-import { useSession } from "@/stores/session";
+import { useSession, useView } from "@/stores/session";
 import {
   canEdit,
   canSubmit,
@@ -49,7 +49,7 @@ export function FileSize({
 }
 
 function ReplyPreview({ item }: { item: Item }) {
-  const original = useSession((s) =>
+  const original = useView((s) =>
     s.selected === item.key
       ? s.page.messages.find((message) => message.id === item.reply)
       : undefined,

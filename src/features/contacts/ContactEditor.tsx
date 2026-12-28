@@ -1,4 +1,5 @@
 import { contactApi } from "@/api/contacts";
+import { useShallow } from "zustand/react/shallow";
 import { memo, useState, type ReactNode } from "react";
 import { UserRoundPen, Pin, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -83,10 +84,12 @@ function ProfilePhoto({ person }: { person: Contact }) {
 // Do not walk the full directory when this dialog is closed or on every
 // keystroke in an unrelated input.
 const CategorySuggestions = memo(function CategorySuggestions() {
-  const peers = useSession((s) => s.peers);
+  const names = useSession(
+    useShallow((s) => categories(directoryContacts(s.peers))),
+  );
   return (
     <datalist id="categories">
-      {categories(directoryContacts(peers)).map((name) => (
+      {names.map((name) => (
         <option value={name} key={name} />
       ))}
     </datalist>

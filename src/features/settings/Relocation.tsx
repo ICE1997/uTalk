@@ -1,4 +1,5 @@
 import { contactApi } from "@/api/contacts";
+import { useShallow } from "zustand/react/shallow";
 import { Select } from "@/components/ui/select";
 import { useState } from "react";
 import { ArrowRight, Link2 } from "lucide-react";
@@ -12,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import type { Contact } from "@/types/session";
-import { displayName, useSession } from "@/stores/session";
+import { displayName, useSession, useView } from "@/stores/session";
 import { useAppearance } from "@/stores/appearance";
 import { useDrafts, relocateDraft } from "@/stores/drafts";
 
@@ -34,17 +35,20 @@ export function MoveHint({
   person: Contact;
   refresh: () => void;
 }) {
-  const peers = useSession((s) => s.peers);
+  const linked = useSession(
+    useShallow((s) =>
+      Object.values(s.peers).filter(
+        (p) =>
+          p.addr !== person.addr &&
+          nativeKey(p) &&
+          p.nwt_uid === person.nwt_uid &&
+          p.online !== person.online,
+      ),
+    ),
+  );
   const drafts = useDrafts((s) => s.entries);
   const [dismissed, dismiss] = useState("");
   if (!nativeKey(person)) return null;
-  const linked = Object.values(peers).filter(
-    (p) =>
-      p.addr !== person.addr &&
-      nativeKey(p) &&
-      p.nwt_uid === person.nwt_uid &&
-      p.online !== person.online,
-  );
   const other = linked.find(
     (p) => p.online || p.last || p.details || drafts[p.key],
   );
@@ -137,7 +141,7 @@ function MergeNotice({
           ),
         };
       });
-      const state = useSession.getState();
+      const state = useView.getState();
       if (state.selected === source.key) state.select(dest.key);
       else if (state.selected === dest.key) {
         refresh();

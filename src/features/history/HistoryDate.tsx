@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useSession } from "@/stores/session";
+import { useView } from "@/stores/session";
 
 type Day = {
   first: number | null;
@@ -135,7 +135,7 @@ export function HistoryDate({ thread, at }: { thread: string; at?: number }) {
               onClick={() => {
                 if (!day?.first) return;
                 choose(null);
-                void useSession.getState().locate(thread, day.first);
+                void useView.getState().locate(thread, day.first);
               }}
             >
               跳到当天首条
