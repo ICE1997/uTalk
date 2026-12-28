@@ -36,7 +36,7 @@ mod timeline;
 
 use append::Extra;
 pub use archive::{ArchiveBlock, ArchiveManifest, MAX_ARCHIVE, MAX_BLOCK};
-pub use chat::{Change, Hit, ReplyRef, Search};
+pub use chat::{Change, Hit, ReplyRef, SCAN_WINDOW, Search, SearchPage};
 pub use directory::DirectoryEntry;
 pub use files::{FileFilter, FileStatus};
 pub use preferences::Profile;
