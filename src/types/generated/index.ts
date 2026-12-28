@@ -2,6 +2,8 @@
 export type { Adapter } from "./Adapter";
 export type { Change } from "./Change";
 export type { Charset } from "./Charset";
+export type { ClassicFace } from "./ClassicFace";
+export type { ClassicFaces } from "./ClassicFaces";
 export type { ClassicSeat } from "./ClassicSeat";
 export type { Client } from "./Client";
 export type { CommandError } from "./CommandError";

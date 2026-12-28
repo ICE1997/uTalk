@@ -8,6 +8,7 @@ mod composition;
 mod dialogs;
 mod error;
 mod events;
+mod faces;
 mod files;
 mod group_jobs;
 mod loopback;
@@ -143,6 +144,8 @@ fn main() {
             }));
             app.manage(vault);
             app.manage(db);
+            app.manage(faces::Library::open(dir.join("classic-faces")));
+            faces::auto_import(app.handle());
             tauri::async_runtime::spawn(network::monitor(app.handle().clone()));
             settings::startup(app.handle());
             let (close, notify) = settings::preferences(app.handle()).unwrap_or((true, false));
@@ -250,7 +253,11 @@ fn main() {
             files::preview,
             files::native_avatar,
             files::adjacent_images,
-            files::reveal
+            files::reveal,
+            faces::classic_faces,
+            faces::import_classic_faces,
+            faces::remove_classic_faces,
+            faces::classic_face_image
         ]))
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
