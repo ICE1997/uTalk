@@ -17,55 +17,16 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
 };
+pub(crate) use utalk_protocol::nwt::stream::folder::Hello;
+use utalk_protocol::nwt::stream::folder::{
+    self as wire, ACK, DATA, END, ENTRY, HELLO, Kind, LIST, MAX_FRAME, Op, REPLY,
+};
 
 const IDLE: Duration = Duration::from_secs(30);
 const BLOCK: usize = 32768;
-const ENTRY: usize = 635;
-const REQUEST: usize = 26;
-const LIST: usize = 76;
-const MAX_FRAME: usize = LIST + 100 * ENTRY;
 
-fn put(b: &mut [u8], i: usize, n: u32) {
-    b[i..i + 4].copy_from_slice(&n.to_be_bytes())
-}
-fn long(b: &mut [u8], i: usize, n: u64) {
-    b[i..i + 8].copy_from_slice(&n.to_be_bytes())
-}
-fn word(b: &[u8], i: usize) -> u32 {
-    u32::from_be_bytes(b[i..i + 4].try_into().unwrap())
-}
-fn size(b: &[u8], i: usize) -> u64 {
-    u64::from_be_bytes(b[i..i + 8].try_into().unwrap())
-}
-fn wide(b: &mut [u8], s: &str) {
-    for (p, u) in b[..600]
-        .as_chunks_mut::<2>()
-        .0
-        .iter_mut()
-        .zip(s.encode_utf16())
-    {
-        p.copy_from_slice(&u.to_le_bytes())
-    }
-}
-fn string(b: &[u8]) -> io::Result<String> {
-    let v: Vec<_> = b[..600]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|u| u16::from_le_bytes([u[0], u[1]]))
-        .take_while(|u| *u != 0)
-        .collect();
-    if v.is_empty() || v.len() == 300 {
-        return Err(invalid());
-    }
-    String::from_utf16(&v).map_err(|_| invalid())
-}
-fn frame(kind: u32, len: usize) -> Vec<u8> {
-    let mut b = vec![0; len];
-    put(&mut b, 0, len as u32);
-    put(&mut b, 4, 2);
-    put(&mut b, 8, kind);
-    b
+fn checked<T>(r: utalk_protocol::nwt::stream::Result<T>) -> io::Result<T> {
+    r.map_err(|_| invalid())
 }
 async fn send(link: &mut Link, b: &[u8]) -> io::Result<()> {
     timeout(IDLE, async {
@@ -76,7 +37,7 @@ async fn send(link: &mut Link, b: &[u8]) -> io::Result<()> {
     })
     .await?
 }
-async fn read(link: &mut Link, kind: u32, min: usize, max: usize) -> io::Result<Vec<u8>> {
+async fn read(link: &mut Link, kind: Kind, min: usize, max: usize) -> io::Result<Vec<u8>> {
     timeout(IDLE, async {
         let b = match link {
             Link::Legacy(t) => {
@@ -85,53 +46,25 @@ async fn read(link: &mut Link, kind: u32, min: usize, max: usize) -> io::Result<
                     return Err(invalid());
                 }
                 let mut b = vec![0; len];
-                put(&mut b, 0, len as u32);
+                b[..4].copy_from_slice(&(len as u32).to_be_bytes());
                 t.read_exact(&mut b[4..]).await?;
                 b
             }
             Link::Secure(t) => t.read(max).await?,
         };
-        if !(min..=max).contains(&b.len())
-            || word(&b, 0) as usize != b.len()
-            || word(&b, 4) != 2
-            || word(&b, 8) != kind
-        {
-            return Err(invalid());
-        }
+        checked(wire::check(&b, kind, min, max))?;
         Ok(b)
     })
     .await?
 }
 
-pub(crate) struct Hello {
-    pub task: String,
-    pub total: u64,
-    entries: usize,
-}
-impl Hello {
-    pub fn parse(b: &[u8]) -> io::Result<Self> {
-        if b.len() != 684 {
-            return Err(invalid());
-        }
-        let task = string(&b[32..])?;
-        let entries = word(b, 632) as usize;
-        let total = size(b, 636);
-        if !(1..=folders::LIMIT).contains(&entries) || total == 0 {
-            return Err(invalid());
-        }
-        Ok(Self {
-            task,
-            total,
-            entries,
-        })
+/// Parse an opening record and bound it by what a selection may hold.
+pub(crate) fn hello(b: &[u8]) -> io::Result<Hello> {
+    let hello = checked(Hello::parse(b))?;
+    if !(1..=folders::LIMIT).contains(&hello.entries) || hello.total == 0 {
+        return Err(invalid());
     }
-}
-fn data(idx: u32, op: u32, len: usize) -> Vec<u8> {
-    let mut b = frame(5, 54 + len);
-    put(&mut b, 32, idx);
-    put(&mut b, 40, op);
-    put(&mut b, 36, len as u32);
-    b
+    Ok(hello)
 }
 
 pub(crate) async fn upload(
@@ -141,48 +74,46 @@ pub(crate) async fn upload(
     count: Counter,
 ) -> io::Result<()> {
     count.set_items(folder.items());
-    let mut hello = frame(1, 684);
-    wide(&mut hello[32..], &task);
-    put(&mut hello, 632, folder.items() as u32);
-    long(&mut hello, 636, folder.size());
-    send(&mut link, &hello).await?;
-    if string(&read(&mut link, 2, 672, 672).await?[32..])? != task {
+    let hello = Hello {
+        task,
+        entries: folder.items(),
+        total: folder.size(),
+    };
+    send(&mut link, &hello.encode()).await?;
+    if checked(wire::reply_task(
+        &read(&mut link, Kind::Reply, REPLY, REPLY).await?,
+    ))? != hello.task
+    {
         return Err(invalid());
     }
     let mut index = 0;
     for batch in folder.entries.chunks(48) {
-        let mut list = frame(3, LIST + batch.len() * ENTRY);
-        put(&mut list, 32, batch.len() as u32);
-        for (i, e) in batch.iter().enumerate() {
-            let row = &mut list[LIST + i * ENTRY..];
-            wide(row, &e.path);
-            row[600] = if e.directory { 2 } else { 1 };
-            put(row, 601, index + i as u32);
-            long(row, 605, e.size);
-            long(
-                row,
-                613,
-                e.modified
+        let rows: Vec<_> = batch
+            .iter()
+            .enumerate()
+            .map(|(i, e)| wire::Entry {
+                path: e.path.clone(),
+                directory: e.directory,
+                index: index + i as u32,
+                size: e.size,
+                modified: e
+                    .modified
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs(),
-            );
-            put(row, 621, u32::from(e.size == 0));
-        }
-        send(&mut link, &list).await?;
-        let len = LIST + batch.len() * REQUEST;
-        let reply = read(&mut link, 4, len, len).await?;
-        if word(&reply, 32) as usize != batch.len() {
-            return Err(invalid());
-        }
-        for (e, row) in batch.iter().zip(reply[LIST..].as_chunks::<REQUEST>().0) {
+            })
+            .collect();
+        send(&mut link, &wire::list(&rows)).await?;
+        let len = LIST + batch.len() * wire::ROW;
+        let reply = read(&mut link, Kind::Request, len, len).await?;
+        let requests = checked(wire::parse_request(&reply, batch.len()))?;
+        for (e, row) in batch.iter().zip(requests) {
             count.ready().await;
-            let offset = size(row, 4);
-            let skip = word(row, 12);
+            let offset = row.offset;
+            let skip = u32::from(row.skip);
             let secure = matches!(&link, Link::Secure(_));
-            if word(row, 0) != index
+            if row.index != index
                 || offset > e.size
-                || skip > 1
                 || (skip == 0 && offset == e.size)
                 || (skip == 1 && offset != e.size && (secure || offset != 0))
             {
@@ -193,13 +124,13 @@ pub(crate) async fn upload(
                 resume::prove_prefix(&file, &mut link, offset).await?;
                 count.reused(if skip == 1 { e.size } else { offset });
                 if skip == 0 {
-                    send(&mut link, &data(index, 2, 1)).await?;
+                    send(&mut link, &wire::data(index, Op::Start, 1)).await?;
                     let mut left = e.size - offset;
                     while left > 0 {
                         count.ready().await;
                         let n = left.min(BLOCK as u64) as usize;
-                        let mut b = data(index, 0, n);
-                        timeout(IDLE, file.read_at(e.size - left, &mut b[54..])).await??;
+                        let mut b = wire::data(index, Op::Bytes, n);
+                        timeout(IDLE, file.read_at(e.size - left, &mut b[DATA..])).await??;
                         count.pace(n).await;
                         send(&mut link, &b).await?;
                         left -= n as u64;
@@ -208,35 +139,36 @@ pub(crate) async fn upload(
                 }
             }
             if skip == 1 {
-                send(&mut link, &data(index, 1, 1)).await?;
+                send(&mut link, &wire::data(index, Op::Skip, 1)).await?;
             }
             let mut previous = 0;
             loop {
-                let ack = read(&mut link, 6, 58, 58).await?;
-                let done = size(&ack, 36);
-                if word(&ack, 32) != index || done > e.size || word(&ack, 44) != skip {
+                let ack = checked(wire::parse_ack(
+                    &read(&mut link, Kind::Ack, ACK, ACK).await?,
+                ))?;
+                if ack.index != index || ack.done > e.size || ack.skip != skip {
                     return Err(invalid());
                 }
-                if done == e.size || (skip == 1 && done == 0) {
+                if ack.done == e.size || (skip == 1 && ack.done == 0) {
                     break;
                 }
-                if done <= previous {
+                if ack.done <= previous {
                     return Err(invalid());
                 }
-                previous = done;
+                previous = ack.done;
             }
             count.finish_item();
             index += 1;
         }
     }
-    send(&mut link, &frame(7, 72)).await?;
-    read(&mut link, 8, 72, 72).await?;
+    send(&mut link, &wire::end()).await?;
+    read(&mut link, Kind::Finish, END, END).await?;
     Ok(())
 }
 
 pub(crate) struct Download(pub TempDir, pub Link);
 pub(crate) async fn finish(mut link: Link) -> io::Result<()> {
-    send(&mut link, &frame(8, 72)).await
+    send(&mut link, &wire::finish()).await
 }
 
 async fn receive_entry(
@@ -254,8 +186,10 @@ async fn receive_entry(
         part.verify(ch).await?;
     }
     count.reused(offset);
-    let marker = read(link, 5, 55, 55).await?;
-    if word(&marker, 32) != index || word(&marker, 40) != 2 - flag || word(&marker, 36) != 1 {
+    let marker = checked(wire::parse_data(
+        &read(link, Kind::Data, DATA + 1, DATA + 1).await?,
+    ))?;
+    if marker.index != index || marker.op != 2 - flag || marker.len != 1 {
         return Err(invalid());
     }
     if let Some((mut f, part)) = target {
@@ -263,17 +197,18 @@ async fn receive_entry(
         let receive = async {
             while left > 0 {
                 count.ready().await;
-                let data = read(link, 5, 55, 54 + BLOCK).await?;
-                let n = word(&data, 36) as u64;
-                if word(&data, 32) != index
-                    || word(&data, 40) != 0
-                    || n != data.len() as u64 - 54
+                let data = read(link, Kind::Data, DATA + 1, DATA + BLOCK).await?;
+                let header = checked(wire::parse_data(&data))?;
+                let n = header.len as u64;
+                if header.index != index
+                    || header.op != Op::Bytes as u32
+                    || n != data.len() as u64 - DATA as u64
                     || n > left
                 {
                     return Err(invalid());
                 }
                 count.pace(n as usize).await;
-                timeout(IDLE, part.write(&mut f, &data[54..])).await??;
+                timeout(IDLE, part.write(&mut f, &data[DATA..])).await??;
                 count.advance(n);
                 left -= n;
             }
@@ -285,11 +220,12 @@ async fn receive_entry(
         receive?;
         f.sync_all().await?;
     }
-    let mut ack = frame(6, 58);
-    put(&mut ack, 32, index);
-    long(&mut ack, 36, bytes);
-    put(&mut ack, 44, flag);
-    send(link, &ack).await
+    let ack = wire::Ack {
+        index,
+        done: bytes,
+        skip: flag,
+    };
+    send(link, &wire::ack(ack)).await
 }
 
 pub(crate) async fn download(
@@ -302,16 +238,14 @@ pub(crate) async fn download(
 ) -> io::Result<Download> {
     let hello = match hello {
         Some(h) => h,
-        None => Hello::parse(&read(&mut link, 1, 684, 684).await?)?,
+        None => self::hello(&read(&mut link, Kind::Hello, HELLO, HELLO).await?)?,
     };
     if hello.task != task || hello.total != total {
         return Err(invalid());
     }
     fs::create_dir_all(dir).await?;
     let staging = tempfile::Builder::new().prefix(".utalk-").tempdir_in(dir)?;
-    let mut response = frame(2, 672);
-    wide(&mut response[32..], task);
-    send(&mut link, &response).await?;
+    send(&mut link, &wire::reply(task)).await?;
     count.set_items(hello.entries);
     let mut cache = resume::Cache::new(dir, count.clone()).await;
     let work = async {
@@ -319,61 +253,46 @@ pub(crate) async fn download(
         let mut index = 0;
         let mut remaining = total;
         while index < hello.entries {
-            let list = read(&mut link, 3, LIST + ENTRY, MAX_FRAME).await?;
-            let n = word(&list, 32) as usize;
-            if n > hello.entries - index || n > 100 || LIST + n * ENTRY != list.len() {
-                return Err(invalid());
-            }
-            let mut request = frame(4, LIST + n * REQUEST);
-            put(&mut request, 32, n as u32);
+            let list = read(&mut link, Kind::List, LIST + ENTRY, MAX_FRAME).await?;
+            let rows = checked(wire::parse_list(&list, index, hello.entries - index))?;
+            let mut requests = Vec::with_capacity(rows.len());
             let mut batch = vec![];
-            for (i, row) in list[LIST..].as_chunks::<ENTRY>().0.iter().enumerate() {
-                let directory = match row[600] {
-                    1 => false,
-                    2 => true,
-                    _ => return Err(invalid()),
-                };
-                let id = word(row, 601);
-                let bytes = size(row, 605);
-                let flag = u32::from(bytes == 0);
-                if id as usize != index + i || word(row, 621) != flag || (directory && bytes > 0) {
-                    return Err(invalid());
-                }
-                remaining = remaining.checked_sub(bytes).ok_or_else(invalid)?;
-                let relative = string(row)?;
-                let path = staging.path().join(names.add(&relative, directory)?);
+            for row in &rows {
+                remaining = remaining.checked_sub(row.size).ok_or_else(invalid)?;
+                let path = staging.path().join(names.add(&row.path, row.directory)?);
                 let mut offset = 0;
-                let target = if directory {
+                let target = if row.directory {
                     fs::create_dir_all(path).await?;
                     None
                 } else {
                     fs::create_dir_all(path.parent().ok_or_else(invalid)?).await?;
                     let mut file = File::create_new(&path).await?;
                     let part = cache
-                        .prepare(&path, &mut file, &relative, bytes, size(row, 613))
+                        .prepare(&path, &mut file, &row.path, row.size, row.modified)
                         .await?;
                     offset = cache.part(part).offset();
                     Some((file, part))
                 };
-                batch.push((target, id, bytes));
-                let start = LIST + i * REQUEST;
-                put(&mut request, start, id);
-                long(&mut request, start + 4, offset);
-                put(&mut request, start + 12, u32::from(bytes == offset));
+                batch.push((target, row.index, row.size));
+                requests.push(wire::Request {
+                    index: row.index,
+                    offset,
+                    skip: row.size == offset,
+                });
             }
-            send(&mut link, &request).await?;
+            send(&mut link, &wire::request(&requests)).await?;
             for (target, id, bytes) in batch {
                 let target = target.map(|(file, i)| (file, cache.part(i)));
                 count.ready().await;
                 receive_entry(&mut link, target, id, bytes, &count).await?;
                 count.finish_item();
             }
-            index += n;
+            index += rows.len();
         }
         if remaining != 0 {
             return Err(invalid());
         }
-        read(&mut link, 7, 72, 72).await?;
+        read(&mut link, Kind::End, END, END).await?;
         Ok(())
     };
     let result = count.interruptible(work).await;
@@ -384,6 +303,24 @@ pub(crate) async fn download(
 mod tests {
     use super::*;
     use tokio::net::{TcpListener, TcpStream};
+
+    // Independent encoders for the peer side of these tests.
+    fn frame(kind: u32, len: usize) -> Vec<u8> {
+        let mut b = vec![0; len];
+        put(&mut b, 0, len as u32);
+        put(&mut b, 4, 2);
+        put(&mut b, 8, kind);
+        b
+    }
+    fn put(b: &mut [u8], i: usize, n: u32) {
+        b[i..i + 4].copy_from_slice(&n.to_be_bytes())
+    }
+    fn long(b: &mut [u8], i: usize, n: u64) {
+        b[i..i + 8].copy_from_slice(&n.to_be_bytes())
+    }
+    fn word(b: &[u8], i: usize) -> u32 {
+        u32::from_be_bytes(b[i..i + 4].try_into().unwrap())
+    }
 
     #[tokio::test]
     async fn classic_folder_resume_skips_at_zero_then_requests_partial_file() -> io::Result<()> {
@@ -404,11 +341,11 @@ mod tests {
             folder,
             count.clone(),
         ));
-        let hello = read(&mut peer, 1, 684, 684).await?;
+        let hello = read(&mut peer, Kind::Hello, 684, 684).await?;
         let mut reply = frame(2, 672);
         reply[32..632].copy_from_slice(&hello[32..632]);
         send(&mut peer, &reply).await?;
-        let list = read(&mut peer, 3, 1346, 1346).await?;
+        let list = read(&mut peer, Kind::List, 1346, 1346).await?;
         assert_eq!(word(&list, 32), 2);
 
         // Windows Classic reports zero for both the offset and the ACK length
@@ -419,22 +356,22 @@ mod tests {
         put(&mut request, 102, 1);
         long(&mut request, 102 + 4, OFFSET as u64);
         send(&mut peer, &request).await?;
-        let skip = read(&mut peer, 5, 55, 55).await?;
+        let skip = read(&mut peer, Kind::Data, 55, 55).await?;
         assert_eq!((word(&skip, 32), word(&skip, 40)), (0, 1));
         let mut ack = frame(6, 58);
         put(&mut ack, 44, 1);
         send(&mut peer, &ack).await?;
 
-        let start = read(&mut peer, 5, 55, 55).await?;
+        let start = read(&mut peer, Kind::Data, 55, 55).await?;
         assert_eq!((word(&start, 32), word(&start, 40)), (1, 2));
-        let data = read(&mut peer, 5, 55, 54 + BLOCK).await?;
+        let data = read(&mut peer, Kind::Data, 55, 54 + BLOCK).await?;
         assert_eq!((word(&data, 32), word(&data, 40)), (1, 0));
         assert_eq!(&data[54..], &second[OFFSET..]);
         let mut ack = frame(6, 58);
         put(&mut ack, 32, 1);
         long(&mut ack, 36, second.len() as u64);
         send(&mut peer, &ack).await?;
-        read(&mut peer, 7, 72, 72).await?;
+        read(&mut peer, Kind::End, 72, 72).await?;
         send(&mut peer, &frame(8, 72)).await?;
         job.await??;
         assert_eq!(count.resumed(), 5_397_899);

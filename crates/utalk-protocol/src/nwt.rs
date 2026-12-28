@@ -2,6 +2,7 @@
 //! references and limitations in docs/compatibility.md. Never use the
 //! announcement as proof of identity, or connect to addresses in its body.
 pub mod codec;
+pub mod stream;
 use std::net::Ipv4Addr;
 
 pub const PORT: u16 = 9011;
