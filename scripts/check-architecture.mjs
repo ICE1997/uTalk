@@ -135,6 +135,47 @@ export function checkArchitecture() {
       if (DESKTOP.test(name) || name === "utalk")
         errors.push(`utalk-mcp-host unexpectedly pulls in ${name}`);
 
+  // History is encrypted at rest: the only SQLite library on any target,
+  // including test and bench builds, must be the SQLCipher build.
+  const sqlite = cargo(
+    [
+      "tree",
+      "--locked",
+      "--workspace",
+      "--target",
+      "all",
+      "--edges",
+      "normal,build,dev,features",
+      "--invert",
+      "libsqlite3-sys",
+      "--prefix",
+      "none",
+    ],
+    "the SQLite dependency graph",
+  ).split(/\r?\n/);
+  const versions = new Set(sqlite.filter((line) => /^libsqlite3-sys v/.test(line)));
+  if (versions.size !== 1)
+    errors.push(`Expected one libsqlite3-sys, found ${versions.size}: ${[...versions].join(", ")}`);
+  if (!sqlite.some((line) => line.startsWith('libsqlite3-sys feature "bundled-sqlcipher"')))
+    errors.push("libsqlite3-sys is not the bundled SQLCipher build");
+  const workspace = cargo(
+    [
+      "tree",
+      "--locked",
+      "--workspace",
+      "--target",
+      "all",
+      "--edges",
+      "normal,build,dev",
+      "--prefix",
+      "none",
+    ],
+    "the workspace dependency graph",
+  ).split(/\r?\n/);
+  for (const line of workspace)
+    if (/^(rusqlite|sqlite3-src|sqlite) /.test(line))
+      errors.push(`Second SQLite binding in the workspace: ${line}`);
+
   if (errors.length) throw Error(errors.join("\n"));
   return packages.length;
 }
