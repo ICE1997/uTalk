@@ -5439,7 +5439,7 @@ dependencies = [
 
 [[package]]
 name = "utalk"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -5482,7 +5482,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-cli"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "clap",
  "tokio",
@@ -5492,7 +5492,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-core"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "hex",
  "if-addrs",
@@ -5515,7 +5515,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-domain"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5524,7 +5524,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-mcp"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "clap",
  "libc",
@@ -5539,7 +5539,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-mcp-contract"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "libc",
  "serde",
@@ -5548,7 +5548,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-mcp-host"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "libc",
  "rand_core 0.6.4",
@@ -5571,7 +5571,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-protocol"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "encoding_rs",
  "hex",
@@ -5586,7 +5586,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-service"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "futures-util",
  "imagesize",
@@ -5602,7 +5602,7 @@ dependencies = [
 
 [[package]]
 name = "utalk-storage"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "libc",
  "libsqlite3-sys",
