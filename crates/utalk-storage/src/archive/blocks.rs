@@ -1,20 +1,21 @@
 //! The file container lives in the desktop crate. Only this module knows
 //! which tables are archived. Values never supply table names or SQL.
-use super::{Error, History, Result, TABLES, Table};
+use super::{Error, History, Result, TABLES, Table, tables_in};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 pub const MAX_BLOCK: usize = 8 * 1024 * 1024;
 const TARGET_BYTES: usize = 1024 * 1024;
 const TARGET_ROWS: usize = 1024;
-pub(super) const STREAM_VERSION: u32 = 4;
+pub(super) const STREAM_VERSION: u32 = 5;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ArchiveManifest {
     pub(super) version: u32,
     pub(super) device: String,
     pub(super) sequence: i64,
-    pub(super) blocks: [u64; TABLES.len()],
+    /// Batches per archived table, a prefix of TABLES fixed by the version.
+    pub(super) blocks: Vec<u64>,
     pub(super) bytes: u64,
 }
 
@@ -28,7 +29,7 @@ impl ArchiveManifest {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.version != STREAM_VERSION
+        if tables_in(self.version, true) != Some(self.blocks.len())
             || self.block_count() > self.bytes / 5 // shortest nonempty table batch is [[0]]
             || self.bytes > self.block_count().saturating_mul(MAX_BLOCK as u64)
         {
@@ -121,7 +122,7 @@ impl History {
             version: STREAM_VERSION,
             device,
             sequence,
-            blocks: [0; TABLES.len()],
+            blocks: vec![0; TABLES.len()],
             bytes: 0,
         };
         let mut ranges = Vec::new();

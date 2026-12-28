@@ -30,7 +30,10 @@ const fn table(name: &'static str, columns: &'static str) -> Table {
 }
 
 // Append only. Old archives use a prefix of the current table list.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
+/// The chat history tables. A restore always replaces them; the settings
+/// tables after them only when the archive contains them.
+const HISTORY: usize = 13;
 pub(super) const TABLES: &[Table] = &[
     table("conversations", "thread,peer_json,read_through"),
     Table {
@@ -65,7 +68,30 @@ pub(super) const TABLES: &[Table] = &[
     },
     table("message_marks", "id,pinned,due,notified"),
     table("message_actions", "id,title,due,notified"),
+    // Settings, archived since legacy version 4 and stream version 5.
+    table("quick_replies", "id,category,body"),
+    Table {
+        name: "own_card",
+        columns: "singleton,status,signature,png_hex",
+        view: "own_card_rows",
+        key: "singleton",
+    },
+    table("image_rules", "thread,scope,mib"),
+    table("transfer_limits", "id,data"),
+    table("network_preferences", "id,data"),
+    table("downloads", "id,directory"),
 ];
+
+/// Tables in an archive of the given format, by version.
+pub(super) fn tables_in(version: u32, stream: bool) -> Option<usize> {
+    match (stream, version) {
+        (false, 1) => Some(10), // before the address book
+        (false, 2) => Some(11), // before personal marks and tasks
+        (false, 3) | (true, 4) => Some(HISTORY),
+        (false, VERSION) | (true, blocks::STREAM_VERSION) => Some(TABLES.len()),
+        _ => None,
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Archive {
@@ -121,25 +147,18 @@ impl History {
             return Err(Error::ArchiveSize);
         }
         let archive: Archive = serde_json::from_slice(data).map_err(|_| Error::Archive)?;
-        let supported = match archive.version {
-            1 => archive.rows.len() == 10, // before the address book
-            2 => archive.rows.len() == 11, // before personal marks and tasks
-            VERSION => archive.rows.len() == TABLES.len(),
-            _ => false,
-        };
-        if !supported {
+        if tables_in(archive.version, false) != Some(archive.rows.len()) {
             return Err(Error::Archive);
         }
-        let mut index = ArchiveManifest {
+        let index = ArchiveManifest {
             version: archive.version,
             device: archive.device,
             sequence: archive.sequence,
-            blocks: [0; TABLES.len()],
+            blocks: vec![1; archive.rows.len()],
             bytes: archive.rows.iter().map(|s| s.len() as u64).sum(),
         };
-        index.blocks[..archive.rows.len()].fill(1);
         let mut tables = archive.rows.into_iter();
-        self.import(&index, || tables.next().ok_or(Error::Archive))
+        self.import(&index, false, || tables.next().ok_or(Error::Archive))
             .await
     }
 
@@ -151,12 +170,13 @@ impl History {
         read: impl FnMut() -> Result<B>,
     ) -> Result<()> {
         header.validate()?;
-        self.import(header, read).await
+        self.import(header, true, read).await
     }
 
     async fn import<B: AsRef<[u8]>>(
         &self,
         archive: &ArchiveManifest,
+        stream: bool,
         mut read: impl FnMut() -> Result<B>,
     ) -> Result<()> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
@@ -164,7 +184,19 @@ impl History {
             .fetch_one(&mut *tx)
             .await?;
         if archive.device != me {
-            return Err(Error::Archive);
+            // Another installation's history may only replace an empty one,
+            // which then continues as that installation (its own messages and
+            // group seats are keyed by the device ID). Never merge two.
+            if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM messages)")
+                .fetch_one(&mut *tx)
+                .await?
+            {
+                return Err(Error::ArchiveOtherInstall);
+            }
+            sqlx::query("UPDATE installation SET device=?")
+                .bind(&archive.device)
+                .execute(&mut *tx)
+                .await?;
         }
         // A pending send must stay visible and cancellable after a restore.
         if sqlx::query_scalar::<_, bool>(
@@ -188,7 +220,8 @@ impl History {
         {
             return Err(Error::PendingGroup);
         }
-        for Table { name, .. } in TABLES.iter().rev() {
+        let included = archive.blocks.len();
+        for Table { name, .. } in TABLES[..included.max(HISTORY)].iter().rev() {
             sqlx::query(&format!("DELETE FROM {name}"))
                 .execute(&mut *tx)
                 .await?;
@@ -201,7 +234,7 @@ impl History {
                 ..
             },
             batches,
-        ) in TABLES.iter().zip(archive.blocks)
+        ) in TABLES.iter().zip(archive.blocks.iter().copied())
         {
             let count = cols.split(',').count();
             let values = (0..count)
@@ -215,7 +248,7 @@ impl History {
                 remaining = remaining
                     .checked_sub(rows.len() as u64)
                     .ok_or(Error::Archive)?;
-                if archive.version == blocks::STREAM_VERSION && rows.len() > MAX_BLOCK {
+                if stream && rows.len() > MAX_BLOCK {
                     return Err(Error::ArchiveRow);
                 }
                 let ok: bool = sqlx::query_scalar(
@@ -233,7 +266,7 @@ impl History {
         }
         // Keep overdue reminders visible, but never dispatch a historical
         // notification a second time. Future reminders keep their saved state.
-        if archive.version >= 3 {
+        if included > 11 {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -272,7 +305,7 @@ impl History {
         .execute(&mut *tx)
         .await?;
         promotion::rebuild(&mut tx).await?;
-        if archive.version == 1 {
+        if included == 10 {
             directory::from_old_chats(&mut tx).await?;
         }
         sqlx::query("UPDATE message_sequence SET value=max(value,?,coalesce((SELECT max(id) FROM messages),0))")

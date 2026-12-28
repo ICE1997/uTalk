@@ -99,6 +99,14 @@ CREATE TRIGGER message_rows_insert INSTEAD OF INSERT ON message_rows BEGIN
     VALUES(NEW.id,NEW.thread,NEW.packet,NEW.body,NEW.sent_at,NEW.status,NEW.status IS NOT NULL);
 END;
 
+-- The archived own_card row: JSON cannot hold the picture's BLOB.
+CREATE VIEW own_card_rows AS
+SELECT singleton,status,signature,iif(png IS NULL,NULL,hex(png)) AS png_hex FROM own_card;
+CREATE TRIGGER own_card_rows_insert INSTEAD OF INSERT ON own_card_rows BEGIN
+    INSERT INTO own_card(singleton,status,signature,png)
+    VALUES(NEW.singleton,NEW.status,NEW.signature,unhex(NEW.png_hex));
+END;
+
 -- The serialized group post Details, reassembled from the residual JSON and
 -- the receipt and mention rows. Writes go through the triggers below.
 CREATE VIEW message_context_json AS

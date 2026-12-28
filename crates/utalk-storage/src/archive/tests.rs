@@ -42,8 +42,9 @@ async fn restores_marks_and_tasks_without_replaying_overdue_notifications() -> R
             .any(|m| m.id == 3 && m.action.is_some() && m.due.is_none() && !m.notified)
     );
     assert_eq!(marks.iter().filter(|m| m.notified).count(), 3);
+    // Settings are part of the archive since version 4.
     assert!(
-        db.phrases()
+        !db.phrases()
             .await?
             .iter()
             .any(|p| p.body == "added after backup")
@@ -59,12 +60,21 @@ async fn restores_marks_and_tasks_without_replaying_overdue_notifications() -> R
 async fn legacy_archives_do_not_inherit_marks_and_the_safety_copy_restores_them() -> Result<()> {
     let (_tmp, db) = sample().await?;
     let safety = db.backup().await?;
-    for (version, tables) in [(1, 10), (2, 11)] {
+    for (version, tables) in [(1, 10), (2, 11), (3, HISTORY)] {
         let mut legacy: Archive = serde_json::from_slice(&safety)?;
         legacy.version = version;
         legacy.rows.truncate(tables);
+        db.save_phrase(None, "local", "kept by an old archive")
+            .await?;
         db.restore(&serde_json::to_vec(&legacy)?).await?;
-        assert!(db.marks().await?.is_empty());
+        assert_eq!(db.marks().await?.is_empty(), version < 3);
+        // An archive without the settings tables leaves them alone.
+        assert!(
+            db.phrases()
+                .await?
+                .iter()
+                .any(|p| p.body == "kept by an old archive")
+        );
         let id: i64 = sqlx::query_scalar("SELECT id FROM bookmarks")
             .fetch_one(&db.0)
             .await?;
@@ -79,7 +89,7 @@ async fn legacy_archives_do_not_inherit_marks_and_the_safety_copy_restores_them(
 async fn invalid_last_table_rolls_back_the_whole_restore() -> Result<()> {
     let (_tmp, db) = sample().await?;
     let mut broken: Archive = serde_json::from_slice(&db.backup().await?)?;
-    *broken.rows.last_mut().unwrap() = r#"[[999,"missing message",null,0]]"#.into();
+    broken.rows[HISTORY - 1] = r#"[[999,"missing message",null,0]]"#.into();
     sqlx::query("UPDATE messages SET body='newer' WHERE id=1")
         .execute(&db.0)
         .await?;
@@ -243,5 +253,94 @@ async fn expiry_runs_in_batches_prunes_seen_posts_and_returns_pages() -> Result<
         .await?;
     assert_eq!(free, 0, "freed pages went back to the file system");
     db.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_round_trip_and_stream_version_4_still_restores() -> Result<()> {
+    let (_tmp, db) = sample().await?;
+    db.store_card(2, "签名", Some(&[0, 159, 255])).await?;
+    db.set_image_rule("a", "always", 4).await?;
+    db.set_download_dir(Some("D:\\收件")).await?;
+    db.save_phrase(None, "工作", "archived").await?;
+    let mut header = None;
+    let mut batches = Vec::new();
+    db.backup_blocks(|block| {
+        match block {
+            ArchiveBlock::Manifest(h) => header = Some(h.clone()),
+            ArchiveBlock::Rows { json, .. } => batches.push(json.to_owned()),
+        }
+        Ok(())
+    })
+    .await?;
+    let header = header.unwrap();
+    assert_eq!(header.blocks.len(), TABLES.len());
+    db.store_card(0, "", None).await?;
+    db.set_download_dir(None).await?;
+    sqlx::query("DELETE FROM image_rules")
+        .execute(&db.0)
+        .await?;
+    let mut iter = batches.iter();
+    db.restore_blocks(&header, || iter.next().ok_or(Error::Archive))
+        .await?;
+    assert_eq!(
+        db.own_card().await?,
+        (2, "签名".into(), Some(vec![0, 159, 255]))
+    );
+    assert_eq!(db.image_rule("a").await?, Some(("always".into(), 4)));
+    assert_eq!(db.download_dir().await?.as_deref(), Some("D:\\收件"));
+    assert!(db.phrases().await?.iter().any(|p| p.body == "archived"));
+
+    // A version 4 stream (history only) keeps the current settings.
+    let mut old = header.clone();
+    old.version = 4;
+    let history: u64 = old.blocks[..HISTORY].iter().sum();
+    old.blocks.truncate(HISTORY);
+    old.bytes = batches[..history as usize]
+        .iter()
+        .map(|b| b.len() as u64)
+        .sum();
+    db.save_phrase(None, "local", "newer").await?;
+    let mut iter = batches[..history as usize].iter();
+    db.restore_blocks(&old, || iter.next().ok_or(Error::Archive))
+        .await?;
+    assert!(db.phrases().await?.iter().any(|p| p.body == "newer"));
+    assert_eq!(db.marks().await?.len(), 6);
+    // The block counts must match the version.
+    old.version = 5;
+    assert!(old.validate().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_installation_restores_only_into_an_empty_one() -> Result<()> {
+    let (_tmp, source) = sample().await?;
+    let data = source.backup().await?;
+    let device: String = sqlx::query_scalar("SELECT device FROM installation")
+        .fetch_one(&source.0)
+        .await?;
+    let tmp = tempfile::tempdir().unwrap();
+    let fresh = History::open(&tmp.path().join("fresh.db")).await?;
+    sqlx::raw_sql(
+        "INSERT INTO conversations(thread,peer_json) VALUES('z','{}');
+         INSERT INTO messages(id,thread,packet,body,sent_at) VALUES(1,'z','1','mine',1);",
+    )
+    .execute(&fresh.0)
+    .await?;
+    let before = fresh.backup().await?;
+    assert!(matches!(
+        fresh.restore(&data).await,
+        Err(Error::ArchiveOtherInstall)
+    ));
+    assert_eq!(before, fresh.backup().await?);
+    sqlx::query("DELETE FROM messages")
+        .execute(&fresh.0)
+        .await?;
+    fresh.restore(&data).await?;
+    let adopted: String = sqlx::query_scalar("SELECT device FROM installation")
+        .fetch_one(&fresh.0)
+        .await?;
+    assert_eq!(adopted, device, "the restored history keeps its identity");
+    assert_eq!(fresh.marks().await?.len(), 6);
     Ok(())
 }

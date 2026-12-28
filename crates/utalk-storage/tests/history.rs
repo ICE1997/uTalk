@@ -1174,9 +1174,36 @@ async fn device_history_moves_and_restore_rolls_back_on_partial_failure() {
         db.page(&key, None, "未完成").await.unwrap().messages.len(),
         1
     );
+    // Another installation accepts it only while it has no history.
     let other = History::open(&dir.path().join("other.db")).await.unwrap();
-    assert!(other.restore(&data).await.is_err());
+    let mut oj = Journal::new(other.clone(), None);
+    oj.push(Event::Online { peer: p.clone() }).await.unwrap();
+    oj.push(Event::Incoming {
+        segment: 0,
+        document: None,
+        addr: p.addr,
+        id: 1,
+        text: "own".into(),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        other.restore(&data).await,
+        Err(utalk_storage::Error::ArchiveOtherInstall)
+    ));
     other.close().await;
+    let empty = History::open(&dir.path().join("empty.db")).await.unwrap();
+    empty.restore(&data).await.unwrap();
+    assert_eq!(
+        empty
+            .page(&key, None, "未完成")
+            .await
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+    empty.close().await;
     db.close().await;
 }
 

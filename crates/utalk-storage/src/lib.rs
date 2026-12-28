@@ -72,8 +72,10 @@ pub enum Error {
     InvalidPhrase,
     #[error("请选择未来的提醒时间")]
     InvalidReminder,
-    #[error("备份版本或设备不匹配，请使用本机本次安装生成的备份")]
+    #[error("备份版本不受支持或内容已损坏")]
     Archive,
+    #[error("这份备份来自其他设备或其他安装，只能恢复到还没有聊天记录的新安装中")]
+    ArchiveOtherInstall,
     #[error("旧格式备份数据超过 128 MiB")]
     ArchiveSize,
     #[error("单条备份记录超过 8 MiB")]
