@@ -28,7 +28,7 @@ pub fn encode(
         Presence::Answer => 2,
     };
     bytes[11] = 1;
-    bytes[12..16].copy_from_slice(&0x5fc1d8ec_u32.to_be_bytes());
+    bytes[12..16].copy_from_slice(&KEY);
     bytes[20..24].copy_from_slice(&network.octets());
     bytes[24..26].copy_from_slice(&PORT.to_be_bytes());
     bytes[26..28].copy_from_slice(&TRANSPORT.to_be_bytes());
@@ -81,12 +81,22 @@ pub fn parse_for(bytes: &[u8], standalone: bool) -> Option<Announcement> {
     }
     parse_announcement(bytes)
 }
+/// Default network key. 3.4.3055 writes up to ten keys, at 12 and 169..209.
+const KEY: [u8; 4] = 0x5fc1d8ec_u32.to_be_bytes();
+/// Largest announcement we read. 3.4.3055 receives into 16 KiB.
+pub const MAX_SIZE: usize = 4096;
+
+/// What 3.4.3055 (FUN_006585e0) checks before it records a peer: the
+/// length field equals the datagram length, at least 304 bytes for an
+/// entry or answer, and one of the ten key slots is a local key. It never
+/// reads the constant 1 at offset 8 and replaces the UDP port at 24 by the
+/// sender's source port. Older or larger variants are accepted the same way.
 fn parse_announcement(bytes: &[u8]) -> Option<Announcement> {
-    if bytes.len() != SIZE
-        || bytes[..4] != (SIZE as u32).to_be_bytes()
-        || bytes[24..26] != PORT.to_be_bytes()
-        || bytes[8..12] != 1u32.to_be_bytes()
-        || bytes[12..16] != 0x5fc1d8ecu32.to_be_bytes()
+    if !(SIZE..=MAX_SIZE).contains(&bytes.len())
+        || bytes[..4] != (bytes.len() as u32).to_be_bytes()
+        || !std::iter::once(12)
+            .chain((0..9).map(|k| 169 + 4 * k))
+            .any(|at| bytes[at..at + 4] == KEY)
         || bytes[62] != 0
     {
         return None;
@@ -155,12 +165,50 @@ mod tests {
         data[7] = 9;
         assert!(parse(&data).is_none());
         data[7] = 1;
-        for pos in [11, 13, 35, 62] {
+        for pos in [13, 35, 62] {
             let mut bad = data;
             bad[pos] = 0xfe;
             assert!(parse(&bad).is_none());
         }
         data[30..62].fill(b'0');
         assert!(parse(&data).is_none());
+    }
+
+    #[test]
+    fn older_and_larger_announcements_follow_classic_checks() {
+        let classic = |kind| {
+            let mut data = encode(kind, Ipv4Addr::BROADCAST, &[b'd'; 32], &[b'2'; 16]);
+            data[SIZE - MARKER.len()..].fill(0);
+            data
+        };
+        let mut data = classic(Presence::Answer);
+        // 3.4.3055 never reads the constant at offset 8 or the UDP port at 24.
+        data[8..12].copy_from_slice(&0u32.to_be_bytes());
+        data[24..26].copy_from_slice(&2425u16.to_be_bytes());
+        let p = parse(&data).unwrap();
+        assert_eq!((p.presence, p.transport), (Presence::Answer, TRANSPORT));
+        // A custom first key passes when a later slot holds the default key.
+        data[12..16].copy_from_slice(&[1, 2, 3, 4]);
+        assert!(parse(&data).is_none());
+        data[169 + 4 * 8..169 + 4 * 9].copy_from_slice(&KEY);
+        assert_eq!(parse(&data).unwrap().uid, "d".repeat(32));
+        // A longer datagram is accepted when its length field matches.
+        let mut long = classic(Presence::Entry).to_vec();
+        long.resize(SIZE + 40, 0);
+        assert!(parse(&long).is_none());
+        long[..4].copy_from_slice(&((SIZE + 40) as u32).to_be_bytes());
+        assert_eq!(parse(&long).unwrap().presence, Presence::Entry);
+        long.truncate(SIZE + 39);
+        assert!(parse(&long).is_none());
+        // Shorter variants still lack the fields an entry needs.
+        let mut short = classic(Presence::Entry)[..264].to_vec();
+        short[..4].copy_from_slice(&264u32.to_be_bytes());
+        assert!(parse(&short).is_none());
+        // Our own marker still hides uTalk endpoints in every form.
+        long.extend_from_slice(MARKER);
+        let len = long.len() as u32;
+        long[..4].copy_from_slice(&len.to_be_bytes());
+        assert!(parse(&long).is_none());
+        assert!(parse_announcement(&long).is_some());
     }
 }

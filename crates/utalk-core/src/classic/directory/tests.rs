@@ -99,6 +99,50 @@ async fn recovery_wakes_backoff_and_expired_handshakes_without_disturbing_live_f
     assert!(directory.contacts.values().all(|c| c.seen == first));
 }
 
+// 旧版对端可能不发 1018 READY。宽限期过后，已收到握手的会话按经典版的做法完成，
+// 没有握手的会话照旧超时。
+#[tokio::test(start_paused = true)]
+async fn handshake_without_ready_completes_after_the_grace_period() {
+    let mut directory = recovery_directory();
+    let (tx, mut rx) = mpsc::channel(8);
+    directory.tx = tx;
+    let ip = |address| Ipv4Addr::new(127, 0, 0, address);
+    let first = Instant::now();
+    for address in [2, 3] {
+        directory.process(observed(address, first));
+        directory.contacts.get_mut(&ip(address)).unwrap().dial_at = None;
+        let mut state = Session::default();
+        if address == 2 {
+            let uid = format!("{address:032x}");
+            let [card, _] = codec::hello(&uid, "旧版", "", 0);
+            assert!(state.receive(&uid, card).unwrap().is_empty());
+        }
+        directory.sessions.insert(
+            ip(address),
+            Connection {
+                peer: PeerID(usize::from(address)),
+                state,
+                last: first,
+            },
+        );
+    }
+    tokio::time::advance(Duration::from_secs(5)).await;
+    directory.sweep();
+    assert!(rx.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    directory.sweep();
+    let event = rx.try_recv().unwrap();
+    assert_eq!(event.ip, ip(2));
+    assert!(
+        matches!(event.payload, Payload::Profile { ref name, chat: true, .. } if name == "旧版")
+    );
+    assert!(directory.sessions[&ip(2)].state.sent);
+    assert_eq!(directory.contacts[&ip(2)].seen, Instant::now());
+    assert!(!directory.sessions.contains_key(&ip(3)));
+    directory.sweep();
+    assert!(rx.try_recv().is_err());
+}
+
 #[tokio::test]
 #[ignore = "requires loopback UDP 9012"]
 async fn directory_loopback_roundtrip() {

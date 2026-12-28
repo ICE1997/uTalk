@@ -175,6 +175,8 @@ fn number(s: &str) -> Option<u64> {
 
 mod document;
 mod folder;
+#[cfg(test)]
+mod legacy_tests;
 mod profile;
 mod session;
 #[cfg(test)]
@@ -184,7 +186,7 @@ pub use document::{
     complete, direct_document, message, offer, operation, receipt, retrieve, reverse_file,
 };
 pub use folder::{folder_offer, folder_op};
-pub use profile::{changed_card, hello, hello_card};
+pub use profile::{capability_versions, changed_card, hello, hello_card};
 pub use session::Session;
 
 use document::{content, file, rich_text};

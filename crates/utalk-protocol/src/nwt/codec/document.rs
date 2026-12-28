@@ -111,12 +111,15 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
         return None;
     }
     let body: Value = serde_json::from_str(field(root, "MSG")?).ok()?;
-    let recall = body["type"] == "4" || body["type"] == 4;
-    if body["app"] != "shiyeline"
-        || !(recall
-            || matches!(body["type"].as_str(), Some("0" | "1"))
-            || matches!(body["type"].as_u64(), Some(0 | 1)))
-    {
+    // 3.4.3055 (FUN_005f6dd0) reads ver, app, id and type only when present.
+    // An envelope without them is a plain message.
+    let kind = match body.get("type") {
+        None => Some(0),
+        Some(Value::String(s)) => s.parse::<u8>().ok(),
+        Some(v) => v.as_u64().and_then(|v| u8::try_from(v).ok()),
+    };
+    let recall = kind == Some(4);
+    if !body.get("app").is_none_or(|app| app == "shiyeline") || !matches!(kind, Some(0 | 1 | 4)) {
         return None;
     }
     let parts = body["dt"].as_array()?;

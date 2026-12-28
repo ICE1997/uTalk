@@ -364,6 +364,32 @@ impl Directory {
             }
         }
     }
+    /// Older Classic peers may never send 1018 READY. 3.4.3055 itself
+    /// accepts a peer on its handshake alone, so once the grace period
+    /// ends a session with a valid handshake is completed instead of
+    /// dropped. See docs/compatibility.md.
+    fn complete_without_ready(&mut self, now: Instant) {
+        let waiting: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, c)| c.handshake_expired(now) && c.state.handshake_received())
+            .map(|(&ip, _)| ip)
+            .collect();
+        for ip in waiting {
+            let (Some(contact), Some(conn)) =
+                (self.contacts.get_mut(&ip), self.sessions.get_mut(&ip))
+            else {
+                continue;
+            };
+            let events = conn.state.assume_ready();
+            conn.last = now;
+            contact.seen = now;
+            let uid = contact.uid.clone();
+            for payload in events {
+                self.emit(ip, &uid, payload);
+            }
+        }
+    }
     fn emit(&self, ip: Ipv4Addr, uid: &str, payload: Payload) {
         let _ = self.tx.try_send(NativeEvent {
             ip,
@@ -493,6 +519,7 @@ impl Directory {
 
     fn refresh(&mut self) {
         let now = Instant::now();
+        self.complete_without_ready(now);
         // 休眠时未完成的握手可能已超时。先回收，再唤醒重试，避免刚恢复网络就进入退避。
         // 保留已建立的文字会话、传输和主动让出的空闲名额。
         let stalled: Vec<_> = self
@@ -539,6 +566,7 @@ impl Directory {
 
     fn sweep(&mut self) {
         let now = Instant::now();
+        self.complete_without_ready(now);
         let mut expired = Vec::new();
         let mut waiting = false;
         for (&ip, contact) in &mut self.contacts {
