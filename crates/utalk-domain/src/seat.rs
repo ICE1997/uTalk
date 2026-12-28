@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::net::SocketAddrV4 as Addr;
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ClassicSeat"))]
 pub struct Classic {
     pub info_version: u32,
     pub user_version: u32,
@@ -19,6 +21,7 @@ pub struct Classic {
     pub requested: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Seat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<Classic>,

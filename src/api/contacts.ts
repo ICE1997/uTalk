@@ -1,16 +1,14 @@
 import { command, query } from "./transport";
-import type { Profile, DirectoryEntry, Details } from "@/types/session";
-type MergeResult = {
-  profile?: Details | null;
-  unread: number;
-  first_unread: number | null;
-  muted: boolean;
-};
+import type { Profile, DirectoryEntry, Peer } from "@/types/session";
+import type { Relocated } from "@/types/generated";
 export type Card = { avatar: string | null; signature: string; status: number };
 export const contactApi = {
   profiles: query<Profile[]>("contact_profiles"),
   directory: query<DirectoryEntry[]>("nwt_contacts"),
-  saveProfile: command<{ profile: Profile }, Profile | null>("save_profile"),
+  saveProfile: command<
+    { profile: Omit<Profile, "peer"> & { peer: Peer } },
+    Profile | null
+  >("save_profile"),
   avatar: command<{ addr: string; device: string }, string>("native_avatar"),
   clearDirectory: query<number>("clear_nwt"),
   merge: command<
@@ -23,7 +21,7 @@ export const contactApi = {
         preferOld: boolean;
       };
     },
-    MergeResult
+    Relocated
   >("merge_native"),
   ownCard: query<Card>("own_card"),
   saveCard: command<

@@ -8,6 +8,7 @@ use utalk_domain::{Client, Peer};
 const MAX_DIRECTORY: i64 = 16_384;
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DirectoryEntry {
     pub key: String,
     pub peer: Peer,

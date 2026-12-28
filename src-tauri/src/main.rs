@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod archive;
+#[cfg(all(test, feature = "ts"))]
+mod bindings;
 mod chat;
 mod composition;
 mod dialogs;
+mod error;
 mod events;
 mod files;
 mod group_jobs;

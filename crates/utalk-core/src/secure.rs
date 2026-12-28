@@ -69,6 +69,7 @@ impl Identity {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Policy {
     #[serde(default)]
     pub require_secure: bool,

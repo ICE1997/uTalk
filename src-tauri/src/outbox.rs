@@ -1,4 +1,5 @@
 //! Tauri picker and journal notifications. All delivery lives in utalk-service.
+use crate::error::{CommandError, CommandResult};
 use crate::{
     Connection,
     dialogs::{Picker, pick},
@@ -95,9 +96,9 @@ pub(crate) async fn connected(state: &Connection) -> Option<Delivery> {
         .map(|s| s.delivery().clone())
 }
 
-pub(crate) fn check_recipient(vault: &Vault, key: &str, p: &Peer) -> Result<(), String> {
+pub(crate) fn check_recipient(vault: &Vault, key: &str, p: &Peer) -> CommandResult<()> {
     utalk_service::outbox::check_recipient(&vault.policy(), &vault.bot.fingerprint(), key, p)
-        .map_err(|e| e.to_string())
+        .map_err(CommandError::from)
 }
 
 #[derive(Default)]
@@ -118,7 +119,7 @@ pub(crate) async fn pick_pending(
     window: tauri::Window,
     pool: State<'_, Choices>,
     folder: bool,
-) -> Result<Vec<Preview>, String> {
+) -> CommandResult<Vec<Preview>> {
     let paths = pick(
         &window,
         if folder {
@@ -128,7 +129,7 @@ pub(crate) async fn pick_pending(
         },
     )
     .await?;
-    let files = prepare_choices(paths).await.map_err(|e| e.to_string())?;
+    let files = prepare_choices(paths).await.map_err(CommandError::from)?;
     let mut choices = pool.0.lock().await;
     let mut previews = vec![];
     for entry in files {
@@ -160,15 +161,15 @@ pub(crate) async fn enqueue_files(
     peer: Peer,
     tokens: Vec<String>,
     schedule: Schedule,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     check_recipient(&app.state::<Vault>(), &key, &peer)?;
     let _turn = app.state::<utalk_service::Handoffs>().direct(&key).await;
     let mut choices = pool.0.lock().await;
-    let files = selected(&choices, &tokens).map_err(|e| e.to_string())?;
+    let files = selected(&choices, &tokens).map_err(CommandError::from)?;
     let ids = db
         .schedule_files(&key, &peer, &files, schedule)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(CommandError::from)?;
     choices.retain(|(t, _)| !tokens.contains(t));
     drop(choices);
     let _ = app.emit("utalk-outbox", &key);
@@ -181,21 +182,21 @@ pub(crate) async fn enqueue_files(
 }
 
 #[tauri::command]
-pub(crate) async fn queued_thread_keys(db: State<'_, History>) -> Result<Vec<String>, String> {
-    db.queued_thread_keys().await.map_err(|e| e.to_string())
+pub(crate) async fn queued_thread_keys(db: State<'_, History>) -> CommandResult<Vec<String>> {
+    db.queued_thread_keys().await.map_err(CommandError::from)
 }
 
 #[tauri::command]
-pub(crate) async fn queued_files(db: State<'_, History>) -> Result<Vec<Queued>, String> {
-    db.queued_files().await.map_err(|e| e.to_string())
+pub(crate) async fn queued_files(db: State<'_, History>) -> CommandResult<Vec<Queued>> {
+    db.queued_files().await.map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub(crate) async fn queued_texts(
     db: State<'_, History>,
     key: String,
-) -> Result<Vec<Queued>, String> {
-    db.queued_texts(&key).await.map_err(|e| e.to_string())
+) -> CommandResult<Vec<Queued>> {
+    db.queued_texts(&key).await.map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -206,13 +207,13 @@ pub(crate) async fn enqueue_text(
     peer: Peer,
     text: String,
     schedule: Option<Schedule>,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     check_recipient(&app.state::<Vault>(), &key, &peer)?;
     let _turn = app.state::<utalk_service::Handoffs>().direct(&key).await;
     let schedule = schedule.unwrap_or_default();
     db.schedule_text(&key, &peer, &text, schedule)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(CommandError::from)?;
     let _ = app.emit("utalk-outbox", &key);
     if !schedule.manual
         && let Some(delivery) = connected(&app.state::<Connection>()).await
@@ -236,10 +237,10 @@ pub(crate) async fn cancel_queued(
     db: State<'_, History>,
     key: String,
     id: i64,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     db.cancel_text(&key, id)
         .await
-        .map_err(|_| "这条消息已开始发送或已被移除".to_string())?;
+        .map_err(|_| CommandError::conflict("这条消息已开始发送或已被移除"))?;
     queue_changed(&app, &key).await;
     Ok(())
 }
@@ -250,11 +251,11 @@ pub(crate) async fn cancel_pending_texts(
     db: State<'_, History>,
     key: String,
     ids: Vec<i64>,
-) -> Result<u64, String> {
+) -> CommandResult<u64> {
     let count = db
         .cancel_pending_texts(&key, &ids)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(CommandError::from)?;
     queue_changed(&app, &key).await;
     Ok(count)
 }
@@ -266,12 +267,14 @@ pub(crate) async fn submit_queued(
     key: String,
     peer: Peer,
     id: i64,
-) -> Result<(), String> {
-    let delivery = connected(&state).await.ok_or("未连接")?;
+) -> CommandResult<()> {
+    let delivery = connected(&state)
+        .await
+        .ok_or_else(|| CommandError::offline("未连接"))?;
     let result = delivery
         .submit(&key, &peer, id)
         .await
-        .map_err(|e| e.to_string());
+        .map_err(CommandError::from);
     let _ = app.emit("utalk-outbox", key);
     result
 }

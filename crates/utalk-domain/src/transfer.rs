@@ -14,6 +14,7 @@ impl std::fmt::Display for InvalidFileName {
 impl std::error::Error for InvalidFileName {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FileMeta {
     pub id: u32,
     pub name: String,
@@ -56,6 +57,8 @@ impl FileMeta {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TransferStage"))]
 #[serde(rename_all = "camelCase")]
 pub enum Stage {
     Queued,
@@ -69,6 +72,7 @@ pub enum Stage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GroupShare {
     #[serde(default)]
     pub durable: bool,
@@ -97,6 +101,7 @@ pub enum TransferFailure {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Transfer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_share: Option<Box<GroupShare>>,

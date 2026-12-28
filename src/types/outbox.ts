@@ -1,18 +1,8 @@
-export type Attachment = {
-  size: number;
-  items?: number | null;
-  attempts: number;
-};
-export type Item = {
-  key: string;
-  mcp?: boolean;
-  forwarded?: boolean;
-  reply?: number | null;
-  body_limit?: number;
-  images?: number;
-  file?: Attachment | null;
-  id: number;
-  body: string;
+import type { QueuedItem } from "./generated";
+export type { QueuedFile as Attachment } from "./generated";
+
+/** A queued text or attachment. The desktop sends `state` as text. */
+export type Item = Omit<QueuedItem, "state"> & {
   state:
     | "waiting"
     | "changed"
@@ -21,5 +11,4 @@ export type Item = {
     | "sending"
     | "failed"
     | "unknown";
-  expires?: number | null;
 };

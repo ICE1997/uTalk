@@ -7,6 +7,7 @@ use utalk_domain::Peer;
 use utalk_domain::{Preferences, TransferLimits};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Profile {
     pub key: String,
     pub peer: Peer,

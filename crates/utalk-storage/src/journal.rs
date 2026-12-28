@@ -29,6 +29,7 @@ pub fn peer_key(peer: &Peer) -> Result<String> {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Notice {
     Revisions {
@@ -58,6 +59,7 @@ pub enum Notice {
         key: String,
         id: i64,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         batch_item: Option<String>,
         delivered: bool,
     },

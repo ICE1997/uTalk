@@ -336,7 +336,7 @@ export const MessageRow = memo(function MessageRow({
           !message.transfer && (
             <>
               <Status />
-              {status[message.status]}
+              {status[message.status as keyof typeof status]}
               {message.status === "timeout" && (
                 <button
                   className="retry-message"

@@ -24,6 +24,8 @@ use sqlx::{Row, Sqlite, Transaction, sqlite::SqliteRow};
 pub use text::TextSubmission;
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "QueuedFile"))]
 pub struct FileInfo {
     pub size: u64,
     pub items: Option<usize>,
@@ -31,6 +33,8 @@ pub struct FileInfo {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "QueuedItem"))]
 pub struct Queued {
     pub id: i64,
     pub forwarded: bool,
@@ -40,6 +44,7 @@ pub struct Queued {
     pub reply: Option<i64>,
     /// 只给可编辑的内网通文字回复返回可用字数，不向界面附带被引用的原文。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub body_limit: Option<usize>,
     pub images: i64,
     pub body: String,

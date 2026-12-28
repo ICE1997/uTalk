@@ -1,5 +1,6 @@
 //! Tauri adapter of `utalk-mcp-host`: settings commands, the folder picker,
 //! window events and the per-user protection of the grant registry.
+use crate::error::CommandResult;
 use crate::{dialogs, protection, security::Vault, settings};
 use serde_json::Value;
 use std::{
@@ -88,14 +89,14 @@ pub async fn monitor(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn mcp_pick_root(window: tauri::Window) -> Result<Option<String>, String> {
+pub async fn mcp_pick_root(window: tauri::Window) -> CommandResult<Option<String>> {
     let Some(path) = dialogs::pick(&window, dialogs::Picker::AttachmentRoot)
         .await?
         .pop()
     else {
         return Ok(None);
     };
-    utalk_mcp_host::checked_root(path).await.map(Some)
+    Ok(utalk_mcp_host::checked_root(path).await.map(Some)?)
 }
 
 #[tauri::command]
@@ -104,8 +105,8 @@ pub fn mcp_status(bridge: State<'_, Bridge>) -> Value {
 }
 
 #[tauri::command]
-pub async fn mcp_toggle(bridge: State<'_, Bridge>, enabled: bool) -> Result<(), String> {
-    bridge.toggle(enabled).await
+pub async fn mcp_toggle(bridge: State<'_, Bridge>, enabled: bool) -> CommandResult<()> {
+    Ok(bridge.toggle(enabled).await?)
 }
 
 // Tauri 按参数名接收已发布的 canDraft 等字段。进入业务层后统一使用 Authorization。
@@ -127,8 +128,8 @@ pub async fn mcp_grant(
     tools: Option<Vec<String>>,
     expires_at: Option<i64>,
     action_keyword: Option<String>,
-) -> Result<Value, String> {
-    bridge
+) -> CommandResult<Value> {
+    Ok(bridge
         .save_settings(GrantSettings {
             id,
             name,
@@ -145,22 +146,22 @@ pub async fn mcp_grant(
             expires_at,
             action_keyword,
         })
-        .await
+        .await?)
 }
 
 #[tauri::command]
-pub fn mcp_reset(bridge: State<'_, Bridge>, id: String) -> Result<Value, String> {
-    bridge.reset_credentials(&id)
+pub fn mcp_reset(bridge: State<'_, Bridge>, id: String) -> CommandResult<Value> {
+    Ok(bridge.reset_credentials(&id)?)
 }
 
 #[tauri::command]
-pub fn mcp_revoke(bridge: State<'_, Bridge>, id: String) -> Result<(), String> {
-    bridge.revoke(&id)
+pub fn mcp_revoke(bridge: State<'_, Bridge>, id: String) -> CommandResult<()> {
+    Ok(bridge.revoke(&id)?)
 }
 
 #[tauri::command]
-pub async fn mcp_locate(bridge: State<'_, Bridge>, reference: String) -> Result<Value, String> {
-    bridge.locate(&reference).await
+pub async fn mcp_locate(bridge: State<'_, Bridge>, reference: String) -> CommandResult<Value> {
+    Ok(bridge.locate(&reference).await?)
 }
 
 #[tauri::command]
@@ -168,11 +169,11 @@ pub async fn mcp_retry_send(
     bridge: State<'_, Bridge>,
     send_id: String,
     members: Vec<String>,
-) -> Result<(), String> {
-    bridge.retry_send(&send_id, members).await
+) -> CommandResult<()> {
+    Ok(bridge.retry_send(&send_id, members).await?)
 }
 
 #[tauri::command]
-pub fn mcp_sends(bridge: State<'_, Bridge>) -> Result<Vec<Value>, String> {
-    bridge.desktop_drafts()
+pub fn mcp_sends(bridge: State<'_, Bridge>) -> CommandResult<Vec<Value>> {
+    Ok(bridge.desktop_drafts()?)
 }

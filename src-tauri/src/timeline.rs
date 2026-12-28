@@ -1,11 +1,12 @@
 //! History commands and foreground/read-state integration.
+use crate::error::{CommandError, CommandResult};
 use crate::tray;
 use tauri::{AppHandle, Manager, State};
 use utalk_storage::{History, Page, Thread};
 
 #[tauri::command]
-pub(super) async fn threads(db: State<'_, History>) -> Result<Vec<Thread>, String> {
-    db.threads().await.map_err(|e| e.to_string())
+pub(super) async fn threads(db: State<'_, History>) -> CommandResult<Vec<Thread>> {
+    db.threads().await.map_err(CommandError::from)
 }
 #[tauri::command]
 pub(super) async fn history(
@@ -13,22 +14,22 @@ pub(super) async fn history(
     key: String,
     before: Option<i64>,
     query: String,
-) -> Result<Page, String> {
+) -> CommandResult<Page> {
     db.page(&key, before, &query)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CommandError::from)
 }
 #[tauri::command]
 pub(super) async fn mark_unread(
     app: AppHandle,
     db: State<'_, History>,
     key: String,
-) -> Result<i64, String> {
+) -> CommandResult<i64> {
     let id = db
         .mark_unread(&key)
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or("暂无收到的消息")?;
+        .map_err(CommandError::from)?
+        .ok_or_else(|| CommandError::not_found("暂无收到的消息"))?;
     tray::refresh(&app, false).await;
     Ok(id)
 }
@@ -38,7 +39,7 @@ pub(super) async fn mark_read(
     db: State<'_, History>,
     key: String,
     through: i64,
-) -> Result<i64, String> {
+) -> CommandResult<i64> {
     // WebView focus events can lag a native hide/minimize operation.
     if !tray::focused(&window)? {
         return Ok(0);
@@ -46,7 +47,7 @@ pub(super) async fn mark_read(
     let changed = db
         .mark_read(&key, through)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(CommandError::from)?;
     if changed > 0 {
         tray::refresh(window.app_handle(), false).await;
     }

@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type EventCallback } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { CommandError, reportLocked } from "./errors";
 
-// Tauri 拒绝请求时可能返回字符串。统一保留后端提示，调用者决定在哪个界面显示。
+// 命令失败时统一抛出 CommandError：message 保留后端提示，code 供界面区分原因。
 async function request<T>(
   name: string,
   args?: Record<string, unknown>,
@@ -10,7 +11,9 @@ async function request<T>(
   try {
     return await invoke<T>(name, args);
   } catch (error) {
-    throw String(error);
+    const failure = CommandError.from(error);
+    if (failure.code === "locked") reportLocked();
+    throw failure;
   }
 }
 

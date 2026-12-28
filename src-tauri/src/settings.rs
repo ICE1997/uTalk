@@ -4,6 +4,7 @@
 //! Two preferences live in `desktop.json` in the app config directory.
 //! Launch at login goes through the autostart plugin: the current user's Run
 //! key on Windows, a LaunchAgent on macOS.
+use crate::error::{CommandError, CommandResult};
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf};
 use tauri::{AppHandle, Manager};
@@ -205,17 +206,17 @@ pub fn startup(app: &AppHandle) {
     }
 }
 
-fn read(app: &AppHandle) -> Result<Settings, String> {
-    let (close_to_tray, notifications) = preferences(app).map_err(|e| e.to_string())?;
+fn read(app: &AppHandle) -> CommandResult<Settings> {
+    let (close_to_tray, notifications) = preferences(app).map_err(CommandError::from)?;
     Ok(Settings {
         close_to_tray,
         notifications,
         tray_available: app.state::<crate::tray::Tray>().available(),
-        autostart: app.autolaunch().is_enabled().map_err(|e| e.to_string())?,
+        autostart: app.autolaunch().is_enabled().map_err(CommandError::text)?,
     })
 }
 
-fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> Result<Settings, String> {
+fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> CommandResult<Settings> {
     match setting {
         Setting::Autostart => {
             let launcher = app.autolaunch();
@@ -227,16 +228,16 @@ fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> Result<Settings, S
             } else {
                 launcher.disable()
             }
-            .map_err(|e| e.to_string())?;
+            .map_err(CommandError::text)?;
         }
         Setting::Notifications | Setting::CloseToTray => {
-            let mut prefs = load(app).map_err(|e| e.to_string())?.unwrap_or_default();
+            let mut prefs = load(app).map_err(CommandError::from)?.unwrap_or_default();
             if matches!(setting, Setting::Notifications) {
                 prefs.notifications = enabled;
             } else {
                 prefs.close_to_tray = enabled;
             }
-            store(app, prefs).map_err(|e| e.to_string())?;
+            store(app, prefs).map_err(CommandError::from)?;
             app.state::<crate::tray::Tray>()
                 .configure(prefs.close_to_tray, prefs.notifications);
         }
@@ -245,8 +246,8 @@ fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> Result<Settings, S
 }
 
 #[tauri::command]
-pub fn desktop_settings(app: AppHandle) -> Result<Settings, String> {
-    read(&app).map_err(|e| format!("读取桌面设置失败。{e}"))
+pub fn desktop_settings(app: AppHandle) -> CommandResult<Settings> {
+    read(&app).map_err(|e| e.reword(|e| format!("读取桌面设置失败。{e}")))
 }
 
 #[tauri::command]
@@ -254,8 +255,9 @@ pub async fn set_desktop_setting(
     app: AppHandle,
     setting: Setting,
     enabled: bool,
-) -> Result<Settings, String> {
-    let result = apply(&app, setting, enabled).map_err(|e| format!("保存桌面设置失败。{e}"))?;
+) -> CommandResult<Settings> {
+    let result = apply(&app, setting, enabled)
+        .map_err(|e| e.reword(|e| format!("保存桌面设置失败。{e}")))?;
     crate::tray::refresh(&app, false).await;
     Ok(result)
 }

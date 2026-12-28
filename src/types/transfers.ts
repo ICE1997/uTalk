@@ -19,8 +19,4 @@ export type Filter = {
   images: boolean;
 };
 
-export type Limits = {
-  parallel: number;
-  uploadKib: number;
-  downloadKib: number;
-};
+export type { TransferLimits as Limits } from "./generated";

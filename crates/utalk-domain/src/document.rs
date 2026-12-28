@@ -27,6 +27,7 @@ pub fn valid_id(s: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(transparent)]
 pub struct DocumentId(String);
 

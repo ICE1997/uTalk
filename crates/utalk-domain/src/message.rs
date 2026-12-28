@@ -2,6 +2,7 @@
 use crate::{DocumentId, Peer, Transfer, rooms};
 use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReplyRef {
     pub target: Option<i64>,
     pub mine: bool,
@@ -9,10 +10,12 @@ pub struct ReplyRef {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Message {
     pub device: Option<String>,
     /// Classic direct text segments and inline images share this identity.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub document_id: Option<DocumentId>,
     pub details: Option<Box<rooms::Details>>,
     pub recalled: bool,
@@ -20,6 +23,7 @@ pub struct Message {
     pub packet: String,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub original_text: Option<String>,
     pub starred: bool,
     pub quote: Option<ReplyRef>,
@@ -29,8 +33,10 @@ pub struct Message {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TransferRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub details: Option<rooms::Details>,
     pub id: i64,
     pub key: String,
@@ -39,6 +45,7 @@ pub struct TransferRecord {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Thread {
     pub key: String,
     pub peer: Peer,
@@ -50,6 +57,7 @@ pub struct Thread {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Page {
     pub messages: Vec<Message>,
     pub more: bool,

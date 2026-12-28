@@ -105,18 +105,22 @@ test("更改应用锁需要当前 PIN，未启用自动锁定时不会锁屏", a
     window.__TAURI_INTERNALS__.invoke("security_info"),
   );
   assert.equal(info.minutes, 5);
-  await assert.rejects(
-    page.evaluate(() =>
-      window.__TAURI_INTERNALS__.invoke("set_privacy", {
+  // Commands reject with the desktop's CommandError shape.
+  const refused = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__
+      .invoke("set_privacy", {
         minutes: 2,
         days: 0,
         previews: false,
         current: "123456",
         pin: "",
-      }),
-    ),
-    /无效的隐私选项/,
+      })
+      .then(
+        () => null,
+        (e) => e,
+      ),
   );
+  assert.deepEqual(refused, { code: "invalid", message: "无效的隐私选项" });
 });
 
 for (const platform of ["windows", "mac"]) {
