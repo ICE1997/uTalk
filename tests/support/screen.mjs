@@ -74,7 +74,12 @@ export async function screen(
   // Cases that test timers control time with page.clock.
   if (clock) await page.clock.install();
   await page.addInitScript(desktop);
-  await page.goto(server.resolvedUrls.local[0], { waitUntil: "networkidle" });
+  // A shard's first load compiles the app cold; slower Windows hosts need
+  // longer than the 4.5 s interaction timeout for that one navigation.
+  await page.goto(server.resolvedUrls.local[0], {
+    waitUntil: "networkidle",
+    timeout: 30_000,
+  });
   assert.ok(page.url().startsWith(server.resolvedUrls.local[0]));
   assert.match(await page.title(), /uTalk/i);
   assert.equal(await page.locator("vite-error-overlay").count(), 0);
