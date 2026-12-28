@@ -64,16 +64,11 @@ export function Backups({ info }: { info: SecurityInfo }) {
           受保护的本地备份
         </h3>
         <p>
-          包含聊天、群组、联系人、收藏、附件记录、消息置顶、提醒和待办。原文件、草稿、待发任务、常用语、密钥、信任列表和设置不备份。
-        </p>
-        <p>
-          限本机当前 {isMac ? "macOS 账户（钥匙串）" : "Windows 账户"}
-          和本次安装恢复。请使用新文件名，新备份需要 uTalk 1.8.0 或更高版本。
+          备份聊天记录和设置（不含原文件），只能在本机当前
+          {isMac ? " macOS " : " Windows "}账户下恢复。
         </p>
         {mode && (
-          <p className="security-note">
-            请先断开连接，再进行备份、恢复或清理。
-          </p>
+          <p className="security-note">断开连接后才能备份、恢复或清理。</p>
         )}
         <div className="flex flex-wrap gap-2">
           <Button disabled={disabled} onClick={() => run("backup")}>

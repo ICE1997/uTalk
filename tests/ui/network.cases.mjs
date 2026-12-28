@@ -22,7 +22,7 @@ test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可�
   await welcome.getByText("网卡不可用").waitFor();
   await click("立即重试");
   // Back online, a narrow window shows the list again.
-  await page.locator(".self-card").getByText("局域网已连接").waitFor();
+  await page.locator(".self-card").getByText("在线", { exact: true }).waitFor();
   await click("设置");
   await click("网络与连接");
   const dialog = page.getByRole("dialog");

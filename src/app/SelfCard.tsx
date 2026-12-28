@@ -28,7 +28,7 @@ export function SelfCard({ open }: { open: () => void }) {
             : mode === "local"
               ? "本机测试"
               : mode === "lan"
-                ? "在线 · 局域网已连接"
+                ? "在线"
                 : "未连接"}
         </small>
       </span>

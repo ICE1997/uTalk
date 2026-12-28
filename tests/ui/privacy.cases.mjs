@@ -72,7 +72,7 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
     .waitFor();
   await click("安全与隐私");
   await click("备份");
-  await page.getByText(/附件记录、消息置顶、提醒和待办/).waitFor();
+  await page.getByText(/备份聊天记录和设置/).waitFor();
   await click("恢复备份");
   await page.getByText(/旧版备份.*清空.*已到期的提醒不会再次通知/).waitFor();
   await click("取消");

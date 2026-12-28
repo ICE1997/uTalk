@@ -145,8 +145,6 @@ for (const platform of ["windows", "mac"]) {
       .waitFor();
     await click("安全与隐私");
     await click("备份");
-    await page
-      .getByText(windows ? /Windows 账户/ : /macOS 账户（钥匙串）/)
-      .waitFor();
+    await page.getByText(windows ? /Windows 账户/ : /macOS 账户/).waitFor();
   });
 }
