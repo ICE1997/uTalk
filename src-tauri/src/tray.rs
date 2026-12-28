@@ -154,12 +154,7 @@ pub fn reminder(app: &AppHandle) {
     {
         return;
     }
-    post(
-        app,
-        REMINDER,
-        "uTalk · 稍后提醒",
-        "有消息到了提醒时间，请打开 uTalk 查看。",
-    );
+    post(app, REMINDER, "uTalk · 稍后提醒", "有消息到了提醒时间");
 }
 
 fn menu(app: &AppHandle, unread: i64) -> tauri::Result<Menu<tauri::Wry>> {
@@ -235,7 +230,7 @@ fn update(app: &AppHandle, count: i64, incoming: bool, preview: Option<String>) 
     ) {
         let body = preview
             .filter(|_| app.state::<crate::security::Vault>().preview())
-            .unwrap_or_else(|| format!("你有 {count} 条未读消息，点击查看。"));
+            .unwrap_or_else(|| format!("{count} 条未读消息"));
         post(app, UNREAD, "uTalk · 新消息", &body);
     } else if count == 0 && tray.alert.load(Ordering::Relaxed) == UNREAD {
         tray.alert.store(NONE, Ordering::Relaxed);
