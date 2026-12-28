@@ -358,3 +358,23 @@ async fn a_failed_verification_keeps_the_plaintext_original() {
     db.close().await;
     settle().await;
 }
+
+#[tokio::test]
+async fn plaintext_copies_next_to_a_new_database_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = upgraded_plaintext(dir.path(), "v1.8.0").await;
+    // The user moved the database away but left its upgrade backup.
+    std::fs::remove_file(&path).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(sibling(&path, suffix));
+    }
+    let copies: Vec<_> = names(dir.path());
+    assert!(!copies.is_empty() && copies.iter().all(|n| n.contains(".bak-v")));
+    let db = History::open_encrypted(&path, &key(1)).await.unwrap();
+    db.close().await;
+    settle().await;
+    assert_eq!(format(&path).unwrap(), Format::Encrypted);
+    for copy in copies {
+        assert_eq!(format(&dir.path().join(copy)).unwrap(), Format::Plaintext);
+    }
+}

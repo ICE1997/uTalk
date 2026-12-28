@@ -337,8 +337,12 @@ pub(crate) fn discard_plaintext(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+/// Windows flushes only through a handle opened for writing.
 fn sync(path: &Path) -> io::Result<()> {
-    std::fs::File::open(path)?.sync_all()
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
 }
 
 /// Make a rename durable. Windows cannot open a directory this way and
@@ -351,7 +355,7 @@ fn sync_dir(path: &Path) {
         } else {
             dir
         };
-        let _ = sync(dir);
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
     }
     #[cfg(not(unix))]
     let _ = path;

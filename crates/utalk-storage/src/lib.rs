@@ -166,13 +166,19 @@ impl History {
     /// caller must have stored `key` durably before calling this. A wrong
     /// key is refused with [`Error::Key`] without changing any file.
     pub async fn open_encrypted(path: &Path, key: &Key) -> Result<Self> {
-        match cipher::format(path)? {
+        let format = cipher::format(path)?;
+        match format {
             Format::Plaintext => cipher::encrypt(path, key).await?,
             Format::Missing | Format::Encrypted => cipher::discard_staging(path)?,
         }
         let history = Self::connect(path, Some(key)).await?;
-        for copy in cipher::discard_plaintext(path)? {
-            eprintln!("已删除加密前的明文备份：{}", copy.display());
+        // Plaintext upgrade copies go once their data is in the encrypted
+        // file (converted now, or before an interrupted cleanup). Next to a
+        // new, empty database they may be the only copy left, so they stay.
+        if format != Format::Missing {
+            for copy in cipher::discard_plaintext(path)? {
+                eprintln!("已删除加密前的明文备份：{}", copy.display());
+            }
         }
         Ok(history)
     }
