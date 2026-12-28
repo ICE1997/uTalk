@@ -34,7 +34,7 @@ WHERE (?5 IS NULL OR m.id<?5)
   AND (?6='' OR instr(lower(c.nick),lower(?6))>0)";
 
 const COLUMNS: &str = "
-s.ordinal, m.id, m.sent_at, m.status IS NOT NULL AS outgoing,
+s.ordinal, m.id, m.sent_at, m.outgoing AS outgoing,
 CASE WHEN m.thread LIKE 'room:%' THEN substr(json_extract(m.details,'$.author.nick'),1,64) END AS author,
 CASE WHEN m.data IS NULL THEN 'text'
      WHEN m.folder THEN 'folder'
@@ -93,7 +93,7 @@ fn mentions() -> String {
         CROSS JOIN message_details m ON m.id=x.id
         JOIN scope s ON s.thread=m.thread
         WHERE x.recalled=0 AND x.details IS NOT NULL
-        AND m.thread GLOB 'room:*' AND m.status IS NULL AND m.sent_at>=?3 AND m.sent_at<?4
+        AND m.thread GLOB 'room:*' AND m.outgoing=0 AND m.sent_at>=?3 AND m.sent_at<?4
         AND x.id<={UPPER}
         AND EXISTS(SELECT 1 FROM message_mentions j
             WHERE j.message_id=x.id AND j.member=coalesce(
@@ -131,7 +131,7 @@ fn messages(tool: &str, indexed: bool) -> String {
     );
     if tool == "list_unread" {
         sql.push_str(
-            " AND m.status IS NULL AND m.id>(
+            " AND m.outgoing=0 AND m.id>(
              SELECT read_through FROM conversations WHERE thread=s.thread)",
         );
     }

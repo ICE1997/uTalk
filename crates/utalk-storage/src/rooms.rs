@@ -54,7 +54,7 @@ impl History {
         let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
             "SELECT id, CASE WHEN details IS NULL AND ?4 LIKE 'nwt:%'
                                 THEN ?5 ELSE json_extract(details,'$.document') END
-             FROM message_details WHERE thread=?1 AND (status IS NOT NULL)=?2
+             FROM message_details WHERE thread=?1 AND outgoing=?2
              AND sent_at>=?3 AND recalled=0 AND (
                (details IS NULL AND data IS NULL AND device=?4 AND packet=?5 AND ?4 NOT LIKE 'nwt:%')
                OR (details IS NULL AND ?4 LIKE 'nwt:%'

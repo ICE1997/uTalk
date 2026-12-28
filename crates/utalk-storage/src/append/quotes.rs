@@ -53,7 +53,7 @@ impl Content {
             && (1..=120).contains(&snippet.chars().count())
         {
             let rows: Vec<(i64, String, bool)> = sqlx::query_as(
-                "SELECT id,packet,status IS NOT NULL FROM message_details
+                "SELECT id,packet,outgoing FROM message_details
                  WHERE thread=? AND recalled=0
                    AND substr(replace(replace(body,char(13),' '),char(10),' '),1,120)=?
                  LIMIT 2",
@@ -108,12 +108,18 @@ impl Content {
         } else if let Some(q) = self.reference.take() {
             let target = sqlx::query_scalar(
                 "SELECT id FROM message_details
-                 WHERE thread=? AND packet=? AND (status IS NOT NULL)=? AND id<? AND (?5 IS NULL OR id=?5)
+                 WHERE thread=? AND packet=? AND outgoing=? AND id<? AND (?5 IS NULL OR id=?5)
                    AND substr(replace(replace(body,char(13),' '),char(10),' '),1,120)=?6
                  ORDER BY id DESC LIMIT 1",
             )
-            .bind(key).bind(q.packet.to_string()).bind(q.mine).bind(id).bind(q.local).bind(&q.excerpt)
-            .fetch_optional(&mut *tx).await?;
+            .bind(key)
+            .bind(q.packet.to_string())
+            .bind(q.mine)
+            .bind(id)
+            .bind(q.local)
+            .bind(&q.excerpt)
+            .fetch_optional(&mut *tx)
+            .await?;
             ReplyRef {
                 target,
                 mine: q.mine,

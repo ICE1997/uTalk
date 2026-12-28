@@ -39,7 +39,7 @@ pub(super) const REVIEWABLE_JOBS: &str = "
     FROM room_text_jobs j JOIN messages m ON m.id=j.message_id
     JOIN message_context x ON x.id=m.id JOIN conversations c ON c.thread=m.thread
     JOIN message_deliveries d ON d.message_id=j.message_id AND d.position=j.position
-    WHERE j.claim IS NULL AND x.recalled=0 AND m.status IS NOT NULL
+    WHERE j.claim IS NULL AND x.recalled=0 AND m.outgoing=1
         AND d.status IN ('offline','failed')";
 
 pub(super) async fn record(
@@ -147,9 +147,10 @@ async fn set_state(tx: &mut sqlx::SqliteConnection, id: i64, pos: i64, state: &s
     sqlx::query(
         "UPDATE messages SET status=coalesce((SELECT CASE
             WHEN max(status='pending') THEN 'pending'
-            WHEN min(status IN ('sent','delivered')) THEN 'delivered'
+            WHEN min(status='delivered') THEN 'delivered'
+            WHEN min(status IN ('sent','delivered')) THEN 'sent'
             ELSE 'timeout' END FROM message_deliveries WHERE message_id=messages.id),status)
-         WHERE id=? AND status IS NOT NULL",
+         WHERE id=? AND outgoing=1",
     )
     .bind(id)
     .execute(tx)
@@ -257,7 +258,7 @@ impl History {
         let Some(m) = sqlx::query(
             "SELECT m.*,r.data AS seat FROM message_details m
             JOIN rooms r ON r.id=substr(m.thread,6)
-            WHERE m.id=? AND m.thread=? AND m.recalled=0 AND m.status IS NOT NULL AND m.data IS NULL
+            WHERE m.id=? AND m.thread=? AND m.recalled=0 AND m.outgoing=1 AND m.data IS NULL
             AND (json_extract(m.details,'$.reply') IS NULL OR m.target IS NOT NULL)",
         )
         .bind(task.id)

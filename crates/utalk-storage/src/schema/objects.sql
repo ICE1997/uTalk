@@ -4,7 +4,7 @@
 
 CREATE INDEX message_order ON messages(thread, id);
 CREATE INDEX message_date ON messages(thread, sent_at);
-CREATE INDEX incoming_order ON messages(thread, id) WHERE status IS NULL;
+CREATE INDEX incoming_order ON messages(thread, id) WHERE outgoing=0;
 CREATE INDEX awaiting_ack ON messages(id) WHERE status = 'pending';
 CREATE INDEX message_packets ON messages(thread,packet,id);
 CREATE INDEX reply_targets ON replies(target);
@@ -32,7 +32,7 @@ CREATE VIEW incoming_units AS
 SELECT m.id, m.thread, CASE WHEN x.device LIKE 'nwt:%' AND x.details IS NULL
    THEN substr(x.device,1,69) ELSE m.id END AS unit
 FROM messages m LEFT JOIN message_context x ON x.id=m.id
-WHERE m.status IS NULL;
+WHERE m.outgoing=0;
 
 -- The serialized Transfer, reassembled from columns and `extra`. Writers
 -- insert or update `data` here; the triggers below split it again.
@@ -90,6 +90,14 @@ CREATE TRIGGER attachment_json_update INSTEAD OF UPDATE OF data ON attachment_js
     WHERE message_id=OLD.message_id;
 END;
 
+-- A message row as archived: the direction is implied by the status.
+CREATE VIEW message_rows AS
+SELECT id,thread,packet,body,sent_at,status FROM messages;
+CREATE TRIGGER message_rows_insert INSTEAD OF INSERT ON message_rows BEGIN
+    INSERT INTO messages(id,thread,packet,body,sent_at,status,outgoing)
+    VALUES(NEW.id,NEW.thread,NEW.packet,NEW.body,NEW.sent_at,NEW.status,NEW.status IS NOT NULL);
+END;
+
 -- The serialized group post Details, reassembled from the residual JSON and
 -- the receipt and mention rows. Writes go through the triggers below.
 CREATE VIEW message_context_json AS
@@ -143,7 +151,7 @@ CREATE VIEW message_details AS
 SELECT m.id,m.thread,m.packet,
     CASE WHEN p.id IS NULL THEN m.body ELSE substr(m.body,1,p.visible_chars) END AS body,
     CASE WHEN p.id IS NOT NULL THEN m.body END AS original_text,
-    m.sent_at,m.status,a.data,a.stage,a.classic_document,a.image,a.folder,
+    m.sent_at,m.status,m.outgoing,a.data,a.stage,a.classic_document,a.image,a.folder,
     b.id IS NOT NULL AS starred,r.target,r.mine,r.excerpt,
     x.device,x.details,coalesce(x.recalled,0) AS recalled
 FROM messages m LEFT JOIN attachment_json a ON a.message_id=m.id

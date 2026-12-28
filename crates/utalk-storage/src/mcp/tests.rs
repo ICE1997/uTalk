@@ -17,7 +17,7 @@ async fn db() -> (tempfile::TempDir, History) {
         ('192.0.2.10:2425','{"nick":"小李","host":"hidden"}',2),
         ('room:internal','{"nick":"项目进度群"}',0),
         ('other','{"nick":"范围外"}',0);
-        INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
+        INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES
         (1,'192.0.2.10:2425','raw','项目进度早期',99,null),
         (2,'192.0.2.10:2425','raw','项目进度a',100,null),
         (3,'room:internal','raw','项目进度历史',50,null),
@@ -304,7 +304,7 @@ async fn mentions_are_structured_incoming_group_events_for_the_local_member() {
     sqlx::raw_sql(r#"
         UPDATE installation SET device='me';
         INSERT INTO rooms(id,data) VALUES('internal','{"me":"local-member"}');
-        INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
+        INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES
         (10,'room:internal','raw','请查阅',180,NULL),
         (11,'room:internal','raw','@我',190,NULL),
         (12,'room:internal','raw','我发的',200,'delivered'),
@@ -372,7 +372,7 @@ async fn pending_actions_include_notified_and_undated_but_not_standalone_reminde
 async fn transfers_hide_local_paths_and_preserve_mixed_group_results() {
     let (_dir, db) = db().await;
     sqlx::raw_sql(r#"
-        INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES
+        INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES
         (10,'192.0.2.10:2425','raw','[图片] 机密.png',200,null),
         (11,'room:internal','raw','[文件] 机密报告',220,'timeout');
         INSERT INTO attachment_json(message_id,uid,data) VALUES
@@ -458,7 +458,7 @@ async fn classic_image_acknowledgements_do_not_count_as_downloads() {
         (23, "cancelled", 5, true, vec![]),
     ] {
         let thread = if deliveries.is_empty() { DIRECT } else { ROOM };
-        sqlx::query("INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES(?,?,'raw','机密',300,'delivered')")
+        sqlx::query("INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES(?,?,'raw','机密',300,'delivered')")
             .bind(id).bind(thread).execute(&db.0).await.unwrap();
         let data = json!({
             "file":{"name":"机密.png","size":32,"image":true},

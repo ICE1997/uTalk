@@ -36,6 +36,11 @@ const STEPS: &[Step] = &[
         rebuild: true,
         sql: include_str!("v5_milliseconds.sql"),
     },
+    Step {
+        version: 6,
+        rebuild: true,
+        sql: include_str!("v6_direction.sql"),
+    },
 ];
 
 pub(super) const LATEST: i64 = STEPS[STEPS.len() - 1].version;

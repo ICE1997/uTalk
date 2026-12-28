@@ -146,7 +146,7 @@ impl History {
             FROM group_jobs j JOIN group_sources s ON j.message_id=s.message_id
             JOIN messages m ON m.id=j.message_id JOIN message_context_json x ON x.id=m.id
             JOIN attachment_json a ON a.message_id=m.id
-            WHERE m.status IS NOT NULL AND x.recalled=0 AND m.thread LIKE 'room:nwt:%'
+            WHERE m.outgoing=1 AND x.recalled=0 AND m.thread LIKE 'room:nwt:%'
             AND (?1 IS NULL OR a.uid=?1) AND (?2 IS NULL OR j.uid=?2)
             AND (?3 IS NULL OR j.member=?3) AND (?4 IS NULL OR m.thread=?4)
             AND {scope} ORDER BY j.message_id,j.position"

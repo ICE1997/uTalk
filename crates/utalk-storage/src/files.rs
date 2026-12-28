@@ -48,7 +48,7 @@ impl History {
     ) -> Result<(i64, usize)> {
         let row: i64 = sqlx::query_scalar(
             "SELECT m.id FROM messages m JOIN message_context x ON m.id=x.id
-             WHERE m.thread=? AND m.status IS NOT NULL
+             WHERE m.thread=? AND m.outgoing=1
                AND json_extract(x.details,'$.id')=? AND x.recalled=0",
         )
         .bind(key)
@@ -78,7 +78,7 @@ impl History {
             "SELECT m.id FROM messages m
              JOIN attachments a ON a.message_id=m.id
              JOIN message_context x ON x.id=m.id
-             WHERE a.uid=? AND m.thread=? AND m.status IS NULL
+             WHERE a.uid=? AND m.thread=? AND m.outgoing=0
                AND json_extract(x.details,'$.id')=?
                AND json_extract(x.details,'$.author.id')=? AND x.recalled=0",
         )
@@ -143,10 +143,10 @@ impl History {
         };
         let sql = format!(
             "SELECT m.id,thread,sent_at,a.data,x.details FROM attachment_json a JOIN messages m ON message_id=m.id
-             LEFT JOIN message_context_json x ON x.id=m.id AND m.status IS NOT NULL
+             LEFT JOIN message_context_json x ON x.id=m.id AND m.outgoing=1
              WHERE m.id < ?1 AND (?2 IS NULL OR thread=?2)
              AND (?3='' OR instr(lower(a.name),lower(?3))>0)
-             AND (?4 IS NULL OR (status IS NOT NULL)=?4)
+             AND (?4 IS NULL OR m.outgoing=?4)
              AND (?5=0 OR {IMAGE_SQL})
              AND (?6='' OR {predicate})
              ORDER BY message_id DESC LIMIT 100"
@@ -196,8 +196,10 @@ impl History {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         if item.outgoing {
             outbox::complete_attachment(&mut tx, item).await?;
-            let status = if item.stage == Stage::Completed || item.image_sent_without_download() {
+            let status = if item.stage == Stage::Completed {
                 "delivered"
+            } else if item.image_sent_without_download() {
+                "sent"
             } else {
                 "timeout"
             };

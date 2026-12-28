@@ -29,16 +29,16 @@ pub(super) const TAB: &str = "
         CASE
             WHEN a.stage='completed' THEN 'completed'
             WHEN a.stage IN ('transferring','queued') THEN 'active'
-            WHEN a.stage='waiting' AND m.status IS NULL THEN 'attention'
+            WHEN a.stage='waiting' AND m.outgoing=0 THEN 'attention'
             WHEN a.outbox_managed THEN ''
-            WHEN m.status IS NOT NULL AND a.image AND a.done=0
+            WHEN m.outgoing=1 AND a.image AND a.done=0
                 AND (a.stage IN ('waiting','expired')
                      OR (a.stage='cancelled' AND a.interrupted))
                 AND a.acknowledged THEN 'completed'
             WHEN a.stage='waiting' THEN 'active'
             WHEN a.stage='failed' THEN 'attention'
             WHEN a.stage='cancelled' AND a.interrupted
-                AND NOT (m.status IS NOT NULL AND a.image
+                AND NOT (m.outgoing=1 AND a.image
                          AND a.done=0 AND coalesce(a.classic_document,'')<>'')
                 THEN 'attention'
             ELSE ''

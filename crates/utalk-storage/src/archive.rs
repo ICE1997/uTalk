@@ -33,7 +33,12 @@ const fn table(name: &'static str, columns: &'static str) -> Table {
 const VERSION: u32 = 3;
 pub(super) const TABLES: &[Table] = &[
     table("conversations", "thread,peer_json,read_through"),
-    table("messages", "id,thread,packet,body,sent_at,status"),
+    Table {
+        name: "messages",
+        columns: "id,thread,packet,body,sent_at,status",
+        view: "message_rows",
+        key: "id",
+    },
     Table {
         name: "attachments",
         columns: "message_id,uid,data",

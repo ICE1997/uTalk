@@ -127,14 +127,6 @@ impl GroupStatus {
             Self::Timeout => "timeout",
         }
     }
-
-    /// 旧 messages 表只允许三种状态。成员明细仍保留 sent，读取时可恢复。
-    pub(super) fn legacy_column(self) -> &'static str {
-        match self {
-            Self::Sent => "delivered",
-            other => other.as_str(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -180,7 +172,6 @@ mod tests {
                 expected
             );
         }
-        assert_eq!(GroupStatus::Sent.legacy_column(), "delivered");
         assert_eq!(GroupStatus::Sent.as_str(), "sent");
     }
 

@@ -59,10 +59,10 @@ impl History {
             "SELECT m.*, c.peer_json,coalesce(f.hidden,0) AS hidden,
             (SELECT count(DISTINCT u.unit) FROM incoming_units u WHERE u.thread=c.thread
                AND u.id>c.read_through) AS unread,
-            (SELECT min(u.id) FROM messages u WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through) AS first_unread,
+            (SELECT min(u.id) FROM messages u WHERE u.thread=c.thread AND u.outgoing=0 AND u.id>c.read_through) AS first_unread,
             EXISTS(SELECT 1 FROM messages u JOIN message_context x ON x.id=u.id
                 JOIN message_mentions j ON j.message_id=u.id
-                WHERE u.thread=c.thread AND u.status IS NULL AND u.id>c.read_through AND x.recalled=0
+                WHERE u.thread=c.thread AND u.outgoing=0 AND u.id>c.read_through AND x.recalled=0
                 AND j.member=coalesce(
                     (SELECT json_extract(r.data,'$.me') FROM rooms r WHERE r.id=substr(u.thread,6)),
                     (SELECT device FROM installation WHERE singleton=1))) AS mentioned

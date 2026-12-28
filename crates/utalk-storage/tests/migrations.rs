@@ -613,6 +613,12 @@ async fn fixtures_upgrade_to_the_fresh_schema_and_keep_their_data() {
             .unwrap();
         db.close().await.unwrap();
         assert_eq!(seq, if *name == "v1.7.0" { 5 } else { 6 });
+        // The direction is explicit; received rows keep a NULL status.
+        assert_eq!(count(&path, "messages WHERE outgoing=1").await, 6);
+        assert_eq!(
+            count(&path, "messages WHERE outgoing=0 AND status IS NULL").await,
+            4
+        );
         // The first table rebuild copied the baseline database aside.
         let backup = schema::backup_path(&path, 2);
         assert_eq!(cookie(&backup).await.0, 1, "{name}: backup is the baseline");

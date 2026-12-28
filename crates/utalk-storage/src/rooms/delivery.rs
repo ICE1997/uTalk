@@ -67,7 +67,7 @@ impl History {
         .execute(&mut *tx)
         .await?;
         sqlx::query("UPDATE messages SET status=? WHERE id=?")
-            .bind(aggregate.legacy_column())
+            .bind(aggregate.as_str())
             .bind(message_id)
             .execute(&mut *tx)
             .await?;

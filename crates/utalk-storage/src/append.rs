@@ -172,7 +172,7 @@ impl History {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(
                SELECT 1 FROM message_context c JOIN messages m ON m.id=c.id
-               WHERE c.device=? AND m.thread=? AND m.status IS NULL
+               WHERE c.device=? AND m.thread=? AND m.outgoing=0
             )",
         )
         .bind(scope)
@@ -206,20 +206,17 @@ impl History {
             sqlx::query_scalar("UPDATE message_sequence SET value=value+1 RETURNING value")
                 .fetch_one(&mut *tx)
                 .await?;
-        // The legacy table stores "delivered" for a Classic send. Reading
-        // reconstructs the public "sent" status from recipient details.
         sqlx::query(
-            "INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO messages(id,thread,packet,body,sent_at,status,outgoing)
+             VALUES(?,?,?,?,?,?,?)",
         )
         .bind(id)
         .bind(key)
         .bind(&packet)
         .bind(&content.text)
         .bind(at)
-        .bind(match status {
-            Some("sent") => Some("delivered"),
-            other => other,
-        })
+        .bind(status)
+        .bind(mine)
         .execute(&mut *tx)
         .await?;
 

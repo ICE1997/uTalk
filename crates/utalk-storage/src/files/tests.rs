@@ -19,13 +19,15 @@ async fn card(db: &History, id: i64, outgoing: bool, stage: &str, extra: Value) 
         .bind(thread)
         .execute(&db.0)
         .await?;
-    sqlx::query("INSERT INTO messages(id,thread,packet,body,sent_at,status) VALUES(?,?,?,'',1,?)")
-        .bind(id)
-        .bind(thread)
-        .bind(id)
-        .bind(outgoing.then_some("pending"))
-        .execute(&db.0)
-        .await?;
+    sqlx::query(
+        "INSERT INTO message_rows(id,thread,packet,body,sent_at,status) VALUES(?,?,?,'',1,?)",
+    )
+    .bind(id)
+    .bind(thread)
+    .bind(id)
+    .bind(outgoing.then_some("pending"))
+    .execute(&db.0)
+    .await?;
     sqlx::query("INSERT INTO attachment_json(message_id,uid,data) VALUES(?,?,?)")
         .bind(id)
         .bind(id.to_string())

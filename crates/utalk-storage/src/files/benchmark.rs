@@ -13,7 +13,7 @@ async fn seed(db: &History) -> Result<()> {
          WITH RECURSIVE seq(n) AS (
             SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000
          )
-         INSERT INTO messages(id,thread,packet,body,sent_at,status)
+         INSERT INTO message_rows(id,thread,packet,body,sent_at,status)
          SELECT n,'room:test',n,'[文件]',n,CASE WHEN n%80=0 THEN 'timeout' ELSE 'delivered' END
          FROM seq;",
     )
