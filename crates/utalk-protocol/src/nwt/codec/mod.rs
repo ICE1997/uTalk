@@ -55,6 +55,13 @@ pub enum Payload {
         from_receiver: bool,
         op: u8,
     },
+    /// The receiver could not reach our file port. It asks us, the sender,
+    /// to dial its reverse port and open with [`stream::file::hello`].
+    ///
+    /// [`stream::file::hello`]: crate::nwt::stream::file::hello
+    ReverseFile {
+        task: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -124,8 +131,11 @@ pub fn tag(code: u32) -> Option<&'static str> {
         1013 => "X_SEND_FOLDER",
         1014 => "X_OPERATE_SEND_FOLDER",
         1015 => "X_OPERATE_RECV_FOLDER",
+        1016 => "X_HEARTBEAT",
         1017 => "X_QUIT",
         1018 => "X_READY",
+        1019 => "X_REVERSE_FILE_REQ",
+        1020 => "X_REVERSE_FOLDER_REQ",
         5004 => "X_SHARE_DOWNLOAD_FILE",
         5005 => "X_SHARE_DOWNLOAD_FILE_RSP",
         5006 => "X_SHARE_DOWNLOAD_FOLDER",
@@ -170,7 +180,9 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-pub use document::{complete, direct_document, message, offer, operation, receipt, retrieve};
+pub use document::{
+    complete, direct_document, message, offer, operation, receipt, retrieve, reverse_file,
+};
 pub use folder::{folder_offer, folder_op};
 pub use profile::{changed_card, hello, hello_card};
 pub use session::Session;

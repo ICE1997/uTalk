@@ -78,7 +78,10 @@ impl Engine {
                     self.serve(secure::Link::Legacy(stream), packet)
                 }
             }
-            Job::Avatar | Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
+            Job::Avatar
+            | Job::Header(Err(_))
+            | Job::NativeHeader(Err(_))
+            | Job::NativeHeader(Ok((_, tcp::Request::Reverse(_)))) => {}
             Job::NativeHeader(Ok((stream, tcp::Request::File(fid)))) => {
                 self.serve_native(stream, fid)
             }

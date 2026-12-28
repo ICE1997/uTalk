@@ -54,6 +54,8 @@ async fn send(tcp: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
 pub(crate) enum Request {
     File(u64),
     Folder(crate::classic::folders::Hello),
+    /// A sender dialing back with our task number from X_REVERSE_FILE_REQ.
+    Reverse(u64),
 }
 pub(crate) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Request)> {
     let (opening, b) = timeout(Duration::from_secs(5), async {
@@ -65,6 +67,7 @@ pub(crate) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Reque
     let request = match opening {
         wire::Opening::Folder => Request::Folder(crate::classic::folders::hello(&b)?),
         wire::Opening::File => Request::File(checked(file::parse_request(&b))?),
+        wire::Opening::Reverse => Request::Reverse(checked(file::parse_hello(&b))?),
     };
     Ok((tcp, request))
 }

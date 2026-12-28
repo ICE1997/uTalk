@@ -1,11 +1,18 @@
 //! Family 1: a single file or inline image. The receiver connects and sends
 //! a request (kind 1), the sender answers with the metadata (kind 2), the
 //! receiver names its resume offset (kind 3) and data frames (kind 4) follow.
+//!
+//! When the receiver cannot reach the sender, it sends X_REVERSE_FILE_REQ
+//! with a task number of its own. The sender dials the receiver's reverse
+//! port and speaks first with a hello (kind 100) carrying that number. The
+//! receiver then sends the usual request on the same socket.
 use super::{Mismatch, PREFIX, Prefix, Result, frame, long, put, put_long, word};
 
 pub const FAMILY: u32 = 1;
 /// Length of the opening request.
 pub const REQUEST: usize = 500;
+/// Length of the reverse hello.
+pub const HELLO: usize = 560;
 /// Length of the metadata and resume frames.
 pub const CONTROL: usize = 108;
 /// Header length of a data frame. Payload starts here.
@@ -20,6 +27,7 @@ pub enum Kind {
     Meta = 2,
     Resume = 3,
     Data = 4,
+    Reverse = 100,
 }
 
 const FID: usize = 52;
@@ -61,6 +69,22 @@ pub fn parse_request(b: &[u8]) -> Result<u64> {
     match long(b, FID) {
         0 => Err(Mismatch),
         fid => Ok(fid),
+    }
+}
+
+/// The sender's first frame on a reverse connection, echoing the
+/// receiver's task number. Windows Classic leaves junk in the other bytes.
+pub fn hello(task: u64) -> Vec<u8> {
+    header(Kind::Reverse, HELLO, &[task])
+}
+/// The task number of a reverse hello. Zero is never a task.
+pub fn parse_hello(b: &[u8]) -> Result<u64> {
+    if b.len() != HELLO {
+        return Err(Mismatch);
+    }
+    match long(b, FID) {
+        0 => Err(Mismatch),
+        task => Ok(task),
     }
 }
 
