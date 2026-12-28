@@ -281,10 +281,12 @@ pub(crate) async fn compact(db: &mut SqliteConnection, path: &Path) -> Result<()
     if mode == 2 {
         return Ok(());
     }
-    let (pages, size): (i64, i64) =
-        sqlx::query_as("SELECT page_count,page_size FROM pragma_page_count, pragma_page_size")
-            .fetch_one(&mut *db)
-            .await?;
+    // SQLCipher answers page_size as text on a keyed connection.
+    let (pages, size): (i64, i64) = sqlx::query_as(
+        "SELECT page_count,CAST(page_size AS INTEGER) FROM pragma_page_count, pragma_page_size",
+    )
+    .fetch_one(&mut *db)
+    .await?;
     let bytes = u64::try_from(pages.saturating_mul(size)).unwrap_or(u64::MAX);
     let needed = bytes.saturating_mul(2).saturating_add(64 * 1024 * 1024);
     let dir = path.parent().unwrap_or(Path::new("."));

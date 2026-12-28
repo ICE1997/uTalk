@@ -18,6 +18,7 @@ mod append;
 mod archive;
 mod bootstrap;
 mod chat;
+pub mod cipher;
 mod directory;
 mod files;
 pub mod group_jobs;
@@ -37,6 +38,7 @@ mod timeline;
 use append::Extra;
 pub use archive::{ArchiveBlock, ArchiveManifest, MAX_ARCHIVE, MAX_BLOCK};
 pub use chat::{Change, Hit, ReplyRef, SCAN_WINDOW, Search, SearchPage};
+pub use cipher::{Format, Key};
 pub use directory::DirectoryEntry;
 pub use files::{FileFilter, FileStatus};
 pub use preferences::Profile;
@@ -88,6 +90,12 @@ pub enum Error {
     Migration(i64, String),
     #[error("升级前无法备份聊天记录，{0}")]
     Backup(std::io::Error),
+    #[error("聊天记录无法用本机保存的密钥解密：密钥不匹配，或数据库文件已损坏。文件未改动")]
+    Key,
+    #[error("聊天记录加密失败（{0}），原数据未改动")]
+    Encrypt(String),
+    #[error("无法读写聊天记录文件，{0}")]
+    File(std::io::Error),
     #[error("历史数据库错误：{0}")]
     Database(#[from] sqlx::Error),
     #[error("无法读写联系人信息：{0}")]
@@ -118,10 +126,10 @@ pub use utalk_domain::{Message, Page, Thread, TransferRecord};
 #[derive(Clone)]
 pub struct History(SqlitePool, bool);
 
-/// The single place every connection is configured. A future SQLCipher
-/// `PRAGMA key` must be set here; sqlx always sends it as the first pragma.
-fn connect_options(path: &Path) -> SqliteConnectOptions {
-    SqliteConnectOptions::new()
+/// The single place every connection is configured. sqlx always sends
+/// SQLCipher's `PRAGMA key` first, so no pooled connection can run unkeyed.
+fn connect_options(path: &Path, key: Option<&Key>) -> SqliteConnectOptions {
+    let options = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
         .foreign_keys(true)
@@ -131,17 +139,51 @@ fn connect_options(path: &Path) -> SqliteConnectOptions {
         .busy_timeout(Duration::from_secs(5))
         // Truncate the WAL after a checkpoint instead of keeping its peak size.
         .pragma("journal_size_limit", (64 * 1024 * 1024).to_string())
-        .optimize_on_close(true, 400)
+        .optimize_on_close(true, 400);
+    match key {
+        Some(key) => options.pragma("key", format!("\"{}\"", key.literal().as_str())),
+        None => options,
+    }
+}
+
+/// A wrong key surfaces as SQLITE_NOTADB on the first statement.
+fn keyed(error: sqlx::Error) -> Error {
+    match error.as_database_error().and_then(|e| e.code()) {
+        Some(code) if code == "26" => Error::Key,
+        _ => Error::Database(error),
+    }
 }
 
 impl History {
+    /// Open an unencrypted database. Tests and tools use this; the desktop
+    /// opens its history with [`History::open_encrypted`].
     pub async fn open(path: &Path) -> Result<Self> {
+        Self::connect(path, None).await
+    }
+
+    /// Open the SQLCipher database at `path`, creating it when missing and
+    /// converting it first when it is still plaintext (see [`cipher`]). The
+    /// caller must have stored `key` durably before calling this. A wrong
+    /// key is refused with [`Error::Key`] without changing any file.
+    pub async fn open_encrypted(path: &Path, key: &Key) -> Result<Self> {
+        match cipher::format(path)? {
+            Format::Plaintext => cipher::encrypt(path, key).await?,
+            Format::Missing | Format::Encrypted => cipher::discard_staging(path)?,
+        }
+        let history = Self::connect(path, Some(key)).await?;
+        for copy in cipher::discard_plaintext(path)? {
+            eprintln!("已删除加密前的明文备份：{}", copy.display());
+        }
+        Ok(history)
+    }
+
+    async fn connect(path: &Path, key: Option<&Key>) -> Result<Self> {
         if !path.try_exists().map_err(Error::Backup)? {
             // auto_vacuum only sticks when set before WAL mode on an empty
             // file (sqlx sends it first). It is no pool option: on an existing
             // file the pragma waits for writers. schema::compact converts
             // older files.
-            let options = connect_options(path).auto_vacuum(SqliteAutoVacuum::Incremental);
+            let options = connect_options(path, key).auto_vacuum(SqliteAutoVacuum::Incremental);
             use sqlx::Connection;
             sqlx::SqliteConnection::connect_with(&options)
                 .await?
@@ -150,8 +192,9 @@ impl History {
         }
         let db = SqlitePoolOptions::new()
             .max_connections(3)
-            .connect_with(connect_options(path))
-            .await?;
+            .connect_with(connect_options(path, key))
+            .await
+            .map_err(keyed)?;
         let mut conn = db.acquire().await?;
         let fts = schema::migrate(&mut conn, path).await?;
         schema::compact(&mut conn, path).await?;

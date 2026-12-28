@@ -44,13 +44,31 @@ impl History {
 #[cfg(test)]
 mod tests {
     use crate::{History, Result, Search};
+    /// Run in release: compares plaintext with SQLCipher and times the
+    /// one-time conversion of the plaintext file.
     #[tokio::test]
-    #[ignore = "writes an isolated 100k-message database"]
+    #[ignore = "writes isolated 100k-message databases"]
     async fn hundred_thousand_messages() -> Result<()> {
-        use std::time::Instant;
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("history.db");
-        let db = History::open(&file).await?;
+        let plain = dir.path().join("plain.db");
+        hundred_thousand(&plain, None).await?;
+        let key = crate::Key::new([7; 32]);
+        hundred_thousand(&dir.path().join("encrypted.db"), Some(&key)).await?;
+        let start = std::time::Instant::now();
+        let db = History::open_encrypted(&plain, &key).await?;
+        println!(
+            "convert 100k plaintext ({} bytes) to SQLCipher: {:?}",
+            std::fs::metadata(&plain).unwrap().len(),
+            start.elapsed()
+        );
+        assert_eq!(db.threads().await?[0].unread, 100000);
+        db.close().await;
+        Ok(())
+    }
+
+    async fn hundred_thousand(file: &std::path::Path, key: Option<&crate::Key>) -> Result<()> {
+        use std::time::Instant;
+        let db = History::connect(file, key).await?;
         let seed = Instant::now();
         let peer = utalk_domain::Peer::nwt_device("192.0.2.1:2425".parse().unwrap());
         sqlx::query("INSERT INTO conversations(thread,peer_json) VALUES('large',?)")
@@ -66,7 +84,7 @@ mod tests {
         .await?;
         db.close().await;
         let reopen = Instant::now();
-        let db = History::open(&file).await?;
+        let db = History::connect(file, key).await?;
         let start = Instant::now();
         for day in 1..=50i64 {
             let t = day * 86_400_000;
@@ -93,7 +111,12 @@ mod tests {
         let threads = Instant::now();
         assert_eq!(db.threads().await?[0].unread, 100000);
         println!(
-            "100k synthetic messages: seed {:?}, reopen {:?}, 50x(date+context+after) {:?}, search {:?}, threads {:?}",
+            "100k synthetic messages ({}): seed {:?}, reopen {:?}, 50x(date+context+after) {:?}, search {:?}, threads {:?}",
+            if key.is_some() {
+                "SQLCipher"
+            } else {
+                "plaintext"
+            },
             reopen - seed,
             start - reopen,
             search - start,
