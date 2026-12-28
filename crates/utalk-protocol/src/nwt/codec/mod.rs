@@ -10,6 +10,7 @@ use xtea::{
     cipher::{Block, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
 };
 
+pub mod cues;
 pub mod group;
 pub mod share;
 
@@ -73,6 +74,8 @@ pub enum Payload {
     /// X_HEARTBEAT (1016) on an established session. Carries nothing but
     /// shows the session is alive.
     Heartbeat,
+    /// Receipts, typing, offline replay and file reminders. See [`cues`].
+    Cue(cues::Cue),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -190,9 +193,12 @@ pub fn tag(code: u32) -> Option<&'static str> {
     Some(match code {
         1000 => "X_HANDSHARK",
         1001 => "X_CHANGE_STATUS",
+        1002 => "X_CHANGE_SIGN",
         1003 => "X_CHANGE_INFO",
         1004 => "X_SEND_MSG",
         1005 => "X_SEND_MSG_ACK",
+        1006 => "X_SEND_RECEIPT",
+        1008 => "X_SEND_WRITTING",
         1009 => "X_SEND_FILE",
         1010 => "X_OPERATE_SEND_FILE",
         1011 => "X_OPERATE_RECV_FILE",
@@ -205,6 +211,9 @@ pub fn tag(code: u32) -> Option<&'static str> {
         1018 => "X_READY",
         1019 => "X_REVERSE_FILE_REQ",
         1020 => "X_REVERSE_FOLDER_REQ",
+        1022 => "X_OFFLINE_SEND_COMPLETED",
+        1023 => "X_OFFLINE_DELETE",
+        1024 | 1025 => "X_REMIND_FILE",
         5004 => "X_SHARE_DOWNLOAD_FILE",
         5005 => "X_SHARE_DOWNLOAD_FILE_RSP",
         5006 => "X_SHARE_DOWNLOAD_FOLDER",

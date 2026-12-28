@@ -189,7 +189,17 @@ impl Session {
                 }
                 return Ok(vec![]);
             }
+            1002 if self.sent => match cues::signature(root) {
+                Some(sign) if sign != self.info.signature => self.info.signature = sign,
+                _ => return Ok(vec![]),
+            },
             _ if !self.sent => return Ok(vec![]),
+            1006 | 1008 | 1022..=1025 if self.chat => {
+                return Ok(cues::parse(code, root)
+                    .map(Payload::Cue)
+                    .into_iter()
+                    .collect());
+            }
             1016 => return Ok(vec![Payload::Heartbeat]),
             1017 => return Ok(vec![Payload::Quit]),
             5004..=5007 if self.chat && self.info.groups => {
@@ -209,11 +219,14 @@ impl Session {
                 let Some(id) = field(root, "MSG_ID").and_then(number) else {
                     return Ok(vec![]);
                 };
-                return Ok(if code == 1005 {
-                    vec![Payload::Ack { ack: id }]
-                } else {
-                    content(root, id, false).into_iter().collect()
-                });
+                if code == 1005 {
+                    return Ok(vec![Payload::Ack { ack: id }]);
+                }
+                let mut events: Vec<_> = content(root, id, false).into_iter().collect();
+                if !events.is_empty() && cues::wants_receipt(root) {
+                    events.push(Payload::Cue(cues::Cue::ReceiptWanted { message: id }));
+                }
+                return Ok(events);
             }
             1009 if self.port.is_some() => {
                 return Ok(file(root).map(Payload::Offer).into_iter().collect());
