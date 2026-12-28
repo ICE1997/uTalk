@@ -81,8 +81,10 @@ pub enum Part {
     Text(String),
     Image(Offer),
 }
-/// A 3.4.3055 built-in face, `{"img":{"t":"md5","v":...}}`. It is not a
-/// [`Part`]: it rides inside [`Part::Text`] as a [`faces`] token, so a face
+/// A face that 3.4.3055 sends as `{"img":{"t":"md5","v":...}}`: one of the
+/// user's own saved faces, named by digest. uTalk draws it only when the
+/// digest is in the imported library. It is not a [`Part`]: like built-in
+/// faces it rides inside [`Part::Text`] as a [`faces`] token, so a face
 /// between words keeps one text segment (and its segment number) as before.
 ///
 /// [`faces`]: utalk_domain::faces
@@ -94,7 +96,7 @@ pub struct Face {
     pub raw: String,
 }
 impl Face {
-    /// The exact `v` layout is unconfirmed: take its first 32-hex run.
+    /// Take the first 32-hex run of `v`.
     pub fn parse(raw: &str) -> Option<Self> {
         let digest = raw
             .split(|c: char| !c.is_ascii_hexdigit())
@@ -109,15 +111,21 @@ impl Face {
         utalk_domain::faces::token(&self.digest).expect("parsed digest")
     }
 }
-/// The `v` an outgoing face carries. Only bare digests have been seen in
-/// documents uTalk builds; change this one function if Classic expects more.
-pub fn face_value(digest: &str) -> String {
-    digest.to_owned()
-}
+/// A built-in face as 3.4.3055 sends it: `{"img":{"t":"sys","v":"101.gif"}}`,
+/// the `Image` file name from its `Emotion\Emotion.xml`, drawn from
+/// `<install>\Emotion\<v>`. A face uTalk cannot name goes as text.
 pub fn face_part(digest: &str) -> Value {
-    json!({"img":{"t":"md5","v":face_value(digest)}})
+    use utalk_domain::faces;
+    match faces::file(digest) {
+        Some(file) => json!({"img":{"t":"sys","v":file}}),
+        None => {
+            let text = faces::name(digest)
+                .map_or_else(|| faces::FALLBACK.to_owned(), |n| format!("[{n}]"));
+            json!({"txt":{"t":"normal","v":text}})
+        }
+    }
 }
-/// `dt` parts for outgoing text: normal text with faces as md5 images.
+/// `dt` parts for outgoing text: normal text with faces as built-in images.
 pub fn text_parts(text: &str) -> Value {
     use utalk_domain::faces::{Segment, split};
     Value::Array(

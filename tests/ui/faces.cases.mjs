@@ -7,8 +7,22 @@ const smile = "1".repeat(32);
 const grin = "3".repeat(32);
 const unknown = "f".repeat(32);
 const faces = [
-  { name: "微笑", id: 1251, index: 1, image: smile, thumb: "2".repeat(32) },
-  { name: "偷笑", id: 1252, index: 2, image: grin, thumb: "4".repeat(32) },
+  {
+    name: "微笑",
+    id: 1251,
+    index: 1,
+    image: smile,
+    thumb: "2".repeat(32),
+    file: "101.gif",
+  },
+  {
+    name: "偷笑",
+    id: 1252,
+    index: 2,
+    image: grin,
+    thumb: "4".repeat(32),
+    file: "102.gif",
+  },
 ];
 
 test("内网通表情：设置导入与移除，时间线显示，选择器插入后发送标记", async (t) => {

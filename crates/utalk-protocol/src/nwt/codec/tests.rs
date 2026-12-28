@@ -292,19 +292,21 @@ fn supported_parts_only() {
             parts: vec![Part::Text("「同事：@李川 资料」\n收到\n谢谢".into())]
         }]
     );
-    // Classic's built-in faces arrive as md5 images. Keep the message so it
-    // is acknowledged instead of reported as lost.
+    // Built-in faces arrive as "sys" images named by file, saved faces as
+    // "md5". Keep the message so it is acknowledged instead of reported as
+    // lost; a face outside the imported library reads [表情].
+    library();
     assert_eq!(
         s.receive(
             "",
-            raw(json!([{"img":{"t":"md5","v":"0123456789ABCDEF0123456789abcdef"}},{"txt":"好"},{"img":{"t":"p2p","v":"x"}},{"img":{"t":"md5","v":"101.gif"}}]))
+            raw(json!([{"img":{"t":"sys","v":"101.gif"}},{"img":{"t":"md5","v":"0123456789ABCDEF0123456789abcdef"}},{"txt":"好"},{"img":{"t":"p2p","v":"x"}},{"img":{"t":"md5","v":"101.gif"}},{"img":{"t":"sys","v":"999.gif"}}]))
         )
         .unwrap(),
         [Payload::Message {
             message: 3,
             document: None,
             parts: vec![Part::Text(
-                "[表情:0123456789abcdef0123456789abcdef]好[图片][表情]".into()
+                "[表情:9192084c38f8edfb1579381efd8ad654][表情:0123456789abcdef0123456789abcdef]好[图片][表情][表情]".into()
             )]
         }]
     );
@@ -498,6 +500,14 @@ fn folder_reverse_port_needs_a_folder_port() {
     ));
 }
 
+/// The imported library as these tests see it: 微笑 is 101.gif.
+fn library() {
+    use std::collections::HashMap;
+    let d = "9192084c38f8edfb1579381efd8ad654".to_owned();
+    utalk_domain::faces::set_files(HashMap::from([(d.clone(), "101.gif".to_owned())]));
+    utalk_domain::faces::set_names(HashMap::from([(d, "微笑".to_owned())]));
+}
+
 #[test]
 fn faces_parse_and_encode() {
     let d = "9192084c38f8edfb1579381efd8ad654";
@@ -514,10 +524,16 @@ fn faces_parse_and_encode() {
     for bad in ["", "101.gif", &d[1..], &format!("{d}0")] {
         assert_eq!(Face::parse(bad), None);
     }
-    assert_eq!(face_part(d), json!({"img":{"t":"md5","v":d}}));
+    library();
+    assert_eq!(face_part(d), json!({"img":{"t":"sys","v":"101.gif"}}));
     assert_eq!(
         text_parts(&format!("早[表情:{d}]好")),
-        json!([{"txt":{"t":"normal","v":"早"}},{"img":{"t":"md5","v":d}},{"txt":{"t":"normal","v":"好"}}])
+        json!([{"txt":{"t":"normal","v":"早"}},{"img":{"t":"sys","v":"101.gif"}},{"txt":{"t":"normal","v":"好"}}])
+    );
+    // A face 内网通 cannot name goes as text.
+    assert_eq!(
+        face_part(&"0".repeat(32)),
+        json!({"txt":{"t":"normal","v":"[表情]"}})
     );
     assert_eq!(
         text_parts("[表情:x]"),

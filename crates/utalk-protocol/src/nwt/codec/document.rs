@@ -213,10 +213,20 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
             return None;
         }
         if let Some(img) = part.get("img") {
-            // 3.4.3055 also knows "md5" (its built-in faces, referenced by
-            // digest and drawn from its own assets) and "p2p". A face becomes
-            // an inline token the desktop draws from the imported library.
+            // 3.4.3055 also sends "sys" (built-in faces, by file name), "md5"
+            // (the user's own saved faces, by digest) and "p2p". A face
+            // becomes an inline token the desktop draws from the imported
+            // library.
             match img["t"].as_str() {
+                Some("sys") => {
+                    match img["v"].as_str().and_then(utalk_domain::faces::by_file) {
+                        Some(digest) => text.push_str(
+                            &utalk_domain::faces::token(&digest).expect("library digest"),
+                        ),
+                        None => text.push_str(utalk_domain::faces::FALLBACK),
+                    }
+                    continue;
+                }
                 Some("md5") => {
                     match img["v"].as_str().and_then(Face::parse) {
                         Some(face) => text.push_str(&face.token()),

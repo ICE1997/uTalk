@@ -32,6 +32,9 @@ pub struct Face {
     pub image: String,
     /// MD5 of the still thumbnail.
     pub thumb: String,
+    /// The `Image` file name, such as 101.gif: what 内网通 sends.
+    #[serde(default)]
+    pub file: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -44,6 +47,8 @@ pub struct Faces {
 pub struct Library {
     dir: PathBuf,
     faces: RwLock<Vec<Face>>,
+    /// An index from before file names were kept: import again once.
+    stale: bool,
 }
 
 fn publish_names(faces: &[Face]) {
@@ -55,6 +60,12 @@ fn publish_names(faces: &[Face]) {
             .or_insert_with(|| f.name.clone());
     }
     utalk_domain::faces::set_names(names);
+    utalk_domain::faces::set_files(
+        faces
+            .iter()
+            .map(|f| (f.image.clone(), f.file.clone()))
+            .collect(),
+    );
 }
 
 fn valid_index(faces: &[Face], dir: &Path) -> bool {
@@ -62,6 +73,7 @@ fn valid_index(faces: &[Face], dir: &Path) -> bool {
         && faces.iter().all(|f| {
             is_digest(&f.image)
                 && is_digest(&f.thumb)
+                && file_name(&f.file).is_some()
                 && stored(dir, &f.image).is_some()
                 && stored(dir, &f.thumb).is_some()
         })
@@ -77,15 +89,20 @@ fn stored(dir: &Path, digest: &str) -> Option<(PathBuf, &'static str)> {
 
 impl Library {
     pub fn open(dir: PathBuf) -> Self {
-        let faces = std::fs::read(dir.join(INDEX))
+        let index = std::fs::read(dir.join(INDEX))
             .ok()
-            .and_then(|data| serde_json::from_slice::<Vec<Face>>(&data).ok())
+            .and_then(|data| serde_json::from_slice::<Vec<Face>>(&data).ok());
+        let stale = index
+            .as_ref()
+            .is_some_and(|faces| faces.iter().any(|f| f.file.is_empty()));
+        let faces = index
             .filter(|faces| valid_index(faces, &dir))
             .unwrap_or_default();
         publish_names(&faces);
         Self {
             dir,
             faces: RwLock::new(faces),
+            stale,
         }
     }
 
@@ -283,6 +300,7 @@ fn copy_faces(folder: &Path, entries: &[Entry], to: &Path) -> Result<Vec<Face>, 
             index: entry.index,
             image,
             thumb,
+            file: entry.image.clone(),
         });
     }
     Ok(faces)
@@ -375,7 +393,7 @@ pub fn auto_import(app: &AppHandle) {
         };
         let marker = data.join(AUTO_MARKER);
         let library = app.state::<Library>();
-        if marker.exists() || !library.status().faces.is_empty() {
+        if (marker.exists() && !library.stale) || !library.status().faces.is_empty() {
             return;
         }
         for dir in candidates(&app) {
@@ -501,6 +519,7 @@ mod tests {
                     index: 1,
                     image: md5(&gif(1)),
                     thumb: md5(&png(1)),
+                    file: "101.gif".into(),
                 },
                 Face {
                     name: "偷笑".into(),
@@ -508,6 +527,7 @@ mod tests {
                     index: 2,
                     image: md5(&gif(2)),
                     thumb: md5(&gif(2)),
+                    file: "102.gif".into(),
                 },
             ]
         );
@@ -525,6 +545,7 @@ mod tests {
         );
         assert!(library.image(&md5(&gif(9))).is_none());
         assert!(library.image("../index.json").is_none());
+        assert_eq!(utalk_domain::faces::by_file("101.gif"), Some(md5(&gif(1))));
 
         // The index survives a restart.
         let reopened = Library::open(dir.clone());
@@ -533,6 +554,20 @@ mod tests {
             .import(&src.path().join("Emotion"))
             .map(|f| assert_eq!(f.faces, faces))
             .unwrap();
+
+        // An index without file names (an older build) is imported again.
+        let old: Vec<serde_json::Value> = faces
+            .iter()
+            .map(|f| {
+                let mut v = serde_json::to_value(f).unwrap();
+                v.as_object_mut().unwrap().remove("file");
+                v
+            })
+            .collect();
+        std::fs::write(dir.join(INDEX), serde_json::to_vec(&old).unwrap()).unwrap();
+        let old = Library::open(dir.clone());
+        assert!(old.stale && old.status().faces.is_empty());
+        assert!(!reopened.stale);
 
         reopened.remove().unwrap();
         assert!(!dir.exists());

@@ -15,4 +15,8 @@ export type ClassicFace = {
    * MD5 of the still thumbnail.
    */
   thumb: string;
+  /**
+   * The `Image` file name, such as 101.gif: what 内网通 sends.
+   */
+  file: string;
 };

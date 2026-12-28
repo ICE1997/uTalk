@@ -106,6 +106,47 @@ pub fn name(digest: &str) -> Option<String> {
     names().read().unwrap().get(digest).cloned()
 }
 
+/// Digest ↔ file name in 内网通's Emotion folder (such as `101.gif`), which
+/// is what 3.4.3055 puts on the wire for a built-in face.
+#[derive(Default)]
+struct Files {
+    by_digest: HashMap<String, String>,
+    by_file: HashMap<String, String>,
+}
+
+fn files() -> &'static RwLock<Files> {
+    static FILES: OnceLock<RwLock<Files>> = OnceLock::new();
+    FILES.get_or_init(Default::default)
+}
+
+/// Install the imported file names (digest → file name). Replaces the old set.
+pub fn set_files(map: HashMap<String, String>) {
+    let by_file = map
+        .iter()
+        .map(|(d, f)| (f.to_ascii_lowercase(), d.clone()))
+        .collect();
+    *files().write().unwrap() = Files {
+        by_digest: map,
+        by_file,
+    };
+}
+
+/// The file name 内网通 knows a face by.
+pub fn file(digest: &str) -> Option<String> {
+    files().read().unwrap().by_digest.get(digest).cloned()
+}
+
+/// The digest for a file name as 内网通 sends it. Ignores case and any folder.
+pub fn by_file(name: &str) -> Option<String> {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    files()
+        .read()
+        .unwrap()
+        .by_file
+        .get(&base.trim().to_ascii_lowercase())
+        .cloned()
+}
+
 /// For peers that cannot draw faces (uTalk, IPMsg): `[微笑]`, or
 /// [`FALLBACK`] when the face is not in the imported library.
 pub fn plain(text: &str) -> Cow<'_, str> {
@@ -148,6 +189,15 @@ mod tests {
         assert_eq!(split(&upper), [Segment::Text(&upper)]);
         let cut = format!("[表情:{}", D);
         assert_eq!(split(&cut), [Segment::Text(&cut)]);
+    }
+
+    #[test]
+    fn files_map_both_ways() {
+        set_files(HashMap::from([(D.to_owned(), "101.gif".to_owned())]));
+        assert_eq!(file(D).as_deref(), Some("101.gif"));
+        assert_eq!(by_file("101.GIF").as_deref(), Some(D));
+        assert_eq!(by_file("Emotion\\101.gif").as_deref(), Some(D));
+        assert_eq!(by_file("102.gif"), None);
     }
 
     #[test]
