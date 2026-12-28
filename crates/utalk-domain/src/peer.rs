@@ -38,6 +38,9 @@ pub struct NativeInfo {
     pub custom_avatar: bool,
     #[serde(skip)]
     pub avatar: Option<(u64, [u8; 16])>,
+    /// Where the peer accepts a stream it asked us to dial (X_REVERSE_FILE_REQ).
+    #[serde(skip)]
+    pub file_reverse_port: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, serde::Deserialize, PartialEq, Eq)]

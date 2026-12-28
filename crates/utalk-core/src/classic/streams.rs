@@ -54,6 +54,8 @@ async fn send(tcp: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
 pub(crate) enum Request {
     File(u64),
     Folder(crate::classic::folders::Hello),
+    /// A sender dialing back with our task number from X_REVERSE_FILE_REQ.
+    Reverse(u64),
 }
 pub(crate) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Request)> {
     let (opening, b) = timeout(Duration::from_secs(5), async {
@@ -65,6 +67,7 @@ pub(crate) async fn incoming(mut tcp: TcpStream) -> io::Result<(TcpStream, Reque
     let request = match opening {
         wire::Opening::Folder => Request::Folder(crate::classic::folders::hello(&b)?),
         wire::Opening::File => Request::File(checked(file::parse_request(&b))?),
+        wire::Opening::Reverse => Request::Reverse(checked(file::parse_hello(&b))?),
     };
     Ok((tcp, request))
 }
@@ -215,13 +218,23 @@ async fn answer(tcp: &mut TcpStream, refused: Refused) -> io::Result<Vec<u8>> {
     .await?
 }
 
+/// Dial a receiver that asked for a reverse connection (X_REVERSE_FILE_REQ),
+/// open with its task number and read the request that follows. The caller
+/// serves the file exactly as on a connection the receiver opened.
+pub(crate) async fn reverse(bind: Ipv4Addr, addr: Addr, task: u64) -> io::Result<(TcpStream, u64)> {
+    let mut tcp = timeout(crate::transfer::reverse::DIAL, secure::connect(bind, addr)).await??;
+    send(&mut tcp, &file::hello(task)).await?;
+    match incoming(tcp).await? {
+        (tcp, Request::File(fid)) => Ok((tcp, fid)),
+        _ => Err(invalid()),
+    }
+}
+
 async fn begin(
-    bind: Ipv4Addr,
-    addr: Addr,
+    mut tcp: TcpStream,
     fid: u64,
     refused: Refused,
 ) -> io::Result<(TcpStream, u64, u64)> {
-    let mut tcp = secure::connect(bind, addr).await?;
     send(&mut tcp, &file::request(fid)).await?;
     let b = answer(&mut tcp, refused).await?;
     let meta = checked(file::parse_meta(&b))?;
@@ -266,7 +279,8 @@ pub(crate) async fn avatar(
     digest: [u8; 16],
 ) -> io::Result<Vec<u8>> {
     timeout(Duration::from_secs(6), async {
-        let (mut tcp, size, _) = begin(bind, addr, fid, Refused::Image).await?;
+        let tcp = secure::connect(bind, addr).await?;
+        let (mut tcp, size, _) = begin(tcp, fid, Refused::Image).await?;
         if size > 512 * 1024 {
             return Err(invalid());
         }
@@ -290,9 +304,23 @@ pub(crate) struct Download {
     pub size: u64,
     pub extension: Option<&'static str>,
 }
+#[cfg(test)]
 pub(crate) async fn download(
     bind: Ipv4Addr,
     addr: Addr,
+    dir: &Path,
+    fid: u64,
+    expected: u64,
+    digest: Option<[u8; 16]>,
+    count: Counter,
+) -> io::Result<Download> {
+    let open = secure::connect(bind, addr);
+    download_via(open, dir, fid, expected, digest, count).await
+}
+/// Download over the stream `open` yields: a direct connection to the
+/// sender, or one it dialed back. The request is the same on both.
+pub(crate) async fn download_via(
+    open: impl Future<Output = io::Result<TcpStream>>,
     dir: &Path,
     fid: u64,
     expected: u64,
@@ -304,7 +332,7 @@ pub(crate) async fn download(
     } else {
         Refused::File
     };
-    let (mut tcp, size, modified) = begin(bind, addr, fid, refused).await?;
+    let (mut tcp, size, modified) = begin(open.await?, fid, refused).await?;
     if let Some(limit) = count.image_limit
         && (size > limit || digest.is_none())
     {

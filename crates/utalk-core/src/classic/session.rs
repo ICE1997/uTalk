@@ -169,6 +169,10 @@ impl Engine {
                 op,
             } => self.folder_op(addr, &uid, &task, from_receiver, op),
             Payload::Offer(offer) => self.invite_native(addr, uid, offer),
+            Payload::ReverseFile { task } => {
+                let avatar = self.serves_avatar(*addr.ip());
+                self.reverse_file(addr, task, avatar)
+            }
             Payload::Operation {
                 task,
                 from_receiver,

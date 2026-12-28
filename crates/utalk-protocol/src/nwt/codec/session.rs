@@ -155,11 +155,17 @@ impl Session {
                         .and_then(|s| s.parse::<u16>().ok())
                         .map(u16::swap_bytes)
                         .filter(|&p| p >= 1024 && supported("FOLDER_TRAN"));
-                    self.port = child(root, "NET")
-                        .and_then(|n| field(n, "FILE_TRAN_TCP_PORT"))
-                        .and_then(|s| s.parse::<u16>().ok())
-                        .map(u16::swap_bytes)
-                        .filter(|&p| p >= 1024 && supported("FILE_TRAN"));
+                    // Every port in NET is a byte-swapped u16.
+                    let net_port = |name| {
+                        child(root, "NET")
+                            .and_then(|n| field(n, name))
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .map(u16::swap_bytes)
+                            .filter(|&p| p >= 1024)
+                    };
+                    self.port = net_port("FILE_TRAN_TCP_PORT").filter(|_| supported("FILE_TRAN"));
+                    self.info.file_reverse_port =
+                        net_port("FILE_TRAN_TCP_REVERSE_PORT").filter(|_| self.port.is_some());
                 }
             }
             // On reconnect Classic may replay pending offers between profile
@@ -209,6 +215,13 @@ impl Session {
             }
             1013..=1015 if self.info.folder_port.is_some() => {
                 return Ok(parse_folder(code, root).into_iter().collect());
+            }
+            1019 if self.port.is_some() => {
+                return Ok(field(root, "TASK_ID")
+                    .and_then(|s| number(s.trim()))
+                    .map(|task| Payload::ReverseFile { task })
+                    .into_iter()
+                    .collect());
             }
             1010 | 1011 => {
                 if let (Some(task), Some(op @ 1..=3)) = (

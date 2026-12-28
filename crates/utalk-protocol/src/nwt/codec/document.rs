@@ -77,6 +77,11 @@ pub fn operation(task: u64, receiver: bool, op: u8) -> Vec<u8> {
         format!("<TASK_ID>{task}</TASK_ID><OP>{op}</OP>"),
     )
 }
+/// Ask the sender to dial our reverse port. `task` is our own number for
+/// the attempt. The sender echoes it in the stream hello.
+pub fn reverse_file(task: u64) -> Vec<u8> {
+    encode(1019, format!("<TASK_ID>{task}</TASK_ID>"))
+}
 pub fn complete(task: u64, size: u64) -> Vec<u8> {
     encode(
         1012,

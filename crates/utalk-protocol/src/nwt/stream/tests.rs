@@ -25,6 +25,25 @@ fn file_request_layout() {
     assert_eq!(file::parse_request(&vec![0; 500]), Err(Mismatch));
 }
 
+// Captured from Windows Classic 3.4.3055 dialing our reverse port: kind 100,
+// our task number at 52. The bytes after it were not zero and mean nothing.
+#[test]
+fn reverse_hello_layout() {
+    let b = file::hello(4242);
+    assert_eq!(b.len(), 560);
+    assert_eq!(&b[..12], &hex("00000230 00000001 00000064"));
+    assert_eq!(&b[52..60], &hex("00000000 00001092"));
+    assert!(b[12..52].iter().chain(&b[60..]).all(|x| *x == 0));
+    assert_eq!(opening(&prefix(&b)), Ok((Opening::Reverse, 560)));
+    assert_eq!(file::parse_hello(&b), Ok(4242));
+    let mut junk = b.clone();
+    junk[60..].fill(0xcd);
+    junk[12..52].fill(0x11);
+    assert_eq!(file::parse_hello(&junk), Ok(4242));
+    assert_eq!(file::parse_hello(&vec![0; 560]), Err(Mismatch));
+    assert_eq!(file::parse_hello(&b[..500]), Err(Mismatch));
+}
+
 #[test]
 fn openings_accept_only_known_family_and_length_pairs() {
     let folder = hex("000002ac 00000002 00000001");
@@ -34,6 +53,9 @@ fn openings_accept_only_known_family_and_length_pairs() {
         "000002ac 00000001 00000001", // folder length, file family
         "000001f4 00000001 00000002", // wrong kind
         "0000006c 00000001 00000001", // control length
+        "00000230 00000001 00000001", // hello length, request kind
+        "000001f4 00000001 00000064", // request length, hello kind
+        "00000230 00000002 00000064", // hello in the folder family
     ] {
         assert_eq!(opening(&prefix(&hex(bad))), Err(Mismatch), "{bad}");
     }

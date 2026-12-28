@@ -60,18 +60,18 @@ fn long(b: &[u8], at: usize) -> u64 {
 pub enum Opening {
     File,
     Folder,
+    /// A sender dialing back after X_REVERSE_FILE_REQ.
+    Reverse,
 }
 /// Validate the first prefix on an accepted connection. Returns the purpose
 /// and the full frame length.
 pub fn opening(prefix: &[u8; PREFIX]) -> Result<(Opening, usize)> {
     let p = Prefix::parse(prefix);
-    let purpose = match (p.family, p.len) {
-        (file::FAMILY, file::REQUEST) => Opening::File,
-        (folder::FAMILY, folder::HELLO) => Opening::Folder,
+    let purpose = match (p.family, p.len, p.kind) {
+        (file::FAMILY, file::REQUEST, 1) => Opening::File,
+        (file::FAMILY, file::HELLO, 100) => Opening::Reverse,
+        (folder::FAMILY, folder::HELLO, 1) => Opening::Folder,
         _ => return Err(Mismatch),
     };
-    if p.kind != 1 {
-        return Err(Mismatch);
-    }
     Ok((purpose, p.len))
 }

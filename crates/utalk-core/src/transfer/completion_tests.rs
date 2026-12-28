@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 // No sockets or background select loop. The test controls when completed
 // tasks are taken from the real transfer JoinSet.
-fn engine() -> Engine {
+pub(super) fn engine() -> Engine {
     Engine {
         cfg: Config::local("tests".into()),
         codec: Arc::new(IpMsg::new("tests", "loopback").unwrap()),

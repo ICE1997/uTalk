@@ -79,6 +79,9 @@ impl Engine {
                 }
             }
             Job::Avatar | Job::Header(Err(_)) | Job::NativeHeader(Err(_)) => {}
+            Job::NativeHeader(Ok((stream, tcp::Request::Reverse(task)))) => {
+                self.pool.reverse_hello(stream, task)
+            }
             Job::NativeHeader(Ok((stream, tcp::Request::File(fid)))) => {
                 self.serve_native(stream, fid)
             }

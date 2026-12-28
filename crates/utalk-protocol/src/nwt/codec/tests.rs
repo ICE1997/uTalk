@@ -100,6 +100,18 @@ fn classic_handshake_and_live_card_changes() {
         field(child(actual, "NET").unwrap(), "FILE_TRAN_TCP_PORT"),
         Some("13603")
     );
+    // The same listener takes reverse streams. Folders stay direct only.
+    assert_eq!(
+        field(child(actual, "NET").unwrap(), "FILE_TRAN_TCP_REVERSE_PORT"),
+        Some("13603")
+    );
+    assert_eq!(
+        field(
+            child(actual, "NET").unwrap(),
+            "FOLDER_TRAN_TCP_REVERSE_PORT"
+        ),
+        Some("0")
+    );
     let mut session = Session::default();
     let change = |value: &str| encode(1001, format!("<STATUS>{value}</STATUS>"));
     assert!(session.receive(&uid, change("1")).unwrap().is_empty());
@@ -115,7 +127,7 @@ fn classic_handshake_and_live_card_changes() {
             .is_empty()
     );
     assert!(
-        matches!(&session.receive(&uid,ready).unwrap()[..],[Payload::Profile{ name,department,chat:true,port:Some(9013),info }] if name=="测试设备" && department=="总部/设计/一组" && info.folder_port==Some(9014) && info.status==Some(NativeStatus::Available))
+        matches!(&session.receive(&uid,ready).unwrap()[..],[Payload::Profile{ name,department,chat:true,port:Some(9013),info }] if name=="测试设备" && department=="总部/设计/一组" && info.folder_port==Some(9014) && info.file_reverse_port==Some(43373) && info.status==Some(NativeStatus::Available))
     );
     for (id, state) in [
         ("1", NativeStatus::Busy),
@@ -361,4 +373,68 @@ fn folder_control_is_separate_and_requires_capability() {
     session.info.folder_port = None;
     assert!(!session.supports(&b, true));
     assert!(session.receive(&uid, b).unwrap().is_empty());
+}
+
+#[test]
+fn reverse_file_requests_round_trip_and_need_a_file_route() {
+    let uid = "c".repeat(32);
+    let frame = reverse_file(7_000_000_001);
+    assert_eq!(command(&frame), Some(1019));
+    let mut plain = frame.clone();
+    transform(&mut plain[8..], false);
+    assert_eq!(
+        &plain[8..],
+        br#"<X_REVERSE_FILE_REQ docver="1"><TASK_ID>7000000001</TASK_ID></X_REVERSE_FILE_REQ>"#
+    );
+    let mut s = Session {
+        chat: true,
+        sent: true,
+        ..Default::default()
+    };
+    // Without a file port the peer has no transfer to ask about.
+    assert!(s.receive(&uid, frame.clone()).unwrap().is_empty());
+    s.port = Some(43333);
+    assert_eq!(
+        s.receive(&uid, frame.clone()),
+        Ok(vec![Payload::ReverseFile {
+            task: 7_000_000_001
+        }])
+    );
+    for task in ["0", "", "-1", "abc", "123456789012345678901"] {
+        let bad = encode(1019, format!("<TASK_ID>{task}</TASK_ID>"));
+        assert!(s.receive(&uid, bad).unwrap().is_empty(), "{task}");
+    }
+    // Heartbeats and folder requests decode and are ignored.
+    assert!(
+        s.receive(&uid, encode(1016, String::new()))
+            .unwrap()
+            .is_empty()
+    );
+    let folder = encode(1020, "<TASK_ID>{A1B2}</TASK_ID>".into());
+    assert!(s.receive(&uid, folder).unwrap().is_empty());
+    // Before the handshake nothing is granted.
+    let mut early = Session {
+        port: Some(43333),
+        ..Default::default()
+    };
+    assert!(early.receive(&uid, frame).unwrap().is_empty());
+}
+
+#[test]
+fn reverse_port_needs_a_file_port() {
+    let uid = "d".repeat(32);
+    let mut s = Session::default();
+    let card = encode(
+        1000,
+        "<FEATURE><MSG>2:1</MSG></FEATURE><INFO><NAME>甲</NAME></INFO>\
+         <NET><FILE_TRAN_TCP_PORT>13603</FILE_TRAN_TCP_PORT>\
+         <FILE_TRAN_TCP_REVERSE_PORT>28073</FILE_TRAN_TCP_REVERSE_PORT></NET>"
+            .into(),
+    );
+    assert!(s.receive(&uid, card).unwrap().is_empty());
+    let ready = encode(1018, format!("<USER_ID>{uid}</USER_ID><PARAM>0</PARAM>"));
+    assert!(matches!(
+        &s.receive(&uid, ready).unwrap()[..],
+        [Payload::Profile { port: None, info, .. }] if info.file_reverse_port.is_none()
+    ));
 }

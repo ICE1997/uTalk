@@ -19,6 +19,9 @@ mod lifecycle;
 mod peer_stream;
 mod progress;
 mod publish;
+pub(crate) mod reverse;
+#[cfg(test)]
+mod reverse_tests;
 mod scheduler;
 mod share;
 mod source;
@@ -150,6 +153,8 @@ pub(super) struct Pool {
     offers: VecDeque<(String, Vec<u8>)>,
     // 已确认的上传和下载，共享全局并发上限。
     ready: VecDeque<(String, StreamJob)>,
+    // 内网通反向连接：等待对方回拨的任务号与正在回拨的连接。
+    reverse: reverse::Reverse,
 }
 
 impl Pool {

@@ -1,10 +1,10 @@
 //! Admit TCP streams against a live offer before starting file I/O.
 use super::Native;
 use crate::{
-    Addr, Engine, Error, Result, Stage,
+    Addr, Engine, Error, Result, Signal, Stage,
     classic::streams as tcp,
     nwt_codec as codec, resume,
-    transfer::{Job, Pool},
+    transfer::{Job, Pool, reverse},
 };
 use std::{
     io,
@@ -15,17 +15,26 @@ use std::{
 use tokio::{fs::File, net::TcpStream, sync::oneshot};
 
 impl Pool {
-    pub(crate) fn native_header(&mut self, stream: TcpStream, ip: Ipv4Addr, avatar: bool) {
-        if avatar
+    /// Whether `ip` has anything to fetch from us over a Classic stream.
+    fn serves(&self, ip: Ipv4Addr, avatar: bool) -> bool {
+        avatar
             || self.active.values().any(|a| {
                 a.native.is_some()
                     && (a.source.is_some() || a.waiting_folder.is_some())
                     && *a.item.addr.ip() == ip
             })
             || self.served.iter().any(|s| s.ip == ip)
-        {
+    }
+    pub(crate) fn native_header(&mut self, stream: TcpStream, ip: Ipv4Addr, avatar: bool) {
+        if self.serves(ip, avatar) || self.reverse.expects(ip) {
             self.jobs
                 .spawn(async move { Job::NativeHeader(tcp::incoming(stream).await) });
+        }
+    }
+    /// A sender dialed back after our X_REVERSE_FILE_REQ.
+    pub(in crate::transfer) fn reverse_hello(&mut self, stream: TcpStream, task: u64) {
+        if let Ok(SocketAddr::V4(remote)) = stream.peer_addr() {
+            self.reverse.deliver(task, *remote.ip(), stream);
         }
     }
 }
@@ -107,6 +116,7 @@ impl Engine {
         };
         let bind = *self.cfg.bind.ip();
         let tcp_addr = Addr::new(*addr.ip(), port);
+        let fallback = self.reverse_fallback(&uid, addr, &n.device);
         let cached = self
             .pool
             .image_cache
@@ -137,10 +147,67 @@ impl Engine {
                             .map_err(io::Error::other)?,
                         None => n.fid,
                     };
-                    tcp::download(bind, tcp_addr, &dir, fid, size, n.digest, count).await
+                    let open = reverse::connect(bind, tcp_addr, fallback);
+                    tcp::download_via(open, &dir, fid, size, n.digest, count).await
                 }
                 .await,
             )
+        });
+    }
+
+    /// How to ask a direct 内网通 sender to dial back, if it published a
+    /// reverse port. Group transfers keep their own sessions and stay direct.
+    fn reverse_fallback(&self, uid: &str, addr: Addr, device: &str) -> Option<reverse::Fallback> {
+        if self.groups.files.contains_key(uid) {
+            return None;
+        }
+        let peer = &self.peers.get(&addr)?.0;
+        peer.native_info.file_reverse_port?;
+        let sender = self
+            .discovery
+            .native
+            .as_ref()?
+            .service(*addr.ip(), device)?
+            .sender();
+        let (ip, device) = (*addr.ip(), device.to_owned());
+        Some(reverse::Fallback {
+            reverse: self.pool.reverse.clone(),
+            ip,
+            ask: Box::new(move |task| sender.file(ip, &device, codec::reverse_file(task)).is_ok()),
+            diagnostics: self.diagnostics.clone(),
+        })
+    }
+
+    /// A receiver could not reach our file port and asked us to dial its
+    /// reverse port (X_REVERSE_FILE_REQ). Dial once, then serve its request
+    /// through the same checks as a connection it opened.
+    pub(crate) fn reverse_file(&mut self, addr: Addr, task: u64, avatar: bool) {
+        let ip = *addr.ip();
+        let Some(port) = self
+            .peers
+            .get(&addr)
+            .and_then(|(p, _)| p.native_info.file_reverse_port)
+        else {
+            return;
+        };
+        if !self.pool.serves(ip, avatar) {
+            return;
+        }
+        let Some(slot) = self.pool.reverse.dial() else {
+            self.diagnostics.record(Signal::ReverseFailed);
+            return;
+        };
+        let bind = *self.cfg.bind.ip();
+        let diagnostics = self.diagnostics.clone();
+        self.pool.jobs.spawn(async move {
+            let _slot = slot;
+            let result = tcp::reverse(bind, Addr::new(ip, port), task).await;
+            diagnostics.record(if result.is_ok() {
+                Signal::ReverseDialed
+            } else {
+                Signal::ReverseFailed
+            });
+            Job::NativeHeader(result.map(|(stream, fid)| (stream, tcp::Request::File(fid))))
         });
     }
 
