@@ -7,7 +7,6 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
   const button = page.getByRole("button", { name: "选择文件夹", exact: true });
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page
     .locator('[title^="192.0.2.13:9012"]', { hasText: "内网通 · 192.0.2.13" })
     .waitFor();
@@ -203,7 +202,6 @@ test("文件夹拖入仅预览，发送前不上传", async (t) => {
     }),
   );
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByRole("button", { name: "选择文件夹", exact: true }).waitFor();
   await page.locator(".messages").evaluate((el) => {
     const r = el.getBoundingClientRect();

@@ -97,7 +97,6 @@ const CategorySelect = memo(function CategorySelect({
 export function Contacts({
   open,
   onSelect,
-  onProfile,
   onAdd,
   onSearch,
   profile,
@@ -107,7 +106,6 @@ export function Contacts({
   open: boolean;
   onSelect: (key: string) => void;
   /** The contacts tab opens a contact's page rather than the chat. */
-  onProfile: (key: string) => void;
   onAdd: () => void;
   /** Opens the global search (⌘K) from the hint in the list filter. */
   onSearch: () => void;
@@ -314,7 +312,6 @@ export function Contacts({
           } else pin.onKeyDown?.(e);
         }}
         onClick={(e) => {
-          if (tab === "contacts") return onProfile(p.key);
           onSelect(p.key);
           // Mouse clicks move on to the composer; keyboard users stay here.
           if (e.detail > 0) requestComposeFocus();

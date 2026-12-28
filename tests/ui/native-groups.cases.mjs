@@ -367,7 +367,6 @@ test("仅内网通原生模式显示实际服务端口，可建原生群且保�
   await click("取消");
   await click("联系人");
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByLabel("输入消息").waitFor();
   await page.locator('[title^="192.0.2.13:9012"]').waitFor();
 });

@@ -1,8 +1,6 @@
 // A click that opens a chat leaves an intent for the composer it mounts:
-// `focus` puts the caret in the editor, `file` ("发文件" on a contact page)
-// opens the file picker. Each is consumed once.
+// put the caret in the editor. It is consumed once.
 export const composeIntent = {
-  file: false,
   /** Deadline for the caret request; 0 when none is pending. */
   focus: 0,
   /** What held focus when the request was made: the clicked row or button. */

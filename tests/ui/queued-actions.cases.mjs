@@ -178,7 +178,6 @@ test("原生图文等通道就绪后可重试，超过时限自动收起重试�
     ];
   });
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await line(page, 9).getByText("等待文字通道").waitFor();
   await page.evaluate(() => window.presence("chat"));
   await line(page, 9).getByText("等待文件通道").waitFor();

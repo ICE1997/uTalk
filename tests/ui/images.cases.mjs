@@ -44,7 +44,6 @@ test("内网通切换作为图片时重算连续图文字数，分开发送的�
     window.pickImage = true;
   });
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await edit.fill("前".repeat(3000));
   await edit.press("End");
   await click("选择文件");
@@ -76,7 +75,6 @@ test("内网通离线图文校验总字数，17 张图片占用两项且容量�
     }));
   });
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.locator(".queued-line").nth(30).waitFor();
   await edit.fill("字".repeat(4097));
   await edit.press("End");
@@ -153,7 +151,6 @@ test("内网通离线可截图粘贴、插入自定义表情、选图和拖入�
   await page.getByText("已添加到自定义表情").waitFor();
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() => window.peerOffline("192.0.2.13:2425"));
   await page.locator(".peer-security").getByText(/^离线/).waitFor();
   await edit.fill("请看这张图");
@@ -298,7 +295,6 @@ test("原生图片预览支持滚轮、拖拽和双击复位", async (t) => {
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() =>
     window.receiveNative("[图片]", {
       uid: "zoom-test",
@@ -352,7 +348,6 @@ test("粘贴在访达或资源管理器中复制的文件，按拖入处理，�
   const { page, edit } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await edit.click();
   await page.evaluate(() => {
     window.clipboardFiles = true;

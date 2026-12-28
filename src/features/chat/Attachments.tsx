@@ -1,5 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { composeIntent } from "@/lib/composeIntent";
+import { useState, type ReactNode } from "react";
 import { ArrowRight, FolderUp, Paperclip, Scissors, Files } from "lucide-react";
 import RichText from "./RichText";
 import { Button } from "@/components/ui/button";
@@ -58,13 +57,6 @@ export default function Composer({
   } = composition;
   const { hover, paste, screenshot, snipping, sticker, choose } =
     useAttachmentSelection(composition.selection);
-  useEffect(() => {
-    if (!composeIntent.file) return;
-    composeIntent.file = false;
-    if (!textOnly) choose();
-    // Only on the first mount after "发文件".
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
   const [ctrl, setCtrl] = useState(
     () => localStorage.getItem(hotkey) === "ctrl",
   );

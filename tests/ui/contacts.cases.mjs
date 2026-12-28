@@ -120,7 +120,6 @@ test("仅发现的内网通设备不开放发送，收到有效名片才允许�
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("device"));
   await list.getByText("192.0.2.13", { exact: true }).click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByText(/已发现内网通设备/).waitFor();
   assert.equal(await page.getByLabel("输入消息").count(), 0);
   await shot("device");
@@ -170,7 +169,6 @@ test("换址核对后合并历史和文字草稿，取消不会迁移", async (t
   const { page, click, edit, shot, listMenu } = await screen(t);
   await page.evaluate(() => window.newAddress(true));
   await page.getByLabel("联系人列表").getByText("赵凡").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await edit.fill("只保留在本机的草稿");
   await page.evaluate(() => window.newAddress(false));
   await click("核对合并");
@@ -219,7 +217,6 @@ test("原生签名、状态、按需头像和本地备注相互独立", async (t
   await page.evaluate((info) => window.presence("media", info), profile);
   await list.getByText("开会中").waitFor();
   await list.getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await click("联系人资料");
   await modal.getByText(profile.signature).waitFor();
   await modal.getByText("总部/研发/平台", { exact: true }).waitFor();
@@ -282,7 +279,6 @@ test("同地址更换设备后保留离线名片，原设备换地址后按设�
   await page.evaluate(() => window.presence("native"));
   await list.getByText("李川").waitFor();
   await list.getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByLabel("输入消息").waitFor();
   await page.evaluate(() => window.presence("replacement"));
   await list.getByText(/离线 · 192.0.2.13/).waitFor();
@@ -294,7 +290,6 @@ test("同地址更换设备后保留离线名片，原设备换地址后按设�
   assert.equal(await list.getByText("李川").count(), 1);
   assert.equal(await list.locator(".person").count(), 4);
   await list.getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.setViewportSize({ width: 880, height: 600 });
   await shot("native-small");
   await listMenu();
@@ -321,7 +316,6 @@ test("部门树逐级折叠、在线筛选和离线时间，原地址备注不�
   await search.clear();
   await rd.click();
   await list.getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await click("联系人资料");
   await page.getByLabel("备注名").fill("旧地址备注");
   await click("保存资料");
@@ -393,7 +387,6 @@ test("大部门按需展开，搜索仍可直接定位第 2048 人", async (t) =
   assert.equal(await list.locator(".person").count(), 120);
   await page.getByLabel("搜索联系人或 IP").fill("成员2048");
   await list.getByText("成员2048").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   assert.equal(await list.locator(".person").count(), 1);
   assert.equal(await page.getByLabel("输入消息").count(), 0);
 });
@@ -499,29 +492,20 @@ test("窄窗口的长部门名不盖住箭头，展开后可换行查看", async
   );
 });
 
-test("联系人标签打开联系人页，发消息进入会话，备注打开资料卡", async (t) => {
+test("联系人标签直接进入会话并获得光标，头像打开资料卡", async (t) => {
   const { page, click, edit } = await screen(t);
   await click("联系人");
   await page.getByLabel("联系人列表").getByText("陈松").click();
-  const card = page.getByRole("article", { name: "陈松" });
-  await card.getByRole("heading", { name: "陈松" }).waitFor();
-  await card.getByText("192.0.2.12", { exact: false }).waitFor();
-  assert.equal(await edit.count(), 0);
-  await card.getByRole("button", { name: "添加备注" }).click();
-  await page.getByRole("dialog").getByText("保存资料").waitFor();
-  await page.keyboard.press("Escape");
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await card.getByRole("button", { name: "发消息" }).click();
   await edit.waitFor();
-  await page
-    .getByRole("article", { name: "陈松" })
-    .waitFor({ state: "hidden" });
-  // The chat opened from the card, and from a recent row, takes the caret.
-  const focused = () =>
-    page.waitForFunction(() =>
-      document.activeElement?.classList.contains("ProseMirror"),
-    );
-  await focused();
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("ProseMirror"),
+  );
+  await page.getByRole("button", { name: "联系人资料" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("192.0.2.12", { exact: false }).waitFor();
+  await dialog.getByText("保存资料").waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
 });
 
 test("点击会话列表进入聊天时光标直接落在输入框", async (t) => {

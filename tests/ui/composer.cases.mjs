@@ -126,10 +126,8 @@ test("编辑器图文混排、调整顺序、跨会话和部分提交后重试",
       .evaluateAll((els) => els.map((e) => e.title.split(" · ")[0]));
   assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
   await page.getByText("陈松", { exact: true }).first().click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   assert.deepEqual(await cards(), []);
   await page.getByText("林清", { exact: true }).first().click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByAltText("待发送图片").nth(1).waitFor();
   assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
   assert.doesNotMatch(
@@ -241,9 +239,7 @@ test("编辑器调整高度时跟随最新消息，上翻历史保留阅读位�
   const { page, click, edit } = await screen(t);
   await page.evaluate(() => (window.largeHistory = true));
   await page.getByText("陈松", { exact: true }).first().click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByText("林清", { exact: true }).first().click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   const log = page.getByRole("log");
   const gap = () =>
     log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
@@ -298,7 +294,6 @@ test("草稿跨会话、重载、引用回复定位和 GBK 表情检查", async 
   await shot("menu");
   await entry("引用");
   await page.getByText("陈松", { exact: true }).first().click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   assert.equal(await edit.innerText().then((s) => s.trimEnd()), "");
   await click("表情");
   await click("😀");
@@ -380,7 +375,6 @@ test("拖到最低的输入框仍完整显示附件卡片", async (t) => {
   const { page, click } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
-  await page.getByRole("button", { name: "发消息", exact: true }).click();
   const handle = page.getByLabel("调整输入框高度");
   for (let i = 0; i < 4; i++) await handle.press("ArrowDown");
   await click("选择文件");

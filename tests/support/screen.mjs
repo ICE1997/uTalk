@@ -97,7 +97,6 @@ export async function screen(
   const open = async () => {
     await click("开始发现");
     await page.getByText("林清", { exact: true }).first().click();
-    await click("发消息");
     await page.getByLabel("输入消息").waitFor();
   };
   await open();

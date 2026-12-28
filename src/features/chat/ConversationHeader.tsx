@@ -21,7 +21,6 @@ import {
 import { RoomPanel } from "@/features/groups/RoomActions";
 import { joined, groupType, groupStatus } from "@/features/groups/rooms";
 import { Popup, ConfirmAction } from "./ChatActions";
-import { ImagePolicy } from "./ImagePolicy";
 import { Suspense, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
@@ -230,8 +229,6 @@ export function ConversationNotices({
     outbox,
     setOutbox,
     saved,
-    policy,
-    setPolicy,
     menu,
     act,
     closeMenu,
@@ -240,11 +237,6 @@ export function ConversationNotices({
     setPrompt,
     setChecks,
   } = actions;
-  const imageScope = contact.seat?.native
-    ? contact.seat.room.id
-    : contact.seat
-      ? undefined
-      : contact.nwt_uid;
   return (
     <>
       <Pinned thread={contact.key} />
@@ -289,18 +281,9 @@ export function ConversationNotices({
           <Outbox person={contact} close={() => setOutbox(false)} />
         </Suspense>
       )}
-      {policy && imageScope && (
-        <ImagePolicy
-          thread={contact.key}
-          scope={imageScope}
-          close={() => setPolicy(false)}
-        />
-      )}
       {menu && (
         <Popup
           nativeRoom={!!contact.seat?.native}
-          // 1:1 chats keep image rules on the contact card.
-          images={!!imageScope && !!contact.seat}
           outbox={canQueue && queue.length > 0}
           at={menu}
           act={act}

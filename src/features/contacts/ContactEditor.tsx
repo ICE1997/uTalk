@@ -1,6 +1,5 @@
 import { contactApi } from "@/api/contacts";
-import { preloadable } from "@/lib/preload";
-import { memo, Suspense, useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { UserRoundPen, Pin, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,10 +18,6 @@ import {
 } from "@/stores/session";
 import { avatarTone } from "@/stores/appearance";
 import { categories, department, directoryContacts } from "./contactDirectory";
-
-const ImagePolicy = preloadable(
-  async () => (await import("@/features/chat/ImagePolicy")).ImagePolicy,
-);
 
 const empty: Details = {
   alias: "",
@@ -113,7 +108,6 @@ export function ContactEditor({
   const [values, setValues] = useState(empty);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [policy, setPolicy] = useState(false);
   const edit = useSession((s) => s.edit);
   const status = nativeStatus(person);
   const info = person.native_info;
@@ -225,23 +219,6 @@ export function ContactEditor({
                   </dd>
                 </>
               )}
-              {person.nwt_uid && (
-                <>
-                  <dt>图片</dt>
-                  <dd>
-                    <button
-                      type="button"
-                      className="contact-link"
-                      onClick={() => {
-                        setOpen(false);
-                        setPolicy(true);
-                      }}
-                    >
-                      图片自动接收
-                    </button>
-                  </dd>
-                </>
-              )}
               <dt>
                 <label htmlFor="alias">备注名</label>
               </dt>
@@ -304,87 +281,6 @@ export function ContactEditor({
           </form>
         </DialogContent>
       </Dialog>
-      {policy && person.nwt_uid && (
-        <Suspense fallback={null}>
-          <ImagePolicy
-            thread={person.key}
-            scope={person.nwt_uid}
-            close={() => setPolicy(false)}
-          />
-        </Suspense>
-      )}
     </>
-  );
-}
-
-/** Design: 联系人 — the contact's page in the main area of the contacts tab. */
-export function ContactPage({
-  person,
-  message,
-  sendFile,
-}: {
-  person: Contact;
-  message: () => void;
-  sendFile: () => void;
-}) {
-  const info = person.native_info;
-  const status = nativeStatus(person);
-  const alias = person.details?.alias;
-  return (
-    <article className="contact-page" aria-label={displayName(person)}>
-      <div className="contact-identity">
-        <span
-          className="contact-face"
-          data-tone={avatarTone(displayName(person))}
-        >
-          {Array.from(person.nick)[0]}
-          <i data-active={person.online} />
-        </span>
-        <h2 title={person.nick}>{displayName(person)}</h2>
-        {info?.signature && (
-          <p className="native-signature" title={info.signature}>
-            {info.signature}
-          </p>
-        )}
-        <span
-          className="native-presence"
-          data-presence={status ? info?.status : person.online ? "" : "off"}
-        >
-          {status || (person.online ? "在线" : "离线")}
-        </span>
-      </div>
-      <div className="contact-actions">
-        <Button onClick={message}>发消息</Button>
-        <Button variant="secondary" onClick={sendFile}>
-          发文件
-        </Button>
-      </div>
-      <dl className="contact-details">
-        {department(person) && (
-          <>
-            <dt>部门</dt>
-            <dd className="break-all">{department(person)}</dd>
-          </>
-        )}
-        {person.host && (
-          <>
-            <dt>设备</dt>
-            <dd className="truncate" title={person.host}>
-              {person.host}
-            </dd>
-          </>
-        )}
-        <dt>地址</dt>
-        <dd className="tabular-nums">
-          {person.key === "local:echo" ? "本机测试" : displayEndpoint(person)}
-        </dd>
-        <dt>备注</dt>
-        <dd>
-          <ContactEditor person={person} label={null}>
-            <span data-empty={!alias}>{alias || "添加备注"}</span>
-          </ContactEditor>
-        </dd>
-      </dl>
-    </article>
   );
 }

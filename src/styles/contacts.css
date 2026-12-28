@@ -107,7 +107,6 @@ i[data-active="true"] {
 .contact-editor[data-slot] {
   max-width: min(24rem, calc(100% - 2rem));
   grid-template-columns: minmax(0, 1fr);
-  max-height: calc(100dvh - 2rem);
   overflow: auto;
   padding: 1.3rem;
 }

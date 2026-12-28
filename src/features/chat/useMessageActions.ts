@@ -28,7 +28,6 @@ export function useMessageActions(
     return () => clearTimeout(id);
   }, [saved]);
 
-  const [policy, setPolicy] = useState(false);
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const [reminder, schedule] = useState<number | null>(null);
@@ -83,10 +82,6 @@ export function useMessageActions(
       }
       if (action === "unread") {
         void markUnread(key).catch(reportError);
-        return;
-      }
-      if (action === "images") {
-        setPolicy(true);
         return;
       }
       if (action === "sticker") {
@@ -177,8 +172,6 @@ export function useMessageActions(
     toggle,
     prompt,
     setPrompt,
-    policy,
-    setPolicy,
     saved,
     outbox,
     setOutbox,

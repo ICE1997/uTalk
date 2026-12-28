@@ -6,7 +6,6 @@ import { isImage } from "@/components/shared/ImagePreview";
 import {
   Pin,
   Bell,
-  ImageDown,
   Copy,
   Undo2,
   SmilePlus,
@@ -52,7 +51,6 @@ export type Action =
   | "export"
   | "outbox"
   | "unread"
-  | "images"
   | "mute";
 export type MenuAt = { x: number; y: number; message?: Message };
 export type Prompt = {
@@ -85,7 +83,6 @@ export function mayRecall(m: Message, nativeRoom = false) {
 
 export function Popup({
   nativeRoom,
-  images,
   outbox,
   at,
   act,
@@ -93,7 +90,6 @@ export function Popup({
   muted,
 }: {
   nativeRoom?: boolean;
-  images?: boolean;
   outbox?: boolean;
   at: MenuAt;
   act: Act;
@@ -196,7 +192,6 @@ export function Popup({
         </>
       ) : (
         <>
-          {images && entry("images", "图片自动接收", <ImageDown />)}
           {outbox && entry("outbox", "待发送消息", <Clock3 />)}
           {entry("mute", muted ? "关闭免打扰" : "消息免打扰", <BellOff />)}
           {entry("export", "导出聊天记录", <FileDown />)}

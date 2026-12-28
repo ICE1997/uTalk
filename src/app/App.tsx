@@ -1,6 +1,5 @@
 import { Titlebar } from "./Titlebar";
 import { preloadable, preloadSplitModules } from "@/lib/preload";
-import { composeIntent, requestComposeFocus } from "@/lib/composeIntent";
 import { isMac } from "@/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { Reminders } from "@/features/history/Reminders";
@@ -32,9 +31,6 @@ import { useTransferTime } from "@/features/transfers/useTransferTime";
 import { selectInvited, selectUnread } from "./navigation";
 import bubbles from "@/bubbles.svg";
 
-const ContactPage = preloadable(
-  async () => (await import("@/features/contacts/ContactEditor")).ContactPage,
-);
 const Conversation = preloadable(
   async () => (await import("@/features/chat/Conversation")).Conversation,
 );
@@ -194,7 +190,6 @@ export function App() {
   function locate(key: string, id: number) {
     setModal(null);
     setDrawer(false);
-    setProfile("");
     void useSession.getState().locate(key, id);
   }
   const contact = useSession((s) => s.peers[s.selected]);
@@ -223,22 +218,13 @@ export function App() {
   const settings = view === "settings" || view === "addresses";
   function show(next: "recent" | "contacts" | "rooms") {
     useSession.setState({ tab: next });
-    if (next !== "contacts") setProfile("");
     if (window.matchMedia("(max-width: 700px)").matches)
       setDrawer(!drawer || tab !== next);
     else if (tab === next)
       document.querySelector<HTMLInputElement>(".searchbox input")?.focus();
   }
-  // The contact whose page fills the main area (contacts tab).
-  const [profile, setProfile] = useState("");
   function choose(key: string) {
-    setProfile("");
     useSession.getState().select(key);
-    setDrawer(false);
-  }
-  function showProfile(key: string) {
-    useSession.getState().select(key);
-    setProfile(key);
     setDrawer(false);
   }
   const linked = useSession((s) => !!s.mode && !s.waiting);
@@ -263,7 +249,6 @@ export function App() {
             key={tab + unreadJump}
             open={drawer}
             onSelect={choose}
-            onProfile={showProfile}
             onAdd={() => setModal("addresses")}
             onSearch={() => setModal("search")}
             profile={<SelfCard open={() => setModal("settings")} />}
@@ -335,21 +320,7 @@ export function App() {
           <ListDivider />
         </div>
         <main>
-          {contact && profile === contact.key ? (
-            <Suspense fallback={null}>
-              <ContactPage
-                person={contact}
-                message={() => {
-                  requestComposeFocus();
-                  setProfile("");
-                }}
-                sendFile={() => {
-                  composeIntent.file = true;
-                  setProfile("");
-                }}
-              />
-            </Suspense>
-          ) : contact ? (
+          {contact ? (
             <Suspense
               fallback={
                 <span
