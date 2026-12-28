@@ -168,6 +168,13 @@ export function desktop() {
     const to = "nwt:" + current + ":" + uid;
     messages[to] = [...(messages[from] ?? []), ...(messages[to] ?? [])];
     delete messages[from];
+    const moves = (window.relocations ??= {});
+    moves[to] = [
+      ...(moves[from] ?? []),
+      ...(moves[to] ?? []),
+      { from: old.split(":")[0], to: current.split(":")[0], at: Date.now() },
+    ];
+    delete moves[from];
     let queued = 0;
     for (const row of window.outbox ?? [])
       if (row.key === from) {
@@ -1476,6 +1483,8 @@ export function desktop() {
             next: items.find((m) => m.at >= args.end)?.at ?? null,
           };
         }
+        case "relocations":
+          return window.relocations?.[args.key] ?? [];
         case "history_after":
           return {
             messages: messages[key].filter((m) => m.id > args.after),

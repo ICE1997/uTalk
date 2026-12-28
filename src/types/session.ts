@@ -8,6 +8,7 @@ import type {
   Page,
   Peer as DesktopPeer,
   Profile,
+  Relocation,
   Transfer,
   TransferRecord,
 } from "./generated";
@@ -23,6 +24,7 @@ export type {
   Notice,
   Page,
   Profile,
+  Relocation,
   Thread,
   Transfer,
   TransferRecord,
@@ -126,6 +128,8 @@ export type View = {
   anchor: number;
   unreadJump: number;
   page: Page;
+  /** The open thread's address changes, oldest first; shown by time. */
+  moves: Relocation[];
   loading: boolean;
   locate: (key: string, id: number) => Promise<void>;
   select: (key: string) => void;
