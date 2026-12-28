@@ -297,15 +297,23 @@ fn supported_parts_only() {
     assert_eq!(
         s.receive(
             "",
-            raw(json!([{"img":{"t":"md5","v":"0123456789abcdef0123456789abcdef"}},{"txt":"好"},{"img":{"t":"p2p","v":"x"}}]))
+            raw(json!([{"img":{"t":"md5","v":"0123456789ABCDEF0123456789abcdef"}},{"txt":"好"},{"img":{"t":"p2p","v":"x"}},{"img":{"t":"md5","v":"101.gif"}}]))
         )
         .unwrap(),
         [Payload::Message {
             message: 3,
             document: None,
-            parts: vec![Part::Text("[表情]好[图片]".into())]
+            parts: vec![Part::Text(
+                "[表情:0123456789abcdef0123456789abcdef]好[图片][表情]".into()
+            )]
         }]
     );
+    // A face alone is a message too, and counts as one character.
+    let many = vec![json!({"img":{"t":"md5","v":"0123456789abcdef0123456789abcdef"}}); 200];
+    assert!(matches!(
+        &s.receive("", raw(json!(many))).unwrap()[..],
+        [Payload::Message { parts, .. }] if matches!(&parts[..], [Part::Text(t)] if t.len() > MAX_TEXT)
+    ));
     let picture = json!({"img":{"t":"feihu","v":"4|0123456789abcdef0123456789abcdef"}});
     for invalid in [
         json!([{"txt":"前文"},picture,picture]),
@@ -450,5 +458,44 @@ fn reverse_port_needs_a_file_port() {
     assert!(matches!(
         &s.receive(&uid, ready).unwrap()[..],
         [Payload::Profile { port: None, info, .. }] if info.file_reverse_port.is_none()
+    ));
+}
+
+#[test]
+fn faces_parse_and_encode() {
+    let d = "9192084c38f8edfb1579381efd8ad654";
+    for raw in [
+        d.to_owned(),
+        d.to_uppercase(),
+        format!("{d}|101.gif"),
+        format!("1251|{d}|0"),
+    ] {
+        let face = Face::parse(&raw).unwrap();
+        assert_eq!((face.digest.as_str(), face.raw.as_str()), (d, raw.as_str()));
+        assert_eq!(face.token(), format!("[表情:{d}]"));
+    }
+    for bad in ["", "101.gif", &d[1..], &format!("{d}0")] {
+        assert_eq!(Face::parse(bad), None);
+    }
+    assert_eq!(face_part(d), json!({"img":{"t":"md5","v":d}}));
+    assert_eq!(
+        text_parts(&format!("早[表情:{d}]好")),
+        json!([{"txt":{"t":"normal","v":"早"}},{"img":{"t":"md5","v":d}},{"txt":{"t":"normal","v":"好"}}])
+    );
+    assert_eq!(
+        text_parts("[表情:x]"),
+        json!([{"txt":{"t":"normal","v":"[表情:x]"}}])
+    );
+    // What uTalk sends, it reads back as the same token.
+    let mut s = Session {
+        sent: true,
+        chat: true,
+        ..Default::default()
+    };
+    let text = format!("[表情:{d}]收到[表情:{d}]");
+    let frame = message(9, text_parts(&text));
+    assert!(matches!(
+        &s.receive("", frame).unwrap()[..],
+        [Payload::Message { parts, .. }] if parts == &[Part::Text(text.clone())]
     ));
 }

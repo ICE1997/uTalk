@@ -13,7 +13,11 @@ pub struct Quote {
 }
 impl Quote {
     pub fn excerpt(text: &str) -> String {
-        text.replace(['\r', '\n'], " ").chars().take(120).collect()
+        crate::faces::flatten(text)
+            .replace(['\r', '\n'], " ")
+            .chars()
+            .take(120)
+            .collect()
     }
     pub fn plain(&self, body: &str) -> String {
         format!("> {}\n{}", self.excerpt, body)

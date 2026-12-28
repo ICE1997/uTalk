@@ -70,6 +70,56 @@ pub enum Part {
     Text(String),
     Image(Offer),
 }
+/// A 3.4.3055 built-in face, `{"img":{"t":"md5","v":...}}`. It is not a
+/// [`Part`]: it rides inside [`Part::Text`] as a [`faces`] token, so a face
+/// between words keeps one text segment (and its segment number) as before.
+///
+/// [`faces`]: utalk_domain::faces
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Face {
+    /// Lowercase 32-hex MD5 of the face file.
+    pub digest: String,
+    /// The `v` field as received.
+    pub raw: String,
+}
+impl Face {
+    /// The exact `v` layout is unconfirmed: take its first 32-hex run.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let digest = raw
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .find(|run| run.len() == 32)?
+            .to_ascii_lowercase();
+        Some(Self {
+            digest,
+            raw: raw.to_owned(),
+        })
+    }
+    pub fn token(&self) -> String {
+        utalk_domain::faces::token(&self.digest).expect("parsed digest")
+    }
+}
+/// The `v` an outgoing face carries. Only bare digests have been seen in
+/// documents uTalk builds; change this one function if Classic expects more.
+pub fn face_value(digest: &str) -> String {
+    digest.to_owned()
+}
+pub fn face_part(digest: &str) -> Value {
+    json!({"img":{"t":"md5","v":face_value(digest)}})
+}
+/// `dt` parts for outgoing text: normal text with faces as md5 images.
+pub fn text_parts(text: &str) -> Value {
+    use utalk_domain::faces::{Segment, split};
+    Value::Array(
+        split(text)
+            .into_iter()
+            .map(|segment| match segment {
+                Segment::Text(t) => json!({"txt":{"t":"normal","v":t}}),
+                Segment::Face(d) => face_part(d),
+            })
+            .collect(),
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Offer {
     pub task: u64,
@@ -203,7 +253,7 @@ pub struct MalformedFrame;
 pub const MAX_TEXT: usize = 4096;
 pub fn valid_text(s: &str) -> bool {
     !s.trim().is_empty()
-        && s.chars().count() <= MAX_TEXT
+        && utalk_domain::faces::visible_len(s) <= MAX_TEXT
         && s.chars().all(|ch| {
             matches!(ch, '\t' | '\r' | '\n')
                 || (ch >= ' ' && !matches!(ch, '\u{fffe}' | '\u{ffff}'))
