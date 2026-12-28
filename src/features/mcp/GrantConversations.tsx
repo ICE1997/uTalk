@@ -59,12 +59,12 @@ export function GrantConversations({
     <>
       {needsDirect && (
         <p className="mcp-warning" role="alert">
-          允许直接发送单聊消息时，请至少选择一个单聊联系人。
+          单聊直发需至少选择一个联系人
         </p>
       )}
       {needsGroup && (
         <p className="mcp-warning" role="alert">
-          使用群聊权限时，请至少选择一个已加入的群聊。
+          群聊权限需至少选择一个群聊
         </p>
       )}
       <div className="mcp-row">
@@ -84,7 +84,7 @@ export function GrantConversations({
       </div>
       {invalid.length > 0 && (
         <div className="mcp-warning" role="alert">
-          {invalid.length} 个已选会话已不可用或身份有变化。
+          {invalid.length} 个已选会话不可用或身份已变。
           <button
             type="button"
             className="underline"

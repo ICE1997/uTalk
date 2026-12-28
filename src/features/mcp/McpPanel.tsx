@@ -113,13 +113,11 @@ export default function McpPanel({
       try {
         await navigator.clipboard.writeText(payload);
       } catch {
-        throw Error("复制失败，请检查剪贴板权限后重试。");
+        throw Error("复制失败，检查剪贴板权限");
       }
       go(
         undefined,
-        codex
-          ? "Codex 配置已复制，请粘贴到个人 ~/.codex/config.toml，已有同名段时请替换。"
-          : "JSON 配置已复制，请粘贴到受信任的客户端并妥善保管。",
+        codex ? "已复制，粘贴到 ~/.codex/config.toml" : "已复制 JSON 配置",
       );
     });
   }
@@ -168,9 +166,9 @@ export default function McpPanel({
       }
     >
       {!isTauri() ? (
-        <p>请在桌面应用中管理 MCP。</p>
+        <p>仅桌面端可用</p>
       ) : !status ? (
-        !error && <p role="status">正在读取服务状态…</p>
+        !error && <p role="status">读取中…</p>
       ) : view.page === "edit" ? (
         <GrantEditor
           client={view.client}
@@ -211,12 +209,12 @@ export default function McpPanel({
           {view.page === "reset" ? (
             <>
               「{view.client.name}
-              」的旧密钥将立即失效。请使用新配置，授权范围和有效期保持不变。
+              」的旧密钥将立即失效，需换用新配置。
             </>
           ) : (
             <>
               撤销后「{view.client.name}
-              」无法继续查询。已提供给客户端的内容无法收回。
+              」无法再查询，已提供的内容无法收回。
             </>
           )}
         </Confirmation>
@@ -226,11 +224,7 @@ export default function McpPanel({
             <PlugZap size={22} />
             <div>
               <label htmlFor="mcp-switch">本机 MCP 服务</label>
-              <p>
-                {status.enabled
-                  ? "已开启 · 按需连接，锁定后暂停"
-                  : "已关闭 · 暂停所有客户端访问"}
-              </p>
+              <p>{status.enabled ? "已开启 · 锁定后暂停" : "已关闭"}</p>
             </div>
             <Switch.Root
               className="setting-switch"
@@ -250,7 +244,7 @@ export default function McpPanel({
           </div>
           {!status.available && (
             <p role="alert" className="mcp-warning">
-              找不到可用的 MCP 程序。请检查安装路径 <code>{status.path}</code>。
+              找不到 MCP 程序 <code>{status.path}</code>
             </p>
           )}
           {status.warning && (
@@ -260,7 +254,7 @@ export default function McpPanel({
           )}
           <div className="mcp-privacy">
             <ShieldCheck size={17} />
-            <p>新客户端默认只读。查询结果可能发送给云端模型。</p>
+            <p>新客户端默认只读，查询结果可能发送给云端模型</p>
           </div>
           <div className="security-tabs" role="group" aria-label="MCP 管理">
             {tabs.map((label, i) => (

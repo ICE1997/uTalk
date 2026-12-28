@@ -14,12 +14,12 @@ const writes = new Set([
 ]);
 
 const diagnostics: Record<string, string> = {
-  "授权已变化、过期或应用锁定": "请先解锁 uTalk，再核对客户端授权和有效期。",
-  读取本机记录失败: "请在 uTalk 中确认记录仍可读取，再重试。",
-  工具未授权: "请在「编辑授权 → 工具权限」中核对这个工具。",
-  请求超时: "请稍后重试，并检查客户端连接状态。",
-  文件或目录校验失败: "请核对文件路径、附件权限，并确认文件未被移动或修改。",
-  参数或访问范围不符: "请核对调用参数、授权会话和可查询的最近天数。",
+  "授权已变化、过期或应用锁定": "解锁 uTalk，核对授权和有效期",
+  读取本机记录失败: "确认记录可读后重试",
+  工具未授权: "在「编辑授权 → 工具权限」中核对",
+  请求超时: "稍后重试，检查客户端连接",
+  文件或目录校验失败: "核对文件路径和附件权限，文件可能已移动或修改",
+  参数或访问范围不符: "核对参数、授权会话和查询天数",
 };
 
 export function McpAudit({ status }: { status: Status }) {
@@ -38,9 +38,7 @@ export function McpAudit({ status }: { status: Status }) {
   const shown = errorsOnly ? failures : calls;
   return (
     <>
-      <p className="mcp-caption">
-        本次启动后最近 100 次调用，不含正文。平均耗时不含长轮询。
-      </p>
+      <p className="mcp-caption">本次启动后最近 100 次调用，不含正文</p>
       <div className="mcp-audit-filter">
         <Select
           aria-label="筛选调用客户端"

@@ -53,12 +53,11 @@ export function ClientConfig({
         <KeyRound size={20} />
         <b>{name} 的配置已生成</b>
         <p>
-          配置包含访问密钥，仅可复制一种格式。请只粘贴到受信任的客户端，切勿提交到代码仓库或发给聊天助手。离开后需重置密钥才能重新获取。
+          含访问密钥，只能复制一种格式，离开后需重置密钥才能再取。勿提交到代码仓库或发给聊天助手。
         </p>
       </div>
       <p className="mcp-caption">
-        使用 Codex 时，请将 TOML 粘贴到个人 <code>~/.codex/config.toml</code>
-        。重置密钥后请替换同名配置段。
+        Codex：粘贴到 <code>~/.codex/config.toml</code>，已有同名段时替换。
       </p>
       <div className="mcp-actions mcp-copy">
         <Button variant="outline" disabled={busy} onClick={cancel}>
@@ -70,7 +69,7 @@ export function ClientConfig({
           onClick={() => copyConfig(false)}
         >
           <Copy />
-          复制通用 JSON
+          复制 JSON
         </Button>
         <Button disabled={busy} onClick={() => copyConfig(true)}>
           <Copy />
