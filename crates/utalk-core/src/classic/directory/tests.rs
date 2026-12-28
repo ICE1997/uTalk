@@ -299,7 +299,7 @@ async fn profile_then_chat() {
             .await
             .is_err()
     );
-    let body = "原生 & <消息> 🐈\n第二行";
+    let body = "原生 & <消息> 🐈\n第二行[表情:9192084c38f8edfb1579381efd8ad654]";
     handle
         .native_text(addr, selected.clone(), body.into(), None)
         .await

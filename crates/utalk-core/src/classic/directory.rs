@@ -258,7 +258,7 @@ impl Worker {
             uid,
             Some(id),
             false,
-            codec::direct_document(id, serde_json::json!({"txt":{"t":"normal","v":text}}), &doc),
+            codec::direct_document(id, codec::text_parts(text), &doc),
         )?;
         Ok(doc)
     }

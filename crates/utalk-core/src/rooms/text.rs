@@ -128,7 +128,7 @@ impl Engine {
             TextBody::Classic(crate::nwt_codec::group::document(
                 &post.room,
                 packet,
-                serde_json::json!({"txt":{"t":"normal","v":text}}),
+                crate::nwt_codec::text_parts(&text),
                 &post.id,
             ))
         } else {

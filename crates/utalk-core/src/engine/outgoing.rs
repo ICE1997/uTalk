@@ -87,19 +87,21 @@ impl Engine {
             return Err(Error::Offline);
         }
         let charset = peer.charset;
+        // Only 内网通 draws built-in faces. Others read their names.
+        let wire = utalk_domain::faces::plain(&text).into_owned();
         if let Some(quote) = quote {
             if text.trim().is_empty() {
                 return Err(utalk_protocol::Error::Invalid.into());
             }
             let msg = if peer.replies && charset == Charset::Utf8 {
                 Body::Reply {
-                    content: text.clone(),
+                    content: wire,
                     quote: quote.clone(),
                     receipt: true,
                 }
             } else {
                 Body::Text {
-                    content: quote.plain(&text),
+                    content: quote.plain(&wire),
                     receipt: true,
                 }
             };
@@ -115,7 +117,7 @@ impl Engine {
             return Ok(id);
         }
         let msg = Body::Text {
-            content: text.clone(),
+            content: wire,
             receipt: true,
         };
         let id = self.send_packet(to, &msg, charset).await?;
