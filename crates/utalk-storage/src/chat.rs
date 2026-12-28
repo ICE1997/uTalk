@@ -256,6 +256,13 @@ impl History {
                     .bind(ids)
                     .execute(&mut *tx)
                     .await?;
+                // Clearing the history also clears the address changes in it.
+                if through.is_some() {
+                    sqlx::query("DELETE FROM relocations WHERE thread=?")
+                        .bind(key)
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
         }
         tx.commit().await?;

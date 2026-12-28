@@ -42,7 +42,7 @@ pub use cipher::{Format, Key};
 pub use directory::DirectoryEntry;
 pub use files::{FileFilter, FileStatus};
 pub use preferences::Profile;
-pub use relocation::{Move, Relocated, Verdict, movable};
+pub use relocation::{Move, Relocated, Relocation, Verdict, movable};
 use timeline::{message, native_sent};
 
 pub const PAGE_SIZE: i64 = 50;
