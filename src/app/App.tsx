@@ -2,34 +2,17 @@ import { Titlebar } from "./Titlebar";
 import { preloadable, preloadSplitModules } from "@/lib/preload";
 import { isMac } from "@/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
-import { Reminders } from "@/features/history/Reminders";
-import { Portrait, loadPortrait } from "@/components/shared/OwnCard";
 import { Suspense, useState, useEffect, useRef } from "react";
-import {
-  Star,
-  ArrowDownUp,
-  Radio,
-  Settings,
-  Terminal,
-  Unplug,
-  X,
-} from "lucide-react";
+import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import {
-  Empty,
-  EmptyHeader,
-  EmptyTitle,
-  EmptyDescription,
-  EmptyContent,
-} from "@/components/ui/empty";
 import { Contacts } from "@/features/contacts/Contacts";
 import { ListDivider } from "@/components/shared/PaneControls";
 import { useSession, useView } from "@/stores/session";
-import { transferStatus } from "@/lib/transferStatus";
-import { useTransferTime } from "@/hooks/useTransferTime";
-import { selectInvited, selectUnread } from "./navigation";
-import bubbles from "@/bubbles.svg";
+
+import { SelfCard } from "./SelfCard";
+import { Welcome } from "./Welcome";
+import { SideTabs, SideTools, type ListTab } from "./SideNav";
 
 const Conversation = preloadable(
   async () => (await import("@/features/chat/Conversation")).Conversation,
@@ -43,126 +26,6 @@ const Library = preloadable(
 const Transfers = preloadable(
   async () => (await import("@/features/transfers/TransferCenter")).default,
 );
-
-function SelfCard({ open }: { open: () => void }) {
-  useEffect(loadPortrait, []);
-  const mode = useSession((s) => s.mode);
-  const waiting = useSession((s) => s.waiting);
-  const name = useSession((s) => s.customNick ?? s.deviceNick);
-  const online = !!mode && !waiting;
-  return (
-    <button
-      type="button"
-      className="self-card profile"
-      onClick={open}
-      title={name + " · 个人设置"}
-      aria-label="个人设置"
-    >
-      <span className="self-avatar">
-        <Portrait />
-        <i data-active={online} />
-      </span>
-      <span className="identity">
-        <strong>{name}</strong>
-        <small>
-          {waiting
-            ? "等待重连"
-            : mode === "local"
-              ? "本机测试"
-              : mode === "lan"
-                ? "在线 · 局域网已连接"
-                : "未连接"}
-        </small>
-      </span>
-    </button>
-  );
-}
-
-function Welcome({ settings }: { settings: () => void }) {
-  const mode = useSession((s) => s.mode);
-  const waiting = useSession((s) => s.waiting);
-  const busy = useSession((s) => s.busy);
-  const targeted = useSession((s) => s.network?.prefs.broadcast === false);
-  const note = waiting || (!mode && targeted ? "仅向定向地址发送上线通知" : "");
-  const { connect, disconnect, refresh } = useSession.getState();
-  return (
-    <Empty className="welcome">
-      {/* Narrow windows hide the sidebar here, so settings stay reachable. */}
-      <Button
-        variant="ghost"
-        size="icon"
-        className="welcome-settings"
-        aria-label="设置"
-        title="设置"
-        onClick={settings}
-      >
-        <Settings />
-      </Button>
-      <img src={bubbles} alt="" />
-      <EmptyHeader>
-        <EmptyTitle role="status">
-          {waiting
-            ? "等待重连"
-            : !mode
-              ? "连接局域网"
-              : mode === "local"
-                ? "本机测试中"
-                : "局域网已连接"}
-        </EmptyTitle>
-        {note && <EmptyDescription>{note}</EmptyDescription>}
-      </EmptyHeader>
-      <EmptyContent>
-        <Button
-          disabled={busy}
-          onClick={() => (mode ? refresh() : connect("lan"))}
-        >
-          <Radio data-icon="inline-start" />
-          {waiting ? "立即重试" : mode ? "刷新联系人" : "开始发现"}
-        </Button>
-        {mode ? (
-          <Button disabled={busy} variant="outline" onClick={disconnect}>
-            <Unplug data-icon="inline-start" />
-            断开连接
-          </Button>
-        ) : (
-          <Button
-            disabled={busy}
-            variant="outline"
-            onClick={() => connect("local")}
-          >
-            <Terminal data-icon="inline-start" />
-            本机测试
-          </Button>
-        )}
-      </EmptyContent>
-    </Empty>
-  );
-}
-
-// Keep background activity out of the component that owns the active chat.
-function UnreadBadge() {
-  const count = useSession(selectUnread);
-  return (
-    count > 0 && <span className="nav-count">{count > 99 ? "99+" : count}</span>
-  );
-}
-
-function InviteBadge() {
-  const invited = useSession(selectInvited);
-  return invited ? <span className="nav-count">!</span> : null;
-}
-
-function TransferBadge() {
-  // 只计最近传输中的进行中卡片。待发草稿、待接收和异常任务由会话提示。
-  const now = useTransferTime("live");
-  const count = useSession((s) =>
-    s.transfers.reduce(
-      (n, r) => n + Number(transferStatus(r, now) === "active"),
-      0,
-    ),
-  );
-  return count > 0 && <span className="nav-count">{count}</span>;
-}
 
 // Windows draws its own title bar; macOS keeps the system traffic lights.
 const frameless = !isMac && isTauri();
@@ -217,7 +80,7 @@ export function App() {
   const view = modal ?? shown;
   const library = view === "search" || view === "stars";
   const settings = view === "settings" || view === "addresses";
-  function show(next: "recent" | "contacts" | "rooms") {
+  function show(next: ListTab) {
     useView.setState({ tab: next });
     if (window.matchMedia("(max-width: 700px)").matches)
       setDrawer(!drawer || tab !== next);
@@ -253,69 +116,15 @@ export function App() {
             onAdd={() => setModal("addresses")}
             onSearch={() => setModal("search")}
             profile={<SelfCard open={() => setModal("settings")} />}
-            tabs={
-              <nav aria-label="主菜单" className="side-tabs">
-                <button
-                  aria-label="会话"
-                  aria-pressed={tab === "recent"}
-                  onClick={() => show("recent")}
-                >
-                  会话
-                  <UnreadBadge />
-                </button>
-                <button
-                  aria-label="联系人"
-                  aria-pressed={tab === "contacts"}
-                  onClick={() => show("contacts")}
-                >
-                  联系人
-                </button>
-                <button
-                  aria-label="群聊"
-                  aria-pressed={tab === "rooms"}
-                  title="群聊与群发"
-                  onClick={() => show("rooms")}
-                >
-                  群聊
-                  <InviteBadge />
-                </button>
-              </nav>
-            }
+            tabs={<SideTabs tab={tab} show={show} />}
             tools={
-              <div className="side-tools" role="toolbar" aria-label="工具">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="收藏夹"
-                  title="收藏夹"
-                  aria-pressed={modal === "stars"}
-                  onClick={() => setModal("stars")}
-                >
-                  <Star />
-                </Button>
-                <Reminders onJump={() => setDrawer(false)} />
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label="文件传输"
-                  title="文件传输"
-                  aria-pressed={modal === "transfers"}
-                  onClick={() => showTransfers("")}
-                >
-                  <ArrowDownUp />
-                  <TransferBadge />
-                </Button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label="设置"
-                  title="设置"
-                  aria-pressed={settings}
-                  onClick={() => setModal("settings")}
-                >
-                  <Settings />
-                </Button>
-              </div>
+              <SideTools
+                modal={modal}
+                settings={settings}
+                open={setModal}
+                showTransfers={() => showTransfers("")}
+                onJump={() => setDrawer(false)}
+              />
             }
           />
           <ListDivider />
