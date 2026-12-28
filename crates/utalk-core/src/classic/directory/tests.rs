@@ -83,6 +83,7 @@ async fn recovery_wakes_backoff_and_expired_handshakes_without_disturbing_live_f
                 peer: PeerID(usize::from(address)),
                 state,
                 last,
+                beat: last,
             },
         );
     }
@@ -123,6 +124,7 @@ async fn handshake_without_ready_completes_after_the_grace_period() {
                 peer: PeerID(usize::from(address)),
                 state,
                 last: first,
+                beat: first,
             },
         );
     }
@@ -141,6 +143,82 @@ async fn handshake_without_ready_completes_after_the_grace_period() {
     assert!(!directory.sessions.contains_key(&ip(3)));
     directory.sweep();
     assert!(rx.try_recv().is_err());
+}
+
+// Lab report: an engine behind WSL NAT lost its 内网通 session about every
+// 2.5 minutes. Discovery packets did not renew the lease, so the 110 s TTL
+// closed a session ENet still kept alive. A connected ENet peer now renews
+// it, and we send X_HEARTBEAT every 30 s.
+#[tokio::test]
+async fn a_connected_session_outlives_missed_discovery_and_sends_heartbeats() {
+    let mut directory = recovery_directory();
+    let (tx, mut events) = mpsc::channel(8);
+    directory.tx = tx;
+    let mut remote = Host::new(
+        Socket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+        HostSettings {
+            peer_limit: 4,
+            channel_limit: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let target = remote.socket().local_addr().unwrap();
+    let peer = directory.host.connect(target, 1, 0).unwrap().id();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !directory.host.peer(peer).connected() {
+        assert!(std::time::Instant::now() < deadline, "ENet handshake");
+        let _ = directory.host.service();
+        let _ = remote.service();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ip = Ipv4Addr::new(127, 0, 0, 2);
+    let stale = Instant::now() - TTL - Duration::from_secs(1);
+    directory.process(observed(2, Instant::now()));
+    let contact = directory.contacts.get_mut(&ip).unwrap();
+    contact.seen = stale;
+    contact.dial_at = None;
+    let mut state = Session::default();
+    state.sent = true;
+    directory.sessions.insert(
+        ip,
+        Connection {
+            peer,
+            state,
+            last: stale,
+            beat: stale,
+        },
+    );
+    directory.sweep();
+    assert!(directory.sessions.contains_key(&ip));
+    assert!(directory.contacts[&ip].seen > stale);
+    let event = events.try_recv().unwrap();
+    assert_eq!((event.ip, event.payload), (ip, Payload::Heartbeat));
+    // The heartbeat reaches the peer, written as Classic writes it.
+    directory.host.flush();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let frame = loop {
+        assert!(std::time::Instant::now() < deadline, "heartbeat");
+        if let Ok(Some(EventNoRef::Receive { packet, .. })) =
+            remote.service().map(|e| e.map(|e| e.no_ref()))
+        {
+            break packet.data().to_vec();
+        }
+        let _ = directory.host.service();
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(frame, codec::heartbeat());
+    // Within BEAT nothing more is sent. Idle use is unchanged.
+    directory.sweep();
+    assert!(events.try_recv().is_err());
+    assert_eq!(directory.sessions[&ip].last, stale);
+
+    // Without a live ENet peer the TTL still applies.
+    directory.host.peer_mut(peer).reset();
+    directory.contacts.get_mut(&ip).unwrap().seen = stale;
+    directory.sweep();
+    assert!(!directory.sessions.contains_key(&ip));
+    assert!(directory.contacts.is_empty());
 }
 
 #[tokio::test]
