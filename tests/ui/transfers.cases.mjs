@@ -44,7 +44,7 @@ test("群成员和单聊文件与 SQLite 分页使用同一套分类样本", asy
 });
 
 test("文件角标只计进行中卡片，收到图片回执、撤回和重新加载后同步更新", async (t) => {
-  const { page, click, listMenu } = await screen(t);
+  const { page, click } = await screen(t);
   const badge = page.locator('[aria-label="文件传输"] .nav-count');
   await page.evaluate(() => {
     window.photo = {
@@ -82,10 +82,6 @@ test("文件角标只计进行中卡片，收到图片回执、撤回和重新�
     ];
     await reloadHistory();
   });
-  await click("会话");
-  await listMenu();
-  await click("只看待处理");
-  await page.getByLabel("最近会话").getByText("[待接收]").waitFor();
   assert.equal(await badge.count(), 0);
   await click("文件传输");
   await click("待处理 (1)");
@@ -93,12 +89,14 @@ test("文件角标只计进行中卡片，收到图片回执、撤回和重新�
   await page.getByRole("dialog").getByText("回执.png").waitFor();
 });
 
-test("托管旧中断不提示异常，同名独立失败仍能在会话与文件页查到", async (t) => {
-  const { page, click, listMenu } = await screen(t);
+test("托管旧中断不提示异常，同名独立失败仍能在文件页查到", async (t) => {
+  const { page, click } = await screen(t);
   await click("会话");
-  await listMenu();
-  await click("只看待处理");
-  const recent = page.getByLabel("最近会话");
+  const attention = (n) =>
+    page.getByRole("button", {
+      name: n ? `待处理 (${n})` : "待处理",
+      exact: true,
+    });
   await page.evaluate(() => {
     window.partial = {
       uid: "partial",
@@ -122,32 +120,27 @@ test("托管旧中断不提示异常，同名独立失败仍能在会话与文�
     });
   });
   await page.locator('.line[data-id="462"]').waitFor();
-  await recent.getByText("暂无待处理会话").waitFor();
   await page.evaluate(() =>
     window.mockTransfer({
       id: 463,
       item: { ...window.partial, uid: "separate", outbox_managed: false },
     }),
   );
-  await recent.getByText("[传输异常]").waitFor();
+  // Only the separate failure counts; the managed interruption does not.
   await click("文件传输");
-  await click("待处理 (1)");
+  await attention(1).click();
   await page.getByRole("dialog").getByText("同名.zip").waitFor();
-  await page.keyboard.press("Escape");
   await page.evaluate(() => window.mockRecall(463));
-  await recent.getByText("暂无待处理会话").waitFor();
+  await attention(0).waitFor();
 });
 
 test("群文件按整张卡片计数，自动重邀过期后无需新事件即可提示处理", async (t) => {
-  const { page, click, listMenu } = await screen(t);
+  const { page, click } = await screen(t);
   await page.clock.install();
   await click("会话");
-  await listMenu();
-  await click("只看待处理");
   const badge = page.locator('[aria-label="文件传输"] .nav-count');
-  const recent = page.getByLabel("最近会话");
   await page.evaluate(() => window.groupTransfer());
-  await recent.getByText("[传输异常]").waitFor();
+  await page.locator(".file-card").first().waitFor();
   assert.equal(await badge.count(), 0);
   await page.evaluate(async () => {
     const { useSession } = await import("/src/stores/session.ts");
@@ -171,10 +164,8 @@ test("群文件按整张卡片计数，自动重邀过期后无需新事件即�
     });
   });
   await badge.getByText("1", { exact: true }).waitFor();
-  await recent.getByText("暂无待处理会话").waitFor();
   await page.clock.fastForward(61000);
   await badge.waitFor({ state: "hidden" });
-  await recent.getByText("[传输异常]").waitFor();
 });
 
 test("长会话只刷新文件进度，滚动回看与暂停、完成仍反映最新状态", async (t) => {

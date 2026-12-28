@@ -77,7 +77,7 @@ test("会话增强：姓名拼音、首字母、设备和部门联合搜索，�
   assert.equal(await recent.locator(".person").count(), 1);
 });
 
-test("会话增强：未读和提及筛选，待处理随单聊和群聊待发送事件更新", async (t) => {
+test("会话增强：未读筛选和提及标记，待发送随单聊和群聊待发送事件更新", async (t) => {
   const { page, click, shot, edit, listMenu } = await screen(t);
   await page.evaluate(() => {
     const key = window.groupMention();
@@ -93,12 +93,9 @@ test("会话增强：未读和提及筛选，待处理随单聊和群聊待发�
     "绘图小组",
     "陈松",
   ]);
-  await listMenu();
-  await click("只看 @ 我");
   await recent.getByText("[有人 @ 我]").waitFor();
-  assert.equal(await recent.locator(".person").count(), 1);
   await listMenu();
-  await click("只看待处理");
+  await click("全部会话");
   await recent.getByText("[待发送]").nth(1).waitFor();
   await shot("chat-filter");
   const reads = () =>
@@ -125,9 +122,12 @@ test("会话增强：未读和提及筛选，待处理随单聊和群聊待发�
     window.roomTasks = [];
     window.queueChanged();
   });
-  await recent.getByText("暂无待处理会话").waitFor();
-  await page.evaluate(() => window.groupTransfer());
-  await recent.getByText("[传输异常]").waitFor();
+  await page.waitForFunction(
+    () =>
+      ![...document.querySelectorAll('[aria-label="最近会话"] b')].some((b) =>
+        b.textContent.includes("待发送"),
+      ),
+  );
   await edit.fill("还需补充的草稿");
   await recent.getByText("[草稿]").waitFor();
   await page.emulateMedia({ colorScheme: "dark" });
@@ -277,14 +277,12 @@ test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
   assert.deepEqual(await rows.locator("strong").allTextContents(), initial);
 });
 
-test("列表选项可用按钮和键盘打开，刷新列表不抢焦点", async (t) => {
-  const { page, click } = await screen(t);
-  const more = page.getByRole("button", { name: "列表选项" });
+test("列表选项用右键和键盘打开，刷新列表不抢焦点", async (t) => {
+  const { page, click, listMenu } = await screen(t);
   const menu = page.getByRole("group", { name: "列表选项" });
   await click("联系人");
-  await more.click();
+  await listMenu();
   await menu.waitFor();
-  assert.equal(await more.getAttribute("aria-expanded"), "true");
   const refresh = menu.getByRole("button", { name: "刷新联系人" });
   await refresh.focus();
   // Presence updates re-render the list while the menu stays open.
@@ -292,10 +290,6 @@ test("列表选项可用按钮和键盘打开，刷新列表不抢焦点", async
   await page.getByText("0 / 1", { exact: true }).waitFor();
   assert.ok(await refresh.evaluate((el) => el === document.activeElement));
   await page.keyboard.press("Escape");
-  await menu.waitFor({ state: "hidden" });
-  assert.ok(await more.evaluate((el) => el === document.activeElement));
-  await more.click();
-  await more.click();
   await menu.waitFor({ state: "hidden" });
   await click("会话");
   const row = page.getByLabel("最近会话").getByRole("button", { name: /林清/ });

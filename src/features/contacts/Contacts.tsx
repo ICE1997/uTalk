@@ -16,10 +16,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useContactSearch } from "./contactSearch";
-import {
-  usePendingThreads,
-  pendingReason,
-} from "@/features/chat/pendingThreads";
+import { usePendingThreads } from "@/features/chat/pendingThreads";
 import { WindowedRows } from "@/components/shared/WindowedRows";
 import { DepartmentTree } from "./DepartmentTree";
 import {
@@ -32,7 +29,6 @@ import {
   Check,
   CheckCheck,
   Clock3,
-  Ellipsis,
   Mail,
   Megaphone,
   Plus,
@@ -42,7 +38,6 @@ import {
 } from "lucide-react";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
 import { mod } from "@/lib/platform";
 import { markUnread } from "@/features/chat/markUnread";
 import type { ReactNode } from "react";
@@ -60,8 +55,6 @@ const collate = new Intl.Collator("zh-CN", { numeric: true });
 const filters = [
   ["全部", "全部会话"],
   ["未读", "只看未读"],
-  ["@ 我", "只看 @ 我"],
-  ["待处理", "只看待处理"],
 ] as const;
 type Filter = (typeof filters)[number][0];
 const contactKey = (p: Contact) => p.key;
@@ -134,7 +127,6 @@ export function Contacts({
     key?: string;
   } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const menuButton = useRef<HTMLButtonElement>(null);
   // Where focus returns when the menu is dismissed with Escape.
   const opener = useRef<HTMLElement | null>(null);
   function openMenu(
@@ -157,11 +149,7 @@ export function Contacts({
     if (!menu) return;
     const outside = (e: PointerEvent) => {
       const target = e.target as Node;
-      if (
-        !menuRef.current?.contains(target) &&
-        !menuButton.current?.contains(target)
-      )
-        setMenu(null);
+      if (!menuRef.current?.contains(target)) setMenu(null);
     };
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -196,8 +184,7 @@ export function Contacts({
   // A virtual list can mount with its parent on a cold start. Pass the
   // attached scroll element as state so the first measurement always runs.
   const [viewport, setViewport] = useState<HTMLElement | null>(null);
-  const pending = recent && filter === "待处理";
-  const { reasons, warning } = usePendingThreads(recent, pending);
+  const { reasons, warning } = usePendingThreads(recent);
   // A search only removes rows. Keep directory collation, pin order and
   // group options independent of the input so each keystroke can reuse them.
   const entries = useMemo(() => {
@@ -222,11 +209,11 @@ export function Contacts({
   const term = useDeferredValue(query.trim());
   const search = useContactSearch(term, recent);
   // A queue with no previous messages or saved contact may be the only
-  // reference left after restart. Keep it out of the actual peer list.
+  // reference left after restart. List it after the real conversations.
   const [missingKey, review] = useState<string>();
   const missing = useMemo(
     () =>
-      pending && !term
+      recent && !term && filter === "全部"
         ? Array.from(reasons.keys()).filter(
             (key) =>
               reasons.get(key) === "待发送" &&
@@ -234,7 +221,7 @@ export function Contacts({
               !key.startsWith("room:"),
           )
         : [],
-    [pending, term, reasons, peers],
+    [recent, term, filter, reasons, peers],
   );
   useLayoutEffect(() => {
     if (viewport) viewport.scrollTop = 0;
@@ -254,11 +241,8 @@ export function Contacts({
       .filter(
         (p) =>
           !p.hidden &&
-          (pending
-            ? drafts[p.key] || pendingReason(p, reasons)
-            : p.last || drafts[p.key] || reasons.get(p.key) === "待发送") &&
-          (filter !== "未读" || p.unread > 0) &&
-          (filter !== "@ 我" || (p.unread > 0 && p.mentioned)),
+          (p.last || drafts[p.key] || reasons.get(p.key) === "待发送") &&
+          (filter !== "未读" || p.unread > 0),
       )
       .sort(
         (a, b) =>
@@ -275,7 +259,6 @@ export function Contacts({
     recent,
     favorite,
     selectedGroup,
-    pending,
     drafts,
     reasons,
     filter,
@@ -341,7 +324,6 @@ export function Contacts({
           person={p}
           tab={tab}
           draft={drafts[p.key]}
-          pending={pending}
           muted={muted.has(p.key)}
           reason={reasons.get(p.key)}
           today={today}
@@ -395,28 +377,6 @@ export function Contacts({
             {mod}K
           </button>
         </label>
-        <Button
-          ref={menuButton}
-          variant="ghost"
-          size="icon"
-          aria-label="列表选项"
-          title="更多"
-          aria-haspopup="true"
-          aria-expanded={!!menu && !menu.key}
-          onClick={(e) => {
-            if (menu && !menu.key) setMenu(null);
-            else {
-              // Below the button, right-aligned with the sidebar edge.
-              const box = e.currentTarget.getBoundingClientRect();
-              openMenu(e.currentTarget, {
-                x: box.right - 212,
-                y: box.bottom + 4,
-              });
-            }
-          }}
-        >
-          <Ellipsis />
-        </Button>
       </div>
       {/* Right-click the tabs for this list's filters and actions. */}
       <div
@@ -441,11 +401,7 @@ export function Contacts({
           tabIndex={-1}
           onBlur={(e) => {
             const next = e.relatedTarget;
-            if (
-              !e.currentTarget.contains(next) &&
-              !menuButton.current?.contains(next)
-            )
-              setMenu(null);
+            if (!e.currentTarget.contains(next)) setMenu(null);
           }}
           // WebKit does not focus a clicked button; keep focus inside.
           onMouseDown={(e) => {
@@ -611,11 +567,7 @@ export function Contacts({
                   : recent
                     ? filter === "未读"
                       ? "没有未读消息"
-                      : filter === "@ 我"
-                        ? "暂无未读的提及"
-                        : filter === "待处理"
-                          ? "暂无待处理会话"
-                          : "暂无会话"
+                      : "暂无会话"
                     : favorite || selectedGroup || presence !== "全部"
                       ? "没有符合条件的联系人"
                       : "暂无联系人，可刷新或手动添加"}

@@ -403,7 +403,7 @@ test("旧手动待发送文字保留有效期，可修改、手动提交和批�
   await page.getByText("暂无待发送消息").waitFor();
 });
 
-test("待处理会话保留失去联系人的旧任务，只能查看和取消该会话", async (t) => {
+test("会话列表保留失去联系人的旧任务，只能查看和取消该会话", async (t) => {
   const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => {
     window.outbox = [
@@ -414,10 +414,13 @@ test("待处理会话保留失去联系人的旧任务，只能查看和取消�
   await click("会话");
   const recent = page.getByLabel("最近会话");
   await recent.getByText("[待发送]").waitFor();
+  // Listed after the real conversations, but not under 只看未读.
   const missing = recent.getByText("原联系人不可用");
+  await listMenu();
+  await click("只看未读");
   assert.equal(await missing.count(), 0);
   await listMenu();
-  await click("只看待处理");
+  await click("全部会话");
   await missing.click();
   const dialog = page.getByRole("dialog");
   await dialog.getByText("旧会话草案").waitFor();

@@ -272,15 +272,13 @@ test("群文字按次开启自动补发，成员详情仅向勾选成员重试",
   assert.equal(await automatic.isChecked(), false);
 });
 
-test("从待处理会话进入原生群，停止未确认文字补发，不影响单聊和其他成员", async (t) => {
-  const { page, click, listMenu } = await screen(t);
+test("从会话列表进入原生群，停止未确认文字补发，不影响单聊和其他成员", async (t) => {
+  const { page, click } = await screen(t);
   const key = await page.evaluate(() => {
     window.outbox = [{ key: "a", id: 91, body: "单聊任务", state: "manual" }];
     return window.pendingGroup();
   });
   await click("会话");
-  await listMenu();
-  await click("只看待处理");
   await page.getByLabel("最近会话").getByText("绘图小组").click();
   await click("已发送 0/2");
   const list = page.getByLabel("群文字补发");

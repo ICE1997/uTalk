@@ -2,12 +2,6 @@ import { outboxApi } from "@/api/outbox";
 import { desktopEvents } from "@/api/events";
 import { useEffect, useMemo, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { usePersonal } from "@/stores/personal";
-import { useShallow } from "zustand/react/shallow";
-import type { Contact } from "@/types/session";
-import { useSession } from "@/stores/session";
-import { transferStatus } from "@/features/transfers/transferStatus";
-import { useTransferTime } from "@/features/transfers/useTransferTime";
 
 function useQueuedThreads(enabled: boolean) {
   const [queued, setQueued] = useState<string[]>([]);
@@ -57,45 +51,13 @@ function useQueuedThreads(enabled: boolean) {
   return { queued, warning: enabled && warning };
 }
 
-export function usePendingThreads(enabled: boolean, pending: boolean) {
-  // Regular recents only need queued keys. Progress on unrelated files
-  // should not invalidate the filtered list or its sort order either.
-  const marks = usePersonal((s) => (pending ? s.marks : null));
-  const now = useTransferTime(pending ? "live" : null);
-  const transfers = useSession(
-    useShallow((s) =>
-      pending
-        ? s.transfers.filter((row) => transferStatus(row, now) === "attention")
-        : null,
-    ),
-  );
+/** Conversations with messages queued for sending, marked "待发送". */
+export function usePendingThreads(enabled: boolean) {
   const { queued, warning } = useQueuedThreads(enabled);
   const reasons = useMemo(() => {
     const result = new Map<string, string>();
-    if (!enabled) return result;
-    for (const row of transfers ?? []) {
-      const { key, item } = row;
-      if (!item.outgoing && item.stage === "waiting") result.set(key, "待接收");
-      else if (!result.has(key)) result.set(key, "传输异常");
-    }
-    for (const row of marks ?? []) {
-      if (row.action) result.set(row.key, "待办");
-      else if (row.due !== null && !result.has(row.key))
-        result.set(row.key, "提醒");
-    }
-    for (const key of queued) result.set(key, "待发送");
+    if (enabled) for (const key of queued) result.set(key, "待发送");
     return result;
-  }, [enabled, marks, transfers, queued]);
+  }, [enabled, queued]);
   return { reasons, warning };
-}
-
-export function pendingReason(p: Contact, reasons: Map<string, string>) {
-  return (
-    reasons.get(p.key) ??
-    (p.seat?.state === "invited"
-      ? "群邀请"
-      : !p.last?.recalled && p.last?.status === "timeout"
-        ? "未确认"
-        : "")
-  );
 }

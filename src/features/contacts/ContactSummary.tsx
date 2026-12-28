@@ -34,7 +34,6 @@ export const ContactSummary = memo(function ContactSummary({
   tab,
   draft,
   muted,
-  pending,
   reason,
   today,
 }: {
@@ -42,7 +41,6 @@ export const ContactSummary = memo(function ContactSummary({
   tab: Tab;
   draft?: Draft;
   muted: boolean;
-  pending: boolean;
   reason?: string;
   today: string;
 }) {
@@ -113,12 +111,7 @@ export const ContactSummary = memo(function ContactSummary({
           )}
         </span>
         <small className="truncate">
-          {(pending || reason === "待发送") && reason && (
-            <b className="text-primary">[{reason}] </b>
-          )}
-          {pending && p.seat?.state === "invited" && (
-            <b className="text-primary">[群邀请] </b>
-          )}
+          {reason === "待发送" && <b className="text-primary">[待发送] </b>}
           {!!p.unread && p.mentioned && (
             <b className="text-primary">[有人 @ 我] </b>
           )}
