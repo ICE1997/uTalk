@@ -173,10 +173,57 @@ async fn read_image(
     Ok(hash.finalize().into())
 }
 
-async fn begin(bind: Ipv4Addr, addr: Addr, fid: u64) -> io::Result<(TcpStream, u64, u64)> {
+/// The peer accepted the TCP connection and closed it without answering the
+/// request. Classic does this for an expired image or an unauthorised device,
+/// so it is reported apart from a transfer that broke off midway.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Refused {
+    #[error("对方拒绝了下载请求（图片可能已过期或对方未授权本机）")]
+    Image,
+    #[error("对方拒绝了下载请求（文件可能已取消或对方未授权本机）")]
+    File,
+}
+impl Refused {
+    fn error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::ConnectionRefused, self)
+    }
+}
+
+/// Read the sender's metadata. A close or reset before its first byte means
+/// the request was refused. Anything after that is an ordinary disconnect.
+async fn answer(tcp: &mut TcpStream, refused: Refused) -> io::Result<Vec<u8>> {
+    timeout(IDLE, async {
+        let mut prefix = [0; wire::PREFIX];
+        let first = match tcp.read(&mut prefix).await {
+            Ok(0) => return Err(refused.error()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                return Err(refused.error());
+            }
+            result => result?,
+        };
+        tcp.read_exact(&mut prefix[first..]).await?;
+        let len = checked(file::check_prefix(&prefix, file::Kind::Meta, file::CONTROL))?;
+        read_rest(tcp, prefix, len).await
+    })
+    .await?
+}
+
+async fn begin(
+    bind: Ipv4Addr,
+    addr: Addr,
+    fid: u64,
+    refused: Refused,
+) -> io::Result<(TcpStream, u64, u64)> {
     let mut tcp = secure::connect(bind, addr).await?;
     send(&mut tcp, &file::request(fid)).await?;
-    let b = receive(&mut tcp, file::Kind::Meta, file::CONTROL).await?;
+    let b = answer(&mut tcp, refused).await?;
     let meta = checked(file::parse_meta(&b))?;
     if meta.fid != fid || meta.size == 0 {
         return Err(invalid());
@@ -219,7 +266,7 @@ pub(crate) async fn avatar(
     digest: [u8; 16],
 ) -> io::Result<Vec<u8>> {
     timeout(Duration::from_secs(6), async {
-        let (mut tcp, size, _) = begin(bind, addr, fid).await?;
+        let (mut tcp, size, _) = begin(bind, addr, fid, Refused::Image).await?;
         if size > 512 * 1024 {
             return Err(invalid());
         }
@@ -252,7 +299,12 @@ pub(crate) async fn download(
     digest: Option<[u8; 16]>,
     count: Counter,
 ) -> io::Result<Download> {
-    let (mut tcp, size, modified) = begin(bind, addr, fid).await?;
+    let refused = if digest.is_some() {
+        Refused::Image
+    } else {
+        Refused::File
+    };
+    let (mut tcp, size, modified) = begin(bind, addr, fid, refused).await?;
     if let Some(limit) = count.image_limit
         && (size > limit || digest.is_none())
     {
@@ -350,6 +402,53 @@ mod tests {
         task.await.unwrap();
         Ok(())
     }
+    #[tokio::test]
+    async fn peer_closing_after_the_request_is_a_refusal_not_a_disconnect() {
+        let ip = Ipv4Addr::LOCALHOST;
+        for (stage, digest) in [
+            ("refuse image", Some([0; 16])),
+            ("refuse file", None),
+            ("reset", Some([0; 16])),
+            ("after meta", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+            let addr = Addr::new(ip, listener.local_addr().unwrap().port());
+            let server = async {
+                let (mut tcp, id) = request(listener.accept().await.unwrap().0).await.unwrap();
+                assert_eq!(id, 42);
+                match stage {
+                    "reset" => tcp.set_zero_linger().unwrap(),
+                    "after meta" => {
+                        send(&mut tcp, &header(2, 108, &[id, 8, 1])).await.unwrap();
+                        receive(&mut tcp, file::Kind::Resume, 108).await.unwrap();
+                    }
+                    _ => {}
+                }
+            };
+            let ((), result) = tokio::join!(
+                server,
+                download(ip, addr, dir.path(), 42, 8, digest, Counter::default())
+            );
+            let error = result.err().unwrap();
+            let refusal = error.get_ref().and_then(|e| e.downcast_ref::<Refused>());
+            match stage {
+                "after meta" => {
+                    assert!(refusal.is_none(), "{stage}: {error}");
+                    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "{stage}");
+                }
+                _ => {
+                    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused, "{stage}");
+                    let expected = if digest.is_some() { "图片" } else { "文件" };
+                    assert!(error.to_string().contains("对方拒绝了下载请求"), "{error}");
+                    assert!(error.to_string().contains(expected), "{error}");
+                    assert!(refusal.is_some());
+                }
+            }
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0, "{stage}");
+        }
+    }
+
     #[tokio::test]
     async fn resume_classic_single_file_upload_honors_windows_offset() -> io::Result<()> {
         const OFFSET: u64 = 12 * 1024 * 1024;

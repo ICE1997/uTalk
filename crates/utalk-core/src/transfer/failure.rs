@@ -13,12 +13,23 @@ pub(crate) enum SourceChange {
     Revision,
 }
 
+/// The peer closed a Classic download before answering the request.
+pub(super) fn refused(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<crate::classic::streams::Refused>())
+}
+
 pub(super) fn classify(error: &io::Error) -> TransferFailure {
     if error
         .get_ref()
         .is_some_and(|cause| cause.is::<SourceChange>())
     {
         return TransferFailure::SourceChanged;
+    }
+    // The text names the refusal. Never report it as a broken connection.
+    if refused(error) {
+        return TransferFailure::Other;
     }
     match error.kind() {
         io::ErrorKind::StorageFull => TransferFailure::StorageFull,
@@ -63,6 +74,20 @@ mod tests {
                 TransferFailure::Other
             );
         }
+    }
+
+    #[test]
+    fn a_refused_classic_request_is_not_reported_as_a_disconnect() {
+        use crate::classic::streams::Refused;
+        let error = io::Error::new(io::ErrorKind::ConnectionRefused, Refused::Image);
+        let failure = classify(&error);
+        assert_eq!(failure, TransferFailure::Other);
+        let message = display_message(failure, &error);
+        assert!(message.contains("对方拒绝了下载请求"), "{message}");
+        // A reset in the middle of a transfer is still a disconnect.
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        assert_eq!(classify(&reset), TransferFailure::Disconnected);
+        assert!(display_message(TransferFailure::Disconnected, &reset).contains("连接已中断"));
     }
 
     #[test]
