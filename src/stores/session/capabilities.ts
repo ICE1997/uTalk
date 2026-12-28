@@ -73,6 +73,12 @@ export function activeRecord(record: TransferRecord) {
 }
 
 export const displayName = (peer: Contact) => peer.details?.alias || peer.nick;
+// Who a connection-log line is about: the name people know, then the IP.
+export function logPeer(peer: Contact) {
+  const ip = peer.addr.split(":")[0];
+  const name = displayName(peer);
+  return name && name !== ip ? name + "  " + ip : ip;
+}
 
 // The address used to key history has a logical IPMsg port even when the
 // network transport is exclusively Classic. Do not present it as a live port.

@@ -48,6 +48,8 @@ test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可�
   assert.equal((await savedNetworkPrefs(page)).autoConnect, true);
   assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await shot("network-settings-small");
+  // Short enough that the opened log scrolls the page.
+  await page.setViewportSize({ width: 390, height: 520 });
   await click("网络诊断");
   const log = dialog.getByText(/已发送上线通知/);
   assert.ok(!(await log.isVisible()));

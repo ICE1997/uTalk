@@ -126,12 +126,12 @@ h1 {
   max-height: 55vh;
   overflow: auto;
   font:
-    0.8rem/2 ui-monospace,
+    0.78rem/1.75 ui-monospace,
     monospace;
   overflow-wrap: anywhere;
 }
 .log p {
-  padding: 0.25rem 0;
+  padding: 0;
   white-space: pre-wrap;
 }
 .nav-count {

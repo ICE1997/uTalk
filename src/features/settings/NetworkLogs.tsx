@@ -1,6 +1,5 @@
-import { useShallow } from "zustand/react/shallow";
 import { Cable, ChevronRight } from "lucide-react";
-import { useSession, canText, discoveredPeers } from "@/stores/session";
+import { useSession } from "@/stores/session";
 import { NativeDiagnostics } from "./NativeDiagnostics";
 
 export function NetworkLogs({
@@ -10,7 +9,6 @@ export function NetworkLogs({
   refreshing: boolean;
   refreshButton: React.ReactNode;
 }) {
-  const discovered = useSession(useShallow((s) => discoveredPeers(s.peers)));
   const mode = useSession((s) => s.mode);
   const bound = useSession((s) => s.bound);
   const waiting = useSession((s) => s.waiting);
@@ -18,8 +16,6 @@ export function NetworkLogs({
   const network = useSession((s) => s.network);
   const log = useSession((s) => s.log);
   const adapters = network?.interfaces ?? [];
-  const online = discovered.filter(canText);
-  const nwt = online.filter((p) => p.client === "内网通").length;
   const nativeOnly = mode === "lan" && network?.prefs.nativeOnly;
   return (
     <div className="network-body">
@@ -60,18 +56,6 @@ export function NetworkLogs({
           <ChevronRight aria-hidden />
           连接日志
         </summary>
-        <p className="protocol-note">
-          在线 {discovered.length}　可聊天 {online.length}（内网通 {nwt}
-          ，IPMsg {online.length - nwt}）　仅名片{" "}
-          {discovered.filter((p) => !canText(p) && p.native_profile).length}
-          　仅发现{" "}
-          {
-            discovered.filter((p) => p.discovery_only && !p.native_profile)
-              .length
-          }
-        </p>
-
-        <p className="hint">仅本机显示，不随报告导出。</p>
         <div className="log">
           {log.length ? (
             log.map((line, i) => <p key={i}>{line}</p>)

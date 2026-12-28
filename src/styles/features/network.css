@@ -88,11 +88,6 @@
     flex-shrink: 0;
     color: var(--color-primary);
   }
-  .protocol-note {
-    font-size: 0.81rem;
-    margin-block: 0.5rem;
-    color: var(--shade);
-  }
   .network-body .log {
     max-height: 11rem;
     background: var(--pane);

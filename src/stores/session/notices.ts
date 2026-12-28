@@ -10,7 +10,7 @@ import {
   type SessionAccess,
   type SessionState,
 } from "./access";
-import { displayEndpoint, charset, discoveryLabel } from "./capabilities";
+import { logPeer, discoveryLabel } from "./capabilities";
 import { offlineFlags, onlineContacts } from "./presence";
 import { appendMessage, reviseMessage, confirmMessage } from "./updates";
 
@@ -25,7 +25,7 @@ export function watchNotices(cb: (event: Notice) => void) {
 
 function connectionDescription(peer: Contact) {
   if (peer.native_chat) return "内网通" + discoveryLabel(peer) + "已连接";
-  if (!peer.discovery_only) return peer.client + " 上线 · " + charset(peer);
+  if (!peer.discovery_only) return peer.client + " 已上线";
   return peer.native_profile
     ? "已收到内网通名片"
     : "已发现内网通设备，等待互通";
@@ -51,7 +51,11 @@ function markOffline(
   }
   return {
     peers,
-    log: addLog(state.log, displayEndpoint(contact) + "  已下线"),
+    // A discovery-only record goes away when the device's real endpoint
+    // replaces it; logging that as 已下线 next to 已上线 only confuses.
+    log: contact.discovery_only
+      ? state.log
+      : addLog(state.log, logPeer(contact) + "  已下线"),
   };
 }
 
@@ -93,7 +97,7 @@ export function acceptNotice(access: SessionAccess, event: Notice) {
       peers,
       log: addLog(
         state.log,
-        displayEndpoint(contact) + "  " + connectionDescription(contact),
+        logPeer(contact) + "  " + connectionDescription(contact),
       ),
     }));
     if (follow || (get().mode === "local" && !view.get().selected))

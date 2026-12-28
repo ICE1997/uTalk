@@ -5,7 +5,7 @@ import {
 } from "./messageUpdates.ts";
 import type { Contact, Message, TransferRecord } from "@/types/session";
 import { addLog, type SessionState } from "./access.ts";
-import { activeRecord, displayEndpoint } from "./capabilities.ts";
+import { activeRecord, logPeer } from "./capabilities.ts";
 
 function withTransfer(
   current: TransferRecord[],
@@ -95,7 +95,7 @@ export function appendMessage(
     transfers: withTransfer(state.transfers, key, message),
     log: addLog(
       state.log,
-      displayEndpoint(current) +
+      logPeer(current) +
         "  " +
         (incoming ? "收到" : "发出") +
         " #" +
@@ -129,7 +129,7 @@ export function confirmMessage(
     ...updateMessages(state, contact.key, update),
     log: addLog(
       state.log,
-      displayEndpoint(contact) +
+      logPeer(contact) +
         "  " +
         (delivered ? "已确认" : "超时") +
         " · 记录 " +
