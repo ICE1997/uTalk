@@ -1,17 +1,29 @@
 //! This transaction only moves local, non-secure Classic history. A destination
-//! address never inherits the old route, file consent or outgoing queue.
+//! address never inherits the old route or file consent. Queued work moves with
+//! the thread and is re-addressed to the new endpoint; only rows already handed
+//! to the network block a merge.
+mod auto;
+#[cfg(test)]
+mod tests;
+
 use super::{Error, History, Profile, Result, directory, journal};
+pub use auto::{Move, Verdict, movable};
 use serde::Serialize;
 use std::net::SocketAddrV4;
 use utalk_domain::Peer;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Relocated {
+    /// The removed thread key and the one that now holds its history.
+    pub from: String,
+    pub to: String,
     pub profile: Option<Profile>,
     pub muted: bool,
     pub unread: i64,
     pub first_unread: Option<i64>,
+    /// Outbox rows re-addressed to the new endpoint.
+    pub queued: i64,
 }
 
 fn valid(peer: &Peer, key: &str) -> bool {
@@ -62,10 +74,13 @@ impl History {
         if latest != last {
             return Err(Error::Relocation);
         }
-        if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM outbox WHERE thread=?)")
-            .bind(&from)
-            .fetch_one(&mut *tx)
-            .await?
+        // A claimed row may already be on the wire to the old address.
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE thread=? AND state='sending')",
+        )
+        .bind(&from)
+        .fetch_one(&mut *tx)
+        .await?
         {
             return Err(Error::PendingTexts);
         }
@@ -155,6 +170,7 @@ impl History {
             .bind(&from)
             .execute(&mut *tx)
             .await?;
+        let queued = move_outbox(&mut tx, (&from, &to), (old, current), uid).await?;
         sqlx::query("DELETE FROM image_rules WHERE thread=?")
             .bind(&from)
             .execute(&mut *tx)
@@ -165,10 +181,44 @@ impl History {
             .await?;
         tx.commit().await?;
         Ok(Relocated {
+            from,
+            to,
             profile,
             muted,
             unread,
             first_unread: first,
+            queued,
         })
     }
+}
+
+/// MCP rows belong to a grant scoped to the old thread, which the caller
+/// revokes for both keys, so they are dropped like any revoked intent. Every
+/// other row keeps its ID, order, state and deadline; its recipient identity
+/// (`[content:|file:]classic:<addr>:<uid>`) follows the device to the new address.
+async fn move_outbox(
+    tx: &mut sqlx::SqliteConnection,
+    (from, to): (&str, &str),
+    (old, current): (SocketAddrV4, SocketAddrV4),
+    uid: &str,
+) -> Result<i64> {
+    let before = format!("classic:{old}:{uid}");
+    let after = format!("classic:{current}:{uid}");
+    sqlx::query("DELETE FROM outbox WHERE thread=? AND identity GLOB 'mcp:*'")
+        .bind(from)
+        .execute(&mut *tx)
+        .await?;
+    Ok(sqlx::query(
+        "UPDATE outbox SET thread=?1,
+           identity=CASE WHEN identity=?3 OR substr(identity,-length(?3)-1)=':'||?3
+                    THEN substr(identity,1,length(identity)-length(?3))||?4 ELSE identity END
+         WHERE thread=?2",
+    )
+    .bind(to)
+    .bind(from)
+    .bind(before)
+    .bind(after)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected() as i64)
 }

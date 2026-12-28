@@ -2059,8 +2059,8 @@ async fn classic_documents_ignore_replay_and_only_author_can_recall() {
 }
 
 #[tokio::test]
-async fn native_address_move_confirms_identity_preserves_refs_and_never_moves_outbox() {
-    use utalk_storage::{Change, Error, Profile};
+async fn native_address_move_confirms_identity_preserves_refs_and_readdresses_outbox() {
+    use utalk_storage::{Change, Profile};
     let dir = tempfile::tempdir().unwrap();
     let db = History::open(&dir.path().join("move.db")).await.unwrap();
     let mut j = Journal::new(db.clone(), None);
@@ -2129,21 +2129,14 @@ async fn native_address_move_confirms_identity_preserves_refs_and_never_moves_ou
             .is_err()
     );
     db.enqueue_text(&a, &old, "暂存").await.unwrap();
-    assert!(matches!(
-        db.merge_native(old.addr, current.addr, &uid, Some(m.id), true)
-            .await,
-        Err(Error::PendingTexts)
-    ));
-    assert_eq!(db.queued_texts(&a).await.unwrap().len(), 1);
-    assert!(db.queued_texts(&b).await.unwrap().is_empty());
     assert!(db.get_message(&a, m.id).await.unwrap().starred);
-    db.cancel_text(&a, db.queued_texts(&a).await.unwrap()[0].id)
-        .await
-        .unwrap();
     let result = db
         .merge_native(old.addr, current.addr, &uid, Some(m.id), false)
         .await
         .unwrap();
+    assert_eq!(result.queued, 1);
+    assert!(db.queued_texts(&a).await.unwrap().is_empty());
+    assert_eq!(db.queued_texts(&b).await.unwrap()[0].body, "暂存");
     assert_eq!(result.unread, 2);
     assert!(result.muted);
     let profile = result.profile.unwrap();
