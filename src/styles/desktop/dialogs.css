@@ -328,3 +328,13 @@
 .contact-link:hover {
   text-decoration: underline;
 }
+/* Presence under the name is plain text, as drawn; only a status tints it. */
+.contact-identity .native-presence {
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  color: var(--online);
+}
+.contact-identity .native-presence[data-presence="off"] {
+  color: var(--hint);
+}

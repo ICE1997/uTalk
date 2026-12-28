@@ -9,7 +9,6 @@ import {
   ArrowDownLeft,
   Inbox,
   ImageIcon,
-  Files,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -260,8 +259,7 @@ export default function Transfers({
     <>
       <DialogHeader className="gap-1 pr-7">
         <div className="flex items-center justify-between flex-wrap gap-1">
-          <DialogTitle className="flex items-center gap-2 truncate">
-            <Files className="size-5 text-primary" />
+          <DialogTitle className="truncate">
             {thread ? "聊天文件" : "文件传输"}
           </DialogTitle>
           <TransferTools />

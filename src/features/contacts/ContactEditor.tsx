@@ -174,11 +174,12 @@ export function ContactEditor({
                 {info.signature}
               </p>
             )}
-            {status && (
-              <span className="native-presence" data-presence={info?.status}>
-                {status}
-              </span>
-            )}
+            <span
+              className="native-presence"
+              data-presence={status ? info?.status : person.online ? "" : "off"}
+            >
+              {status || (person.online ? "在线" : "离线")}
+            </span>
           </div>
           <form
             onSubmit={(e) => {
