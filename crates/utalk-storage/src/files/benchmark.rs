@@ -42,7 +42,7 @@ async fn seed(db: &History) -> Result<()> {
     let completed = details.to_string();
     details["deliveries"][7]["status"] = json!("failed");
     sqlx::query(
-        "INSERT INTO message_context(id,details)
+        "INSERT INTO message_context_json(id,details)
          SELECT id, CASE WHEN id%?1=0 THEN ?2 ELSE ?3 END FROM messages",
     )
     .bind(EVERY)
