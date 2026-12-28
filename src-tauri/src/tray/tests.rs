@@ -101,7 +101,14 @@ async fn check_hidden_echo(app: &AppHandle) -> Result<(), String> {
         .ok_or("no thread")?;
     if thread.unread != 1
         || thread.last.text != "后台测试"
-        || crate::timeline::mark_read(main, db.clone(), thread.key.clone(), thread.last.id).await?
+        || crate::timeline::mark_read(
+            main,
+            db.clone(),
+            app.state::<Connection>(),
+            thread.key.clone(),
+            thread.last.id,
+        )
+        .await?
             != 0
     {
         return Err("hidden chat lost its unread marker".into());
