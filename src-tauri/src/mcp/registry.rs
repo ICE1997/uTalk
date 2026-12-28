@@ -154,6 +154,10 @@ impl Store {
         if !self.exe.is_file() {
             return Err(UNAVAILABLE.into());
         }
+        // A client would keep launching a path that disappears with the disk image.
+        if crate::settings::temporary_location(&self.exe) {
+            return Err(crate::settings::MOVE_FIRST.into());
+        }
         let mut random = Zeroizing::new([0u8; 32]);
         OsRng
             .try_fill_bytes(random.as_mut_slice())

@@ -218,28 +218,15 @@ fn same_installation(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) ->
 
 #[cfg(windows)]
 fn address(endpoint: &str) -> String {
-    format!(r"\\.\pipe\utalk.mcp.v1.{endpoint}")
+    utalk_domain::ipc::mcp_pipe(endpoint)
 }
 
-/// The desktop listens in the per-user temporary directory, which macOS
-/// creates with mode 0700. Must match `src-tauri/src/mcp/pipe/unix.rs`.
+/// Shared with the desktop listener so both always agree on the path.
 #[cfg(target_os = "macos")]
 fn address(endpoint: &str) -> String {
-    let mut buf = vec![0u8; 1024];
-    // SAFETY: the buffer is writable for its advertised length.
-    let n = unsafe {
-        libc::confstr(
-            libc::_CS_DARWIN_USER_TEMP_DIR,
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-        )
-    };
-    let dir = if n > 0 && n <= buf.len() {
-        String::from_utf8_lossy(&buf[..n - 1]).into_owned()
-    } else {
-        std::env::temp_dir().to_string_lossy().into_owned()
-    };
-    format!("{}/utalk.mcp.v1.{endpoint}.sock", dir.trim_end_matches('/'))
+    utalk_domain::ipc::mcp_socket(endpoint)
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

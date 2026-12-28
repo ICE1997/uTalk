@@ -1,5 +1,6 @@
-//! Data protection is scoped to the signed-in Windows user. Bind each kind
-//! of record to its own DPAPI optional entropy to avoid cross-use.
+//! Data protection is scoped to the signed-in OS user: DPAPI on Windows, a
+//! Keychain key on macOS. Bind each kind of record to its own purpose to
+//! avoid cross-use.
 use std::{
     io::{self, Write},
     path::Path,
@@ -109,15 +110,49 @@ pub fn crypt(input: &[u8], purpose: &[u8], seal: bool) -> io::Result<Zeroizing<V
     }
 }
 
+/// Records in the data directory sealed with the per-user protection.
+pub const SEALED: [&str; 4] = ["privacy.dat", "device.key", "echo.key", "mcp.dat"];
+
+/// Run once at startup, before any record is read or written. On macOS this
+/// loads the Keychain key, and creates one only for a data directory without
+/// sealed records: a new key could never open the existing ones, and
+/// creating it would make the loss permanent. DPAPI has no stored key.
+pub fn prepare(dir: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut existing = false;
+        for name in SEALED {
+            existing |= dir.join(name).try_exists()?;
+        }
+        keychain::allow_new(!existing);
+        keychain::master()?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = dir;
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 mod keychain {
-    use std::{io, sync::Mutex};
+    use std::{
+        io,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
     use zeroize::Zeroizing;
 
     type Key = Zeroizing<[u8; 32]>;
     // Read once per process. Creating the item is serialized so two first
     // uses can never store different keys.
     static KEY: Mutex<Option<Key>> = Mutex::new(None);
+    // Off until startup has confirmed that no sealed record exists.
+    static ALLOW_NEW: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn allow_new(allowed: bool) {
+        ALLOW_NEW.store(allowed, Ordering::SeqCst);
+    }
 
     pub(super) fn master() -> io::Result<Key> {
         let mut slot = KEY.lock().unwrap_or_else(|e| e.into_inner());
@@ -157,6 +192,15 @@ mod keychain {
             Some(bytes) if bytes.len() == 32 => key.copy_from_slice(&bytes),
             // Never replace a damaged key: that would orphan every sealed record.
             Some(_) => return Err(io::Error::other("钥匙串中的 uTalk 密钥已损坏")),
+            // Never create a key that could not open the records already on disk.
+            None if !ALLOW_NEW.load(Ordering::SeqCst) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "macOS 钥匙串中找不到 uTalk 的数据保护密钥，现有加密数据无法解密。\
+                     如果刚迁移到新 Mac 或恢复过钥匙串，请先恢复原钥匙串项目\
+                     “local.utalk.desktop”",
+                ));
+            }
             None => {
                 rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut key[..]);
                 set_generic_password(SERVICE, ACCOUNT, &key[..]).map_err(unavailable)?;

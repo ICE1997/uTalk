@@ -62,6 +62,11 @@ impl Store {
 }
 
 #[cfg(windows)]
+const BUSY: &str = "无法独占本机 MCP 管道，请检查是否已有 uTalk 在运行";
+#[cfg(not(windows))]
+const BUSY: &str = "无法独占本机 MCP 套接字，请检查是否已有 uTalk 在运行";
+
+#[cfg(windows)]
 const MCP_EXE: &str = "utalk-mcp.exe";
 #[cfg(not(windows))]
 const MCP_EXE: &str = "utalk-mcp";
@@ -109,8 +114,7 @@ impl Bridge {
         }
         #[cfg(any(windows, target_os = "macos"))]
         {
-            let handle = pipe::start(endpoint, self.store.clone())
-                .map_err(|_| "无法独占本机 MCP 管道，请检查是否已有 uTalk 在运行")?;
+            let handle = pipe::start(endpoint, self.store.clone()).map_err(|_| BUSY)?;
             *self.listener.lock().unwrap() = Some(handle);
             Ok(())
         }

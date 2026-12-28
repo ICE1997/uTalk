@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State};
@@ -40,12 +43,25 @@ struct StateData {
     locked: bool,
     last: SystemTime,
     retry: Option<SystemTime>,
+    gate: Arc<Gate>,
+}
+/// A lock-free copy of the lock state for the IPC guard, which runs for every
+/// command and must never wait behind PIN hashing or a settings write.
+/// `StateData` stays authoritative and republishes after each change.
+#[derive(Default)]
+struct Gate {
+    locked: AtomicBool,
+    minutes: AtomicU32,
+    last: AtomicU64,
 }
 pub struct Vault {
     pub device: Identity,
     pub bot: Identity,
     path: PathBuf,
     inner: Arc<Mutex<StateData>>,
+    gate: Arc<Gate>,
+    // Serializes settings writes without holding the state lock during I/O.
+    writer: Mutex<()>,
 }
 const DOMAIN: &[u8] = b"uTalk/preferences/v1";
 fn err(e: impl std::fmt::Display) -> String {
@@ -60,34 +76,41 @@ fn hash(pin: &str) -> Result<String, String> {
         .map(|hash| hash.to_string())
         .map_err(err)
 }
+fn millis(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+fn timed_out(minutes: u32, last: SystemTime) -> bool {
+    minutes != 0
+        && last
+            .elapsed()
+            .ok()
+            .is_none_or(|elapsed| elapsed >= Duration::from_secs(minutes as u64 * 60))
+}
+impl Gate {
+    fn locked(&self) -> bool {
+        if self.locked.load(SeqCst) {
+            return true;
+        }
+        let minutes = self.minutes.load(SeqCst);
+        let last = UNIX_EPOCH + Duration::from_millis(self.last.load(SeqCst));
+        timed_out(minutes, last)
+    }
+}
+const WRONG_PIN: &str = "PIN 不正确，请稍后重试";
+const RETRY_DELAY: Duration = Duration::from_secs(2);
 impl StateData {
+    fn publish(&self) {
+        self.gate.last.store(millis(self.last), SeqCst);
+        self.gate.minutes.store(self.settings.minutes, SeqCst);
+        self.gate.locked.store(self.locked, SeqCst);
+    }
     fn expired(&mut self) -> bool {
-        if self.settings.minutes != 0
-            && self.last.elapsed().ok().is_none_or(|elapsed| {
-                elapsed >= Duration::from_secs(self.settings.minutes as u64 * 60)
-            })
-        {
-            self.locked = true
+        if !self.locked && timed_out(self.settings.minutes, self.last) {
+            self.locked = true;
+            self.publish();
         }
         self.locked
-    }
-    fn verify(&mut self, pin: &str) -> Result<(), String> {
-        let Some(hash) = &self.settings.verifier else {
-            return Ok(());
-        };
-        if self.retry.is_some_and(|at| at > SystemTime::now()) {
-            return Err("请稍后重试".into());
-        }
-        if pin.len() > 12
-            || Argon2::default()
-                .verify_password(pin.as_bytes(), &PasswordHash::new(hash).map_err(err)?)
-                .is_err()
-        {
-            self.retry = Some(SystemTime::now() + Duration::from_secs(2));
-            return Err("PIN 不正确，请稍后重试".into());
-        }
-        self.retry = None;
-        Ok(())
     }
 }
 impl Vault {
@@ -99,18 +122,60 @@ impl Vault {
             Settings::default()
         };
         let locked = settings.verifier.is_some();
+        let gate = Arc::new(Gate::default());
+        let state = StateData {
+            access_epoch: 0,
+            settings,
+            locked,
+            last: SystemTime::now(),
+            retry: None,
+            gate: gate.clone(),
+        };
+        state.publish();
         Ok(Self {
             device: protection::identity(dir, "device.key")?,
             bot: protection::identity(dir, "echo.key")?,
             path,
-            inner: Arc::new(Mutex::new(StateData {
-                access_epoch: 0,
-                settings,
-                locked,
-                last: SystemTime::now(),
-                retry: None,
-            })),
+            inner: Arc::new(Mutex::new(state)),
+            gate,
+            writer: Mutex::new(()),
         })
+    }
+    /// Check a PIN without holding the state lock during Argon2. Only one
+    /// attempt can start per delay: the delay is claimed before hashing and
+    /// cleared only on success. `then` runs under the same lock as the final
+    /// check, so the verifier cannot change in between.
+    fn verify_pin<T>(
+        &self,
+        pin: &str,
+        then: impl FnOnce(&mut StateData) -> T,
+    ) -> Result<T, String> {
+        let hash = {
+            let mut state = self.inner.lock().unwrap();
+            match state.settings.verifier.clone() {
+                None => return Ok(then(&mut state)),
+                Some(_) if state.retry.is_some_and(|at| at > SystemTime::now()) => {
+                    return Err("请稍后重试".into());
+                }
+                Some(hash) => {
+                    state.retry = Some(SystemTime::now() + RETRY_DELAY);
+                    hash
+                }
+            }
+        };
+        let correct = pin.len() <= 12
+            && PasswordHash::new(&hash).is_ok_and(|parsed| {
+                Argon2::default()
+                    .verify_password(pin.as_bytes(), &parsed)
+                    .is_ok()
+            });
+        let mut state = self.inner.lock().unwrap();
+        if !correct || state.settings.verifier.as_deref() != Some(hash.as_str()) {
+            state.retry = Some(SystemTime::now() + RETRY_DELAY);
+            return Err(WRONG_PIN.into());
+        }
+        state.retry = None;
+        Ok(then(&mut state))
     }
     fn info(&self) -> Info {
         let state = self.inner.lock().unwrap();
@@ -123,16 +188,21 @@ impl Vault {
             days: s.days,
         }
     }
+    /// Settings change only here. The writer lock keeps changes ordered while
+    /// encryption and the durable write run without the state lock.
     fn change(
         &self,
-        apply: impl FnOnce(&mut StateData, &mut Settings) -> Result<(), String>,
+        apply: impl FnOnce(&mut Settings) -> Result<(), String>,
     ) -> Result<Info, String> {
-        let mut state = self.inner.lock().unwrap();
-        if state.expired() {
-            return Err("应用已锁定".into());
-        }
-        let mut settings = state.settings.clone();
-        apply(&mut state, &mut settings)?;
+        let _writer = self.writer.lock().unwrap();
+        let mut settings = {
+            let mut state = self.inner.lock().unwrap();
+            if state.expired() {
+                return Err("应用已锁定".into());
+            }
+            state.settings.clone()
+        };
+        apply(&mut settings)?;
         let bytes = Zeroizing::new(serde_json::to_vec(&settings).map_err(err)?);
         protection::save(
             &self.path,
@@ -140,9 +210,11 @@ impl Vault {
             true,
         )
         .map_err(err)?;
+        let mut state = self.inner.lock().unwrap();
         state.access_epoch = state.access_epoch.wrapping_add(1);
         state.settings = settings;
         state.last = SystemTime::now();
+        state.publish();
         drop(state);
         Ok(self.info())
     }
@@ -177,6 +249,10 @@ impl Vault {
     pub fn locked(&self) -> bool {
         self.inner.lock().unwrap().expired()
     }
+    /// The guard's view. Never waits for the state lock.
+    fn is_locked(&self) -> bool {
+        self.gate.locked()
+    }
 }
 
 type Request = tauri::ipc::Invoke<tauri::Wry>;
@@ -189,12 +265,19 @@ pub fn guard(handle: impl Fn(Request) -> bool) -> impl Fn(Request) -> bool {
         handle(invoke)
     }
 }
+// Without a vault (startup failed) nothing is permitted.
 fn permitted(invoke: &tauri::ipc::Invoke<tauri::Wry>) -> bool {
-    matches!(invoke.message.command(), "lock_status" | "unlock")
-        || !invoke.message.webview().state::<Vault>().locked()
+    let webview = invoke.message.webview();
+    let Some(vault) = webview.try_state::<Vault>() else {
+        return false;
+    };
+    matches!(invoke.message.command(), "lock_status" | "unlock") || !vault.is_locked()
 }
 #[tauri::command]
 pub fn lock_status(vault: State<'_, Vault>, active: bool, lock: bool) -> bool {
+    update_lock(&vault, active, lock)
+}
+fn update_lock(vault: &Vault, active: bool, lock: bool) -> bool {
     let mut state = vault.inner.lock().unwrap();
     if lock && state.settings.minutes > 0 {
         state.locked = true
@@ -202,18 +285,20 @@ pub fn lock_status(vault: State<'_, Vault>, active: bool, lock: bool) -> bool {
     if active && !state.expired() {
         state.last = SystemTime::now()
     }
-    state.expired()
+    let locked = state.expired();
+    state.publish();
+    locked
 }
 #[tauri::command]
 pub async fn unlock(app: tauri::AppHandle, pin: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        let vault = app.state::<Vault>();
-        let mut state = vault.inner.lock().unwrap();
-        state.verify(&Zeroizing::new(pin))?;
-        state.last = SystemTime::now();
-        state.access_epoch = state.access_epoch.wrapping_add(1);
-        state.locked = false;
-        Ok(())
+        app.state::<Vault>()
+            .verify_pin(&Zeroizing::new(pin), |state| {
+                state.last = SystemTime::now();
+                state.access_epoch = state.access_epoch.wrapping_add(1);
+                state.locked = false;
+                state.publish();
+            })
     })
     .await
     .map_err(err)?
@@ -237,13 +322,30 @@ pub async fn set_privacy(
     tokio::task::spawn_blocking(move || {
         let current = Zeroizing::new(current);
         let pin = Zeroizing::new(pin);
-        app.state::<Vault>().change(|state, s| {
-            if minutes != s.minutes || !pin.is_empty() {
-                state.verify(&current)?;
+        let vault = app.state::<Vault>();
+        // Argon2 runs outside every lock; the change re-checks what it relied on.
+        let (before, protected) = {
+            let state = vault.inner.lock().unwrap();
+            (state.settings.minutes, state.settings.verifier.is_some())
+        };
+        let needs_pin = minutes != before || !pin.is_empty();
+        if needs_pin {
+            vault.verify_pin(&current, |_| ())?;
+        }
+        let verifier = if needs_pin && minutes != 0 && (!protected || !pin.is_empty()) {
+            Some(hash(&pin)?)
+        } else {
+            None
+        };
+        vault.change(|s| {
+            if s.minutes != before || s.verifier.is_some() != protected {
+                return Err("隐私设置已变化，请重试".into());
+            }
+            if needs_pin {
                 if minutes == 0 {
                     s.verifier = None
-                } else if s.verifier.is_none() || !pin.is_empty() {
-                    s.verifier = Some(hash(&pin)?)
+                } else if let Some(verifier) = verifier {
+                    s.verifier = Some(verifier)
                 }
             }
             s.minutes = minutes;
@@ -264,7 +366,7 @@ pub async fn device_action(
     confirm: String,
 ) -> Result<Info, String> {
     let slot = state.lock().await;
-    let info = vault.change(|_, s| {
+    let info = vault.change(|s| {
         let same = |p: &Peer| {
             if p.fingerprint.is_some() {
                 p.fingerprint == peer.fingerprint
@@ -320,26 +422,61 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let v = Vault::open(dir.path()).unwrap();
         assert!(hash("short").is_err());
-        v.change(|_, s| {
+        v.change(|s| {
             s.minutes = 1;
             s.verifier = Some(hash("482893")?);
             Ok(())
         })
         .unwrap();
         assert!(!v.locked());
+        assert!(!v.is_locked());
         let read = v.mcp_access();
         let idle = v.inner.lock().unwrap().last;
         assert!(read().is_some());
         assert_eq!(v.inner.lock().unwrap().last, idle);
-        v.inner.lock().unwrap().last -= Duration::from_secs(62);
+        {
+            let mut state = v.inner.lock().unwrap();
+            state.last -= Duration::from_secs(62);
+            state.publish();
+        }
+        // The guard sees the idle timeout without anything taking the lock.
+        assert!(v.is_locked());
         assert!(read().is_none());
         assert!(v.locked());
         let reopened = Vault::open(dir.path()).unwrap();
         assert!(reopened.locked());
-        let mut s = reopened.inner.lock().unwrap();
-        assert!(s.verify("000000").is_err());
-        assert!(s.verify("482893").is_err());
-        s.retry = None;
-        s.verify("482893").unwrap()
+        assert!(reopened.is_locked());
+        assert!(reopened.verify_pin("000000", |_| ()).is_err());
+        assert!(reopened.verify_pin("482893", |_| ()).is_err());
+        reopened.inner.lock().unwrap().retry = None;
+        reopened.verify_pin("482893", |_| ()).unwrap();
+    }
+
+    #[test]
+    fn guard_state_does_not_wait_for_the_vault_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        assert!(!v.is_locked());
+        let held = v.inner.lock().unwrap();
+        // A PIN check or settings write holding the lock must not block IPC.
+        assert!(!v.is_locked());
+        drop(held);
+        update_lock(&v, false, true);
+        assert!(!v.is_locked(), "lock without a timeout is ignored");
+        v.change(|s| {
+            s.minutes = 5;
+            s.verifier = Some(hash("482893")?);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!v.is_locked());
+        update_lock(&v, false, true);
+        assert!(v.is_locked());
+        v.verify_pin("482893", |state| {
+            state.locked = false;
+            state.publish();
+        })
+        .unwrap();
+        assert!(!v.is_locked());
     }
 }

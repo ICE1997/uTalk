@@ -36,7 +36,7 @@ pub(super) fn available(dir: &Path) -> io::Result<u64> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn available(_: &Path) -> io::Result<u64> {
-    Err(io::Error::other("此构建不支持 Windows 本机备份"))
+    Err(io::Error::other("此构建不支持本机备份"))
 }
 
 fn require(location: &str, free: u64, needed: u64) -> io::Result<()> {

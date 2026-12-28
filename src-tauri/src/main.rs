@@ -23,14 +23,74 @@ mod timeline;
 mod tray;
 
 use session::{Connection, Session, SessionMode, node, shutdown, start_session};
+use std::path::Path;
 use tauri::Manager;
 use utalk_storage::History;
+
+/// Placement only. The Windows build draws its own title bar, so restoring
+/// decorations would bring back the native frame; restoring visibility would
+/// start hidden after quitting from the tray.
+fn window_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    StateFlags::all() - StateFlags::DECORATIONS - StateFlags::VISIBLE
+}
+
+/// Open local storage. Each failure carries a message for the user.
+fn open_data(dir: &Path) -> Result<(History, security::Vault), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建数据文件夹。{e}"))?;
+    let db = tauri::async_runtime::block_on(History::open(&dir.join("history.sqlite3")))
+        .map_err(|e| {
+            format!("无法打开聊天记录（history.sqlite3）。{e}\n请确认磁盘空间充足，且没有其他程序占用该文件。")
+        })?;
+    let vault = protection::prepare(dir)
+        .and_then(|()| security::Vault::open(dir))
+        .map_err(|e| {
+            format!(
+                "无法读取本机加密数据。{e}\n\n\
+                 若确认无法恢复，可退出 uTalk，将数据文件夹中的 {} 移到其他位置后重新打开，\
+                 uTalk 会以新设备身份启动。聊天记录会保留，但信任的设备、隐私设置和 MCP 授权需要重新设置。\
+                 uTalk 不会自动删除这些文件。",
+                protection::SEALED.join("、")
+            )
+        })?;
+    tauri::async_runtime::block_on(vault.cleanup(&db))
+        .map_err(|e| format!("无法清理过期聊天记录。{e}"))?;
+    Ok((db, vault))
+}
+
+/// Report a storage failure natively instead of aborting without a message.
+/// Nothing is deleted; the user may open the data folder before quitting.
+fn startup_failed(app: &tauri::AppHandle, dir: &Path, reason: String) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    eprintln!("uTalk 启动失败：{reason}");
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
+    let handle = app.clone();
+    let folder = dir.to_path_buf();
+    app.dialog()
+        .message(format!("{reason}\n\n数据文件夹：{}", dir.display()))
+        .title("uTalk 无法启动")
+        .kind(MessageDialogKind::Error)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "打开数据文件夹".into(),
+            "退出".into(),
+        ))
+        .show(move |open| {
+            if open {
+                let _ = tauri_plugin_opener::reveal_item_in_dir(&folder);
+            }
+            handle.exit(1);
+        });
+}
 
 fn main() {
     let builder = tauri::Builder::default();
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            tray::show(app)
+            if app.try_state::<security::Vault>().is_some() {
+                tray::show(app)
+            }
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -39,7 +99,11 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(window_flags())
+                .build(),
+        )
         .manage(tray::Tray::default())
         .manage(Connection::default())
         .manage(selection::DropSlot::default())
@@ -49,10 +113,13 @@ fn main() {
         })
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
-            std::fs::create_dir_all(&dir)?;
-            let db = tauri::async_runtime::block_on(History::open(&dir.join("history.sqlite3")))?;
-            let vault = security::Vault::open(&dir)?;
-            tauri::async_runtime::block_on(vault.cleanup(&db)).map_err(std::io::Error::other)?;
+            let (db, vault) = match open_data(&dir) {
+                Ok(opened) => opened,
+                Err(reason) => {
+                    startup_failed(app.handle(), &dir, reason);
+                    return Ok(());
+                }
+            };
             app.manage(tauri::async_runtime::block_on(async {
                 mcp::Bridge::open(&dir, db.clone(), &vault)
             }));
@@ -167,19 +234,31 @@ fn main() {
             files::reveal
         ]))
         .build(tauri::generate_context!())
-        .expect("uTalk 启动失败")
+        .unwrap_or_else(|e| {
+            // Storage failures are shown in a dialog from setup. What is left
+            // (no data directory, no tray) has no app to show one with.
+            eprintln!("uTalk 启动失败：{e}");
+            std::process::exit(1)
+        })
         .run(|app, event| {
             // A menu exit never closes the window; keep its last placement.
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
-                use tauri_plugin_window_state::{AppHandleExt, StateFlags};
-                let _ = app.save_window_state(StateFlags::all());
+                use tauri_plugin_window_state::AppHandleExt;
+                let _ = app.save_window_state(window_flags());
             }
+            // Without a vault, startup failed and only the error dialog is shown.
+            let ready = app.try_state::<security::Vault>().is_some();
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
+            if let tauri::RunEvent::Reopen { .. } = event
+                && ready
+            {
                 tray::reopen(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 tray::remove(app);
+                if !ready {
+                    return;
+                }
                 app.state::<mcp::Bridge>().shutdown();
                 tauri::async_runtime::block_on(async {
                     let _ = shutdown(&app.state::<Connection>()).await;

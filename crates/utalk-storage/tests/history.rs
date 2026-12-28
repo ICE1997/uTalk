@@ -2362,3 +2362,62 @@ async fn only_confirmed_interruptions_rearm_automatic_attachments() {
         }
     }
 }
+
+/// Databases created before deadlines existed have an `outbox` table without
+/// `expires`. Opening one must add the column and keep queued rows.
+#[tokio::test]
+async fn outbox_without_deadline_column_is_upgraded_in_place() {
+    use sqlx::Connection;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old-outbox.db");
+    History::open(&path).await.unwrap().close().await;
+    let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+    let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
+    // Reconstruct the pre-deadline table exactly as the old schema created it.
+    sqlx::raw_sql(
+        "PRAGMA foreign_keys=OFF;
+         DROP TRIGGER IF EXISTS trim_expired_outbox;
+         DROP INDEX IF EXISTS outbox_deadlines;
+         DROP INDEX IF EXISTS queued_for;
+         DROP TABLE outbox;
+         CREATE TABLE outbox (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          thread TEXT NOT NULL,
+          identity TEXT NOT NULL,
+          body TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'waiting'
+         );
+         CREATE INDEX queued_for ON outbox(thread,identity,state,id);
+         INSERT INTO outbox(thread,identity,body) VALUES('ipmsg:old','content:old','旧的待发文字');",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let column: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name='expires')",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(!column);
+    conn.close().await.unwrap();
+
+    let db = History::open(&path).await.unwrap();
+    let rows = db.queued_texts("ipmsg:old").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].body, "旧的待发文字");
+    assert_eq!(rows[0].state, "waiting");
+    assert_eq!(rows[0].expires, None);
+    db.close().await;
+    let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
+    let index: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='outbox_deadlines')",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(index);
+    conn.close().await.unwrap();
+    // A second open must not try to add the column again.
+    History::open(&path).await.unwrap().close().await;
+}

@@ -4,6 +4,7 @@ mod delivery;
 mod event;
 pub mod folder;
 mod group;
+pub mod ipc;
 mod settings;
 pub use delivery::{FileSnapshot, GroupPlan, GroupTarget};
 pub use event::Event;

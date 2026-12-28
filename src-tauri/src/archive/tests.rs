@@ -23,12 +23,18 @@ async fn db_in(dir: &Path) -> History {
 }
 
 #[tokio::test]
-async fn encrypted_snapshot_refuses_overwrite_and_corruption() {
+async fn encrypted_snapshot_replaces_confirmed_files_and_refuses_corruption() {
     let dir = tempfile::tempdir().unwrap();
     let db = db_in(dir.path()).await;
     let path = dir.path().join("a.utbackup");
+    std::fs::write(&path, b"older backup").unwrap();
+    // The save panel already confirmed the overwrite.
     snapshot(&db, path.clone(), |_, _| {}).await.unwrap();
-    assert!(snapshot(&db, path.clone(), |_, _| {}).await.is_err());
+    snapshot(&db, path.clone(), |_, _| {}).await.unwrap();
+    let folder = dir.path().join("folder.utbackup");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(snapshot(&db, folder.clone(), |_, _| {}).await.is_err());
+    assert!(folder.is_dir());
     let expected = db.backup().await.unwrap();
     db.expire_before(i64::MAX).await.unwrap();
     let mut progress = Vec::new();

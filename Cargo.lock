@@ -5460,6 +5460,7 @@ dependencies = [
 name = "utalk-domain"
 version = "1.8.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
 ]
@@ -5474,6 +5475,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "utalk-domain",
  "windows-sys 0.61.2",
  "zeroize",
 ]

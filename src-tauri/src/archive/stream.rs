@@ -16,7 +16,11 @@ const LEGACY_PURPOSE: &[u8] = b"uTalk/archive/v1";
 const MAX_SEALED: usize = MAX_BLOCK + 64 * 1024;
 
 fn invalid() -> io::Error {
-    io::Error::other("无法打开备份，请检查文件完整性及 Windows 账户")
+    #[cfg(windows)]
+    const ACCOUNT: &str = "Windows 账户";
+    #[cfg(not(windows))]
+    const ACCOUNT: &str = "macOS 账户";
+    io::Error::other(format!("无法打开备份，请检查文件完整性及{ACCOUNT}"))
 }
 
 fn purpose(id: &[u8; 16], index: u64) -> Vec<u8> {
@@ -51,10 +55,18 @@ pub(super) async fn save(
     available: impl FnOnce(&Path) -> io::Result<u64>,
 ) -> Result<(), Error> {
     use Error::ArchiveIo;
-    if path.try_exists().map_err(ArchiveIo)? {
-        return Err(ArchiveIo(io::Error::other(
-            "备份文件已存在，请选择新文件名",
-        )));
+    // The native save panel has already confirmed replacing an existing file.
+    // Never replace anything but a regular file, and only once the new archive
+    // is complete, so a failed backup leaves the old one intact.
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(ArchiveIo(io::Error::other(
+                "无法覆盖该位置，请选择新文件名",
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ArchiveIo(e)),
     }
     let dir = path.parent().ok_or_else(|| ArchiveIo(invalid()))?;
     let mut file = NamedTempFile::new_in(dir).map_err(ArchiveIo)?;
@@ -86,8 +98,7 @@ pub(super) async fn save(
     })
     .await?;
     file.as_file().sync_all().map_err(ArchiveIo)?;
-    file.persist_noclobber(path)
-        .map_err(|e| ArchiveIo(e.error))?;
+    file.persist(path).map_err(|e| ArchiveIo(e.error))?;
     Ok(())
 }
 

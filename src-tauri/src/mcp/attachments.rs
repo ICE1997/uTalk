@@ -119,6 +119,11 @@ fn protected(path: &Path) -> bool {
             matches!(
                 part,
                 "local.utalk.desktop"
+                    // MCP clients keep uTalk access keys, logs and their own credentials here.
+                    | ".codex"
+                    | ".claude"
+                    | ".cursor"
+                    | ".codeium"
                     | ".ssh"
                     | ".gnupg"
                     | ".aws"
@@ -147,7 +152,11 @@ fn protected(path: &Path) -> bool {
             | "id_ed25519"
             | "id_dsa"
             | "auth.json"
+            | "claude_desktop_config.json"
+            | ".mcp.json"
+            | "mcp_config.json"
     ) || name.starts_with("history.sqlite3-")
+        || name.starts_with(".claude.json")
         || name.starts_with(".env.")
         || name.rsplit_once('.').is_some_and(|(_, ext)| {
             matches!(ext, "key" | "pem" | "ppk" | "p12" | "pfx" | "kdbx" | "jks")
@@ -155,9 +164,14 @@ fn protected(path: &Path) -> bool {
     {
         return true;
     }
+    let parent = path.rsplit_once('\\').map_or("", |(p, _)| p);
+    // Editor-level MCP configuration (VS Code, its forks and workspaces) can
+    // contain a live uTalk access key.
+    if name == "mcp.json" || name.starts_with("mcp.json.") {
+        return parent.ends_with(r"\.vscode") || parent.ends_with(r"\user");
+    }
     // Codex configuration can contain a live uTalk access key.
     if name == "config.toml" || name.starts_with("config.toml.") {
-        let parent = path.rsplit_once('\\').map_or("", |(p, _)| p);
         return parent.ends_with(r"\.codex")
             || std::env::var("CODEX_HOME").is_ok_and(|home| {
                 home.replace('/', "\\")
@@ -167,6 +181,45 @@ fn protected(path: &Path) -> bool {
             });
     }
     false
+}
+
+/// The environment variable that carries a uTalk access key in every client
+/// configuration the desktop generates.
+const TOKEN_VAR: &str = "UTALK_MCP_TOKEN";
+
+/// Finds the access-key variable name, in UTF-8 or UTF-16LE, across chunk
+/// boundaries. A file that names it may hold a live key and is never sent.
+#[derive(Default)]
+struct TokenScan {
+    tail: Vec<u8>,
+    found: bool,
+}
+impl TokenScan {
+    fn needles() -> [Vec<u8>; 2] {
+        [
+            TOKEN_VAR.as_bytes().to_vec(),
+            TOKEN_VAR
+                .encode_utf16()
+                .flat_map(|u| u.to_le_bytes())
+                .collect(),
+        ]
+    }
+
+    fn feed(&mut self, chunk: &[u8]) {
+        if self.found {
+            return;
+        }
+        let needles = Self::needles();
+        let longest = needles.iter().map(Vec::len).max().unwrap_or(0);
+        let mut joined = std::mem::take(&mut self.tail);
+        joined.extend_from_slice(chunk);
+        self.found = joined
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b == b'U' && needles.iter().any(|n| joined[i..].starts_with(n)));
+        let keep = joined.len().min(longest - 1);
+        self.tail = joined.split_off(joined.len() - keep);
+    }
 }
 
 enum Target<'a> {
@@ -546,10 +599,12 @@ impl Verified {
             return None;
         }
         let mut hasher = Sha256::new();
+        let mut scan = TokenScan::default();
         if image {
             let mut data = vec![0; stamp.size as usize];
             self.file.read_exact(&mut data).ok()?;
             hasher.update(&data);
+            scan.feed(&data);
             let ext = self.path.extension()?.to_str()?.to_ascii_lowercase();
             if !matches!(
                 (preview_type(&data)?, ext.as_str()),
@@ -564,8 +619,12 @@ impl Verified {
                 let n = left.min(buf.len() as u64) as usize;
                 self.file.read_exact(&mut buf[..n]).ok()?;
                 hasher.update(&buf[..n]);
+                scan.feed(&buf[..n]);
                 left -= n as u64;
             }
+        }
+        if scan.found {
+            return None;
         }
         if self.file.read(&mut [0]).ok()? != 0 || local::stamp(&self.file)? != stamp {
             return None;

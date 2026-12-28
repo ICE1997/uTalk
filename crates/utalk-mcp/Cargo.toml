@@ -10,6 +10,7 @@ rmcp = { version = "3.17.0", default-features = false, features = ["server", "tr
 serde.workspace = true
 serde_json = "1"
 tokio.workspace = true
+utalk-domain.workspace = true
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]

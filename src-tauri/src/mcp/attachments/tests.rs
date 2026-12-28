@@ -120,6 +120,15 @@ async fn local_data_and_known_credentials_are_never_sent() {
         ".aws/credentials",
         ".CoDeX/CONFIG.toml",
         ".codex/auth.json",
+        ".codex/sessions/rollout.jsonl",
+        "Claude/claude_desktop_config.json",
+        ".claude.json",
+        ".claude/settings.json",
+        ".cursor/mcp.json",
+        ".vscode/mcp.json",
+        "Code/User/mcp.json",
+        ".codeium/windsurf/mcp_config.json",
+        "project/.mcp.json",
         "local.utalk.desktop/images/photo.png",
         "privacy.dat",
         ".env.development",
@@ -344,5 +353,43 @@ async fn only_bounded_verified_raster_images_can_be_sent() {
         Attachment::inspect(Some(&root), "real.PNG", "image")
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn files_naming_the_access_key_variable_are_never_sent() {
+    let (_dir, root) = fixture();
+    let utf16: Vec<u8> = "{\"env\":{\"UTALK_MCP_TOKEN\":\"x\"}}"
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    // Straddle the 256 KiB read chunk so the scan must carry state across reads.
+    let mut split = vec![b' '; 256 * 1024 - 7];
+    split.extend_from_slice(b"UTALK_MCP_TOKEN=abc");
+    for (name, bytes) in [
+        (
+            "notes.json",
+            br#"{"env":{"UTALK_MCP_TOKEN":"00"}}"#.to_vec(),
+        ),
+        ("utf16.json", utf16),
+        ("large.txt", split),
+    ] {
+        fs::write(root.path.join(name), &bytes).unwrap();
+        assert!(
+            Attachment::inspect(Some(&root), name, "file")
+                .await
+                .is_err(),
+            "{name}"
+        );
+    }
+    fs::write(
+        root.path.join("plain.json"),
+        br#"{"env":{"UTALK_MCP":"1"}}"#,
+    )
+    .unwrap();
+    assert!(
+        Attachment::inspect(Some(&root), "plain.json", "file")
+            .await
+            .is_ok()
     );
 }

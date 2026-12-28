@@ -158,6 +158,30 @@ mod legacy {
     }
 }
 
+/// Shown when uTalk runs from a location macOS will not keep.
+pub const MOVE_FIRST: &str = "请先把 uTalk 拖到“应用程序”文件夹再启用";
+
+/// macOS runs an app opened from a disk image, or a quarantined download that
+/// was never moved, from a mounted volume or a randomized read-only copy.
+/// Launch at login or an MCP client configuration registered with that path
+/// stops working once the image is ejected or the copy is discarded.
+pub fn temporary_location(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let path = path.to_string_lossy();
+        path.starts_with("/Volumes/") || path.contains("/AppTranslocation/")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn running_from_temporary_location() -> bool {
+    std::env::current_exe().is_ok_and(|exe| temporary_location(&exe))
+}
+
 /// Called once during setup, before the tray reads the preferences.
 pub fn startup(app: &AppHandle) {
     #[cfg(windows)]
@@ -174,8 +198,9 @@ pub fn startup(app: &AppHandle) {
     }
     // Re-register at the current location, so moving the program keeps
     // launch at login working instead of pointing at the old path.
+    // Never replace a working entry with a temporary path.
     let launcher = app.autolaunch();
-    if launcher.is_enabled().unwrap_or(false) {
+    if !running_from_temporary_location() && launcher.is_enabled().unwrap_or(false) {
         let _ = launcher.enable();
     }
 }
@@ -194,6 +219,9 @@ fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> Result<Settings, S
     match setting {
         Setting::Autostart => {
             let launcher = app.autolaunch();
+            if enabled && running_from_temporary_location() {
+                return Err(MOVE_FIRST.into());
+            }
             if enabled {
                 launcher.enable()
             } else {
@@ -250,5 +278,23 @@ mod tests {
             serde_json::from_str::<Prefs>("{}").unwrap(),
             Prefs::default()
         );
+    }
+
+    #[test]
+    fn disk_images_and_translocated_copies_are_temporary_on_macos() {
+        use std::path::Path;
+        let temporary = [
+            "/Volumes/uTalk/uTalk.app/Contents/MacOS/uTalk",
+            "/private/var/folders/x/AppTranslocation/1234/d/uTalk.app/Contents/MacOS/uTalk",
+        ];
+        for path in temporary {
+            assert_eq!(
+                temporary_location(Path::new(path)),
+                cfg!(target_os = "macos")
+            );
+        }
+        assert!(!temporary_location(Path::new(
+            "/Applications/uTalk.app/Contents/MacOS/uTalk"
+        )));
     }
 }

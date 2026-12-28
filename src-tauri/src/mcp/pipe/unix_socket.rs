@@ -1,7 +1,7 @@
 //! Per-installation macOS IPC. The socket lives in the per-user temporary
 //! directory (mode 0700) with mode 0600, and every peer must run as the
 //! current user, independently of the per-client capability.
-use super::{Store, WORKERS};
+use super::{Backoff, Store, WORKERS};
 use std::{
     io,
     os::unix::fs::{FileTypeExt, PermissionsExt},
@@ -32,23 +32,9 @@ impl Client {
     }
 }
 
-/// Must match `crates/utalk-mcp/src/bridge.rs`.
+/// The path is shared with `utalk-mcp` through `utalk_domain::ipc`.
 pub(crate) fn address(endpoint: &str) -> io::Result<PathBuf> {
-    let mut buf = vec![0u8; 1024];
-    // SAFETY: the buffer is writable for its advertised length.
-    let n = unsafe {
-        libc::confstr(
-            libc::_CS_DARWIN_USER_TEMP_DIR,
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-        )
-    };
-    let dir = if n > 0 && n <= buf.len() {
-        PathBuf::from(String::from_utf8_lossy(&buf[..n - 1]).into_owned())
-    } else {
-        std::env::temp_dir()
-    };
-    let path = dir.join(format!("utalk.mcp.v1.{endpoint}.sock"));
+    let path = utalk_domain::ipc::mcp_socket(endpoint);
     // sockaddr_un.sun_path holds 104 bytes including the terminator.
     if path.as_os_str().len() >= 104 {
         return Err(io::Error::other("临时目录路径过长，无法创建 MCP 套接字"));
@@ -82,6 +68,25 @@ impl Drop for Cleanup {
     }
 }
 
+/// Errors that concern one connection or momentary resource exhaustion. The
+/// listening socket stays valid, so they must never disable MCP.
+fn transient(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::OutOfMemory
+    ) || e.raw_os_error().is_some_and(|code| {
+        matches!(
+            code,
+            libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM | libc::EPROTO | libc::EINTR
+        )
+    })
+}
+
 pub(crate) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<()>> {
     let path = address(endpoint)?;
     let listener = bind(&path)?;
@@ -91,13 +96,22 @@ pub(crate) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<
         let _cleanup = Cleanup(path);
         let mut workers = JoinSet::new();
         let attachments = Arc::new(Semaphore::new(WORKERS / 2));
+        let mut backoff = Backoff::new();
         loop {
             while workers.try_join_next().is_some() {}
             if workers.len() >= WORKERS {
                 workers.join_next().await;
             }
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
+            let stream = match listener.accept().await {
+                Ok((stream, _)) => {
+                    backoff.reset();
+                    stream
+                }
+                Err(e) if transient(&e) => {
+                    backoff.wait().await;
+                    continue;
+                }
+                Err(_) => break,
             };
             if !stream.peer_cred().is_ok_and(|c| c.uid() == me) {
                 continue;
@@ -141,6 +155,21 @@ mod tests {
             bind(&other).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
+    }
+
+    #[test]
+    fn descriptor_exhaustion_and_aborted_handshakes_are_retried() {
+        for code in [
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::ECONNABORTED,
+            libc::EINTR,
+            libc::EAGAIN,
+        ] {
+            assert!(transient(&io::Error::from_raw_os_error(code)), "{code}");
+        }
+        assert!(!transient(&io::Error::from_raw_os_error(libc::EBADF)));
+        assert!(!transient(&io::Error::from_raw_os_error(libc::EINVAL)));
     }
 
     #[test]

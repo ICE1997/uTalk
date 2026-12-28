@@ -38,6 +38,34 @@ fn register(client: Option<Client>, store: &Store, req: &query::Request) -> Resu
 
 const WORKERS: usize = 8;
 
+/// Delay before retrying after a listener error that does not invalidate the
+/// endpoint, such as running out of descriptors. Doubles up to 2 s.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+struct Backoff(Duration);
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+impl Backoff {
+    const FIRST: Duration = Duration::from_millis(100);
+    const MAX: Duration = Duration::from_secs(2);
+
+    fn new() -> Self {
+        Self(Self::FIRST)
+    }
+
+    fn reset(&mut self) {
+        self.0 = Self::FIRST;
+    }
+
+    fn next(&mut self) -> Duration {
+        let delay = self.0;
+        self.0 = (self.0 * 2).min(Self::MAX);
+        delay
+    }
+
+    async fn wait(&mut self) {
+        tokio::time::sleep(self.next()).await;
+    }
+}
+
 // At most half the connections can wait for file hashing or subscriptions. The desktop
 // separately limits blocking file reads, including any still finishing on timeout.
 fn reserve<'a>(slots: &'a Semaphore, tool: &str) -> Result<Option<SemaphorePermit<'a>>, String> {
@@ -111,6 +139,16 @@ async fn respond(
     bytes.push(b'\n');
     pipe.write_all(&bytes).await?;
     pipe.flush().await
+}
+
+#[test]
+fn backoff_doubles_and_is_capped() {
+    let mut b = Backoff::new();
+    for expected in [100, 200, 400, 800, 1600, 2000, 2000] {
+        assert_eq!(b.next(), Duration::from_millis(expected));
+    }
+    b.reset();
+    assert_eq!(b.next(), Backoff::FIRST);
 }
 
 #[test]

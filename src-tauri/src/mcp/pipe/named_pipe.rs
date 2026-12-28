@@ -1,6 +1,6 @@
 //! Per-installation Windows IPC. Reject remote opens and grant only the
 //! current Windows user access, independently of the per-client capability.
-use super::{Store, WORKERS};
+use super::{Backoff, Store, WORKERS};
 use std::sync::Arc;
 use std::{
     io,
@@ -122,25 +122,37 @@ fn server(name: &str, sddl: &[u16], first: bool) -> io::Result<NamedPipeServer> 
 }
 
 pub(crate) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<()>> {
-    let name = format!(r"\\.\pipe\utalk.mcp.v1.{endpoint}");
+    let name = utalk_domain::ipc::mcp_pipe(endpoint);
     let acl = descriptor()?;
     let mut listener = server(&name, &acl, true)?;
+    // The first instance already owns the name. Later failures concern one
+    // client (for example one that closed before the handshake) or momentary
+    // resource exhaustion, so retry with a backoff instead of disabling MCP.
     Ok(tokio::spawn(async move {
         let mut workers = JoinSet::new();
         let attachments = Arc::new(Semaphore::new(WORKERS / 2));
+        let mut backoff = Backoff::new();
         loop {
             while workers.try_join_next().is_some() {}
             if workers.len() >= WORKERS {
                 workers.join_next().await;
             }
-            if listener.connect().await.is_err() {
-                break;
-            }
+            let connected = listener.connect().await.is_ok();
             // Reserve a new instance before releasing the previous one.
-            let Ok(next) = server(&name, &acl, false) else {
-                break;
+            let next = loop {
+                match server(&name, &acl, false) {
+                    Ok(next) => break next,
+                    Err(_) => backoff.wait().await,
+                }
             };
             let client = std::mem::replace(&mut listener, next);
+            if !connected {
+                // Drop the broken instance and keep serving on the new one.
+                drop(client);
+                backoff.wait().await;
+                continue;
+            }
+            backoff.reset();
             let who = Client::from_pipe(&client);
             let owner = store.clone();
             let slots = attachments.clone();
@@ -148,7 +160,5 @@ pub(crate) fn start(endpoint: &str, store: Arc<Store>) -> io::Result<JoinHandle<
                 let _ = super::exchange(client, who, &owner, &slots).await;
             });
         }
-        let mut live = store.live.lock().unwrap();
-        store.failed(&mut live, "MCP 管道已断开，请重新启用".into());
     }))
 }
