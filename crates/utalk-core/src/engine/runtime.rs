@@ -1,6 +1,6 @@
 //! Bounded maintenance and per-socket deadlines, driven by one select loop.
 use super::{Engine, Request};
-use crate::{Addr, Event, REFRESH, Result, Stage};
+use crate::{Addr, Event, REFRESH, Result, Stage, net_errors::datagram_dropped};
 use std::{io, net::SocketAddr, ops::ControlFlow, sync::atomic::Ordering, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream, UdpSocket},
@@ -71,8 +71,11 @@ impl Engine {
                 Some(Ok(job)) = self.security.jobs.join_next(), if !self.security.jobs.is_empty() => {
                     self.secure_job(job).await;
                 }
-                Some(Ok(job)) = self.pool.jobs.join_next(), if !self.pool.jobs.is_empty() => {
-                    self.job(job).await;
+                Some(done) = self.pool.jobs.join_next(), if !self.pool.jobs.is_empty() => {
+                    match done {
+                        Ok(job) => self.job(job).await,
+                        Err(error) => self.job_lost(error),
+                    }
                 }
                 result = read_udp(native_socket, &mut native_buf, None) => {
                     self.native_datagram(result, &native_buf).await;
@@ -101,14 +104,18 @@ impl Engine {
     async fn native_datagram(&mut self, result: Datagram, buf: &[u8]) {
         match result {
             Ok((n, SocketAddr::V4(from))) => self.observe_nwt(from, &buf[..n]).await,
-            Err(e) if e.kind() != io::ErrorKind::ConnectionReset => self.discovery_failed(),
+            // One unreachable peer or an over-length datagram loses only that datagram.
+            Err(e) if !datagram_dropped(&e) => self.discovery_failed(),
             _ => {}
         }
     }
 
     async fn ipmsg_datagram(&mut self, result: Datagram, buf: &[u8]) -> Option<Instant> {
         match result {
-            Ok((n, SocketAddr::V4(addr))) if self.discovery.valid_sender(addr) => {
+            Ok((n, SocketAddr::V4(addr)))
+                if self.discovery.valid_sender(addr)
+                    && self.discovery.admits(addr, &self.cfg.targets) =>
+            {
                 if let Ok(packet) = self.codec.decode(&buf[..n])
                     && let Err(e) = self.receive(addr, packet, false).await
                 {
@@ -117,7 +124,7 @@ impl Engine {
                     });
                 }
             }
-            Err(e) if e.kind() != io::ErrorKind::ConnectionReset => {
+            Err(e) if !datagram_dropped(&e) => {
                 if !self.faulty.swap(true, Ordering::Relaxed) {
                     (self.emit)(Event::Warning {
                         detail: e.to_string(),
@@ -187,7 +194,11 @@ impl Engine {
         self.terminate(|_| true, Stage::Cancelled);
         self.security.jobs.shutdown().await;
         self.pool.jobs.shutdown().await;
-        self.announce(Body::Exit).await
+        let result = self.announce(Body::Exit).await;
+        if let Some(native) = self.discovery.native.take() {
+            native.close().await;
+        }
+        result
     }
 }
 

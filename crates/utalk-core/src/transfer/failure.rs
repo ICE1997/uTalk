@@ -24,10 +24,8 @@ pub(super) fn classify(error: &io::Error) -> TransferFailure {
         io::ErrorKind::StorageFull => TransferFailure::StorageFull,
         io::ErrorKind::PermissionDenied => TransferFailure::PermissionDenied,
         io::ErrorKind::NotFound => TransferFailure::NotFound,
-        io::ErrorKind::ConnectionReset
-        | io::ErrorKind::ConnectionAborted
-        | io::ErrorKind::BrokenPipe => TransferFailure::Disconnected,
         io::ErrorKind::TimedOut => TransferFailure::TimedOut,
+        _ if crate::net_errors::is_disconnect(error) => TransferFailure::Disconnected,
         _ => TransferFailure::Other,
     }
 }
@@ -63,6 +61,15 @@ mod tests {
                 TransferFailure::Other
             );
         }
+    }
+
+    #[test]
+    fn macos_host_down_is_a_retryable_disconnect() {
+        #[cfg(target_os = "macos")]
+        let error = io::Error::from_raw_os_error(64); // EHOSTDOWN
+        #[cfg(not(target_os = "macos"))]
+        let error = io::Error::from(io::ErrorKind::NetworkDown);
+        assert_eq!(classify(&error), TransferFailure::Disconnected);
     }
 
     #[test]

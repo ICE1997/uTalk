@@ -1,6 +1,9 @@
 //! The ENet host lives on one thread. Both queues are bounded, and shutdown
 //! never waits for the engine to drain its event queue.
 use super::nwt_codec::{self as codec, Payload, Session};
+use crate::net_errors::datagram_dropped;
+#[cfg(test)]
+use crate::net_errors::transient;
 use crate::{Addr, Error, MAX_PEERS, OwnCard, Result, Signal, diagnostics};
 #[cfg(test)]
 use crate::{
@@ -15,7 +18,7 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -71,32 +74,43 @@ pub(super) struct Worker {
     answers: mpsc::Receiver<NativeEvent>,
     pub active: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
+    // Why the ENet thread stopped on its own. Read after the event queue closes.
+    exit: Arc<Mutex<Option<String>>>,
 }
 impl Worker {
     pub async fn start(settings: Settings) -> io::Result<Self> {
         let socket = Socket::bind((settings.bind, TRANSPORT))?;
         let (requests, rx) = pipe::sync_channel(512);
         let (tx, answers) = mpsc::channel(256);
-        let (ready, wait) = oneshot::channel();
+        let (ready, wait) = oneshot::channel::<io::Result<()>>();
+        let exit = Arc::new(Mutex::new(None));
+        let reason = exit.clone();
         let thread = thread::Builder::new()
             .name("nwt-enet".into())
             .spawn(move || {
-                let Ok(mut host) = Host::new(
+                let mut host = match Host::new(
                     socket,
                     HostSettings {
                         peer_limit: SLOTS,
                         channel_limit: 1,
                         ..Default::default()
                     },
-                ) else {
-                    return;
+                ) {
+                    Ok(host) => host,
+                    Err(e) => {
+                        let _ = ready.send(Err(io::Error::other(format!("ENet 初始化失败：{e}"))));
+                        return;
+                    }
                 };
-                if host.set_maximum_packet_size(codec::LIMIT).is_err()
-                    || host.set_maximum_waiting_data(4 * codec::LIMIT).is_err()
+                if let Err(e) = host
+                    .set_maximum_packet_size(codec::LIMIT)
+                    .and_then(|()| host.set_maximum_waiting_data(4 * codec::LIMIT))
                 {
+                    let _ = ready.send(Err(io::Error::other(format!("ENet 参数无效：{e}"))));
                     return;
                 }
                 let Some(uid) = wire::device_id(&settings.device) else {
+                    let _ = ready.send(Err(io::Error::other("设备标识无效")));
                     return;
                 };
                 let hello = codec::hello(&uid, &settings.name, &settings.department, settings.port);
@@ -110,14 +124,17 @@ impl Worker {
                     sessions: HashMap::new(),
                     tx,
                 };
-                if ready.send(()).is_err() {
+                if ready.send(Ok(())).is_err() {
                     return;
                 }
                 while !directory.tx.is_closed() {
                     for command in rx.try_iter().take(64) {
                         directory.process(command)
                     }
-                    if directory.poll().is_err() {
+                    if let Err(e) = directory.poll() {
+                        // Record before the event queue closes so the engine sees it.
+                        *reason.lock().unwrap_or_else(|p| p.into_inner()) =
+                            Some(format!("UDP 9012 收发失败：{e}"));
                         break;
                     }
                     let delay = if directory.sessions.is_empty() {
@@ -131,13 +148,48 @@ impl Worker {
                     peer.disconnect_now(0)
                 }
             })?;
-        wait.await.map_err(io::Error::other)?;
+        match wait.await {
+            Ok(result) => result?,
+            Err(_) => return Err(io::Error::other("ENet 工作线程启动失败")),
+        }
         Ok(Self {
             requests,
             answers,
             thread: Some(thread),
             active: Arc::new(AtomicBool::new(true)),
+            exit,
         })
+    }
+    /// Why the worker stopped by itself, once its event queue has closed.
+    /// A thread that ended without a reason panicked.
+    pub fn exit_reason(&self) -> String {
+        self.exit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or_else(|| "工作线程异常终止".into())
+    }
+    fn signal_stop(&mut self) -> Option<thread::JoinHandle<()>> {
+        self.active.store(false, Ordering::Relaxed);
+        self.answers.close();
+        let thread = self.thread.take()?;
+        thread.thread().unpark();
+        Some(thread)
+    }
+    /// Stop the thread and wait, without blocking the runtime, until it has
+    /// released UDP 9012. Use before rebinding the same port.
+    pub async fn shutdown(mut self) {
+        let Some(thread) = self.signal_stop() else {
+            return;
+        };
+        // Real time: a paused test clock must not cut the wait short.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !thread.is_finished() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if thread.is_finished() {
+            let _ = thread.join();
+        }
     }
     fn queue(&self, command: Command) -> Result<()> {
         self.requests.try_send(command).map_err(|_| Error::Full)?;
@@ -223,14 +275,11 @@ impl Worker {
         self.answers.try_recv()
     }
 }
+// Never join here: a drop can run on the engine task. The thread notices the
+// closed queue within one park interval and releases the port by itself.
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.active.store(false, Ordering::Relaxed);
-        self.answers.close();
-        if let Some(thread) = self.thread.take() {
-            thread.thread().unpark();
-            let _ = thread.join();
-        }
+        drop(self.signal_stop());
     }
 }
 
@@ -262,33 +311,6 @@ struct Directory {
     sessions: HashMap<Ipv4Addr, Connection>,
     tx: mpsc::Sender<NativeEvent>,
 }
-/// UDP send and receive errors that concern one destination or a passing
-/// network change. ENet retries or times the peer out on its own, so the
-/// service goes on; only other errors stop it. Windows reports ICMP port
-/// unreachable as a reset; macOS refuses sends to a LAN address that stopped
-/// answering ARP (EHOSTDOWN) and to a network that went away, and runs out of
-/// buffers (ENOBUFS) during Wi-Fi changes.
-pub(crate) fn transient(e: &io::Error) -> bool {
-    use io::ErrorKind::*;
-    #[cfg(target_os = "macos")]
-    const OS: [i32; 2] = [64, 55]; // EHOSTDOWN, ENOBUFS
-    #[cfg(target_os = "linux")]
-    const OS: [i32; 2] = [112, 105]; // EHOSTDOWN, ENOBUFS
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    const OS: [i32; 2] = [10065, 10055]; // WSAEHOSTUNREACH, WSAENOBUFS
-    matches!(
-        e.kind(),
-        ConnectionReset
-            | ConnectionRefused
-            | HostUnreachable
-            | NetworkUnreachable
-            | NetworkDown
-            | AddrNotAvailable
-            | Interrupted
-            | TimedOut
-    ) || e.raw_os_error().is_some_and(|code| OS.contains(&code))
-}
-
 impl Directory {
     fn close(&mut self, ip: Ipv4Addr, notify: bool) {
         if let Some(conn) = self.sessions.remove(&ip) {
@@ -470,7 +492,7 @@ impl Directory {
                     self.event(event)
                 }
                 Ok(None) => break,
-                Err(e) if transient(&e) => continue,
+                Err(e) if datagram_dropped(&e) => continue,
                 Err(e) => return Err(e),
             }
         }

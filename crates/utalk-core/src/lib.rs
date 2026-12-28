@@ -3,6 +3,7 @@ mod bandwidth;
 pub mod diagnostics;
 mod engine;
 mod folders;
+mod net_errors;
 pub mod network;
 mod nwt;
 mod nwt_directory;

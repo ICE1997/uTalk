@@ -187,3 +187,35 @@ async fn resume_folder_skips_verified_entries_and_seeks_the_partial_file() {
         assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
     }
 }
+
+// macOS reports a peer that stopped answering ARP as EHOSTDOWN (raw 64,
+// kind Uncategorized). The checkpoint must survive it like a reset.
+#[tokio::test]
+async fn host_down_keeps_the_checkpoint() {
+    #[cfg(target_os = "macos")]
+    let lost = || io::Error::from_raw_os_error(64);
+    #[cfg(not(target_os = "macos"))]
+    let lost = || io::Error::from(io::ErrorKind::NetworkDown);
+    for (error, kept) in [(lost(), true), (io::ErrorKind::InvalidData.into(), false)] {
+        let out = tempfile::tempdir().unwrap();
+        let count = Counter::default().with_source(Source::Secure("peer".into()));
+        let mut cache = Cache::new(out.path(), count).await;
+        let path = out.path().join("partial");
+        let mut file = File::create_new(&path).await.unwrap();
+        let id = cache
+            .prepare(&path, &mut file, "", 4096, 1_700_000_000)
+            .await
+            .unwrap();
+        cache.part(id).write(&mut file, &[7; 1000]).await.unwrap();
+        file.flush().await.unwrap();
+        assert!(cache.finish::<()>(Err(error)).await.is_err());
+        let checkpoints = fs::read_dir(out.path())
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                crate::resume::checkpoint_name(name.to_str().unwrap()).is_some()
+            })
+            .count();
+        assert_eq!(checkpoints, usize::from(kept));
+    }
+}

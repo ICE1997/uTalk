@@ -2,7 +2,9 @@
 //! A sent probe never renews a remote device's lease.
 use super::{Discovery, Role};
 use crate::{
-    Addr, REFRESH, network,
+    Addr, REFRESH,
+    net_errors::transient,
+    network,
     nwt_directory::{TTL, Worker},
     nwt_text::RecentMessages,
 };
@@ -13,7 +15,10 @@ use uuid::Uuid;
 
 impl Discovery {
     pub async fn bind(ip: Ipv4Addr, port: u16, node: Option<&str>, role: Role) -> io::Result<Self> {
-        let socket = UdpSocket::bind(Addr::new(ip, port)).await?;
+        // Beacons are admitted only from targeted subnets (`targeted`), so a
+        // shared listener stays on the selected adapter.
+        let (listen, _) = network::listen(ip);
+        let socket = UdpSocket::bind(Addr::new(listen, port)).await?;
         socket.set_broadcast(true)?;
         let networks = network::interfaces()?
             .iter()
@@ -158,7 +163,10 @@ impl Discovery {
         self.schedule_directed(targets, Instant::now());
         let mut first = None;
         for target in targets {
-            if let Err(e) = self.send(*target.ip(), Beacon::Entry).await {
+            // An unreachable target only misses this round; it is retried.
+            if let Err(e) = self.send(*target.ip(), Beacon::Entry).await
+                && !transient(&e)
+            {
                 first.get_or_insert(e);
             }
         }

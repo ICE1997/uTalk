@@ -164,3 +164,29 @@ async fn slow_destination_probe_never_cancels_a_new_invitation() {
     assert_eq!(engine.pool.active[&uid].item.packet, 41);
     assert_eq!(engine.pool.active[&uid].item.stage, Stage::Waiting);
 }
+
+#[tokio::test]
+async fn panicked_stream_task_fails_its_transfer_and_frees_the_slot() {
+    let mut engine = engine();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    engine.emit = Box::new(move |event| tx.send(event).unwrap());
+    let id = Uuid::new_v4();
+    let uid = id.to_string();
+    invite(&mut engine, id, 13);
+    async fn boom() -> Job {
+        panic!("stream task panicked on purpose")
+    }
+    let task = engine.pool.jobs.spawn(boom());
+    let active = engine.pool.active.get_mut(&uid).unwrap();
+    active.item.stage = Stage::Transferring;
+    active.task = Some(task);
+    let Err(error) = engine.pool.jobs.join_next().await.unwrap() else {
+        panic!("expected a panicked task")
+    };
+    engine.job_lost(error);
+    assert!(!engine.pool.active.contains_key(&uid));
+    let Event::Transfer { item } = rx.try_recv().unwrap() else {
+        panic!("expected terminal transfer")
+    };
+    assert_eq!(item.stage, Stage::Failed);
+}

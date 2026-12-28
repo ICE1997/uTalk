@@ -7,6 +7,10 @@ use crate::{
 };
 use tokio::{sync::mpsc::error::TryRecvError, time::Instant};
 
+fn exit_warning(reason: &str) -> String {
+    format!("内网通原生服务已退出（{reason}），仍可使用设备发现和 IPMsg。")
+}
+
 impl Engine {
     pub(crate) fn poll_directory(&mut self) {
         for _ in 0..64 {
@@ -18,12 +22,13 @@ impl Engine {
                 Ok(event) => self.native_event(event),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
+                    let reason = worker.exit_reason();
                     n.disable_profiles();
                     self.disable_native_chat(None);
                     self.diagnostics.record(Signal::SessionUnavailable);
                     self.discovery.recovery.failed();
                     (self.emit)(Event::Warning {
-                        detail: "内网通原生服务已退出，仍可使用设备发现和 IPMsg。".into(),
+                        detail: exit_warning(&reason),
                     });
                     return;
                 }

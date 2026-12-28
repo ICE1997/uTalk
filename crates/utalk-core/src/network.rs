@@ -46,6 +46,55 @@ pub fn interfaces() -> io::Result<Vec<Interface>> {
     Ok(found)
 }
 
+/// The selected adapter's subnet, for a receive socket that listens on every
+/// address on its behalf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Subnet {
+    ip: Ipv4Addr,
+    prefix: u8,
+}
+
+impl Subnet {
+    fn contains(&self, ip: Ipv4Addr) -> bool {
+        self.prefix == 0 || (u32::from(ip) ^ u32::from(self.ip)) >> (32 - self.prefix.min(32)) == 0
+    }
+    /// Accept senders on the adapter's own subnet and explicit targets only.
+    pub(crate) fn admits(&self, sender: Ipv4Addr, targets: &[Addr]) -> bool {
+        self.contains(sender) || targets.iter().any(|t| *t.ip() == sender)
+    }
+}
+
+/// Where a broadcast receive socket (IPMsg 2425, Classic discovery 9011)
+/// binds for the configured address, plus the filter that keeps it on the
+/// selected adapter. BSD and Linux sockets bound to a unicast address never
+/// receive broadcasts, so they listen on 0.0.0.0 and filter by subnet.
+/// Windows delivers broadcasts to an address-bound socket and keeps it.
+pub(crate) fn listen(ip: Ipv4Addr) -> (Ipv4Addr, Option<Subnet>) {
+    if cfg!(windows) || ip.is_unspecified() || ip.is_loopback() {
+        return (ip, None);
+    }
+    match interfaces() {
+        Ok(list) => listen_on(ip, &list),
+        Err(_) => (ip, None),
+    }
+}
+
+fn listen_on(ip: Ipv4Addr, interfaces: &[Interface]) -> (Ipv4Addr, Option<Subnet>) {
+    interfaces
+        .iter()
+        .filter(|i| i.ip == ip)
+        .max_by_key(|i| i.prefix)
+        .map_or((ip, None), |i| {
+            (
+                Ipv4Addr::UNSPECIFIED,
+                Some(Subnet {
+                    ip,
+                    prefix: i.prefix,
+                }),
+            )
+        })
+}
+
 pub use utalk_domain::Preferences;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +359,29 @@ mod tests {
         assert!(prefs.plan(&list[..1]).is_err());
         list[1].ip = "192.168.3.50".parse().unwrap();
         assert_ne!(prefs.plan(&list).unwrap(), plan);
+    }
+
+    #[test]
+    fn adapter_listener_shares_the_port_but_filters_to_its_subnet() {
+        let list = [iface("wifi", "192.168.2.15"), iface("vpn", "10.1.2.3")];
+        let ip = "192.168.2.15".parse().unwrap();
+        let (bind, subnet) = listen_on(ip, &list);
+        assert_eq!(bind, Ipv4Addr::UNSPECIFIED);
+        let subnet = subnet.unwrap();
+        let manual = [Addr::new("172.16.0.9".parse().unwrap(), PORT)];
+        // The /23 covers 192.168.2.0 to 192.168.3.255, including its broadcast.
+        for sender in ["192.168.2.1", "192.168.3.254", "192.168.2.15", "172.16.0.9"] {
+            assert!(subnet.admits(sender.parse().unwrap(), &manual), "{sender}");
+        }
+        for sender in ["192.168.4.1", "10.1.2.4", "172.16.0.8"] {
+            assert!(!subnet.admits(sender.parse().unwrap(), &manual), "{sender}");
+        }
+        // An address no adapter owns keeps its own bind, unfiltered.
+        let gone = "192.168.9.9".parse().unwrap();
+        assert_eq!(listen_on(gone, &list), (gone, None));
+        // Automatic mode and loopback fixtures are never rewritten.
+        assert_eq!(listen(Ipv4Addr::UNSPECIFIED), (Ipv4Addr::UNSPECIFIED, None));
+        assert_eq!(listen(Ipv4Addr::LOCALHOST), (Ipv4Addr::LOCALHOST, None));
     }
 
     #[test]

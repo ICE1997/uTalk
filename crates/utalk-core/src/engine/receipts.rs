@@ -1,6 +1,6 @@
 //! One ledger owns both acknowledgement correlation and retry deadlines.
 //! A native message has a deadline but cannot be retransmitted as IPMsg.
-use crate::{Addr, Event, Signal, diagnostics, nwt_text};
+use crate::{Addr, Event, Signal, diagnostics, net_errors::transient, nwt_text};
 use std::{collections::HashMap, time::Duration};
 use tokio::task::AbortHandle;
 use tokio::{net::UdpSocket, sync::oneshot, time::Instant};
@@ -185,10 +185,16 @@ impl Receipts {
                     next,
                     retries,
                 } if *next <= now => {
-                    if *retries != 0
-                        && let Some(socket) = socket
-                        && socket.send_to(bytes, key.0).await.is_ok()
-                    {
+                    // A transient send error (peer briefly unreachable) spends
+                    // a retry like a lost datagram; only other errors give up.
+                    let sent = match socket {
+                        Some(socket) if *retries != 0 => match socket.send_to(bytes, key.0).await {
+                            Ok(_) => true,
+                            Err(e) => transient(&e),
+                        },
+                        _ => false,
+                    };
+                    if sent {
                         *retries -= 1;
                         *next = now + RETRY;
                     } else {

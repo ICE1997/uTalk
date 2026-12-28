@@ -2,7 +2,8 @@
 //! IPMsg socket, but still use the configured logical address for history.
 use super::{Discovery, Engine, ExpectedIdentity, Groups, Messaging, Security};
 use crate::{
-    Addr, Config, Error, Event, Handle, PORT, Result, check_targets, nwt, rooms, secure, transfer,
+    Addr, Config, Error, Event, Handle, PORT, Result, check_targets, network, nwt, rooms, secure,
+    transfer,
 };
 #[cfg(test)]
 use std::net::Ipv4Addr;
@@ -188,6 +189,7 @@ struct BoundSockets {
     local: HashSet<Addr>,
     socket: Option<UdpSocket>,
     reserved: Option<TcpListener>,
+    subnet: Option<network::Subnet>,
 }
 
 impl BoundSockets {
@@ -197,13 +199,16 @@ impl BoundSockets {
         reserve_files: bool,
         secure: bool,
     ) -> Result<Self> {
+        let mut subnet = None;
         let (socket, reserved) = if native_only {
             (None, None)
         } else if reserve_files && cfg.bind.port() == 0 {
             let (udp, tcp) = reserve_pair(cfg.bind, UdpSocket::bind).await?;
             (Some(udp), Some(tcp))
         } else {
-            let udp = UdpSocket::bind(cfg.bind)
+            let (ip, filter) = network::listen(*cfg.bind.ip());
+            subnet = filter;
+            let udp = UdpSocket::bind(Addr::new(ip, cfg.bind.port()))
                 .await
                 .map_err(|e| match e.kind() {
                     io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
@@ -221,7 +226,12 @@ impl BoundSockets {
             let SocketAddr::V4(local) = s.local_addr()? else {
                 return Err(Error::Address);
             };
-            local
+            // A shared listener still speaks for the selected adapter only.
+            if subnet.is_some() {
+                Addr::new(*cfg.bind.ip(), local.port())
+            } else {
+                local
+            }
         } else {
             cfg.bind
         };
@@ -238,6 +248,7 @@ impl BoundSockets {
             local,
             socket,
             reserved,
+            subnet,
         })
     }
 
@@ -320,6 +331,7 @@ pub(crate) async fn launch(
         addr,
         socket,
         local,
+        subnet,
         ..
     } = bound;
     let (tx, rx) = mpsc::channel(64);
@@ -333,8 +345,10 @@ pub(crate) async fn launch(
     let recovery = nwt::Recovery::new(seed.as_ref().map(|s| s.me.clone()), role);
     let nwt = recovery.enabled.clone();
     let profiles = recovery.active.clone();
+    let mut discovery = Discovery::new(addr.port(), local, recovery);
+    discovery.subnet = subnet;
     let mut engine = Engine {
-        discovery: Discovery::new(addr.port(), local, recovery),
+        discovery,
         peers: Default::default(),
         messaging: Messaging::new(sequence),
         groups: Groups::new(seed.unwrap_or_default().reset_native()),

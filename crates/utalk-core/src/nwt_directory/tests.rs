@@ -136,7 +136,7 @@ async fn directory_loopback_roundtrip() {
     );
     // Lose the ENet session but keep the discovery observation on the first
     // endpoint. No new 9011 traffic is supplied to the initiating side.
-    drop(second);
+    second.shutdown().await;
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(4), receive_event(&mut first))
             .await
@@ -164,7 +164,7 @@ async fn directory_loopback_roundtrip() {
             .any(|e| e.signal == Signal::Reconnected)
     );
     assert!(first.reset());
-    drop(first);
+    first.shutdown().await;
     Worker::start(init(a, "a", "甲")).await.unwrap();
 }
 #[tokio::test]
@@ -1056,4 +1056,31 @@ fn passing_network_errors_keep_the_native_service() {
     }
     assert!(!transient(&Error::from(ErrorKind::InvalidInput)));
     assert!(!transient(&Error::from(ErrorKind::PermissionDenied)));
+}
+
+#[test]
+fn worker_exit_reason_reaches_the_warning() {
+    let (requests, _rx) = pipe::sync_channel(1);
+    let (_tx, answers) = mpsc::channel(1);
+    let worker = Worker {
+        requests,
+        answers,
+        active: Arc::new(AtomicBool::new(true)),
+        thread: None,
+        exit: Arc::new(Mutex::new(None)),
+    };
+    assert_eq!(worker.exit_reason(), "工作线程异常终止");
+    *worker.exit.lock().unwrap() = Some("UDP 9012 收发失败：x".into());
+    assert_eq!(worker.exit_reason(), "UDP 9012 收发失败：x");
+}
+
+#[test]
+fn oversized_datagrams_keep_the_native_service() {
+    #[cfg(windows)]
+    let code = 10040;
+    #[cfg(target_os = "macos")]
+    let code = 40;
+    #[cfg(target_os = "linux")]
+    let code = 90;
+    assert!(datagram_dropped(&io::Error::from_raw_os_error(code)));
 }

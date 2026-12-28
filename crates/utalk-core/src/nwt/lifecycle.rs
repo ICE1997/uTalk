@@ -22,6 +22,14 @@ impl Discovery {
         self.listener = None;
     }
 
+    /// Release both native ports before returning, so a restart can rebind them.
+    pub(crate) async fn close(mut self) {
+        self.listener = None;
+        if let Some(worker) = self.worker.take() {
+            worker.shutdown().await;
+        }
+    }
+
     async fn enable_profiles(
         &mut self,
         cfg: &Config,
@@ -76,7 +84,9 @@ impl Engine {
         }
         let retry = self.discovery.recovery.next.take().is_some();
         if self.security.policy.require_secure {
-            self.discovery.native = None;
+            if let Some(native) = self.discovery.native.take() {
+                native.close().await;
+            }
             self.discovery
                 .recovery
                 .enabled

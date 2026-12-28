@@ -36,6 +36,89 @@ fn file_name(p: &Path) -> io::Result<String> {
     component(name)?;
     Ok(name.to_owned())
 }
+
+/// Finder and AppleDouble metadata, never part of what the user meant to send.
+fn metadata_entry(name: &str) -> bool {
+    matches!(
+        name,
+        ".DS_Store"
+            | "Icon\r"
+            | ".localized"
+            | ".Trashes"
+            | ".fseventsd"
+            | ".Spotlight-V100"
+            | ".TemporaryItems"
+            | ".DocumentRevisions-V100"
+    ) || name.starts_with("._")
+}
+
+/// The name a peer (often on Windows) can store. Characters Windows rejects
+/// become their full-width forms, a trailing dot or space and a reserved
+/// device name get an underscore. The result is still checked by the strict
+/// validator, so this only widens what can be sent, never what is accepted.
+fn peer_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| match c {
+            ':' => '：',
+            '?' => '？',
+            '*' => '＊',
+            '|' => '｜',
+            '"' => '＂',
+            '<' => '＜',
+            '>' => '＞',
+            '\\' => '＼',
+            '/' => '／',
+            c if c.is_control()
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') =>
+            {
+                '_'
+            }
+            c => c,
+        })
+        .collect();
+    let kept = out.trim_end_matches([' ', '.']).len();
+    let trailing = out.len() - kept;
+    out.truncate(kept);
+    out.extend(std::iter::repeat_n('_', trailing));
+    if component(&out).is_err() && component(&format!("_{out}")).is_ok() {
+        // Reserved device names such as CON or COM1.txt.
+        out.insert(0, '_');
+    }
+    out
+}
+
+/// A child to send: `None` for metadata, otherwise its local path and the
+/// name the peer will see.
+fn child_name(p: &Path) -> io::Result<Option<String>> {
+    let name = p.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
+    if metadata_entry(name) {
+        return Ok(None);
+    }
+    let mapped = peer_name(name);
+    component(&mapped)?;
+    Ok(Some(mapped))
+}
+
+/// Find the local entry sent as `part`. A name is usually sent unchanged;
+/// otherwise exactly one child maps to it, because the manifest rejected
+/// case-folded collisions between mapped names.
+fn local_child(parent: &Path, part: &str) -> io::Result<PathBuf> {
+    let direct = parent.join(part);
+    if fs::symlink_metadata(&direct).is_ok() {
+        return Ok(direct);
+    }
+    for child in fs::read_dir(parent)? {
+        let path = child?.path();
+        if let Some(name) = path.file_name().and_then(|s| s.to_str())
+            && !metadata_entry(name)
+            && peer_name(name) == part
+        {
+            return Ok(path);
+        }
+    }
+    Err(io::Error::other(crate::transfer::SourceChange::File))
+}
 impl Folder {
     pub fn size(&self) -> u64 {
         self.meta.size
@@ -61,7 +144,9 @@ impl Folder {
             }
             for child in fs::read_dir(&parent)? {
                 let child = child?.path();
-                let name = file_name(&child)?;
+                let Some(name) = child_name(&child)? else {
+                    continue;
+                };
                 let stat = check_type(&child)?;
                 if stat.is_file() && crate::resume::checkpoint_name(&name).is_some() {
                     continue;
@@ -101,7 +186,7 @@ impl Folder {
                 if !check_type(&p)?.is_dir() {
                     return Err(invalid());
                 }
-                p.push(part)
+                p = local_child(&p, part)?;
             }
             let metadata = check_type(&p)?;
             if !metadata.is_file() {
@@ -121,8 +206,24 @@ impl Folder {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn publish_to(from: &Path, to: &Path) -> io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+    use rustix::{
+        fs::{CWD, RenameFlags, renameat_with},
+        io::Errno,
+    };
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        // Some file systems (SMB, FAT, older kernels) cannot rename without
+        // replacing: macOS reports ENOTSUP, Linux EINVAL. Check, then rename.
+        Err(e) if e == Errno::NOTSUP || e == Errno::INVAL => plain_rename(from, to),
+        Err(e) => Err(e.into()),
+    }
+}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn plain_rename(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
 }
 #[cfg(windows)]
 fn publish_to(from: &Path, to: &Path) -> io::Result<()> {
@@ -133,13 +234,13 @@ fn publish_to(from: &Path, to: &Path) -> io::Result<()> {
 fn publish_to(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
-pub(crate) fn publish(staging: TempDir, name: &str, skip: bool) -> io::Result<PathBuf> {
+fn publish_in(staging: &Path, name: &str, skip: bool) -> io::Result<PathBuf> {
     component(name)?;
     for index in 0..1000 {
         if skip && index > 0 {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let target = staging.path().with_file_name(if index == 0 {
+        let target = staging.with_file_name(if index == 0 {
             name.to_owned()
         } else {
             format!("{name} ({index})")
@@ -147,16 +248,31 @@ pub(crate) fn publish(staging: TempDir, name: &str, skip: bool) -> io::Result<Pa
         if target.try_exists()? {
             continue;
         }
-        match publish_to(staging.path(), &target) {
-            Ok(()) => {
-                let _ = staging.keep();
-                return Ok(target);
-            }
+        match publish_to(staging, &target) {
+            Ok(()) => return Ok(target),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
     Err(io::Error::other("同名文件夹过多"))
+}
+/// Move a completed download into place. A skipped duplicate is discarded as
+/// the user chose; any other failure keeps the received tree and names it.
+pub(crate) fn publish(staging: TempDir, name: &str, skip: bool) -> io::Result<PathBuf> {
+    match publish_in(staging.path(), name, skip) {
+        Ok(target) => {
+            let _ = staging.keep();
+            Ok(target)
+        }
+        Err(e) if skip && e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(e) => {
+            let kept = staging.keep();
+            Err(io::Error::other(format!(
+                "{e}。已接收的内容保留在 {}",
+                kept.display()
+            )))
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -187,6 +303,85 @@ mod tests {
         assert!(names.add(r"a\b\c", false).is_err());
         assert!(names.add(r"A\d", false).is_err());
         assert!(names.add(&"a\\".repeat(33), true).is_err());
+    }
+
+    // Windows cannot create most of these names.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn macos_names_are_skipped_or_mapped_for_the_peer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("send");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        for junk in [".DS_Store", "._a.txt", "Icon\r", "sub/.DS_Store"] {
+            fs::write(root.join(junk), "meta").unwrap();
+        }
+        fs::write(root.join("a.txt"), "x").unwrap();
+        fs::write(root.join("会议: 第1版?.txt"), "colon").unwrap();
+        fs::write(root.join("sub/notes."), "dot").unwrap();
+        fs::write(root.join("CON.txt"), "device").unwrap();
+        let tree = Folder::inspect(root.clone()).await.unwrap();
+        let paths: Vec<_> = tree.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "_CON.txt",
+                "a.txt",
+                "sub",
+                r"sub\notes_",
+                "会议： 第1版？.txt"
+            ]
+        );
+        for (index, expected) in [(0, "device"), (3, "dot"), (4, "colon")] {
+            let mut file = tree.open(index).await.unwrap();
+            let mut text = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut file, &mut text)
+                .await
+                .unwrap();
+            assert_eq!(text, expected);
+        }
+        tree.verify().await.unwrap();
+        // Two local names that map to one peer name are still a collision.
+        fs::write(root.join("会议： 第1版？.txt"), "twin").unwrap();
+        assert!(Folder::inspect(root).await.is_err());
+        // Received names stay strict.
+        for name in ["a:b", "notes.", "._x\\..\\y"] {
+            assert!(Names::default().add(name, false).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn failed_publish_keeps_the_received_tree() {
+        let parent = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir_in(parent.path()).unwrap();
+        fs::write(staging.path().join("data"), "payload").unwrap();
+        let path = staging.path().to_owned();
+        let error = publish(staging, "bad:name", false).unwrap_err();
+        assert!(error.to_string().contains(&path.display().to_string()));
+        assert_eq!(fs::read(path.join("data")).unwrap(), b"payload");
+        // A skipped duplicate is discarded as chosen.
+        let staging = tempfile::tempdir_in(parent.path()).unwrap();
+        let path = staging.path().to_owned();
+        fs::create_dir(parent.path().join("taken")).unwrap();
+        let error = publish(staging, "taken", true).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(!path.exists());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn fallback_rename_never_replaces() {
+        let parent = tempfile::tempdir().unwrap();
+        let from = parent.path().join("from");
+        let to = parent.path().join("to");
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        assert_eq!(
+            plain_rename(&from, &to).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        fs::remove_dir(&to).unwrap();
+        plain_rename(&from, &to).unwrap();
+        assert!(to.is_dir() && !from.exists());
     }
 
     #[tokio::test]

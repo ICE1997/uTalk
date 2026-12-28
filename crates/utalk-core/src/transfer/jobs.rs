@@ -137,6 +137,28 @@ impl Engine {
         }
     }
 
+    /// A stream task that panicked (or was aborted while still current) must
+    /// not leave its transfer "Transferring" and holding a slot.
+    pub(crate) fn job_lost(&mut self, error: JoinError) {
+        let task = error.id();
+        let Some(uid) = self
+            .pool
+            .active
+            .iter()
+            .find(|(_, active)| active.task.as_ref().is_some_and(|t| t.id() == task))
+            .map(|(uid, _)| uid.clone())
+        else {
+            return;
+        };
+        let detail = if error.is_panic() {
+            "传输任务异常终止"
+        } else {
+            "传输任务已中止"
+        };
+        self.fail_io(&uid, io::Error::other(detail));
+        self.schedule();
+    }
+
     fn file_done(&mut self, uid: String, result: io::Result<Option<tempfile::TempPath>>) {
         let Some(active) = self.pool.active.get_mut(&uid) else {
             return;

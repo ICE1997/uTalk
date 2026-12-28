@@ -1,5 +1,5 @@
 //! Presence, text encoding and outbound packet dispatch.
-use crate::{Addr, Engine, Error, Event, Quote, Result, Signal};
+use crate::{Addr, Engine, Error, Event, Quote, Result, Signal, net_errors::transient};
 use std::{io, sync::atomic::Ordering};
 use tokio::net::UdpSocket;
 use utalk_protocol::{Body, Charset, Presence};
@@ -43,9 +43,13 @@ impl Engine {
             return Ok(());
         }
         let (_, bytes) = self.packet(&body, Charset::Gbk)?;
+        // An unreachable address (macOS EHOSTDOWN after an ARP miss) is "not
+        // delivered this time", never a socket fault or a periodic warning.
         let mut failed = Vec::new();
         for addr in &self.cfg.targets {
-            if let Err(error) = self.ipmsg()?.send_to(&bytes, addr).await {
+            if let Err(error) = self.ipmsg()?.send_to(&bytes, addr).await
+                && !transient(&error)
+            {
                 failed.push((*addr, error));
             }
         }

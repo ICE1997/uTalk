@@ -141,21 +141,7 @@ impl Cache {
     // The temporary tree still owns every path. Hard links preserve only the
     // validated payloads without a second full disk copy on interruption.
     pub async fn finish<T>(self, result: io::Result<T>) -> io::Result<T> {
-        use io::ErrorKind::*;
-        let interrupted = result.as_ref().is_err_and(|e| {
-            matches!(
-                e.kind(),
-                UnexpectedEof
-                    | ConnectionReset
-                    | ConnectionAborted
-                    | TimedOut
-                    | BrokenPipe
-                    | NotConnected
-                    | ConnectionRefused
-                    | NetworkUnreachable
-                    | HostUnreachable
-            )
-        });
+        let interrupted = result.as_ref().is_err_and(crate::net_errors::is_disconnect);
         for p in self.parts {
             if interrupted {
                 // A second disconnect may occur before the overlap arrives.

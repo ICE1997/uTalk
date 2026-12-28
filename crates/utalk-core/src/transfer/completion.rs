@@ -14,15 +14,7 @@ impl Active {
                 .group_share
                 .as_ref()
                 .is_some_and(|share| share.durable)
-            && matches!(
-                error.kind(),
-                io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::BrokenPipe
-                    | io::ErrorKind::TimedOut
-                    | io::ErrorKind::UnexpectedEof
-                    | io::ErrorKind::NotConnected
-            )
+            && crate::net_errors::is_disconnect(error)
     }
 
     fn terminal_snapshot(&self, outcome: Stage, detail: Option<String>) -> Transfer {
