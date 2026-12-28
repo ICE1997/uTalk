@@ -254,3 +254,24 @@ async fn receiving_an_image_again_revises_the_original_card() {
     assert!(stored.native_image.is_some());
     db.close().await;
 }
+
+#[tokio::test]
+async fn typing_names_the_live_thread_and_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("typing.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(1, &"a".repeat(32));
+    let addr = a.addr;
+    let key = peer_key(&a).unwrap();
+    assert!(
+        journal
+            .push(Event::Typing { addr })
+            .await
+            .unwrap()
+            .is_none()
+    );
+    journal.push(Event::Online { peer: a }).await.unwrap();
+    let notice = journal.push(Event::Typing { addr }).await.unwrap();
+    assert!(matches!(notice, Some(Notice::Typing { key: k }) if k == key));
+    assert!(db.page(&key, None, "").await.unwrap().messages.is_empty());
+}
