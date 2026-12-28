@@ -512,7 +512,7 @@ uTalk 可在 macOS 11 及以上版本运行，功能与 Windows 版相同，以�
 
 ## 开发
 
-使用近期稳定版 Rust（edition 2024）、Node.js 24 和 pnpm 10。Windows 需要 Visual Studio C++ 生成工具、Windows SDK、WebView2 和 [Strawberry Perl](https://strawberryperl.com/)：聊天数据库使用的 SQLCipher 在 Windows 上依赖随构建编译并静态链接的 OpenSSL，其配置脚本需要 Windows 版 Perl（Git for Windows 自带的 MSYS perl 不适用，Strawberry Perl 须排在 PATH 前面）。macOS 版使用系统 CommonCrypto，无需 OpenSSL。macOS 需要 Xcode 命令行工具（`xcode-select --install`）。提交的锁文件固定了前端和 Rust 依赖。
+使用近期稳定版 Rust（edition 2024）、Node.js 24 和 pnpm 10。Windows 需要 Visual Studio C++ 生成工具、Windows SDK、WebView2 和 [Strawberry Perl](https://strawberryperl.com/)：聊天数据库使用的 SQLCipher 在 Windows 上依赖随构建编译并静态链接的 OpenSSL，其配置脚本需要 Windows 版 Perl（Git for Windows 自带的 MSYS perl 不适用）。把 Strawberry Perl 便携版解压到 `.local\perl` 后，`scripts\env.ps1` 会自动通过 `OPENSSL_SRC_PERL` 使用它，无需安装或改 PATH；也可自行设置 `OPENSSL_SRC_PERL`。macOS 版使用系统 CommonCrypto，无需 OpenSSL。macOS 需要 Xcode 命令行工具（`xcode-select --install`）。提交的锁文件固定了前端和 Rust 依赖。
 
 ```powershell
 # Windows，在仓库根目录执行。若本机使用项目内的 .local Rust 工具链，此脚本只配置当前会话。
