@@ -60,6 +60,27 @@ test("原生单聊图文同一气泡，双击复制文字，从图片撤回整�
   assert.equal(await page.locator(".recalled").count(), 1);
 });
 
+test("收到的连续消息：悬停时间和工具条在气泡旁边，不压住下一条", async (t) => {
+  const { page } = await screen(t);
+  await page.evaluate(() => window.receiveText("在吗"));
+  const lines = page.locator(".messages .line[data-mine='false']");
+  await lines.last().getByText("在吗").waitFor();
+  const n = await lines.count();
+  const first = lines.nth(n - 2);
+  await first.hover();
+  const tools = first.locator(":scope > small");
+  await tools.locator(".line-tools").waitFor();
+  const [own, bubble, bar, next] = await Promise.all([
+    first.boundingBox(),
+    first.locator(":scope > :not(small)").last().boundingBox(),
+    tools.boundingBox(),
+    lines.nth(n - 1).boundingBox(),
+  ]);
+  assert.ok(bar.y + bar.height <= own.y + own.height + 1, "stays in its row");
+  assert.ok(bar.y + bar.height <= next.y, "clears the next message");
+  assert.ok(bar.x >= bubble.x + bubble.width, "sits beside the bubble");
+});
+
 test("收到的多段图文：悬停工具条浮在本段上方，不压住下一段", async (t) => {
   const { page } = await screen(t);
   await page.evaluate(() => window.presence("media"));

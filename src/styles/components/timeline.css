@@ -342,15 +342,43 @@
     padding-inline: 16px;
   }
 }
-/* Design: received messages carry no time. It shows on hover, in the gap
-   under the bubble, so it takes no room of its own. */
-.conversation[data-group="false"] .line[data-mine="false"] > small {
-  position: absolute;
-  top: calc(100% + 1px);
-  left: 0;
-  z-index: 1;
+/* Design: received messages carry no time. It shows on hover beside the
+   bubble's bottom edge: under the bubble it covered the next message, since
+   consecutive messages leave no gap. Content takes up to 78% of the row. */
+.conversation[data-group="false"]
+  .line[data-mine="false"]:not(:has(.choice-dot)) {
+  display: grid;
+  grid-template-columns: fit-content(78%) auto;
+  justify-content: start;
+  align-items: end;
+  column-gap: 6px;
+}
+.conversation[data-group="false"]
+  .line[data-mine="false"]:not(:has(.choice-dot))
+  > :not(small) {
+  grid-column: 1;
+  max-width: 100%;
+}
+.conversation[data-group="false"]
+  .line[data-mine="false"]:not(:has(.choice-dot))
+  > small {
+  grid-column: 2;
+  grid-row: 1 / -1;
   min-height: 0;
   line-height: 12px;
+  padding-bottom: 2px;
+  flex-wrap: nowrap;
+}
+/* Narrow windows always show the tools (no hover on touch): give them their
+   own row under the bubble instead of squeezing them beside it. */
+@media (max-width: 480px) {
+  .conversation[data-group="false"]
+    .line[data-mine="false"]:not(:has(.choice-dot))
+    > small {
+    grid-column: 1;
+    grid-row: auto;
+    flex-wrap: wrap;
+  }
 }
 .conversation
   .line[data-mine="false"]:not(:hover, :focus-within)
