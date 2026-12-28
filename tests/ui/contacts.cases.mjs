@@ -224,6 +224,8 @@ test("同一设备换址后自动合并历史、草稿、置顶和待发", async
     to,
   );
   assert.equal(draft, "新地址草稿\n旧地址草稿");
+  // The banner waits for the automatic merge and never appears after it.
+  await page.waitForTimeout(1600);
   assert.equal(await page.getByText("核对合并").count(), 0);
 });
 

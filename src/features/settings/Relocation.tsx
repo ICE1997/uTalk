@@ -1,7 +1,7 @@
 import { contactApi } from "@/api/contacts";
 import { useShallow } from "zustand/react/shallow";
 import { Select } from "@/components/ui/select";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowRight, Link2 } from "lucide-react";
 import {
   Dialog,
@@ -36,15 +36,6 @@ function labelsConflict(source: Contact, dest: Contact) {
   );
 }
 
-// The backend merges these on its own as soon as the handshake completes.
-function automatic(source: Contact, dest: Contact) {
-  return (
-    (source.last || source.details) &&
-    source.nick.trim() === dest.nick.trim() &&
-    !labelsConflict(source, dest)
-  );
-}
-
 export function MoveHint({ person }: { person: Contact }) {
   const linked = useSession(
     useShallow((s) =>
@@ -66,12 +57,7 @@ export function MoveHint({ person }: { person: Contact }) {
   if (!other) return null;
   const [source, dest] = person.online ? [other, person] : [person, other];
   const key = source.key + "|" + dest.key;
-  if (
-    key === dismissed ||
-    !dest.native_chat ||
-    !dest.native_profile ||
-    automatic(source, dest)
-  )
+  if (key === dismissed || !dest.native_chat || !dest.native_profile)
     return null;
   return (
     <MergeNotice
@@ -97,6 +83,13 @@ function MergeNotice({
   const [error, setError] = useState("");
   const [preferOld, setOld] = useState(false);
   const conflict = labelsConflict(source, dest);
+  // The backend usually merges on its own right after the handshake.
+  // Only offer the banner once it has had time to do so.
+  const [due, setDue] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setDue(true), 1500);
+    return () => clearTimeout(timer);
+  }, []);
   const ip = (p: Contact) => p.addr.split(":")[0];
   async function merge() {
     if (busy) return;
@@ -119,6 +112,7 @@ function MergeNotice({
       setBusy(false);
     }
   }
+  if (!due) return null;
   return (
     <>
       <div className="move-hint">
