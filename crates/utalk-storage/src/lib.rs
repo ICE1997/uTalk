@@ -3,7 +3,7 @@
 //! IDs are used as pagination cursors, read markers and delivery update keys.
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 #[cfg(test)]
 use std::time::SystemTime;
@@ -28,6 +28,7 @@ mod promotion;
 mod relocation;
 pub mod room_text;
 mod rooms;
+pub mod schema;
 mod timeline;
 
 use append::Extra;
@@ -76,6 +77,12 @@ pub enum Error {
     ArchiveRow,
     #[error("读写备份失败，{0}")]
     ArchiveIo(std::io::Error),
+    #[error("聊天记录由更新版本的 uTalk 创建（数据库版本 {0}），请安装新版后再打开")]
+    SchemaTooNew(i64),
+    #[error("聊天记录升级失败（版本 {0}：{1}），原数据未改动")]
+    Migration(i64, String),
+    #[error("升级前无法备份聊天记录，{0}")]
+    Backup(std::io::Error),
     #[error("历史数据库错误：{0}")]
     Database(#[from] sqlx::Error),
     #[error("无法读写联系人信息：{0}")]
@@ -106,22 +113,31 @@ pub use utalk_domain::{Message, Page, Thread, TransferRecord};
 #[derive(Clone)]
 pub struct History(SqlitePool, bool);
 
+/// The single place every connection is configured. A future SQLCipher
+/// `PRAGMA key` must be set here; sqlx always sends it as the first pragma.
+fn connect_options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .foreign_keys(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        // Outbox claims rely on a committed claim surviving power loss.
+        .synchronous(SqliteSynchronous::Full)
+        .busy_timeout(Duration::from_secs(5))
+}
+
 impl History {
     pub async fn open(path: &Path) -> Result<Self> {
-        let opts = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .foreign_keys(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(5));
         let db = SqlitePoolOptions::new()
             .max_connections(3)
-            .connect_with(opts)
+            .connect_with(connect_options(path))
             .await?;
-        let mut tx = db.begin().await?;
-        let fts = bootstrap::initialize(&mut tx).await?;
+        let mut conn = db.acquire().await?;
+        let fts = schema::migrate(&mut conn, path).await?;
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         bootstrap::recover(&mut tx).await?;
         tx.commit().await?;
+        drop(conn);
         Ok(Self(db, fts))
     }
 

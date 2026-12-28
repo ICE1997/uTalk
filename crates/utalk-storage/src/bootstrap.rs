@@ -1,58 +1,7 @@
-//! Called inside one startup transaction, before the connection is visible.
-use crate::{Result, directory, group_jobs, promotion, room_text};
+//! Runtime recovery after an unclean exit. Called in one startup transaction,
+//! after migrations and before the connection is visible.
+use crate::{Result, group_jobs, room_text};
 use sqlx::SqliteConnection;
-
-/// Return whether this SQLite installation supports full text indexing.
-pub(super) async fn initialize(db: &mut SqliteConnection) -> Result<bool> {
-    let existing_directory: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='nwt_contacts')",
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    let existing_promotions: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='nwt_promotion')",
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    sqlx::raw_sql(include_str!("schema.sql"))
-        .execute(&mut *db)
-        .await?;
-    if !existing_promotions {
-        promotion::rebuild(db).await?;
-    }
-    if !existing_directory {
-        directory::from_old_chats(db).await?;
-    }
-    let fts: bool = sqlx::query_scalar("SELECT sqlite_compileoption_used('ENABLE_FTS5')")
-        .fetch_one(&mut *db)
-        .await?;
-    if fts
-        && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='message_fts')",
-        )
-        .fetch_one(&mut *db)
-        .await?
-    {
-        sqlx::raw_sql(include_str!("search.sql"))
-            .execute(&mut *db)
-            .await?;
-    }
-    if fts {
-        sqlx::raw_sql(
-            "CREATE TRIGGER IF NOT EXISTS search_edit AFTER UPDATE OF body ON messages BEGIN
-                INSERT INTO message_fts(message_fts,rowid,body) VALUES('delete',old.id,old.body);
-                INSERT INTO message_fts(rowid,body) VALUES(new.id,new.body);
-            END;",
-        )
-        .execute(&mut *db)
-        .await?;
-    }
-    sqlx::query("INSERT OR IGNORE INTO installation VALUES(1,?)")
-        .bind(crate::new_id())
-        .execute(&mut *db)
-        .await?;
-    Ok(fts)
-}
 
 /// Restore durable jobs before clearing the delivery states of the old session.
 pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
@@ -61,21 +10,6 @@ pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
         r#"UPDATE message_context SET details=replace(details,'"status":"pending"','"status":"failed"')
            WHERE id IN (SELECT id FROM messages WHERE status='pending')"#,
-    )
-    .execute(&mut *db)
-    .await?;
-    if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name='expires')",
-    )
-    .fetch_one(&mut *db)
-    .await?
-    {
-        sqlx::query("ALTER TABLE outbox ADD COLUMN expires INTEGER")
-            .execute(&mut *db)
-            .await?;
-    }
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS outbox_deadlines ON outbox(expires) WHERE expires IS NOT NULL",
     )
     .execute(&mut *db)
     .await?;

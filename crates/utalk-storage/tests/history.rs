@@ -544,7 +544,7 @@ async fn migration_06_search_context_bookmarks_and_deletion_are_thread_safe() {
     )
     .await
     .unwrap();
-    let schema = include_str!("../src/schema.sql")
+    let schema = include_str!("../src/schema/baseline.sql")
         .split("-- Keep ids")
         .next()
         .unwrap();
@@ -1262,6 +1262,11 @@ async fn older_chat_seeds_last_nwt_user_once_and_clear_keeps_history() {
         .execute(&mut conn)
         .await
         .unwrap();
+    // Simulate a database from before the versioned schema.
+    sqlx::query("PRAGMA user_version=0")
+        .execute(&mut conn)
+        .await
+        .unwrap();
     conn.close().await.unwrap();
     let db = History::open(&path).await.unwrap();
     let entries = db.nwt_contacts().await.unwrap();
@@ -1403,6 +1408,11 @@ async fn nwt_promotion_is_folded_only_for_incoming_text_and_raw_body_is_recovera
         .unwrap();
     assert_eq!(body, raw);
     sqlx::query("DROP TABLE nwt_promotion")
+        .execute(&old)
+        .await
+        .unwrap();
+    // Simulate a database from before the versioned schema.
+    sqlx::query("PRAGMA user_version=0")
         .execute(&old)
         .await
         .unwrap();
