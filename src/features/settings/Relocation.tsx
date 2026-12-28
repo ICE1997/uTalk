@@ -176,8 +176,8 @@ function MergeNotice({
           <DialogHeader>
             <DialogTitle>合并内网通会话</DialogTitle>
             <DialogDescription>
-              设备标识由对方上报。请先向本人核对地址，合并后无法自动拆分，两个地址的
-              MCP 会话授权将撤销。
+              设备标识由对方上报，先向本人核对。合并后无法拆分，两个地址的 MCP
+              授权将撤销。
             </DialogDescription>
           </DialogHeader>
           <div className="move-pair">
@@ -193,7 +193,7 @@ function MergeNotice({
           </div>
           <p className="text-sm wrap-anywhere">设备标识 · {dest.nwt_uid}</p>
           <p className="text-sm">
-            历史、收藏、草稿、备注和免打扰设置将归入当前会话。不会发送消息、重试文件或转移图片自动接收权限。有待发送消息或附件时请先处理原队列。
+            历史、收藏、草稿、备注和免打扰将归入当前会话。
           </p>
           {labelsConflict && (
             <label className="text-sm">
@@ -210,7 +210,7 @@ function MergeNotice({
           )}
           {(error || conflict) && (
             <p role="alert" className="file-error">
-              {error || "两个会话都有草稿，请先保存或清空其中一份。"}
+              {error || "两个会话都有草稿，先清空一份"}
             </p>
           )}
           <DialogFooter>
@@ -222,7 +222,7 @@ function MergeNotice({
               取消
             </Button>
             <Button disabled={busy || !!conflict} onClick={() => void merge()}>
-              {busy ? "正在合并…" : "已核对，确认合并"}
+              {busy ? "正在合并…" : "确认合并"}
             </Button>
           </DialogFooter>
         </DialogContent>

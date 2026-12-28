@@ -43,19 +43,17 @@ export function ConnectionStatus({
       ? "本机测试"
       : mode
         ? nativeOnly
-          ? "仅内网通原生"
-          : "局域网已连接"
+          ? "仅内网通"
+          : "已连接"
         : "未连接";
   function detail() {
-    if (waiting) return waiting + "，每 5 秒自动重试";
+    if (waiting) return waiting + "，自动重试中";
     if (advanced && mode === "lan") return "断开后可切换网卡和协议";
     if (local) return "仅连接本机回声助手";
-    if (!mode)
-      return prefs?.broadcast === false
-        ? "仅向定向地址发送上线通知"
-        : "上线后自动发现局域网设备";
+    if (!mode) return prefs?.broadcast === false ? "仅定向地址" : "";
     return count ? "已发现 " + count + " 台设备" : "尚未发现设备";
   }
+  const note = detail();
   return (
     <section
       className="link-summary"
@@ -65,7 +63,7 @@ export function ConnectionStatus({
       <Icon aria-hidden />
       <div className="min-w-0 flex-1">
         <strong>{status}</strong>
-        <p>{detail()}</p>
+        {note && <p>{note}</p>}
       </div>
       <Button
         size="sm"
@@ -101,7 +99,6 @@ export function NetworkHome({
         <Power aria-hidden />
         <div>
           <label htmlFor="auto-connect">启动后自动上线</label>
-          <p>仅在可信网络开启</p>
         </div>
         <Switch.Root
           className="setting-switch"
@@ -118,13 +115,7 @@ export function NetworkHome({
         <Radio aria-hidden />
         <div>
           <label htmlFor="broadcast">广播发现</label>
-          <p>
-            {prefs?.broadcast === false
-              ? "仅向定向地址发送上线通知"
-              : count
-                ? "关闭后仅向定向地址发送上线通知"
-                : "关闭前请先添加定向地址"}
-          </p>
+          {prefs?.broadcast !== false && !count && <p>关闭前先添加定向地址</p>}
         </div>
         <Switch.Root
           className="setting-switch"
@@ -197,10 +188,7 @@ export function ProtocolOptions({ disabled, save }: NetworkControls) {
             />
             <span>
               {label}
-              <small id={"protocol-" + label}>
-                {description}
-                {nativeOnly && checked && " 2425 已停用。"}
-              </small>
+              <small id={"protocol-" + label}>{description}</small>
             </span>
           </label>
         );

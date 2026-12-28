@@ -16,7 +16,7 @@ test("网络设置统一入口，窄屏可返回设置，欢迎页断线后可�
   assert.doesNotMatch(await welcome.innerText(), /IPMsg|UDP|开始内网聊天/);
   await shot("welcome-clean");
   await click("开始发现");
-  await welcome.getByText("局域网已连接").waitFor();
+  await welcome.getByText("已连接", { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 680 });
   await page.evaluate(() => window.loseNetwork());
   await welcome.getByText("网卡不可用").waitFor();
@@ -78,7 +78,7 @@ test("定向地址批量校验、重叠网卡和跨网段提示", async (t) => {
   await page.getByText("输入中有重复地址").waitFor();
   await input.fill("192.0.2.13 192.0.2.0/24");
   await click("添加");
-  await page.getByText("请输入有效的对端 IPv4 地址").waitFor();
+  await page.getByText("IPv4 地址无效").waitFor();
   assert.equal(
     await page.evaluate(
       () => window.calls.filter((c) => c.cmd === "configure_network").length,
@@ -206,7 +206,7 @@ test("启动后自动发现局域网，不停在连接页", async (t) => {
   const { page, listMenu } = await screen(t);
   await page.evaluate(() => localStorage.setItem("test-autostart", "yes"));
   await page.reload({ waitUntil: "networkidle" });
-  await page.locator(".welcome").getByText("局域网已连接").waitFor();
+  await page.locator(".welcome").getByText("已连接", { exact: true }).waitFor();
   assert.equal(
     await page.getByRole("button", { name: "开始发现", exact: true }).count(),
     0,

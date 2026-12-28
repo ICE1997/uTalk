@@ -34,7 +34,7 @@ export function NetworkLogs({
       {bound && (
         <p className="hint">
           UDP {bound} ·{" "}
-          {nativeOnly ? "仅内网通原生" : tcp ? "TCP 文件可用" : "仅文字"}
+          {nativeOnly ? "仅内网通" : tcp ? "TCP 文件可用" : "仅文字"}
         </p>
       )}
       {adapters.map((a) => (
@@ -71,7 +71,6 @@ export function NetworkLogs({
           }
         </p>
 
-        <p className="hint">仅本机显示，不随报告导出。</p>
         <div className="log">
           {log.length ? (
             log.map((line, i) => <p key={i}>{line}</p>)

@@ -51,21 +51,19 @@ const options = [
     id: "notifications",
     icon: Bell,
     name: "新消息通知",
-    hint: "后台提醒，默认只显示未读数。",
+    hint: "",
   },
   {
     id: "closeToTray",
     icon: PanelBottomClose,
     name: `关闭窗口时最小化到${tray}`,
-    hint: isMac
-      ? "后台收信，可从菜单栏图标退出。"
-      : "后台收信，右键托盘图标可退出。",
+    hint: isMac ? "从菜单栏图标退出" : "右键托盘图标退出",
   },
   {
     id: "autostart",
     icon: Monitor,
     name: "开机自启动",
-    hint: "自动上线需在网络设置中开启。",
+    hint: "自动上线在网络设置中开启",
   },
 ] as const;
 type Option = (typeof options)[number]["id"];
@@ -123,12 +121,12 @@ function DesktopOptions() {
             <Icon aria-hidden />
             <div>
               <label htmlFor={id}>{name}</label>
-              <p id={id + "-hint"}>{hint}</p>
+              {hint && <p id={id + "-hint"}>{hint}</p>}
             </div>
             <Switch.Root
               id={id}
               aria-label={name}
-              aria-describedby={id + "-hint"}
+              aria-describedby={hint ? id + "-hint" : undefined}
               checked={!unavailable && !!settings?.[id]}
               disabled={!settings || pending || unavailable}
               onCheckedChange={(v) => void change(id, v)}
@@ -140,7 +138,7 @@ function DesktopOptions() {
         );
       })}
       {settings?.trayAvailable === false && (
-        <p role="status">系统{tray}不可用，关闭窗口将直接退出。</p>
+        <p role="status">{tray}不可用，关闭窗口即退出</p>
       )}
       {error && <p role="alert">{error}</p>}
     </section>

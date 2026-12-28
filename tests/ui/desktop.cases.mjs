@@ -54,10 +54,10 @@ test("清理过期记录只删除保留期之前的消息", async (t) => {
   await click("隐私");
   await page.getByLabel("聊天记录保留").selectOption("7");
   await page.getByLabel(/我了解/).check();
-  await click("保存隐私设置");
+  await click("保存");
   await page.getByText("隐私设置已保存").waitFor();
   await click("备份");
-  await page.getByText("仅保留最近 7 天的记录，保留磁盘文件。").waitFor();
+  await page.getByText("保留最近 7 天，不删磁盘文件").waitFor();
   await click("立即清理");
   await click("确认清理");
   await page.getByText("已清理 1 条过期记录").waitFor();
@@ -82,7 +82,7 @@ test("更改应用锁需要当前 PIN，未启用自动锁定时不会锁屏", a
   await page.getByLabel("自动锁定").selectOption("5");
   await page.getByLabel("新 PIN").fill("123456");
   await page.getByLabel("重复 PIN").fill("123456");
-  await click("保存隐私设置");
+  await click("保存");
   await page.getByText("隐私设置已保存").waitFor();
   // The hidden PIN field keeps focus when the lock page is clicked.
   await click("立即锁定");
@@ -99,7 +99,7 @@ test("更改应用锁需要当前 PIN，未启用自动锁定时不会锁屏", a
   await click("隐私");
   await page.getByLabel("自动锁定").selectOption("15");
   await page.getByLabel("当前 PIN").fill("654321");
-  await click("保存隐私设置");
+  await click("保存");
   await page.getByText(/PIN 不正确/).waitFor();
   const info = await page.evaluate(() =>
     window.__TAURI_INTERNALS__.invoke("security_info"),

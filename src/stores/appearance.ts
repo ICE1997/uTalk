@@ -73,7 +73,7 @@ export const useAppearance = create<{
       localStorage.setItem(name, JSON.stringify(value));
       return "";
     } catch {
-      return "本机存储不可用，更改仅本次生效。";
+      return "本机存储不可用，重启后不保留";
     }
   }
   return {

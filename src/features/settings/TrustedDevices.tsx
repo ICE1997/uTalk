@@ -29,11 +29,7 @@ export function DeviceList({
         {blocked ? "黑名单" : "已验证设备"} <span>{devices.length}</span>
       </h3>
       {devices.length === 0 ? (
-        <p>
-          {blocked
-            ? "这里会列出已拉黑的设备。"
-            : "点击聊天标题下的加密状态，核对指纹后即可验证设备。"}
-        </p>
+        <p>{blocked ? "暂无" : "在聊天标题下的加密状态中核对指纹"}</p>
       ) : (
         devices.map((p) => (
           <div key={p.fingerprint || p.addr} className="security-item">
@@ -60,8 +56,8 @@ export function DeviceList({
               <div className="security-confirm">
                 <p>
                   {blocked
-                    ? "解除后，此设备可以重新联系你。"
-                    : "取消验证后，将不再阻止该设备使用旧版明文协议。请确认设备归属。"}
+                    ? "解除后此设备可再联系你"
+                    : "取消后该设备可用明文协议联系你"}
                 </p>
                 <Button
                   variant="outline"

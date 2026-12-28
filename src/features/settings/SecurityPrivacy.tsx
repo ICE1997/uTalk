@@ -64,7 +64,7 @@ export function Privacy({ info }: { info: SecurityInfo }) {
             onChange={(e) => show(!e.target.checked)}
           />
         </label>
-        <p>开启后，桌面通知仅显示未读数量。启用应用锁时始终隐藏正文。</p>
+        <p>启用应用锁时始终隐藏</p>
       </section>
       <section className="security-section">
         <label className="security-row">
@@ -85,10 +85,7 @@ export function Privacy({ info }: { info: SecurityInfo }) {
             ))}
           </Select>
         </label>
-        <p>
-          启用后，启动或闲置超时需要输入
-          PIN。后台继续接收消息。本地数据库仍为明文。
-        </p>
+        <p>本地数据库仍为明文</p>
         {!!info.minutes && (
           <Input
             aria-label="当前 PIN"
@@ -98,7 +95,7 @@ export function Privacy({ info }: { info: SecurityInfo }) {
             autoComplete="off"
             required={changing}
             value={current}
-            placeholder="更改应用锁时输入当前 PIN"
+            placeholder="当前 PIN"
             onChange={(e) => oldPin(e.target.value)}
           />
         )}
@@ -149,9 +146,7 @@ export function Privacy({ info }: { info: SecurityInfo }) {
             ))}
           </Select>
         </label>
-        <p>
-          每次启动时清理过期消息及其收藏和附件记录，保留磁盘上的文件。可在备份页立即清理。
-        </p>
+        <p>启动时清理过期消息和收藏，不删磁盘文件</p>
         {shorter && (
           <label className="security-accept">
             <input
@@ -176,7 +171,7 @@ export function Privacy({ info }: { info: SecurityInfo }) {
           </Button>
         )}
         <Button type="submit" disabled={busy || (shorter && !consent)}>
-          保存隐私设置
+          保存
         </Button>
       </div>
     </form>

@@ -15,7 +15,7 @@ export function Welcome({ settings }: { settings: () => void }) {
   const waiting = useSession((s) => s.waiting);
   const busy = useSession((s) => s.busy);
   const targeted = useSession((s) => s.network?.prefs.broadcast === false);
-  const note = waiting || (!mode && targeted ? "仅向定向地址发送上线通知" : "");
+  const note = waiting || (!mode && targeted ? "仅定向地址" : "");
   const { connect, disconnect, refresh } = useSession.getState();
   return (
     <Empty className="welcome">
@@ -39,7 +39,7 @@ export function Welcome({ settings }: { settings: () => void }) {
               ? "连接局域网"
               : mode === "local"
                 ? "本机测试中"
-                : "局域网已连接"}
+                : "已连接"}
         </EmptyTitle>
         {note && <EmptyDescription>{note}</EmptyDescription>}
       </EmptyHeader>
