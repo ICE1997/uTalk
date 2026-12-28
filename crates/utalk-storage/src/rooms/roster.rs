@@ -34,11 +34,13 @@ impl History {
         .bind(serde_json::to_string(seat)?)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("UPDATE conversations SET peer_json=? WHERE thread=?")
-            .bind(serde_json::to_string(&seat.peer())?)
-            .bind(seat.key())
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE conversations SET peer_json=?1 WHERE thread=?2 AND peer_json IS NOT ?1",
+        )
+        .bind(serde_json::to_string(&seat.peer())?)
+        .bind(seat.key())
+        .execute(&mut *tx)
+        .await?;
 
         room_text::revoke(&mut tx, seat).await?;
         revoke_classic_attachments(&mut tx, seat).await?;

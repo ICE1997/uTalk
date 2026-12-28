@@ -12,7 +12,8 @@ CREATE INDEX classic_documents ON message_context(device) WHERE device IS NOT NU
 -- The desktop resolves the local member ID (roster or installation) when
 -- reading; a restored database is never bound to an old identity.
 CREATE INDEX mentioned_members ON message_mentions(member, message_id);
-CREATE INDEX nwt_device_id ON nwt_contacts(json_extract(peer_json,'$.nwt_uid'));
+CREATE INDEX nwt_device_id ON nwt_contacts(nwt_uid) WHERE nwt_uid IS NOT NULL;
+CREATE INDEX conversation_nodes ON conversations(node) WHERE node IS NOT NULL;
 CREATE INDEX queued_for ON outbox(thread,identity,state,id);
 CREATE INDEX outbox_deadlines ON outbox(expires) WHERE expires IS NOT NULL;
 CREATE INDEX outbox_reply ON outbox_content(reply) WHERE reply IS NOT NULL;
@@ -149,6 +150,17 @@ FROM messages m LEFT JOIN attachment_json a ON a.message_id=m.id
 LEFT JOIN bookmarks b ON b.id=m.id LEFT JOIN replies r ON r.id=m.id
 LEFT JOIN message_context_json x ON x.id=m.id
 LEFT JOIN nwt_promotion p ON p.id=m.id;
+
+-- The address book row as archived: the observation time inside the peer
+-- JSON, as before version 4. Inserts split it again.
+CREATE VIEW nwt_contact_json AS
+SELECT rowid AS seq, addr, CASE WHEN last_seen IS NULL THEN peer_json
+    ELSE json_set(peer_json,'$.last_seen',last_seen) END AS peer_json
+FROM nwt_contacts;
+CREATE TRIGGER nwt_contact_json_insert INSTEAD OF INSERT ON nwt_contact_json BEGIN
+    INSERT INTO nwt_contacts(addr,peer_json,last_seen)
+    VALUES(NEW.addr,json_remove(NEW.peer_json,'$.last_seen'),json_extract(NEW.peer_json,'$.last_seen'));
+END;
 
 -- 过期历史与有效队列分开计数。所有过期路径共用相同的上限，保留最近到期的 32 项。
 CREATE TRIGGER trim_expired_outbox AFTER UPDATE OF state ON outbox

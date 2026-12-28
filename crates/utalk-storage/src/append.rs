@@ -153,7 +153,8 @@ impl Content {
 async fn open_thread(tx: &mut SqliteConnection, key: &str, peer: &Peer) -> Result<()> {
     sqlx::query(
         "INSERT INTO conversations(thread,peer_json) VALUES(?1,?2)
-        ON CONFLICT(thread) DO UPDATE SET peer_json=excluded.peer_json",
+        ON CONFLICT(thread) DO UPDATE SET peer_json=excluded.peer_json
+        WHERE peer_json IS NOT excluded.peer_json",
     )
     .bind(key)
     .bind(serde_json::to_string(peer)?)

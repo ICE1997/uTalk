@@ -63,12 +63,11 @@ pub(super) async fn record(
             Some(addr.to_string())
         } else {
             // Pin the last unambiguous native address when the user is offline.
-            let matches: Vec<String> = sqlx::query_scalar(
-                "SELECT addr FROM nwt_contacts WHERE json_extract(peer_json,'$.nwt_uid')=? LIMIT 2",
-            )
-            .bind(&delivery.member.id)
-            .fetch_all(&mut *tx)
-            .await?;
+            let matches: Vec<String> =
+                sqlx::query_scalar("SELECT addr FROM nwt_contacts WHERE nwt_uid=? LIMIT 2")
+                    .bind(&delivery.member.id)
+                    .fetch_all(&mut *tx)
+                    .await?;
             if matches.len() == 1 {
                 matches.into_iter().next()
             } else {

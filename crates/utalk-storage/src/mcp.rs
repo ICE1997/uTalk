@@ -31,7 +31,7 @@ JOIN messages m ON m.id=(
    WHERE i.thread=s.thread AND i.sent_at>=?3 AND i.sent_at<?4 AND coalesce(x.recalled,0)=0
    ORDER BY i.id DESC LIMIT 1)
 WHERE (?5 IS NULL OR m.id<?5)
-  AND (?6='' OR instr(lower(json_extract(c.peer_json,'$.nick')),lower(?6))>0)";
+  AND (?6='' OR instr(lower(c.nick),lower(?6))>0)";
 
 const COLUMNS: &str = "
 s.ordinal, m.id, m.sent_at, m.status IS NOT NULL AS outgoing,

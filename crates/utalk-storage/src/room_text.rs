@@ -64,13 +64,16 @@ pub(super) async fn record(
             // Pin the last unambiguous address (including any established
             // fingerprint). Multiple historical endpoints require manual review.
             let candidates: Vec<String> = sqlx::query_scalar(if key.starts_with("room:nwt:") {
-                "SELECT peer_json FROM nwt_contacts WHERE json_extract(peer_json,'$.nwt_uid')=?1
+                "SELECT peer_json FROM nwt_contacts WHERE nwt_uid=?1
                  UNION ALL
-                 SELECT DISTINCT peer_json FROM conversations WHERE json_extract(peer_json,'$.node')=?1
+                 SELECT DISTINCT peer_json FROM conversations WHERE node=?1
                  LIMIT 2"
             } else {
-                "SELECT DISTINCT peer_json FROM conversations WHERE json_extract(peer_json,'$.node')=? LIMIT 2"
-            }).bind(&d.member.id).fetch_all(&mut *tx).await?;
+                "SELECT DISTINCT peer_json FROM conversations WHERE node=? LIMIT 2"
+            })
+            .bind(&d.member.id)
+            .fetch_all(&mut *tx)
+            .await?;
             if let [json] = candidates.as_slice() {
                 let p: Peer = serde_json::from_str(json)?;
                 identity = Some(TextIdentity {
@@ -190,7 +193,7 @@ impl History {
     ) -> Result<Vec<Task>> {
         let mut query = sqlx::QueryBuilder::new(
             "SELECT m.id,m.thread,m.body,m.sent_at,j.member,j.auto_until,j.generation,
-            json_extract(c.peer_json,'$.nick') AS room,
+            c.nick AS room,
             d.nick AS nick, d.status AS delivery",
         );
         query.push(REVIEWABLE_JOBS);

@@ -36,6 +36,7 @@ pub(super) async fn record(
 
 pub(super) async fn rebuild(db: &mut SqliteConnection) -> Result<()> {
     // Only run on first upgrade or restore. Limit memory on large histories.
+    // The baseline migration runs this too: keep the SQL valid for version 1.
     let mut after = 0_i64;
     loop {
         let rows: Vec<(i64, String)> = sqlx::query_as(

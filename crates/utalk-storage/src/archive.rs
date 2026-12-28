@@ -52,7 +52,12 @@ pub(super) const TABLES: &[Table] = &[
         key: "id",
     },
     table("received_posts", "thread,author,post"),
-    table("nwt_contacts", "addr,peer_json"),
+    Table {
+        name: "nwt_contacts",
+        columns: "addr,peer_json",
+        view: "nwt_contact_json",
+        key: "seq",
+    },
     table("message_marks", "id,pinned,due,notified"),
     table("message_actions", "id,title,due,notified"),
 ];

@@ -580,6 +580,19 @@ async fn fixtures_upgrade_to_the_fresh_schema_and_keep_their_data() {
         // Receipts and mentions moved out of the details JSON.
         assert_eq!(count(&path, "message_deliveries").await, 5);
         assert_eq!(count(&path, "message_mentions").await, 2);
+        // The observation time left the address book JSON for a column.
+        assert_eq!(
+            count(&path, "nwt_contacts WHERE last_seen IS NOT NULL").await,
+            2
+        );
+        assert_eq!(
+            count(
+                &path,
+                "nwt_contacts WHERE json_type(peer_json,'$.last_seen') IS NOT NULL"
+            )
+            .await,
+            0
+        );
         // The first table rebuild copied the baseline database aside.
         let backup = schema::backup_path(&path, 2);
         assert_eq!(cookie(&backup).await.0, 1, "{name}: backup is the baseline");
