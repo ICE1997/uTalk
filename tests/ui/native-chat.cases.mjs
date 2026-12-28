@@ -60,6 +60,25 @@ test("原生单聊图文同一气泡，双击复制文字，从图片撤回整�
   assert.equal(await page.locator(".recalled").count(), 1);
 });
 
+test("收到的多段图文：悬停工具条浮在本段上方，不压住下一段", async (t) => {
+  const { page } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByLabel("输入消息").waitFor();
+  await page.evaluate(() => window.directDocument(false));
+  const first = page.locator('.direct-document .line[data-id="90"]');
+  await first.hover();
+  const tools = first.locator(":scope > small");
+  await tools.locator(".line-tools").waitFor();
+  const [own, bar, next] = await Promise.all([
+    first.boundingBox(),
+    tools.boundingBox(),
+    page.locator('.direct-document .line[data-id="91"]').boundingBox(),
+  ]);
+  assert.ok(bar.y < own.y + own.height / 2, "toolbar sits over its own part");
+  assert.ok(bar.y + bar.height <= next.y, "toolbar clears the next part");
+});
+
 test("原生文件端口就绪后可选择文件、粘贴图片和手动接收", async (t) => {
   const { page, click, shot, edit } = await screen(t);
   await page.evaluate(() => window.presence("media"));

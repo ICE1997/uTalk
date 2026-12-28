@@ -163,6 +163,15 @@
 .direct-document .line:not(:last-child) > small:not([data-status="timeout"]) {
   bottom: calc(100% - 0.25rem);
 }
+/* Received lines in a chat also get top: 100% (the hover time under the
+   bubble, later in this file). With both set, top wins and the pill lands on
+   the next part, so this override needs the extra .conversation. */
+.conversation
+  .direct-document
+  .line:not(:last-child)
+  > small:not([data-status="timeout"]) {
+  top: auto;
+}
 :is(.photo-series, .direct-document)
   .line:is(:hover, :focus-within)
   > small:not([data-status="timeout"]) {
