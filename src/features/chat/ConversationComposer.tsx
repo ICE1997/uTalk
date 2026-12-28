@@ -89,9 +89,11 @@ function OfflinePanel({
               ? "等待群主上线并同步成员名单"
               : "当前连接不可用于此群聊"
             : states[contact.seat.state]
-          : mode
-            ? "联系人已离线"
-            : "未连接"}
+          : relocated
+            ? "对方已换到新地址"
+            : mode
+              ? "联系人已离线"
+              : "未连接"}
       </small>
       {relocated && (
         <Button
@@ -100,7 +102,7 @@ function OfflinePanel({
           title="发送前核对对方身份"
           onClick={() => select(relocated.key)}
         >
-          查看新地址 {relocated.addr.split(":")[0]}
+          去 {relocated.addr.split(":")[0]} 发送
         </Button>
       )}
       {contact.seat && waitingForOwner(contact.seat) && mode === "lan" && (

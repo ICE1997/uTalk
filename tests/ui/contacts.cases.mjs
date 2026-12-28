@@ -350,7 +350,7 @@ test("部门树逐级折叠、在线筛选和离线时间，原地址备注不�
   await page.setViewportSize({ width: 760, height: 510 });
   assert(await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await shot("tree-small");
-  await click("查看新地址 192.0.2.22");
+  await click("去 192.0.2.22 发送");
   await page.getByText("已收到内网通名片").waitFor();
 });
 
