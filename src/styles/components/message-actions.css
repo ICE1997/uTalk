@@ -165,7 +165,8 @@
   left: -0.4rem;
   bottom: calc(100% + 0.55rem);
   width: min(19rem, calc(100vw - 6rem));
-  padding: 0.78rem;
+  /* No top padding: a sticky bar sticks inside it and lets emoji show above. */
+  padding: 0 0.78rem 0.78rem;
   max-height: min(21rem, 60vh);
   overscroll-behavior: contain;
 }
@@ -213,7 +214,7 @@
   top: 0;
   z-index: 1;
   background: var(--color-background);
-  padding-bottom: 0.3rem;
+  padding: 0.78rem 0 0.3rem;
 }
 .emoji-categories button {
   font-size: 0.78rem;
