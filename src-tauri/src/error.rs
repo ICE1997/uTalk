@@ -139,11 +139,17 @@ impl From<utalk_storage::Error> for CommandError {
             | E::ArchiveOtherInstall
             | E::ArchiveSize
             | E::ArchiveRow
-            | E::SchemaTooNew(_) => ErrorCode::Invalid,
+            | E::SchemaTooNew(_)
+            | E::Key => ErrorCode::Invalid,
             E::Missing | E::NoPeer => ErrorCode::NotFound,
             E::Relocation => ErrorCode::Conflict,
             E::PendingTexts | E::PendingGroup | E::Active => ErrorCode::Busy,
-            E::ArchiveIo(_) | E::Backup(_) | E::Database(_) | E::Metadata(_) => ErrorCode::Io,
+            E::ArchiveIo(_)
+            | E::Backup(_)
+            | E::Database(_)
+            | E::Metadata(_)
+            | E::File(_)
+            | E::Encrypt(_) => ErrorCode::Io,
             _ => ErrorCode::Internal,
         };
         Self::new(code, e.to_string())
