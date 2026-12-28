@@ -1,4 +1,4 @@
-import type { Message, Relocation } from "@/types/session";
+import type { Message, TimelineMark } from "@/types/session";
 import { directDocument } from "../stores/session/messageUpdates.ts";
 
 export type TimelineRow = {
@@ -7,8 +7,8 @@ export type TimelineRow = {
   gallery: boolean;
   unread: boolean;
   date?: string;
-  /** Address changes after the previous row, shown before this one. */
-  moves?: Relocation[];
+  /** Address changes and shakes after the previous row, shown before this one. */
+  moves?: TimelineMark[];
 };
 
 type TimelineOptions = {
@@ -16,8 +16,8 @@ type TimelineOptions = {
   anchor: number;
   selecting: boolean;
   searching: boolean;
-  /** Address changes in the loaded range, oldest first. */
-  moves?: Relocation[];
+  /** Address changes and shakes in the loaded range, oldest first. */
+  moves?: TimelineMark[];
 };
 
 const localDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);

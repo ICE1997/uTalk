@@ -233,6 +233,17 @@ impl Handle {
             .text(peer.addr, route, text, quote, tracking)
             .await
     }
+    /// 振屏 a connected 内网通 contact. Other clients have no such command.
+    pub async fn shake_for(&self, peer: &Peer) -> Result<()> {
+        let device = Route::of(peer)
+            .classic()
+            .and_then(ClassicRoute::chat_uid)
+            .ok_or(Error::Offline)??
+            .to_owned();
+        self.expecting(peer.fingerprint.clone())
+            .direct(peer.addr, Direct::Shake { device })
+            .await
+    }
     /// Bind native sends to the device selected by the user, even on a reused IP.
     pub async fn native_text(
         &self,

@@ -70,6 +70,10 @@ pub enum Notice {
     Warning {
         detail: String,
     },
+    /// A live 内网通 contact shook the window. Shown once, never stored.
+    Shake {
+        key: String,
+    },
 }
 
 pub struct Journal {
@@ -148,6 +152,10 @@ impl Journal {
             Event::Timeout { addr, id } => self.receipt((addr, id), false).await,
             Event::Transfer { item } => self.transfer(item).await,
             Event::Warning { detail } => Ok(Some(Notice::Warning { detail })),
+            Event::Shake { addr } => Ok(self
+                .live
+                .get(&addr)
+                .map(|(key, _)| Notice::Shake { key: key.clone() })),
         }
     }
 

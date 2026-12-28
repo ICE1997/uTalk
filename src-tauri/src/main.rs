@@ -24,6 +24,7 @@ mod security;
 mod selection;
 mod session;
 mod settings;
+mod shake;
 mod timeline;
 mod tray;
 
@@ -122,6 +123,7 @@ fn main() {
         .manage(selection::DropSlot::default())
         .manage(outbox::Choices::default())
         .manage(relocation::Relocations::default())
+        .manage(shake::Shakes::default())
         .on_window_event(|window, event| {
             selection::drag(window, event);
         })
@@ -194,6 +196,8 @@ fn main() {
             network::save_profile,
             relocation::merge_native,
             chat::send_message,
+            shake::send_shake,
+            shake::shake_window,
             rooms::room_list,
             rooms::edit_room,
             rooms::post_room,

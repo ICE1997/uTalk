@@ -403,6 +403,12 @@ async fn profile_then_chat() {
     other.ack(a, &uid, id);
     assert!(matches!(events.recv().await,Some(Event::Delivered{id:delivered,..}) if delivered==id));
 
+    // 振屏 travels both ways on the message channel and is never recorded.
+    handle.shake_for(&peer).await.unwrap();
+    assert_eq!(receive_event(&mut other).await, Payload::Shake);
+    other.send(a, &uid, None, false, codec::shake()).unwrap();
+    assert!(matches!(events.recv().await,Some(Event::Shake{addr:from}) if from==addr));
+
     // The application receipt belongs to its sender and number regardless
     // of ordering. Duplicate receipts cannot complete a different pending send.
     let mut sent = Vec::new();

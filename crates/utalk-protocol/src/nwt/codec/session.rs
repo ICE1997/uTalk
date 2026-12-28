@@ -192,6 +192,7 @@ impl Session {
             _ if !self.sent => return Ok(vec![]),
             1016 => return Ok(vec![Payload::Heartbeat]),
             1017 => return Ok(vec![Payload::Quit]),
+            1007 if self.chat => return Ok(shake::parse(root).into_iter().collect()),
             5004..=5007 if self.chat && self.info.groups => {
                 return Ok(share::parse(code, root)
                     .map(Payload::Share)

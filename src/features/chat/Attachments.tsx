@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowRight, FolderUp, Paperclip, Scissors, Files } from "lucide-react";
 import RichText from "./RichText";
 import { Button } from "@/components/ui/button";
 import { MemberPicker } from "@/features/groups/RoomActions";
 import { Phrases } from "./Phrases";
 import { Emoji } from "./Emoji";
+import { ShakeButton } from "./ShakeButton";
 import type { Contact } from "@/types/session";
 import { canText, displayName } from "@/stores/session";
 import "@/styles/features/outbox.css";
@@ -61,6 +62,12 @@ export default function Composer({
     () => localStorage.getItem(hotkey) === "ctrl",
   );
   const [settings, settingsOpen] = useState(false);
+  const [shakeError, setShakeError] = useState("");
+  useEffect(() => {
+    if (!shakeError) return;
+    const timer = setTimeout(() => setShakeError(""), 4000);
+    return () => clearTimeout(timer);
+  }, [shakeError]);
   return (
     <ComposerFrame focus={() => editor.current?.focus()}>
       {hover && (
@@ -77,6 +84,11 @@ export default function Composer({
       {error && !confirm && (
         <p className="file-error" role="alert">
           {error}
+        </p>
+      )}
+      {shakeError && (
+        <p className="file-error" role="alert">
+          {shakeError}
         </p>
       )}
       <RichText
@@ -140,6 +152,9 @@ export default function Composer({
             >
               <Scissors />
             </Button>
+          )}
+          {!contact.seat && contact.client === "内网通" && (
+            <ShakeButton contact={contact} fail={setShakeError} />
           )}
         </div>
 

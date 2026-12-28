@@ -13,6 +13,7 @@ import {
 import { logPeer, discoveryLabel } from "./capabilities";
 import { offlineFlags, onlineContacts } from "./presence";
 import { appendMessage, reviseMessage, confirmMessage } from "./updates";
+import { receiveShake } from "./shakes";
 
 // 同一批消息可能属于一个会话。即使文件已不是最后一条，仍需让订阅者匹配单条回执。
 const observers = new Set<(event: Notice) => void>();
@@ -128,5 +129,7 @@ export function acceptNotice(access: SessionAccess, event: Notice) {
       return update(access, (state) =>
         confirmMessage(state, current, event.id, event.delivered),
       );
+    case "shake":
+      return void receiveShake(access, key);
   }
 }

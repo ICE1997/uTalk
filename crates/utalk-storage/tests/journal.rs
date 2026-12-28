@@ -254,3 +254,24 @@ async fn receiving_an_image_again_revises_the_original_card() {
     assert!(stored.native_image.is_some());
     db.close().await;
 }
+
+#[tokio::test]
+async fn shakes_name_the_live_thread_and_leave_no_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("events.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(3, &"c".repeat(32));
+    let key = peer_key(&a).unwrap();
+    // Nobody is online at that address yet.
+    let shake = Event::Shake { addr: a.addr };
+    assert!(journal.push(shake.clone()).await.unwrap().is_none());
+    journal.push(Event::Online { peer: a }).await.unwrap();
+    let notice = journal.push(shake).await.unwrap();
+    assert!(matches!(notice, Some(Notice::Shake { key: ref k }) if *k == key));
+    assert_eq!(
+        serde_json::to_value(notice.unwrap()).unwrap(),
+        serde_json::json!({"type":"shake","key":key})
+    );
+    assert_eq!(db.unread_total().await.unwrap(), 0);
+    assert!(db.page(&key, None, "").await.unwrap().messages.is_empty());
+}

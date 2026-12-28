@@ -32,6 +32,11 @@ export type {
 
 export type Mode = "local" | "lan";
 
+/** A 振屏 sent or received this session. */
+export type Shake = { at: number; mine: boolean };
+/** A line between messages, placed by time. */
+export type TimelineMark = Relocation | Shake;
+
 /** Peer fields the desktop fills with a default when they are left out (serde(default)). */
 type DefaultedPeerField =
   | "discovery_only"
@@ -116,6 +121,9 @@ export type Session = {
     automatic?: boolean,
   ) => Promise<boolean>;
   accept: (event: Notice) => void;
+  /** 振屏 this session, per thread, oldest first. */
+  shakes: Record<string, Shake[]>;
+  shake: (key: string) => Promise<void>;
 };
 
 /** What the window shows: the list tab and the open conversation's window. */
