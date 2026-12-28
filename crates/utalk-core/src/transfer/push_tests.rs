@@ -125,4 +125,13 @@ fn push_needs_a_pending_outgoing_file_and_a_peer_that_allows_it() {
     // Allowed, but there is no ENet worker to carry 1010 in this test.
     assert!(engine.push_native(&outgoing.uid).is_err());
     assert!(!engine.pool.active[&outgoing.uid].item.pushed);
+    // A card reloaded without the flag asks again: answer without resending.
+    engine
+        .pool
+        .active
+        .get_mut(&outgoing.uid)
+        .unwrap()
+        .item
+        .pushed = true;
+    assert!(engine.push_native(&outgoing.uid).is_ok());
 }

@@ -112,9 +112,15 @@ impl Engine {
     pub(crate) fn push_native(&mut self, uid: &str) -> Result<()> {
         let a = self.pool.active.get(uid).ok_or(Error::Inactive)?;
         let n = a.native.as_ref().ok_or(Error::Inactive)?;
+        if a.item.outgoing && a.item.stage == Stage::Waiting && a.item.pushed {
+            // Already asked: refresh a card that lost the flag, never resend.
+            (self.emit)(Event::Transfer {
+                item: a.item.clone(),
+            });
+            return Ok(());
+        }
         if !a.item.outgoing
             || a.item.stage != Stage::Waiting
-            || a.item.pushed
             || n.share.is_some()
             || n.digest.is_some()
             || self.groups.files.contains_key(uid)
