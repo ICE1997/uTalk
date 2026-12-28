@@ -116,6 +116,7 @@ pub(crate) enum Action {
     Destination(String, oneshot::Sender<transfer::PendingDestination>),
     Accept(transfer::Acceptance),
     Cancel(String),
+    Push(String),
     PlanGroup {
         offer: Box<(rooms::Post, CheckedOffer)>,
         individual: bool,
@@ -203,6 +204,7 @@ impl Engine {
             Action::SendGroup(data) => self.send_group(data.0, data.1),
             Action::RetryGroup { item, to_direct } => self.retry_group(*item, to_direct),
             Action::Cancel(uid) => self.cancel_file(&uid).await,
+            Action::Push(uid) => self.push_native(&uid),
         };
         let _ = reply.send(result);
         ControlFlow::Continue(())

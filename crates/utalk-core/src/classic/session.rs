@@ -176,6 +176,11 @@ impl Engine {
             Payload::ReverseFolder { task } => self.reverse_folder(addr, &uid, task),
             Payload::Operation {
                 task,
+                from_receiver: false,
+                op: 2,
+            } => self.native_pushed(addr, task),
+            Payload::Operation {
+                task,
                 from_receiver,
                 op: op @ (1 | 3),
             } => self.native_operation(

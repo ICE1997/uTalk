@@ -19,6 +19,8 @@ mod lifecycle;
 mod peer_stream;
 mod progress;
 mod publish;
+#[cfg(test)]
+mod push_tests;
 pub(crate) mod reverse;
 #[cfg(test)]
 mod reverse_tests;
@@ -102,6 +104,11 @@ impl Handle {
 
     pub async fn cancel(&self, uid: String) -> Result<()> {
         self.request(Action::Cancel(uid)).await
+    }
+
+    /// 主动发送 a pending 内网通 file or folder; see `Engine::push_native`.
+    pub async fn push(&self, uid: String) -> Result<()> {
+        self.request(Action::Push(uid)).await
     }
 }
 
