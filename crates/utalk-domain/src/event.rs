@@ -58,4 +58,8 @@ pub enum Event {
     Warning {
         detail: String,
     },
+    /// A 内网通 peer shook our window (振屏). Nothing is recorded.
+    Shake {
+        addr: Addr,
+    },
 }

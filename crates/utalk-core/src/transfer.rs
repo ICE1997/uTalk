@@ -6,7 +6,7 @@ mod checked;
 pub(super) mod classic;
 mod completion;
 #[cfg(test)]
-mod completion_tests;
+pub(crate) mod completion_tests;
 mod copy;
 mod counter;
 mod durable;

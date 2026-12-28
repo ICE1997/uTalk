@@ -8,6 +8,7 @@ mod lifecycle;
 mod presence;
 mod profile;
 mod session;
+mod shake;
 pub(crate) mod streams;
 pub(crate) mod text;
 

@@ -77,6 +77,8 @@ pub(crate) enum Direct {
         source: Box<transfer::Source>,
         digest: Option<[u8; 16]>,
     },
+    /// 振屏 to a 内网通 device.
+    Shake { device: String },
 }
 
 pub(crate) enum Action {
@@ -243,6 +245,7 @@ impl Engine {
                 Ok(())
             }
             Direct::NativeRich { device, parts } => self.send_rich(to, device, parts),
+            Direct::Shake { device } => self.send_shake(to, &device),
             Direct::OfferFolder {
                 device,
                 folder,
