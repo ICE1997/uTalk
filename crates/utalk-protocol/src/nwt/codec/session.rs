@@ -143,10 +143,12 @@ impl Session {
                 }
                 if code == 1000 {
                     self.initial = true;
+                    // Older peers may omit MAJOR/MINOR/BUILD, NET or any
+                    // feature. A missing or zero feature only disables it.
                     let supported = |name| {
                         child(root, "FEATURE")
                             .and_then(|f| field(f, name))
-                            .is_some_and(|s| !matches!(s.trim(), "" | "0"))
+                            .is_some_and(|s| !profile::capability_versions(s).is_empty())
                     };
                     self.chat = supported("MSG");
                     self.info.groups = supported("QGROUP") && supported("QGROUP_MSG");
@@ -238,19 +240,41 @@ impl Session {
             }
             _ => return Ok(vec![]),
         }
-        if self.ready && self.initial && !self.name.is_empty() {
-            self.sent = true;
-            let mut events = vec![Payload::Profile {
-                name: self.name.clone(),
-                department: self.department.clone(),
-                info: self.info.clone(),
-                chat: self.chat,
-                port: self.port,
-            }];
-            events.extend(self.early_folders.drain(..).map(Payload::Folder));
-            Ok(events)
-        } else {
-            Ok(vec![])
+        Ok(self.complete())
+    }
+
+    /// A usable 1000 handshake arrived, and READY may still be missing.
+    pub fn handshake_received(&self) -> bool {
+        self.initial && !self.name.is_empty()
+    }
+
+    /// Finish the handshake without 1018 READY.
+    ///
+    /// Classic 3.4.3055 marks a peer as connected on its handshake alone
+    /// (FUN_005bdd30 moves the peer from state 1 to 2). Every later
+    /// handler only checks for state 2, so READY is not required. The
+    /// caller uses this after its READY grace period.
+    pub fn assume_ready(&mut self) -> Vec<Payload> {
+        if self.sent || !self.handshake_received() {
+            return vec![];
         }
+        self.ready = true;
+        self.complete()
+    }
+
+    fn complete(&mut self) -> Vec<Payload> {
+        if !(self.ready && self.handshake_received()) {
+            return vec![];
+        }
+        self.sent = true;
+        let mut events = vec![Payload::Profile {
+            name: self.name.clone(),
+            department: self.department.clone(),
+            info: self.info.clone(),
+            chat: self.chat,
+            port: self.port,
+        }];
+        events.extend(self.early_folders.drain(..).map(Payload::Folder));
+        events
     }
 }

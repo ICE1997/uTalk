@@ -63,6 +63,29 @@ pub fn hello_card(
     ]
 }
 
+/// Protocol versions listed in a `<FEATURE>` value such as `2:1`.
+///
+/// Classic 3.4.3055 (FUN_005b9da0) splits the value on `:`, converts each
+/// token like `_wtoi` and keeps only non-zero results, dropping a repeat of
+/// the previous value. A feature counts as present when the list is not
+/// empty. Where 3.4.3055 checks a version it reads the first entry, the
+/// highest one a peer writes. See docs/compatibility.md.
+pub fn capability_versions(value: &str) -> Vec<u32> {
+    let mut versions = Vec::new();
+    for token in value.split(':').take(16) {
+        let token = token.trim_start();
+        let token = token.strip_prefix('+').unwrap_or(token);
+        let digits = token.bytes().take_while(u8::is_ascii_digit).count();
+        let Ok(v) = token[..digits.min(9)].parse::<u32>() else {
+            continue;
+        };
+        if v != 0 && versions.last() != Some(&v) {
+            versions.push(v);
+        }
+    }
+    versions
+}
+
 pub(super) fn status(node: Node) -> Option<NativeStatus> {
     Some(match field(node, "STATUS")?.trim() {
         "0" => NativeStatus::Available,
