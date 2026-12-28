@@ -10,6 +10,31 @@ test("全局文件检索、收藏、定位、复制、多选与转发确认", as
     await page.evaluate(() => window.copied),
     "周五可以发第一版吗？",
   );
+  const contrast = () =>
+    page.locator(".saved-sticker").evaluate((el) => {
+      const rgb = (v) =>
+        v
+          .match(/[\d.]+/g)
+          .slice(0, 3)
+          .map(Number);
+      const lum = (v) =>
+        rgb(v)
+          .map((c) => c / 255)
+          .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+          .reduce((a, c, i) => a + c * [0.2126, 0.7152, 0.0722][i], 0);
+      const s = getComputedStyle(el);
+      const [a, b] = [lum(s.color), lum(s.backgroundColor)].sort(
+        (x, y) => y - x,
+      );
+      return (a + 0.05) / (b + 0.05);
+    });
+  assert.ok((await contrast()) >= 4.5, "copied notice is readable");
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  assert.ok(
+    (await contrast()) >= 4.5,
+    "copied notice is readable in dark mode",
+  );
+  await page.evaluate(() => document.documentElement.classList.remove("dark"));
   await menu(4);
   await entry("收藏");
   await click("收藏夹");

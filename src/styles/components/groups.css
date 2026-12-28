@@ -262,8 +262,9 @@ button.room-row:disabled {
   position: absolute;
   bottom: 10rem;
   align-self: center;
-  background: var(--rail);
-  color: white;
+  background: var(--color-foreground);
+  color: var(--color-background);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.16);
   z-index: 8;
 }
 .emoji-picker > div > div.sticker-tiles {
