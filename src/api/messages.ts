@@ -29,6 +29,7 @@ export const messageApi = {
   read: command<ThreadKey & { through: number }, number>("mark_read"),
   unread: command<ThreadKey, number>("mark_unread"),
   send: command<{ peer: Peer; text: string; source?: Origin }>("send_message"),
+  typing: command<{ peer: Peer }>("native_typing"),
   reply: command<MessageRef & { peer: Peer; text: string }>("reply_message"),
   recall: command<MessageRef>("recall_message"),
   forwardDirect: command<

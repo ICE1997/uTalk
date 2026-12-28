@@ -312,6 +312,9 @@ mark {
 .conversation > header .peer-security p > i {
   display: none;
 }
+.conversation > header p .typing {
+  color: var(--color-primary);
+}
 .conversation > header > button[data-slot="button"],
 .conversation > header > * > button[data-slot="button"] {
   width: 36px;

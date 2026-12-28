@@ -1,6 +1,7 @@
 //! History commands and foreground/read-state integration.
 use crate::error::{CommandError, CommandResult};
-use crate::tray;
+use crate::{Connection, node, tray};
+use std::net::SocketAddrV4;
 use tauri::{AppHandle, Manager, State};
 use utalk_storage::{History, Page, Relocation, Thread};
 
@@ -41,10 +42,20 @@ pub(super) async fn mark_unread(
     tray::refresh(&app, false).await;
     Ok(id)
 }
+/// The live address behind a direct thread key, for read receipts.
+fn direct_addr(key: &str) -> Option<SocketAddrV4> {
+    if let Some(rest) = key.strip_prefix("nwt:") {
+        return rest.rsplit_once(':')?.0.parse().ok();
+    }
+    serde_json::from_str::<(SocketAddrV4, String, String)>(key)
+        .ok()
+        .map(|(addr, ..)| addr)
+}
 #[tauri::command]
 pub(super) async fn mark_read(
     window: tauri::WebviewWindow,
     db: State<'_, History>,
+    state: State<'_, Connection>,
     key: String,
     through: i64,
 ) -> CommandResult<i64> {
@@ -58,6 +69,33 @@ pub(super) async fn mark_read(
         .map_err(CommandError::from)?;
     if changed > 0 {
         tray::refresh(window.app_handle(), false).await;
+        // 内网通 asked for a receipt (RECEIPT=1): the user has now seen it.
+        if let Some(addr) = direct_addr(&key)
+            && let Ok(handle) = node(&state).await
+        {
+            let _ = handle.native_seen(addr).await;
+        }
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::direct_addr;
+
+    #[test]
+    fn direct_keys_name_their_address() {
+        let uid = "a".repeat(32);
+        assert_eq!(
+            direct_addr(&format!("nwt:192.0.2.13:2425:{uid}")),
+            Some("192.0.2.13:2425".parse().unwrap())
+        );
+        assert_eq!(
+            direct_addr(r#"["192.0.2.14:2425","li","pc-c"]"#),
+            Some("192.0.2.14:2425".parse().unwrap())
+        );
+        for other in ["room:abc", "device:00", "local:echo", "nwt:bad"] {
+            assert_eq!(direct_addr(other), None, "{other}");
+        }
+    }
 }

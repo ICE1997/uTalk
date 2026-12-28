@@ -46,6 +46,7 @@ impl Discovery {
             directed: HashMap::new(),
             recent: RecentMessages::default(),
             offers: RecentMessages::default(),
+            cues: Default::default(),
         })
     }
     pub fn service(&self, ip: Ipv4Addr, uid: &str) -> Option<&Worker> {

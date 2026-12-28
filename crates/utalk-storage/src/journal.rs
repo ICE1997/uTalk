@@ -74,6 +74,10 @@ pub enum Notice {
     Shake {
         key: String,
     },
+    /// The peer is typing. Not stored.
+    Typing {
+        key: String,
+    },
 }
 
 pub struct Journal {
@@ -156,6 +160,10 @@ impl Journal {
                 .live
                 .get(&addr)
                 .map(|(key, _)| Notice::Shake { key: key.clone() })),
+            Event::Typing { addr } => Ok(self
+                .live
+                .get(&addr)
+                .map(|(key, _)| Notice::Typing { key: key.clone() })),
         }
     }
 

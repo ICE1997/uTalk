@@ -30,6 +30,7 @@ import {
   displayName,
 } from "@/stores/session";
 import { ContactEditor } from "@/features/contacts/ContactEditor";
+import { useTyping } from "@/stores/typing";
 import { type MessageActions } from "./useMessageActions";
 import { type ConversationHistory } from "./useConversationHistory";
 
@@ -64,6 +65,7 @@ export function ConversationHeader({
   const { silent, setMenu, device, setDevice } = actions;
   const { searching, closeSearch, setSearching } = search;
   const { roster, setRoster, rosterButton, setPanel } = panels;
+  const typing = useTyping((s) => !contact.seat && !!s.keys[contact.key]);
   return (
     <header data-tauri-drag-region>
       <Button
@@ -124,7 +126,9 @@ export function ConversationHeader({
               }
               data-pending={contact.online && !canText(contact)}
             />
-            {contact.seat ? (
+            {typing ? (
+              <span className="typing">正在输入…</span>
+            ) : contact.seat ? (
               joined(contact.seat).length +
               " 位成员 · " +
               (contact.online

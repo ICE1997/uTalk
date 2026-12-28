@@ -198,6 +198,7 @@ fn main() {
             chat::send_message,
             shake::send_shake,
             shake::shake_window,
+            chat::native_typing,
             rooms::room_list,
             rooms::edit_room,
             rooms::post_room,

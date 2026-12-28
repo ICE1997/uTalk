@@ -82,6 +82,7 @@ fn report(event: &Event) {
         Event::Transfer { item } => println!("FILE {} {:?}", item.uid, item.stage),
         Event::Warning { detail } => eprintln!("WARN {detail}"),
         Event::Shake { addr } => println!("SHAKE {addr}"),
+        Event::Typing { addr } => println!("TYPING {addr}"),
     }
 }
 

@@ -64,6 +64,21 @@ async fn send_direct(
         .map_err(CommandError::from)
 }
 
+/// The user is typing to a direct 内网通 contact. Rate-limited by the engine.
+#[tauri::command]
+pub async fn native_typing(state: State<'_, Connection>, peer: Peer) -> CommandResult<()> {
+    let uid = peer
+        .nwt_uid
+        .clone()
+        .filter(|_| peer.native_chat)
+        .ok_or_else(|| CommandError::invalid("联系人不支持"))?;
+    node(&state)
+        .await?
+        .native_typing(peer.addr, uid)
+        .await
+        .map_err(CommandError::from)
+}
+
 #[tauri::command]
 pub async fn search_messages(db: State<'_, History>, filter: Search) -> CommandResult<SearchPage> {
     db.search_page(filter).await.map_err(CommandError::from)

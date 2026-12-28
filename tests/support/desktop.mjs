@@ -525,6 +525,8 @@ export function desktop() {
       announce({ type: "message", key, message });
     }
   };
+  window.peerTyping = (key = "192.0.2.13:2425") =>
+    announce({ type: "typing", key });
   window.receiveText = (text) => {
     const message = msg(35, text);
     messages.a.push(message);
@@ -1583,6 +1585,8 @@ export function desktop() {
         }
         case "shake_window":
           return !!window.windowMoves;
+        case "native_typing":
+          return;
         case "send_message": {
           if (args.peer.native_chat) {
             const key = args.peer.addr;

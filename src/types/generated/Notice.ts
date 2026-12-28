@@ -20,4 +20,5 @@ export type Notice =
     }
   | { type: "transfer"; key: string; item: Transfer }
   | { type: "warning"; detail: string }
-  | { type: "shake"; key: string };
+  | { type: "shake"; key: string }
+  | { type: "typing"; key: string };

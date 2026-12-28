@@ -5,8 +5,9 @@ import { outboxApi } from "@/api/outbox";
 import { X } from "lucide-react";
 import { states, localRoom, waitingForOwner } from "@/lib/rooms";
 import { blocksOf, useDrafts } from "@/stores/drafts";
+import { localTyping } from "@/stores/typing";
 import { lengthError, sameRecipient, needsQueue } from "@/lib/delivery";
-import { Suspense, useMemo, useEffect, useState } from "react";
+import { Suspense, useMemo, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
 import {
@@ -189,6 +190,14 @@ export function ConversationComposer({
     );
   const canWait = canQueue && !contact.changed && !relocated && !replaced;
   const online = contact.online && canText(contact);
+  // Only edits count: opening a conversation with a saved draft is not typing.
+  const typed = useRef({ key: contact.key, text });
+  useEffect(() => {
+    const last = typed.current;
+    typed.current = { key: contact.key, text };
+    if (last.key === contact.key && last.text !== text && text && online)
+      localTyping(contact);
+  }, [contact, text, online]);
   const waiting = !online && canWait;
   const legacy = online && !contact.native_chat && contact.charset === "Gbk";
   const checkText = legacy ? (reply?.excerpt || "") + text : "";

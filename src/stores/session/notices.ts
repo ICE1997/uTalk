@@ -14,6 +14,7 @@ import { logPeer, discoveryLabel } from "./capabilities";
 import { offlineFlags, onlineContacts } from "./presence";
 import { appendMessage, reviseMessage, confirmMessage } from "./updates";
 import { receiveShake } from "./shakes";
+import { peerStopped, peerTyping } from "../typing";
 
 // 同一批消息可能属于一个会话。即使文件已不是最后一条，仍需让订阅者匹配单条回执。
 const observers = new Set<(event: Notice) => void>();
@@ -110,11 +111,16 @@ export function acceptNotice(access: SessionAccess, event: Notice) {
   const current = get().peers[key];
   if (!current) return;
   switch (event.type) {
+    case "typing":
+      if (current.online && current.native_chat) peerTyping(key);
+      return;
     case "offline":
+      peerStopped(key);
       return update(access, (state) =>
         markOffline(state, current, event.last_seen),
       );
     case "message":
+      if (!event.message.status) peerStopped(key);
       return update(access, (state) =>
         appendMessage(state, current, event.message),
       );

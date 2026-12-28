@@ -1,6 +1,7 @@
 //! Optional parallel discovery channel. The UDP 2425 engine remains the only
 //! owner of chat endpoints. A 9011 announcement cannot replace that identity.
 mod beacons;
+pub(crate) mod cues;
 pub(crate) mod directory;
 mod discovery;
 pub(crate) mod folders;
@@ -108,4 +109,5 @@ pub(super) struct Discovery {
     directed: HashMap<Ipv4Addr, (Instant, u8)>,
     pub recent: RecentMessages,
     pub offers: RecentMessages,
+    pub(crate) cues: cues::Cues,
 }

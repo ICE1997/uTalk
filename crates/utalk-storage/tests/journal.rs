@@ -273,5 +273,25 @@ async fn shakes_name_the_live_thread_and_leave_no_record() {
         serde_json::json!({"type":"shake","key":key})
     );
     assert_eq!(db.unread_total().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn typing_names_the_live_thread_and_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("typing.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(1, &"a".repeat(32));
+    let addr = a.addr;
+    let key = peer_key(&a).unwrap();
+    assert!(
+        journal
+            .push(Event::Typing { addr })
+            .await
+            .unwrap()
+            .is_none()
+    );
+    journal.push(Event::Online { peer: a }).await.unwrap();
+    let notice = journal.push(Event::Typing { addr }).await.unwrap();
+    assert!(matches!(notice, Some(Notice::Typing { key: k }) if k == key));
     assert!(db.page(&key, None, "").await.unwrap().messages.is_empty());
 }
