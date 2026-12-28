@@ -213,24 +213,23 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
             return None;
         }
         if let Some(img) = part.get("img") {
-            // 3.4.3055 sends its built-in faces as "feihu" with only the
-            // face's Emotion.xml Id ({"t":"feihu","v":"1326"}), unlike a
-            // picture's "<fid>|<md5>". It also reads "sys" (by file name,
+            // 3.4.3055 sends its built-in faces as "feihu" with the face's
+            // Emotion.xml Id, or its Image file name when it has no Id
+            // ({"t":"feihu","v":"1326"}, {"t":"feihu","v":"2017.gif"}),
+            // unlike a picture's "<fid>|<md5>". It also reads "sys" (by file name,
             // what uTalk sends), "md5"
             // (the user's own saved faces, by digest) and "p2p". A face
             // becomes an inline token the desktop draws from the imported
             // library.
             match img["t"].as_str() {
-                Some("feihu")
-                    if img["v"].as_str().is_some_and(|v| {
-                        !v.is_empty() && v.len() <= 9 && v.bytes().all(|b| b.is_ascii_digit())
-                    }) =>
-                {
-                    let face = img["v"]
-                        .as_str()
-                        .and_then(|v| v.trim().parse().ok())
-                        .and_then(utalk_domain::faces::by_id)
-                        .and_then(|d| utalk_domain::faces::token(&d));
+                Some("feihu") if img["v"].as_str().is_some_and(classic_face) => {
+                    let v = img["v"].as_str().unwrap_or_default();
+                    let face = if v.bytes().all(|b| b.is_ascii_digit()) {
+                        v.parse().ok().and_then(utalk_domain::faces::by_id)
+                    } else {
+                        utalk_domain::faces::by_file(v)
+                    }
+                    .and_then(|d| utalk_domain::faces::token(&d));
                     text.push_str(face.as_deref().unwrap_or(utalk_domain::faces::FALLBACK));
                     continue;
                 }
@@ -326,4 +325,14 @@ pub(super) fn file(root: Node) -> Option<Offer> {
         name,
         digest: None,
     })
+}
+
+/// A built-in face in a "feihu" part: an Emotion.xml Id, or an Image file
+/// name for faces without one.
+fn classic_face(v: &str) -> bool {
+    let lower = v.to_ascii_lowercase();
+    (!v.is_empty() && v.len() <= 9 && v.bytes().all(|b| b.is_ascii_digit()))
+        || (v.len() <= 64
+            && !v.contains(['|', '/', '\\', ':'])
+            && (lower.ends_with(".gif") || lower.ends_with(".png")))
 }
