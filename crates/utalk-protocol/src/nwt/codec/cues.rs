@@ -109,7 +109,7 @@ pub fn read_receipt(message: u64) -> Vec<u8> {
 pub fn typing() -> Vec<u8> {
     encode(1008, "<TYPE>0</TYPE>".into())
 }
-/// 1002. 3.4.3055 has the encoder (FUN_0066eac0) but no caller: it sends a
+/// X_CHANGE_SIGN. 3.4.3055 has the encoder (FUN_0066eac0) but no caller: it sends a
 /// signature change as 1003 X_CHANGE_INFO. Kept for tests and other builds.
 pub fn change_sign(sign: &str) -> Vec<u8> {
     encode(1002, format!("<SIGN>{}</SIGN>", escape(sign)))
