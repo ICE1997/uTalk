@@ -108,20 +108,37 @@ mod tests {
 
     fn close(db: History) {
         tauri::async_runtime::block_on(db.close());
-        // The pool finishes closing connections in the background.
-        std::thread::sleep(std::time::Duration::from_millis(300));
     }
 
-    fn snapshot(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
-        let mut files: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
+    type Files = Vec<(std::ffi::OsString, Vec<u8>)>;
+
+    fn read_all(dir: &Path) -> std::io::Result<Files> {
+        let mut files = std::fs::read_dir(dir)?
             .map(|e| {
-                let e = e.unwrap();
-                (e.file_name(), std::fs::read(e.path()).unwrap())
+                let e = e?;
+                Ok((e.file_name(), std::fs::read(e.path())?))
             })
-            .collect();
+            .collect::<std::io::Result<Files>>()?;
         files.sort();
-        files
+        Ok(files)
+    }
+
+    /// The directory once SQLite's handles are gone. A pool, or a connection
+    /// dropped by a failed open, closes its files on a worker thread; on a
+    /// busy Windows host a file can stay locked or a WAL can still go away
+    /// a moment later. Wait for two equal, readable reads in a row.
+    fn snapshot(dir: &Path) -> Files {
+        let mut last = None;
+        for _ in 0..50 {
+            if let Ok(now) = read_all(dir) {
+                if last.as_ref() == Some(&now) {
+                    return now;
+                }
+                last = Some(now);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("files in {} kept changing", dir.display());
     }
 
     #[test]
