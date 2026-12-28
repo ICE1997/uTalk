@@ -1,5 +1,5 @@
-import { asRoom } from "@/features/groups/rooms";
-import { updateTransfer } from "@/features/chat/messageUpdates";
+import { asRoom } from "@/lib/rooms";
+import { updateTransfer } from "@/stores/session/messageUpdates";
 import type { Contact, Notice } from "@/types/session";
 import { useDrafts } from "../drafts";
 import { refreshMarks } from "../personal";

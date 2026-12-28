@@ -1,6 +1,6 @@
 import { TranscriptCard } from "./TranscriptCard";
-import { parseTranscript } from "./transcript";
-import { Portrait } from "@/features/settings/OwnCard";
+import { parseTranscript } from "@/lib/transcript";
+import { Portrait } from "@/components/shared/OwnCard";
 import { avatarTone } from "@/stores/appearance";
 import {
   Copy,
@@ -19,7 +19,7 @@ import { memo, useMemo, useState } from "react";
 import { ImagePreview } from "@/components/shared/ImagePreview";
 import { type Message } from "@/types/session";
 import { useSession, useView } from "@/stores/session";
-import { FileCard } from "@/features/transfers/Transfers";
+import { FileCard } from "@/components/files/FileCard";
 
 const status = {
   sent: "已发送",

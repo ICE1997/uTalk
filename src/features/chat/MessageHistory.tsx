@@ -1,8 +1,8 @@
 import { HistoryDate } from "@/features/history/HistoryDate";
 import { QueuedMessage, type Item } from "./QueuedTexts";
-import { windowHistory } from "@/features/history/HistoryWindow";
-import { department } from "@/features/contacts/contactDirectory";
-import { groupMessages, type TimelineRow } from "./messageTimeline";
+import { windowHistory } from "@/lib/historyWindow";
+import { department } from "@/lib/contactDirectory";
+import { groupMessages, type TimelineRow } from "@/lib/messageTimeline";
 import { ChevronUp, ChevronDown, Monitor } from "lucide-react";
 import { useMemo, Fragment } from "react";
 import { Button } from "@/components/ui/button";

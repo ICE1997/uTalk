@@ -6,7 +6,7 @@ import { type MenuAt, type Act, type Prompt } from "./ChatActions";
 import { useCallback, useEffect, useState } from "react";
 import { isImage } from "@/components/shared/ImagePreview";
 import { useSession, useView } from "@/stores/session";
-import { markUnread } from "./markUnread";
+import { markUnread } from "@/lib/markUnread";
 
 function reportError(error: unknown) {
   useSession.setState({ error: String(error) });

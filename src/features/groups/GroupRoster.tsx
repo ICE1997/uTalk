@@ -3,7 +3,7 @@ import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { avatarTone } from "@/stores/appearance";
 import type { Seat } from "@/types/rooms";
-import { joined, waitingForOwner } from "./rooms";
+import { joined, waitingForOwner } from "@/lib/rooms";
 
 export function GroupRoster({
   seat,

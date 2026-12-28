@@ -1,10 +1,10 @@
 import { messageApi } from "@/api/messages";
 import { contactApi } from "@/api/contacts";
 import { groupApi } from "@/api/groups";
-import { asRoom } from "@/features/groups/rooms";
+import { asRoom } from "@/lib/rooms";
 import type { Seat } from "@/types/rooms";
 import type { Contact, DirectoryEntry } from "@/types/session";
-import { department } from "@/features/contacts/contactDirectory";
+import { department } from "@/lib/contactDirectory";
 import { useDrafts } from "../drafts";
 import { offlineFlags } from "./presence";
 

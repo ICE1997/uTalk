@@ -1,9 +1,6 @@
 import { Pinned, Schedule } from "@/features/history/Reminders";
 import { preloadable } from "@/lib/preload";
-import {
-  RecoveryHint,
-  ContactHint,
-} from "@/features/transfers/TransferActivity";
+import { RecoveryHint, ContactHint } from "./ConversationHints";
 import { type Item } from "./QueuedTexts";
 import { MoveHint } from "@/features/settings/Relocation";
 import { DeviceBadge } from "@/components/shared/DeviceBadge";
@@ -19,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { RoomPanel } from "@/features/groups/RoomActions";
-import { joined, groupType, groupStatus } from "@/features/groups/rooms";
+import { joined, groupType, groupStatus } from "@/lib/rooms";
 import { Popup, ConfirmAction } from "./ChatActions";
 import { Suspense, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";

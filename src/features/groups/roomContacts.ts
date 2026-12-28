@@ -2,7 +2,7 @@ import { useState, useMemo } from "react";
 import type { Contact, Session } from "@/types/session";
 import { useSession, canText, canFiles } from "@/stores/session";
 import type { Seat } from "@/types/rooms";
-import { classicMemberId, joined, utalkNodes } from "./rooms";
+import { classicMemberId, joined, utalkNodes } from "@/lib/rooms";
 import { useShallow } from "zustand/react/shallow";
 import { directCandidate, safeCandidates } from "@/lib/recipientDelivery";
 

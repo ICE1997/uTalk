@@ -7,7 +7,7 @@ import {
   DialogContent,
   DialogDescription,
 } from "@/components/ui/dialog";
-import type { Transcript, RecordPart } from "./transcript";
+import type { Transcript, RecordPart } from "@/lib/transcript";
 export function TranscriptRows({ entries }: { entries: RecordPart[] }) {
   return (
     <div className="record-rows">

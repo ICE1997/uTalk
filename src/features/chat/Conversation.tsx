@@ -1,5 +1,5 @@
 import { GroupRoster } from "@/features/groups/GroupRoster";
-import { useQueuedItems } from "@/features/transfers/TransferActivity";
+import { useQueuedItems } from "@/hooks/useQueuedItems";
 import { ArrowDown } from "lucide-react";
 import { SelectionBar } from "./ChatActions";
 import { useState } from "react";
@@ -23,9 +23,9 @@ import { MessageHistory } from "./MessageHistory";
 import { ConversationComposer } from "./ConversationComposer";
 import { useConversationHistory } from "./useConversationHistory";
 import { useMessageActions } from "./useMessageActions";
-import { usedQueueSlots } from "./queueItems";
+import { usedQueueSlots } from "@/lib/queueItems";
 
-import { acceptsQueue } from "./attachments/delivery";
+import { acceptsQueue } from "@/lib/delivery";
 
 export function Conversation({
   contact,

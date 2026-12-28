@@ -1,4 +1,4 @@
-import { acceptsQueue } from "@/features/chat/attachments/delivery";
+import { acceptsQueue } from "@/lib/delivery";
 import { canFiles, canText } from "@/stores/session";
 import type { Contact } from "@/types/session";
 

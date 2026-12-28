@@ -1,6 +1,6 @@
 import { messageApi } from "@/api/messages";
 import type { Session, View } from "@/types/session";
-import { mergeMessages } from "@/features/chat/messageUpdates";
+import { mergeMessages } from "@/stores/session/messageUpdates";
 import type { SessionAccess } from "./access";
 import { emptyPage, type PageRequests } from "./paging";
 

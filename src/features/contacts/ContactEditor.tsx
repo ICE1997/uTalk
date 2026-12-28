@@ -18,7 +18,11 @@ import {
   useSession,
 } from "@/stores/session";
 import { avatarTone } from "@/stores/appearance";
-import { categories, department, directoryContacts } from "./contactDirectory";
+import {
+  categories,
+  department,
+  directoryContacts,
+} from "@/lib/contactDirectory";
 
 const empty: Details = {
   alias: "",

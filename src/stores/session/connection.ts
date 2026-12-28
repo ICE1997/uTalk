@@ -1,7 +1,7 @@
 import { networkApi } from "@/api/network";
 import { isTauri } from "@tauri-apps/api/core";
 import type { Session } from "@/types/session";
-import { refreshRooms } from "@/features/groups/rooms";
+import { refreshRooms } from "@/lib/rooms";
 import { useDrafts } from "../drafts";
 import { loadPeers, preferredTab } from "./directory";
 import { retainedContacts } from "./presence";

@@ -1,6 +1,6 @@
 import { Select } from "@/components/ui/select";
-import { contactGroup as group } from "@/features/contacts/contactDirectory";
-import { useContactSearch } from "@/features/contacts/contactSearch";
+import { contactGroup as group } from "@/lib/contactDirectory";
+import { useContactSearch } from "@/lib/contactSearch";
 import { useMemo, useState } from "react";
 import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";

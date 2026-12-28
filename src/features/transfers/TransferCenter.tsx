@@ -23,10 +23,11 @@ import {
   displayName,
   displayEndpoint,
 } from "@/stores/session";
-import { Traffic } from "./TransferActivity";
-import { FileCard, formatSize } from "./Transfers";
+import { Traffic } from "./Traffic";
+import { formatSize } from "@/lib/fileSize";
+import { FileCard } from "@/components/files/FileCard";
 import { DeliveryInfo } from "@/features/groups/RoomActions";
-import { PendingFiles } from "@/features/chat/PendingFiles";
+import { PendingFiles } from "./PendingFiles";
 import {
   BATCH_LIMIT,
   TransferBatch,
@@ -34,7 +35,7 @@ import {
   selectable,
 } from "./TransferTools";
 
-import { memberStatus, statuses, type Status } from "./transferStatus";
+import { memberStatus, statuses, type Status } from "@/lib/transferStatus";
 import { useTransferArchive } from "./useTransferArchive";
 
 const timestamp = new Intl.DateTimeFormat("zh-CN", {

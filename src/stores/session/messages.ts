@@ -1,6 +1,6 @@
 import { messageApi } from "@/api/messages";
 import { groupApi } from "@/api/groups";
-import { mentionsFor, target } from "@/features/groups/rooms";
+import { mentionsFor, target } from "@/lib/rooms";
 import type { Session } from "@/types/session";
 import { refreshMarks } from "../personal";
 import { useDrafts } from "../drafts";

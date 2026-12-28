@@ -2,7 +2,7 @@ import {
   directDocument,
   mergeMessages,
   updateMessages,
-} from "../../features/chat/messageUpdates.ts";
+} from "./messageUpdates.ts";
 import type { Contact, Message, TransferRecord } from "@/types/session";
 import { addLog, type SessionState } from "./access.ts";
 import { activeRecord, displayEndpoint } from "./capabilities.ts";

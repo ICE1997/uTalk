@@ -17,7 +17,7 @@ import {
   groupStatus,
   groupType,
   waitingForOwner,
-} from "./rooms";
+} from "@/lib/rooms";
 import { RoomForm } from "./RoomForm";
 import { MemberList } from "./RoomMembers";
 import { useRoomPresence } from "./roomContacts";

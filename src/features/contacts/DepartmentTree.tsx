@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { WindowedRows } from "@/components/shared/WindowedRows";
 import { ChevronRight } from "lucide-react";
 import type { Contact } from "@/types/session";
-import { groupPath } from "./contactDirectory";
+import { groupPath } from "@/lib/contactDirectory";
 
 type Branch = {
   name: string;

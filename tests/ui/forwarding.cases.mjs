@@ -136,7 +136,7 @@ test("合并转发按字节分段，保留换行与 Unicode，伪造格式按普
   const { page } = await screen(t);
   const result = await page.evaluate(async () => {
     const { pages, parseTranscript, heading } =
-      await import("/src/features/chat/transcript.ts");
+      await import("/src/lib/transcript.ts");
     const body = "群🙂<b>第一行</b>\n│ 下一行 & ".repeat(285);
     const pagesOut = pages([
       { author: "李工", time: "2026-12-26 01:02:03", body },

@@ -1,13 +1,8 @@
 import { transferApi } from "@/api/transfers";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/stores/session";
-import {
-  formatSize,
-  metrics,
-  reused,
-  estimate,
-} from "@/features/transfers/Transfers";
-import { TaskControls } from "@/features/transfers/TaskControls";
+import { formatSize, metrics, reused, estimate } from "@/lib/fileSize";
+import { TaskControls } from "@/components/files/TaskControls";
 import type { Delivery } from "@/types/rooms";
 import type { Transfer } from "@/types/session";
 

@@ -2,7 +2,7 @@ import { transferApi } from "@/api/transfers";
 import { messageApi } from "@/api/messages";
 import { networkApi } from "@/api/network";
 import { desktopEvents } from "@/api/events";
-import { refreshRooms } from "@/features/groups/rooms";
+import { refreshRooms } from "@/lib/rooms";
 import type { LinkStatus } from "@/types/session";
 import { addLog, update, type SessionAccess } from "./access";
 import { loadPeers, preferredTab } from "./directory";

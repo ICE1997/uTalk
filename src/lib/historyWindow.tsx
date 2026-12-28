@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
-import type { TimelineRow } from "@/features/chat/messageTimeline";
+import type { TimelineRow } from "@/lib/messageTimeline";
 
 type RenderRow = (row: TimelineRow) => ReactElement;
 

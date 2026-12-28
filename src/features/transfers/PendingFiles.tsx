@@ -23,8 +23,8 @@ import {
   orderedItems,
   submitItem,
   waiting as waitingToSend,
-} from "./queueItems";
-import { formatSize } from "@/features/transfers/Transfers";
+} from "@/lib/queueItems";
+import { formatSize } from "@/lib/fileSize";
 
 export function usePendingFiles(f: Filter) {
   const [rows, set] = useState<Item[]>([]);

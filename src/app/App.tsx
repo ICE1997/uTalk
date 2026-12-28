@@ -3,7 +3,7 @@ import { preloadable, preloadSplitModules } from "@/lib/preload";
 import { isMac } from "@/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { Reminders } from "@/features/history/Reminders";
-import { Portrait, loadPortrait } from "@/features/settings/OwnCard";
+import { Portrait, loadPortrait } from "@/components/shared/OwnCard";
 import { Suspense, useState, useEffect, useRef } from "react";
 import {
   Star,
@@ -26,8 +26,8 @@ import {
 import { Contacts } from "@/features/contacts/Contacts";
 import { ListDivider } from "@/components/shared/PaneControls";
 import { useSession, useView } from "@/stores/session";
-import { transferStatus } from "@/features/transfers/transferStatus";
-import { useTransferTime } from "@/features/transfers/useTransferTime";
+import { transferStatus } from "@/lib/transferStatus";
+import { useTransferTime } from "@/hooks/useTransferTime";
 import { selectInvited, selectUnread } from "./navigation";
 import bubbles from "@/bubbles.svg";
 

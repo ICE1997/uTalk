@@ -6,8 +6,7 @@ import { pasteImages } from "../support/actions.mjs";
 test("连续图文仅第一条文字带引用，签名分段与原生拆分规则独立", async (t) => {
   const { page } = await screen(t);
   const results = await page.evaluate(async () => {
-    const { lengthError } =
-      await import("/src/features/chat/attachments/delivery.ts");
+    const { lengthError } = await import("/src/lib/delivery.ts");
     const native = { native_chat: true, native_file_port: 49201 };
     const room = { seat: { native: {} } };
     const signed = { fingerprint: "a".repeat(64) };

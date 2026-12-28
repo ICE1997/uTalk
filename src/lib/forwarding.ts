@@ -7,8 +7,8 @@ import {
   directCandidate,
   safeCandidates,
 } from "./recipientDelivery";
-import { target } from "@/features/groups/rooms";
-import { heading } from "@/features/chat/transcript";
+import { target } from "@/lib/rooms";
+import { heading } from "@/lib/transcript";
 
 export function eligible(p: Contact, files: boolean) {
   return (

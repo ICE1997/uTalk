@@ -1,9 +1,9 @@
-import { classicMemberId } from "@/features/groups/rooms";
+import { classicMemberId } from "@/lib/rooms";
 import { wasInterrupted } from "@/lib/recovery";
 import type { Contact, TransferRecord, Transfer } from "@/types/session";
 import type { Filter } from "@/types/transfers";
 import { inProgress, canFiles, groupRecipients } from "@/stores/session";
-import { memberStatus, transferStatus } from "./transferStatus";
+import { memberStatus, transferStatus } from "@/lib/transferStatus";
 
 export const BATCH_LIMIT = 128;
 export type Operation =

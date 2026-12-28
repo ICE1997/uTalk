@@ -6,8 +6,7 @@ import cases from "../fixtures/file-status.json" with { type: "json" };
 test("群成员和单聊文件与 SQLite 分页使用同一套分类样本", async (t) => {
   const { page, listMenu } = await screen(t);
   const statuses = await page.evaluate(async (rows) => {
-    const { transferStatus } =
-      await import("/src/features/transfers/transferStatus.ts");
+    const { transferStatus } = await import("/src/lib/transferStatus.ts");
     return rows.map((row) => {
       const deliveries = row.members?.map((status, i) => ({
         status,

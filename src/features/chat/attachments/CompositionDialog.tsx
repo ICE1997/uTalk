@@ -8,7 +8,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { formatSize } from "@/features/transfers/Transfers";
+import { formatSize } from "@/lib/fileSize";
 import { displayName } from "@/stores/session";
 import { canPicture } from "./attachmentMedia";
 import type { Composition } from "./useComposition";

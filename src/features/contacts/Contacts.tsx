@@ -15,15 +15,15 @@ import {
   useState,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useContactSearch } from "./contactSearch";
-import { usePendingThreads } from "@/features/chat/pendingThreads";
+import { useContactSearch } from "@/lib/contactSearch";
+import { usePendingThreads } from "@/hooks/usePendingThreads";
 import { WindowedRows } from "@/components/shared/WindowedRows";
 import { DepartmentTree } from "./DepartmentTree";
 import {
   belongsToGroup,
   categories,
   directoryContacts,
-} from "./contactDirectory";
+} from "@/lib/contactDirectory";
 import {
   Check,
   CheckCheck,
@@ -38,7 +38,7 @@ import {
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { mod } from "@/lib/platform";
-import { markUnread } from "@/features/chat/markUnread";
+import { markUnread } from "@/lib/markUnread";
 import type { ReactNode } from "react";
 import type { Contact } from "@/types/session";
 import { requestComposeFocus } from "@/lib/composeIntent";

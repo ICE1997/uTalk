@@ -5,7 +5,7 @@ import {
   needsQueue,
   queueEntries,
   sameRecipient,
-} from "./delivery";
+} from "@/lib/delivery";
 import { useRef, useState } from "react";
 import type { EditorControl } from "../RichText";
 import {
@@ -16,7 +16,7 @@ import {
   type Block,
   type Draft,
 } from "@/stores/drafts";
-import { target, mentionsFor, utalkNodes } from "@/features/groups/rooms";
+import { target, mentionsFor, utalkNodes } from "@/lib/rooms";
 import type { Contact } from "@/types/session";
 import {
   useSession,

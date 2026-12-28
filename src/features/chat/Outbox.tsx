@@ -35,8 +35,8 @@ import {
   usedQueueSlots,
   editError,
   waiting as isWaiting,
-} from "./queueItems";
-export { describe, ready } from "./queueItems";
+} from "@/lib/queueItems";
+export { describe, ready } from "@/lib/queueItems";
 export type { Item } from "@/types/outbox";
 
 // An older queue can outlive its contact. Its thread key permits cancellation

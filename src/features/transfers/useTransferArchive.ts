@@ -5,9 +5,13 @@ import { useSession } from "@/stores/session";
 import type { Filter } from "@/types/transfers";
 import type { TransferRecord } from "@/types/session";
 import { isImage } from "@/components/shared/ImagePreview";
-import { usePendingFiles } from "@/features/chat/PendingFiles";
-import { transferStatus, pendingStatus, type Status } from "./transferStatus";
-import { useTransferTime } from "./useTransferTime";
+import { usePendingFiles } from "./PendingFiles";
+import {
+  transferStatus,
+  pendingStatus,
+  type Status,
+} from "@/lib/transferStatus";
+import { useTransferTime } from "@/hooks/useTransferTime";
 
 type Page = { before?: number; more: boolean };
 

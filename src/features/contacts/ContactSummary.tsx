@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { BellOff, Monitor, Pin, Star } from "lucide-react";
 import { avatarTone } from "@/stores/appearance";
-import { groupStatus, joined } from "@/features/groups/rooms";
+import { groupStatus, joined } from "@/lib/rooms";
 import type { Draft } from "@/stores/drafts";
 import type { Contact, Tab } from "@/types/session";
 import {

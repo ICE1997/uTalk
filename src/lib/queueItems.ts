@@ -2,11 +2,7 @@ import { outboxApi } from "@/api/outbox";
 import { canFolders, peerInfo, useSession } from "@/stores/session";
 import type { Item } from "@/types/outbox";
 import type { Contact } from "@/types/session";
-import {
-  acceptsQueue,
-  sameRecipient,
-  TEXT_LIMIT,
-} from "./attachments/delivery";
+import { acceptsQueue, sameRecipient, TEXT_LIMIT } from "./delivery";
 
 function expired(item: Item) {
   return item.expires != null && item.expires * 1000 <= Date.now();

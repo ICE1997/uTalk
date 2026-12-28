@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Seat, Member } from "@/types/rooms";
-import { joined, mention } from "./rooms";
+import { joined, mention } from "@/lib/rooms";
 
 export function MemberList({
   members,

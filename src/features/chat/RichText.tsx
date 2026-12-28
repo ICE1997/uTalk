@@ -15,10 +15,10 @@ import { UndoRedo } from "@tiptap/extensions";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import type { Seat } from "@/types/rooms";
-import { joined, mention } from "@/features/groups/rooms";
+import { joined, mention } from "@/lib/rooms";
 import type { Block, Media } from "@/stores/drafts";
 import { composeIntent } from "@/lib/composeIntent";
-import { formatSize } from "@/features/transfers/Transfers";
+import { formatSize } from "@/lib/fileSize";
 
 /**
  * Give the editor the caret a chat-opening click asked for. A lazy part of

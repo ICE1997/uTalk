@@ -1,5 +1,5 @@
 import type { Message } from "@/types/session";
-import { directDocument } from "./messageUpdates.ts";
+import { directDocument } from "../stores/session/messageUpdates.ts";
 
 export type TimelineRow = {
   messages: Message[];

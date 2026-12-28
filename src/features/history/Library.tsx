@@ -17,7 +17,7 @@ import { DialogTitle } from "@/components/ui/dialog";
 import type { Message } from "@/types/session";
 import { displayName, displayEndpoint, useSession } from "@/stores/session";
 import { isImage } from "@/components/shared/ImagePreview";
-import { useContactSearch } from "@/features/contacts/contactSearch";
+import { useContactSearch } from "@/lib/contactSearch";
 
 const kinds = {
   all: "全部",

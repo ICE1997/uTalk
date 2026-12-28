@@ -12,10 +12,10 @@ import {
 } from "@/components/ui/dialog";
 import type { Contact, Message } from "@/types/session";
 import { displayName, useSession } from "@/stores/session";
-import { groupType } from "@/features/groups/rooms";
-import { useContactSearch } from "@/features/contacts/contactSearch";
+import { groupType } from "@/lib/rooms";
+import { useContactSearch } from "@/lib/contactSearch";
 import { TranscriptRows } from "./TranscriptCard";
-import { entry, pages } from "./transcript";
+import { entry, pages } from "@/lib/transcript";
 import {
   cardSupported,
   eligible,

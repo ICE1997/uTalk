@@ -6,7 +6,12 @@ import { Menu } from "@base-ui/react/menu";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { loadPortrait, square, useOwnCard, type Card } from "./OwnCard";
+import {
+  loadPortrait,
+  square,
+  useOwnCard,
+  type Card,
+} from "@/components/shared/OwnCard";
 import { SettingsPage } from "./SettingsPage";
 import { useSession } from "@/stores/session";
 

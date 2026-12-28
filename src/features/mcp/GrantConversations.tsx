@@ -4,8 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { displayName } from "@/stores/session";
 import type { Contact } from "@/types/session";
-import { groupType } from "@/features/groups/rooms";
-import { useContactSearch } from "@/features/contacts/contactSearch";
+import { groupType } from "@/lib/rooms";
+import { useContactSearch } from "@/lib/contactSearch";
 import { eligible } from "./grantPolicy";
 
 export function GrantConversations({

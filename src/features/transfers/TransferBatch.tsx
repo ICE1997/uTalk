@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import type { TransferRecord } from "@/types/session";
 import { useSession, displayName } from "@/stores/session";
-import { formatSize } from "./Transfers";
+import { formatSize } from "@/lib/fileSize";
 import {
   BATCH_LIMIT,
   batchTargets,

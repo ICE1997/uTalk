@@ -9,8 +9,8 @@ import {
 } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { outboxApi } from "@/api/outbox";
-import { formatSize } from "@/features/transfers/Transfers";
-import { Portrait } from "@/features/settings/OwnCard";
+import { formatSize } from "@/lib/fileSize";
+import { Portrait } from "@/components/shared/OwnCard";
 import type { Attachment, Item } from "@/types/outbox";
 import type { Contact } from "@/types/session";
 import { useSession, useView } from "@/stores/session";
@@ -22,7 +22,7 @@ import {
   submitItem,
   editError,
   waiting,
-} from "./queueItems";
+} from "@/lib/queueItems";
 import "@/styles/features/outbox.css";
 
 export type { Attachment, Item } from "@/types/outbox";
