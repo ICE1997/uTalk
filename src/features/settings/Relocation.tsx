@@ -13,9 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import type { Contact } from "@/types/session";
-import { displayName, useSession, useView } from "@/stores/session";
-import { useAppearance } from "@/stores/appearance";
-import { useDrafts, relocateDraft } from "@/stores/drafts";
+import { applyRelocation, displayName, useSession } from "@/stores/session";
+import { useDrafts } from "@/stores/drafts";
 
 function nativeKey(p: Contact) {
   return (
@@ -28,13 +27,25 @@ function nativeKey(p: Contact) {
   );
 }
 
-export function MoveHint({
-  person,
-  refresh,
-}: {
-  person: Contact;
-  refresh: () => void;
-}) {
+function labelsConflict(source: Contact, dest: Contact) {
+  return (["alias", "category"] as const).some(
+    (k) =>
+      source.details?.[k] &&
+      dest.details?.[k] &&
+      source.details[k] !== dest.details[k],
+  );
+}
+
+// The backend merges these on its own as soon as the handshake completes.
+function automatic(source: Contact, dest: Contact) {
+  return (
+    (source.last || source.details) &&
+    source.nick.trim() === dest.nick.trim() &&
+    !labelsConflict(source, dest)
+  );
+}
+
+export function MoveHint({ person }: { person: Contact }) {
   const linked = useSession(
     useShallow((s) =>
       Object.values(s.peers).filter(
@@ -55,7 +66,12 @@ export function MoveHint({
   if (!other) return null;
   const [source, dest] = person.online ? [other, person] : [person, other];
   const key = source.key + "|" + dest.key;
-  if (key === dismissed || !dest.native_chat || !dest.native_profile)
+  if (
+    key === dismissed ||
+    !dest.native_chat ||
+    !dest.native_profile ||
+    automatic(source, dest)
+  )
     return null;
   return (
     <MergeNotice
@@ -63,7 +79,6 @@ export function MoveHint({
       source={source}
       dest={dest}
       close={() => dismiss(key)}
-      refresh={refresh}
     />
   );
 }
@@ -72,81 +87,33 @@ function MergeNotice({
   source,
   dest,
   close,
-  refresh,
 }: {
   source: Contact;
   dest: Contact;
   close: () => void;
-  refresh: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [preferOld, setOld] = useState(false);
-  const drafts = useDrafts((s) => s.entries);
-  const conflict = drafts[source.key] && drafts[dest.key];
-  const labelsConflict = (["alias", "category"] as const).some(
-    (k) =>
-      source.details?.[k] &&
-      dest.details?.[k] &&
-      source.details[k] !== dest.details[k],
-  );
+  const conflict = labelsConflict(source, dest);
   const ip = (p: Contact) => p.addr.split(":")[0];
   async function merge() {
-    if (busy || conflict) return;
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
-      const result = await contactApi.merge({
-        request: {
-          old: source.addr,
-          current: dest.addr,
-          uid: dest.nwt_uid,
-          last: source.last?.id ?? null,
-          preferOld,
-        },
-      });
-      relocateDraft(source.key, dest);
-      const { pins, reorder } = useAppearance.getState();
-      if (pins.includes(source.key))
-        reorder([
-          ...new Set(pins.map((k) => (k === source.key ? dest.key : k))),
-        ]);
-      useSession.setState((s) => {
-        const peers = { ...s.peers };
-        const next = peers[dest.key] ?? { ...dest, online: false };
-        delete peers[source.key];
-        const last =
-          (source.last?.id ?? 0) > (next.last?.id ?? 0)
-            ? source.last
-            : next.last;
-        const arrived = (next.last?.id ?? 0) > (dest.last?.id ?? 0);
-        peers[dest.key] = {
-          ...next,
-          details: result.profile ?? undefined,
-          last,
-          hidden: false,
-          unread: arrived
-            ? Math.max(next.unread, result.unread)
-            : result.unread,
-          first_unread: result.first_unread ?? next.first_unread,
-        };
-        const muted = s.muted.filter((k) => k !== source.key && k !== dest.key);
-        if (result.muted) muted.push(dest.key);
-        return {
-          peers,
-          muted,
-          transfers: s.transfers.map((t) =>
-            t.key === source.key ? { ...t, key: dest.key } : t,
-          ),
-        };
-      });
-      const state = useView.getState();
-      if (state.selected === source.key) state.select(dest.key);
-      else if (state.selected === dest.key) {
-        refresh();
-        void state.load("");
-      }
+      applyRelocation(
+        await contactApi.merge({
+          request: {
+            old: source.addr,
+            current: dest.addr,
+            uid: dest.nwt_uid,
+            last: source.last?.id ?? null,
+            preferOld,
+          },
+        }),
+      );
     } catch (e) {
       setError(String(e));
       setBusy(false);
@@ -193,9 +160,9 @@ function MergeNotice({
           </div>
           <p className="text-sm wrap-anywhere">设备标识 · {dest.nwt_uid}</p>
           <p className="text-sm">
-            历史、收藏、草稿、备注和免打扰将归入当前会话。
+            历史、收藏、草稿、待发、备注和免打扰将归入当前会话。
           </p>
-          {labelsConflict && (
+          {conflict && (
             <label className="text-sm">
               备注或个人分组冲突时
               <Select
@@ -208,9 +175,9 @@ function MergeNotice({
               </Select>
             </label>
           )}
-          {(error || conflict) && (
+          {error && (
             <p role="alert" className="file-error">
-              {error || "两个会话都有草稿，先清空一份"}
+              {error}
             </p>
           )}
           <DialogFooter>
@@ -221,7 +188,7 @@ function MergeNotice({
             >
               取消
             </Button>
-            <Button disabled={busy || !!conflict} onClick={() => void merge()}>
+            <Button disabled={busy} onClick={() => void merge()}>
               {busy ? "正在合并…" : "确认合并"}
             </Button>
           </DialogFooter>

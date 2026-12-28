@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { type Contact, type Message } from "@/types/session";
 import { useSession, canText, displayName } from "@/stores/session";
+import { useDrafts } from "@/stores/drafts";
 import {
   useRoomPanels,
   ConversationHeader,
@@ -38,7 +39,7 @@ export function Conversation({
   onFiles: (recovery?: boolean) => void;
   covered: boolean;
 }) {
-  const [revision, revise] = useState(0);
+  const revision = useDrafts((s) => s.moved[contact.key] ?? 0);
   const [sending, setSending] = useState(false);
   const [retry, setRetry] = useState<Message | null>(null);
   const mode = useSession((s) => s.mode);
@@ -114,7 +115,6 @@ export function Conversation({
           canQueue={canQueue}
           covered={covered}
           onFiles={onFiles}
-          onRelocated={() => revise((n) => n + 1)}
         />
         <MessageHistory
           contact={contact}

@@ -49,6 +49,8 @@ function restore() {
 
 export const useDrafts = create<{
   entries: Record<string, Draft>;
+  /** Bumped when a merge rewrites a thread's draft, to reload its editor. */
+  moved: Record<string, number>;
   error: string;
   update: (
     p: Contact,
@@ -58,6 +60,7 @@ export const useDrafts = create<{
   ) => void;
 }>((set) => ({
   entries: restore(),
+  moved: {},
   error: "",
   update: (p, text, reply, parts) =>
     set((s) => {
@@ -115,14 +118,31 @@ export const useDrafts = create<{
     }),
 }));
 
+const media = (d: Draft) =>
+  d.parts?.filter((p) => p.kind !== "text").length ?? d.missing ?? 0;
+
 // Only after the SQLite transaction succeeds. Preserve the live selections
 // in memory. As for normal draft edits, persist only text and missing counts.
+// If both threads have drafts, the new one comes first and the old one is
+// appended after a line break, reply kept from the new one when it has one.
 export function relocateDraft(from: string, to: Contact) {
-  const { entries } = useDrafts.getState();
+  const { entries, moved: revisions } = useDrafts.getState();
   const old = entries[from];
-  if (!old || entries[to.key]) return;
+  if (!old) return;
+  const current = entries[to.key];
+  const both = current && {
+    text: [current.text, old.text].filter(Boolean).join("\n"),
+    parts:
+      current.parts || old.parts
+        ? [...blocksOf(current), ...blocksOf(old)]
+        : undefined,
+    reply: current.reply ?? old.reply,
+    missing: media(current) + media(old) || undefined,
+    at: Math.max(current.at, old.at),
+  };
   const moved: Draft = {
     ...old,
+    ...both,
     peer: {
       ...old.peer,
       addr: to.addr,
@@ -135,22 +155,22 @@ export function relocateDraft(from: string, to: Contact) {
   };
   const next = { ...entries, [to.key]: moved };
   delete next[from];
-  const missing =
-    old.parts?.filter((p) => p.kind !== "text").length ?? old.missing;
+  const moves = { ...revisions, [to.key]: (revisions[to.key] ?? 0) + 1 };
   try {
     localStorage.setItem(
       prefix + to.key,
       JSON.stringify({
         ...moved,
         parts: undefined,
-        missing: missing || undefined,
+        missing: media(moved) || undefined,
       }),
     );
     localStorage.removeItem(prefix + from);
-    useDrafts.setState({ entries: next, error: "" });
+    useDrafts.setState({ entries: next, moved: moves, error: "" });
   } catch {
     useDrafts.setState({
       entries: next,
+      moved: moves,
       error: "草稿未写入本地存储，退出前检查存储空间",
     });
   }

@@ -2,8 +2,17 @@
 import type { Profile } from "./Profile";
 
 export type Relocated = {
+  /**
+   * The removed thread key and the one that now holds its history.
+   */
+  from: string;
+  to: string;
   profile: Profile | null;
   muted: boolean;
   unread: number;
   first_unread: number | null;
+  /**
+   * Outbox rows re-addressed to the new endpoint.
+   */
+  queued: number;
 };

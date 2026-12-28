@@ -214,7 +214,6 @@ export function ConversationNotices({
   canQueue,
   covered,
   onFiles,
-  onRelocated,
 }: {
   contact: Contact;
   panels: Panels;
@@ -223,7 +222,6 @@ export function ConversationNotices({
   canQueue: boolean;
   covered: boolean;
   onFiles: (recovery?: boolean) => void;
-  onRelocated: () => void;
 }) {
   const { panel, setPanel } = panels;
   const {
@@ -263,7 +261,7 @@ export function ConversationNotices({
         ) : (
           <RecoveryHint person={contact} open={() => onFiles(true)} />
         ))}
-      {contact.nwt_uid && <MoveHint person={contact} refresh={onRelocated} />}
+      {contact.nwt_uid && <MoveHint person={contact} />}
       {saved && (
         <small className="saved-sticker" role="status">
           {saved}

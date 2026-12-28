@@ -10,6 +10,7 @@ import { offline } from "./connection";
 import { useDrafts } from "../drafts";
 import type { PageRequests } from "./paging";
 import { offlineFlags } from "./presence";
+import { relocate } from "./relocation";
 
 export async function reload(access: SessionAccess, requests: PageRequests) {
   const [peers, transfers, muted] = await Promise.all([
@@ -79,16 +80,18 @@ export async function initialize(access: SessionAccess) {
   set({ deviceNick, muted, transfers, peers, network });
   access.view.set({ tab: preferredTab(peers) });
 
-  const [stop, stopLink, stopUnread] = await Promise.all([
+  const [stop, stopLink, stopUnread, stopMoves] = await Promise.all([
     desktopEvents.notice(({ payload }) => get().accept(payload)),
     desktopEvents.link(({ payload }) => updateLink(access, payload)),
     desktopEvents.unread(() => openUnread(access)),
+    desktopEvents.relocated(({ payload }) => relocate(access, payload)),
   ]);
   if (import.meta.hot)
     import.meta.hot.dispose(() => {
       stop();
       stopLink();
       stopUnread();
+      stopMoves();
     });
   return network?.startup;
 }

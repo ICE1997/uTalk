@@ -6,6 +6,8 @@ import { messageActions } from "./session/messages";
 import { settingsActions } from "./session/settings";
 import { acceptNotice } from "./session/notices";
 import { initialize, reload } from "./session/lifecycle";
+import { relocate } from "./session/relocation";
+import type { Relocated } from "@/types/generated";
 import type { SessionAccess } from "./session/access";
 import { emptyPage, pageRequests } from "./session/paging";
 import { isTauri } from "@tauri-apps/api/core";
@@ -78,6 +80,10 @@ export const useView = create<View>(() => ({
   loading: false,
   ...historyActions(access, requests),
 }));
+
+export function applyRelocation(result: Relocated) {
+  relocate(access, result);
+}
 
 export function reloadHistory() {
   return reload(access, requests);
