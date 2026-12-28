@@ -41,7 +41,9 @@ pub(super) fn classify(error: &io::Error) -> TransferFailure {
     }
 }
 
-pub(super) fn display_message(failure: TransferFailure, error: &io::Error) -> String {
+/// `resend` marks a receiver that has no retry of its own: the sender must
+/// send the file again.
+pub(super) fn display_message(failure: TransferFailure, error: &io::Error, resend: bool) -> String {
     match failure {
         TransferFailure::StorageFull => "磁盘空间不足，请释放空间或更换接收目录后重试".into(),
         TransferFailure::PermissionDenied => "无法读写文件，请检查权限或文件占用".into(),
@@ -50,6 +52,7 @@ pub(super) fn display_message(failure: TransferFailure, error: &io::Error) -> St
             "无法连接对方。如果对方在线，请在“系统设置 → 隐私与安全性 → 本地网络”中允许 uTalk，然后重试"
                 .into()
         }
+        TransferFailure::Disconnected if resend => "连接已中断，请让对方重新发送".into(),
         TransferFailure::Disconnected => "连接已中断，请等待对方上线后重试".into(),
         TransferFailure::TimedOut => "传输超时，请检查网络和限速设置".into(),
         TransferFailure::SourceChanged | TransferFailure::Other => error.to_string(),
@@ -79,6 +82,13 @@ mod tests {
     }
 
     #[test]
+    fn a_receiver_without_retry_asks_for_a_resend() {
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        let text = display_message(TransferFailure::Disconnected, &reset, true);
+        assert_eq!(text, "连接已中断，请让对方重新发送");
+    }
+
+    #[test]
     fn macos_host_down_is_a_retryable_disconnect() {
         #[cfg(target_os = "macos")]
         let error = io::Error::from_raw_os_error(64); // EHOSTDOWN
@@ -93,12 +103,14 @@ mod tests {
         let error = io::Error::new(io::ErrorKind::ConnectionRefused, Refused::Image);
         let failure = classify(&error);
         assert_eq!(failure, TransferFailure::Other);
-        let message = display_message(failure, &error);
+        let message = display_message(failure, &error, false);
         assert!(message.contains("对方拒绝了下载请求"), "{message}");
         // A reset in the middle of a transfer is still a disconnect.
         let reset = io::Error::from(io::ErrorKind::ConnectionReset);
         assert_eq!(classify(&reset), TransferFailure::Disconnected);
-        assert!(display_message(TransferFailure::Disconnected, &reset).contains("连接已中断"));
+        assert!(
+            display_message(TransferFailure::Disconnected, &reset, false).contains("连接已中断")
+        );
     }
 
     #[test]
@@ -117,7 +129,7 @@ mod tests {
         ] {
             let error = io::Error::from(kind);
             assert_eq!(classify(&error), expected);
-            assert!(display_message(expected, &error).contains(message));
+            assert!(display_message(expected, &error, false).contains(message));
         }
     }
 
@@ -126,13 +138,13 @@ mod tests {
         let error = io::Error::from(io::ErrorKind::HostUnreachable);
         let failure = classify(&error);
         assert_eq!(failure, TransferFailure::Disconnected);
-        let text = display_message(failure, &error);
+        let text = display_message(failure, &error, false);
         assert_eq!(
             cfg!(target_os = "macos"),
             text.contains("本地网络"),
             "{text}"
         );
         let reset = io::Error::from(io::ErrorKind::ConnectionReset);
-        assert!(!display_message(classify(&reset), &reset).contains("本地网络"));
+        assert!(!display_message(classify(&reset), &reset, false).contains("本地网络"));
     }
 }

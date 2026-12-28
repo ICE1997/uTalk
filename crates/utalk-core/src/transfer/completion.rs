@@ -101,7 +101,9 @@ impl Engine {
             }
         }
         let kind = failure::classify(&error);
-        let message = failure::display_message(kind, &error);
+        // Only the sender (or a group share's retry) can start it again.
+        let resend = !active.item.outgoing && active.item.group_share.is_none();
+        let message = failure::display_message(kind, &error, resend);
         self.finish_transfer(uid, Stage::Failed, Some(message), Some(kind));
     }
 

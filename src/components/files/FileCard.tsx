@@ -74,7 +74,12 @@ export function FileCard({
             {!groupUpload &&
               stage === "transferring" &&
               formatSize(done) + " / "}
-            {file.size ? formatSize(file.size) : "接收后显示大小"}
+            {file.size
+              ? formatSize(file.size)
+              : // A transfer that ended before the size arrived has none to show.
+                !["failed", "cancelled", "rejected", "expired"].includes(
+                  stage,
+                ) && "接收后显示大小"}
             <span>
               {!groupUpload && stage === "completed" && <CircleCheck />}
               {groupUpload && !unconfirmedGroupImage
