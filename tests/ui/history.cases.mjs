@@ -78,6 +78,7 @@ test("导出、免打扰、删除确认与移除会话", async (t) => {
   await page.getByText("林清", { exact: true }).waitFor({ state: "hidden" });
   await click("联系人");
   await page.getByText("林清", { exact: true }).click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.waitForFunction(
     () => document.querySelectorAll(".line").length === 3,
   );

@@ -251,6 +251,7 @@ test("拖动分栏、置顶排序与搜索结果跳转", async (t) => {
   await click("关闭搜索");
   for (const name of ["陈松", "林清"]) {
     await page.getByLabel("联系人列表").getByText(name).click();
+    await page.getByRole("button", { name: "发消息", exact: true }).click();
     await click("联系人资料");
     await click("置顶会话");
     await click("保存资料");

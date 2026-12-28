@@ -142,6 +142,7 @@ test("添加联系人直达定向地址，返回保留未提交 IP，网络设�
     .getByLabel("联系人列表")
     .getByText("192.0.2.13", { exact: true })
     .click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByText(/已发现内网通设备/).waitFor();
 });
 

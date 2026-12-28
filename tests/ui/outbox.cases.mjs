@@ -60,6 +60,7 @@ test("内网通原生回复仅扣一次格式和摘要字数，两处编辑器�
   const { page, edit, menu, entry, click, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() => window.receiveNative("🍎".repeat(130)));
   await menu(90);
   await entry("引用");
@@ -189,6 +190,7 @@ test("离线内网通用原生身份排队，入队失败保留草稿，送出�
   const { page, click, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() => {
     window.failQueue = "待发送队列已满";
     window.presence("gone");
@@ -240,6 +242,7 @@ test("离线引用随回复一起入队，无可信身份的联系人不能排�
   ]);
   assert.equal(await page.locator(".reply-draft").count(), 0);
   await page.getByText("陈松", { exact: true }).first().click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() => window.peerOffline("b"));
   await page.locator(".offline-panel").waitFor();
   assert.equal(await edit.count(), 0);
@@ -253,6 +256,7 @@ test("本机回声离线可直接发送文字和引用，MCP 待发只能取消"
   const { page, edit, click, menu, entry, listMenu } = await screen(t);
   await page.evaluate(() => window.echoOnline());
   await page.getByLabel("联系人列表").getByText("回声助手").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() => window.peerOffline("local:echo"));
   await offlineComposer(page);
   assert.equal(
@@ -309,6 +313,7 @@ test("只有名片但身份无效时，既不能直发也不能排队", async (t
   const { page, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("native", undefined, "invalid"));
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByText(/暂未建立原生文字连接/).waitFor();
   assert.equal(await edit.count(), 0);
   await page.evaluate(() => window.peerOffline("192.0.2.13:2425"));
@@ -324,6 +329,7 @@ test("离线单聊待发列表仅管理已排队的内容，编辑保留自动�
   const { page, click, shot, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() => window.presence("gone"));
   await offlineComposer(page);
   await edit.fill("到办公室后请看下周排期");
@@ -370,6 +376,7 @@ test("旧手动待发送文字保留有效期，可修改、手动提交和批�
     window.presence("media");
   }, expires);
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await click("会话设置");
   await page.getByRole("menuitem", { name: "待发送消息" }).click();
   await click("编辑待发送");
@@ -439,6 +446,7 @@ test("离线文字和附件在同一输入框按顺序确认，按令牌排队�
   const { page, click, shot, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() => window.presence("gone"));
   await offlineComposer(page);
   await edit.fill("请查看附件");
@@ -590,6 +598,7 @@ test("旧手动待发附件按文件通道显示等待原因和立即发送", as
     window.presence("chat");
   });
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await click("会话设置");
   await page.getByRole("menuitem", { name: "待发送消息" }).click();
   await page

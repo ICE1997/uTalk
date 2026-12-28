@@ -200,7 +200,8 @@
   gap: 24px;
   overflow-y: auto;
 }
-.contact-editor .contact-identity {
+.contact-editor .contact-identity,
+.contact-page .contact-identity {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -246,7 +247,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.contact-editor .native-signature {
+.contact-editor .native-signature,
+.contact-page .native-signature {
   color: var(--color-muted-foreground);
   margin: 0;
 }
@@ -337,4 +339,49 @@
 }
 .contact-identity .native-presence[data-presence="off"] {
   color: var(--hint);
+}
+/* Design: 联系人 — the contact's page, centered in the main area. */
+.contact-page {
+  width: 100%;
+  max-width: 440px;
+  margin: auto;
+  padding: 24px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 24px;
+}
+.contact-page h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+}
+.contact-actions {
+  display: flex;
+  gap: 10px;
+}
+.contact-actions > button {
+  flex: 1;
+  height: 44px;
+  border-radius: 12px;
+}
+.contact-page .contact-trigger {
+  color: inherit;
+}
+.contact-page .contact-trigger [data-empty="true"] {
+  color: var(--hint);
+}
+.contact-actions > button {
+  font-size: 14px;
+}
+.contact-actions > button:first-child {
+  font-weight: 600;
+}
+.contact-actions > button:last-child {
+  border: 0;
+  background: var(--raised);
+  color: var(--color-foreground);
+}
+.contact-actions > button:last-child:hover {
+  background: var(--surface-hover);
 }

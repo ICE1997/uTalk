@@ -1,4 +1,6 @@
 import { Titlebar } from "./Titlebar";
+import { ContactPage } from "@/features/contacts/ContactEditor";
+import { composeIntent } from "@/lib/composeIntent";
 import { isMac } from "@/lib/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { Reminders } from "@/features/history/Reminders";
@@ -187,6 +189,7 @@ export function App() {
   function locate(key: string, id: number) {
     setModal(null);
     setDrawer(false);
+    setProfile("");
     void useSession.getState().locate(key, id);
   }
   const contact = useSession((s) => s.peers[s.selected]);
@@ -213,13 +216,22 @@ export function App() {
   const settings = view === "settings" || view === "addresses";
   function show(next: "recent" | "contacts" | "rooms") {
     useSession.setState({ tab: next });
+    if (next !== "contacts") setProfile("");
     if (window.matchMedia("(max-width: 700px)").matches)
       setDrawer(!drawer || tab !== next);
     else if (tab === next)
       document.querySelector<HTMLInputElement>(".searchbox input")?.focus();
   }
+  // The contact whose page fills the main area (contacts tab).
+  const [profile, setProfile] = useState("");
   function choose(key: string) {
+    setProfile("");
     useSession.getState().select(key);
+    setDrawer(false);
+  }
+  function showProfile(key: string) {
+    useSession.getState().select(key);
+    setProfile(key);
     setDrawer(false);
   }
   const linked = useSession((s) => !!s.mode && !s.waiting);
@@ -244,6 +256,7 @@ export function App() {
             key={tab + unreadJump}
             open={drawer}
             onSelect={choose}
+            onProfile={showProfile}
             onAdd={() => setModal("addresses")}
             onSearch={() => setModal("search")}
             profile={<SelfCard open={() => setModal("settings")} />}
@@ -315,7 +328,16 @@ export function App() {
           <ListDivider />
         </div>
         <main>
-          {contact ? (
+          {contact && profile === contact.key ? (
+            <ContactPage
+              person={contact}
+              message={() => setProfile("")}
+              sendFile={() => {
+                composeIntent.file = true;
+                setProfile("");
+              }}
+            />
+          ) : contact ? (
             <Suspense
               fallback={
                 <span

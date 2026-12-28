@@ -307,3 +307,75 @@ export function ContactEditor({
     </>
   );
 }
+
+/** Design: 联系人 — the contact's page in the main area of the contacts tab. */
+export function ContactPage({
+  person,
+  message,
+  sendFile,
+}: {
+  person: Contact;
+  message: () => void;
+  sendFile: () => void;
+}) {
+  const info = person.native_info;
+  const status = nativeStatus(person);
+  const alias = person.details?.alias;
+  return (
+    <article className="contact-page" aria-label={displayName(person)}>
+      <div className="contact-identity">
+        <span
+          className="contact-face"
+          data-tone={avatarTone(displayName(person))}
+        >
+          {Array.from(person.nick)[0]}
+          <i data-active={person.online} />
+        </span>
+        <h2 title={person.nick}>{displayName(person)}</h2>
+        {info?.signature && (
+          <p className="native-signature" title={info.signature}>
+            {info.signature}
+          </p>
+        )}
+        <span
+          className="native-presence"
+          data-presence={status ? info?.status : person.online ? "" : "off"}
+        >
+          {status || (person.online ? "在线" : "离线")}
+        </span>
+      </div>
+      <div className="contact-actions">
+        <Button onClick={message}>发消息</Button>
+        <Button variant="secondary" onClick={sendFile}>
+          发文件
+        </Button>
+      </div>
+      <dl className="contact-details">
+        {department(person) && (
+          <>
+            <dt>部门</dt>
+            <dd className="break-all">{department(person)}</dd>
+          </>
+        )}
+        {person.host && (
+          <>
+            <dt>设备</dt>
+            <dd className="truncate" title={person.host}>
+              {person.host}
+            </dd>
+          </>
+        )}
+        <dt>地址</dt>
+        <dd className="tabular-nums">
+          {person.key === "local:echo" ? "本机测试" : displayEndpoint(person)}
+        </dd>
+        <dt>备注</dt>
+        <dd>
+          <ContactEditor person={person}>
+            <span data-empty={!alias}>{alias || "添加备注"}</span>
+          </ContactEditor>
+        </dd>
+      </dl>
+    </article>
+  );
+}

@@ -37,6 +37,7 @@ test("原生单聊图文同一气泡，双击复制文字，从图片撤回整�
   const { page, click, menu, entry, shot } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.getByLabel("输入消息").waitFor();
   await page.evaluate(() => window.directDocument());
   const doc = page.locator(".direct-document");
@@ -64,6 +65,7 @@ test("内网通图片默认自动接收，可按会话和设备调整或关闭",
   const { page, click, shot } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await click("联系人资料");
   await click("图片自动接收");
   const select = page.getByLabel("单张图片上限");
@@ -90,6 +92,7 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   const { page, click, shot, edit } = await screen(t);
   await page.evaluate(() => window.presence("media"));
   await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page
     .locator('[title="192.0.2.13:9012 · UTF-8"]', {
       hasText: "内网通 · 192.0.2.13",
@@ -227,6 +230,7 @@ test("原生聊天无需互通即可发送中文、换行和表情，通道未�
   const list = page.getByLabel("联系人列表");
   await page.evaluate(() => window.presence("chat"));
   await list.getByText("李川").click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page
     .locator('[title="192.0.2.13:9012 · UTF-8"]', {
       hasText: "内网通 · 原生文字 · 192.0.2.13",
@@ -287,6 +291,7 @@ test("内网通推广默认折叠，原文可展开，复制、引用和最近�
   const raw =
     "1--我在用内网通，比飞鸽改进了很多，你看看。http://www.51nwt.com/feige.htm";
   await page.getByText("陈松", { exact: true }).first().click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.locator('.line[data-id="6"]').waitFor();
   await page.evaluate((raw) => window.receiveNwt(raw), raw);
   const row = page.locator('.line[data-id="77"]');

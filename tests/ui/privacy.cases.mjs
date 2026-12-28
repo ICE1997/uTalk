@@ -15,10 +15,12 @@ test("设备指纹验证、明文提示与身份变化拦截", async (t) => {
   await page.getByText("加密 · 已验证", { exact: true }).last().waitFor();
   await page.keyboard.press("Escape");
   await page.getByText("陈松", { exact: true }).first().click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await click("设备安全 · 明文");
   await page.getByText(/旧版协议/).waitFor();
   await page.keyboard.press("Escape");
   await page.getByText("林清", { exact: true }).first().click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await page.evaluate(() => window.replaceDevice());
   await page.getByText(/已暂停收发/).waitFor();
   assert.equal(await edit.count(), 0);

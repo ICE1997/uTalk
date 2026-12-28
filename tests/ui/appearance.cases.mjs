@@ -173,6 +173,7 @@ test("外观主题跟随系统、字号与密度重启后保留", async (t) => {
   );
   await click("开始发现");
   await page.getByText("林清", { exact: true }).first().click();
+  await page.getByRole("button", { name: "发消息", exact: true }).click();
   await edit.waitFor();
   assert.equal(
     await page
