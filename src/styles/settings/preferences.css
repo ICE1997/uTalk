@@ -267,3 +267,7 @@
     display: none;
   }
 }
+/* The heading row sits above the card like the other pages' group legends. */
+.preferences-content .desktop-options > :first-child {
+  margin-bottom: 0.6rem;
+}
