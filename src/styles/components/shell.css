@@ -216,3 +216,24 @@ h1 {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* 振屏 when the native window cannot move (maximized or full screen). */
+#root.shaking {
+  animation: shake 0.5s linear;
+}
+@keyframes shake {
+  0%,
+  100% {
+    transform: none;
+  }
+  10%,
+  50% {
+    transform: translateX(-8px);
+  }
+  30%,
+  70% {
+    transform: translateX(8px);
+  }
+  90% {
+    transform: translateX(-3px);
+  }
+}

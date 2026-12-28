@@ -638,7 +638,12 @@ export function desktop() {
     notifications: true,
     closeToTray: true,
     autostart: false,
+    acceptShake: true,
   };
+  // As src-tauri/src/shake.rs: one 振屏 per thread every 30 s.
+  const shakes = new Map();
+  window.receiveShake = (key = "192.0.2.13:2425") =>
+    announce({ type: "shake", key });
   // Files chosen with pick_pending wait here until enqueue_files takes them.
   const pendingChoices = new Map();
   window.ageMessage = (key, id, days) => {
@@ -845,9 +850,12 @@ export function desktop() {
           return { ...desktopSettings };
         case "set_desktop_setting":
           if (
-            !["notifications", "closeToTray", "autostart"].includes(
-              args.setting,
-            )
+            ![
+              "notifications",
+              "closeToTray",
+              "autostart",
+              "acceptShake",
+            ].includes(args.setting)
           )
             throw rejection("internal", "保存桌面设置失败。无效设置");
           if (window.failDesktopSetting)
@@ -1539,6 +1547,14 @@ export function desktop() {
           };
         case "export_chat":
           return { count: 4, path: "D:/临时/聊天记录.html" };
+        case "send_shake": {
+          if (Date.now() - (shakes.get(key) ?? -Infinity) < 30000)
+            throw rejection("busy", "振屏太频繁，稍后再试");
+          shakes.set(key, Date.now());
+          return;
+        }
+        case "shake_window":
+          return !!window.windowMoves;
         case "send_message": {
           if (args.peer.native_chat) {
             const key = args.peer.addr;

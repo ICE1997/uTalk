@@ -28,6 +28,7 @@ import {
   FolderDown,
   ChevronLeft,
   RotateCcw,
+  Vibrate,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,6 +53,12 @@ const options = [
     id: "notifications",
     icon: Bell,
     name: "新消息通知",
+    hint: "",
+  },
+  {
+    id: "acceptShake",
+    icon: Vibrate,
+    name: "接受振屏",
     hint: "",
   },
   {
@@ -116,7 +123,8 @@ function DesktopOptions() {
       </div>
       {options.map(({ id, icon: Icon, name, hint }) => {
         const unavailable =
-          id !== "autostart" && settings?.trayAvailable === false;
+          (id === "notifications" || id === "closeToTray") &&
+          settings?.trayAvailable === false;
         return (
           <div key={id} className="preference">
             <Icon aria-hidden />

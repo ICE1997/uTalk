@@ -1,7 +1,7 @@
 import { command, query } from "./transport";
 import type { Peer } from "@/types/session";
 import type { SecurityInfo } from "@/types/security";
-type Setting = "notifications" | "closeToTray" | "autostart";
+type Setting = "notifications" | "closeToTray" | "autostart" | "acceptShake";
 export type Settings = Record<Setting, boolean> & {
   trayAvailable: boolean;
 };

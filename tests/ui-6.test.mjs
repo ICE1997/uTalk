@@ -6,3 +6,4 @@ import "./ui/appearance.cases.mjs";
 import "./ui/native-groups.cases.mjs";
 import "./ui/desktop.cases.mjs";
 import "./ui/faces.cases.mjs";
+import "./ui/shake.cases.mjs";

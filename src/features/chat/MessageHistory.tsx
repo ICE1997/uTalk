@@ -8,8 +8,8 @@ import { useMemo, Fragment } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
-import { type Contact, type Message, type Relocation } from "@/types/session";
-import { canText, displayName, useView } from "@/stores/session";
+import { type Contact, type Message, type TimelineMark } from "@/types/session";
+import { canText, displayName, useSession, useView } from "@/stores/session";
 import { messageTime, MessageRow } from "./MessageRow";
 import { type ConversationHistory } from "./useConversationHistory";
 import { type MessageActions } from "./useMessageActions";
@@ -80,13 +80,21 @@ function SearchBar({
   );
 }
 
-function Moves({ moves }: { moves: Relocation[] }) {
-  return moves.map((m) => (
-    <div key={m.at + m.to} className="relocation-line">
-      已从 {m.from} 换到 {m.to}
-    </div>
-  ));
+function Moves({ moves }: { moves: TimelineMark[] }) {
+  return moves.map((m) =>
+    "mine" in m ? (
+      <div key={"shake" + m.at} className="relocation-line shake-line">
+        {m.mine ? "你发送了一个振屏" : "对方发送了一个振屏"}
+      </div>
+    ) : (
+      <div key={m.at + m.to} className="relocation-line">
+        已从 {m.from} 换到 {m.to}
+      </div>
+    ),
+  );
 }
+
+const noShakes: never[] = [];
 
 export function MessageHistory({
   contact,
@@ -119,7 +127,15 @@ export function MessageHistory({
   const peerName = displayName(contact);
   const selecting = checks !== null;
   const filtering = !!query;
-  const allMoves = useView((s) => s.moves);
+  const relocations = useView((s) => s.moves);
+  const shakes = useSession((s) => s.shakes[contact.key] ?? noShakes);
+  const allMoves = useMemo(
+    () =>
+      shakes.length
+        ? [...relocations, ...shakes].sort((a, b) => a.at - b.at)
+        : relocations,
+    [relocations, shakes],
+  );
   const newest = contact.last?.id ?? 0;
   // Only moves inside the loaded range: older ones wait for their page.
   const moves = useMemo(() => {
