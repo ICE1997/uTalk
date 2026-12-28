@@ -48,7 +48,7 @@ export function TaskControls({ item }: { item: Transfer }) {
           size="sm"
           variant="ghost"
           disabled={busy}
-          title="优先安排此任务，不中断正在进行的传输"
+          title="排到队首，不中断进行中的传输"
           onClick={() => void tune(true)}
         >
           <ArrowUpToLine />
@@ -75,7 +75,7 @@ export function TaskControls({ item }: { item: Transfer }) {
           <DialogHeader>
             <DialogTitle>单项限速</DialogTitle>
             <DialogDescription className="break-all">
-              {item.file.name} · 仅对本次传输生效，同时受全局限速约束。
+              {item.file.name} · 仍受全局限速约束
             </DialogDescription>
           </DialogHeader>
           <label className="space-y-2 text-sm">
@@ -87,7 +87,7 @@ export function TaskControls({ item }: { item: Transfer }) {
               onChange={(e) => change(e.target.value)}
             />
           </label>
-          <p className="hint">输入 64 至 1048576，填 0 取消单项限速。</p>
+          <p className="hint">64 至 1048576，0 为不限</p>
           {error && (
             <p role="alert" className="file-error">
               {error}

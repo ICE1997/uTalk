@@ -15,7 +15,7 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
   await click("发送");
   await page
     .getByRole("dialog")
-    .getByText(/附件待发/)
+    .getByText(/待发 24 小时/)
     .waitFor();
   await click("返回编辑");
   assert.equal(
@@ -119,7 +119,7 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
   await click("发送");
   await page
     .getByRole("dialog")
-    .getByText(/附件待发/)
+    .getByText(/待发 24 小时/)
     .waitFor();
   await click("确认发送");
   await page.locator(".queued-line").getByText("等待文件夹通道").waitFor();
@@ -141,9 +141,7 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
       path: null,
     }),
   );
-  await page
-    .getByText(/已保留 512 KB，重发后选原目录，校验通过后续传/)
-    .waitFor();
+  await page.getByText(/已保留 512 KB，重发后选原目录可续传/).waitFor();
   assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await shot("folder-resume");
   await page.evaluate(() =>
@@ -158,9 +156,7 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
       path: null,
     }),
   );
-  await page
-    .getByText(/已保留 256 KB，重发后选原目录，校验通过后续传/)
-    .waitFor();
+  await page.getByText(/已保留 256 KB，重发后选原目录可续传/).waitFor();
   await page.evaluate(() =>
     window.receiveNative("[文件夹] 完成.png", {
       uid: "dir-2",

@@ -87,7 +87,7 @@ export function FileCard({
                   ? "逐人发送 · 单聊接收"
                   : compact
                     ? "群文件"
-                    : "群文件 · 详见消息回执"
+                    : "群文件"
                 : label}
             </span>
           </div>
@@ -131,7 +131,7 @@ export function FileCard({
           outgoing &&
           stage !== "completed" &&
           (moved ? (
-            <small>来自旧地址，请重新选择文件</small>
+            <small>来自旧地址，需重新选择文件</small>
           ) : (
             <RetryFile item={item} thread={thread} />
           ))}
@@ -165,7 +165,7 @@ export function FileCard({
       {retainedBefore > 0 && (
         <div className="file-resume">
           <History size={13} />
-          曾保留 {formatSize(retainedBefore)}，选原目录接收时将校验断点
+          曾保留 {formatSize(retainedBefore)}，选原目录可续传
         </div>
       )}
       <FileProgress
@@ -182,15 +182,15 @@ export function FileCard({
       />
       {ask && <AcceptFile item={item} busy={busy} run={run} />}
       {unconfirmedGroupImage && (
-        <p className="hint mt-1">对方可能已有缓存，当前没有完整下载记录。</p>
+        <p className="hint mt-1">无完整下载记录，对方可能已有缓存</p>
       )}
       {!compact &&
         imageConfirmed &&
         (stage === "waiting" || stage === "expired") && (
           <p className="hint mt-1">
             {stage === "waiting"
-              ? "对方尚未请求原图，可能已有缓存。"
-              : "对方未请求原图，下载邀请已过期。"}
+              ? "对方未请求原图，可能已有缓存"
+              : "对方未请求原图，邀请已过期"}
           </p>
         )}
       {(error || item.detail) && (

@@ -49,7 +49,7 @@ function LimitsForm({ close }: { close: () => void }) {
               Number.isInteger(v) && (v === 0 || (v >= 64 && v <= 1048576)),
           )
         )
-          return report("限速请输入 0 或 64 至 1048576 的整数");
+          return report("限速须为 0 或 64 至 1048576 的整数");
         lock(true);
         report("");
         try {
@@ -64,9 +64,7 @@ function LimitsForm({ close }: { close: () => void }) {
     >
       <DialogHeader>
         <DialogTitle>传输设置</DialogTitle>
-        <DialogDescription>
-          同方向的文件和文件夹共用限速。输入 0 表示不限速。
-        </DialogDescription>
+        <DialogDescription>0 为不限速</DialogDescription>
       </DialogHeader>
       {values && (
         <fieldset disabled={busy} className="grid gap-3 text-sm">
@@ -101,9 +99,6 @@ function LimitsForm({ close }: { close: () => void }) {
               />
             </label>
           ))}
-          <p className="text-xs text-muted-foreground">
-            调低并发数不会中断正在传输的任务。
-          </p>
         </fieldset>
       )}
       {error && (
@@ -124,7 +119,7 @@ function LimitsForm({ close }: { close: () => void }) {
           取消
         </Button>
         <Button type="submit" disabled={!values || busy}>
-          保存传输设置
+          保存
         </Button>
       </DialogFooter>
     </form>

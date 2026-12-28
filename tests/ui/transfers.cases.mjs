@@ -307,11 +307,11 @@ test("传输中心调速、批量操作和恢复确认，不再提供断点管�
     0,
   );
   await page.getByLabel("下载限速").fill("8");
-  await click("保存传输设置");
-  await page.getByText(/限速请输入/).waitFor();
+  await click("保存");
+  await page.getByText(/限速须为/).waitFor();
   await page.getByLabel("下载限速").fill("256");
   await shot("limits");
-  await click("保存传输设置");
+  await click("保存");
   await page.getByLabel("下载限速").waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate(() => window.limits), {
     parallel: 4,
