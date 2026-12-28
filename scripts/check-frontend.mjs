@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { posix as path } from "node:path";
 import ts from "typescript";
+import { checkArchitecture } from "./check-architecture.mjs";
 
 const read = (file) => readFileSync(file, "utf8");
 function sources(root, extension) {
@@ -159,6 +160,12 @@ const mocked = new Set(
 for (const command of commands)
   if (registered.has(command) && !mocked.has(command))
     errors.push(mock + " 未模拟桌面命令 " + command);
+let packages = 0;
+try {
+  packages = checkArchitecture();
+} catch (error) {
+  errors.push(error.message);
+}
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exitCode = 1;
@@ -168,8 +175,10 @@ if (errors.length) {
     files.size,
     "modules,",
     commands.size,
-    "commands and",
+    "commands,",
     events.size,
-    "events.",
+    "events and",
+    packages,
+    "Rust packages.",
   );
 }
