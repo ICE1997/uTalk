@@ -9,6 +9,8 @@ use std::{
 use utalk_core::secure::Identity;
 use zeroize::Zeroizing;
 
+pub mod history;
+
 #[cfg(windows)]
 fn dpapi(input: &[u8], purpose: &[u8], seal: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     use std::ptr::{null, null_mut};
@@ -127,14 +129,14 @@ pub struct Protection {
 
 impl Protection {
     /// On macOS this loads the Keychain key, and creates one only for a data
-    /// directory without sealed records: a new key could never open the
+    /// directory without sealed records (including the history key): a new key could never open the
     /// existing ones, and creating it would make the loss permanent. DPAPI
     /// has no stored key.
     pub fn prepare(dir: &Path) -> io::Result<Arc<Self>> {
         #[cfg(target_os = "macos")]
         let protection = {
             let mut existing = false;
-            for name in SEALED {
+            for name in SEALED.into_iter().chain([history::KEY]) {
                 existing |= dir.join(name).try_exists()?;
             }
             Self {
@@ -276,6 +278,12 @@ pub fn save(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
         file.persist(path)?;
     } else {
         file.persist_noclobber(path)?;
+    }
+    // Make the rename itself durable. Windows commits it with the file
+    // system journal and cannot open a directory this way.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
     }
     Ok(())
 }

@@ -38,21 +38,28 @@ fn window_flags() -> tauri_plugin_window_state::StateFlags {
 /// Open local storage. Each failure carries a message for the user.
 fn open_data(dir: &Path) -> Result<(History, security::Vault), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建数据文件夹。{e}"))?;
-    let db = tauri::async_runtime::block_on(History::open(&dir.join("history.sqlite3")))
-        .map_err(|e| {
-            format!("无法打开聊天记录（history.sqlite3）。{e}\n请确认磁盘空间充足，且没有其他程序占用该文件。")
-        })?;
-    let vault = protection::Protection::prepare(dir)
-        .and_then(|protection| security::Vault::open(dir, protection))
-        .map_err(|e| {
-            format!(
-                "无法读取本机加密数据。{e}\n\n\
-                 若确认无法恢复，可退出 uTalk，将数据文件夹中的 {} 移到其他位置后重新打开，\
-                 uTalk 会以新设备身份启动。聊天记录会保留，但信任的设备、隐私设置和 MCP 授权需要重新设置。\
-                 uTalk 不会自动删除这些文件。",
-                protection::SEALED.join("、")
-            )
-        })?;
+    // The history key is sealed too, so protection comes first.
+    let protection = protection::Protection::prepare(dir).map_err(|e| {
+        format!(
+            "无法读取本机加密数据。{e}\n\n\
+             聊天记录密钥 {} 与 {} 都依赖这项保护。若确认无法恢复，可退出 uTalk，\
+             将这些文件连同 {} 移到其他位置后重新打开，uTalk 会以新设备身份启动并创建新的空聊天记录。\
+             uTalk 不会自动删除这些文件。",
+            protection::history::KEY,
+            protection::SEALED.join("、"),
+            protection::history::DATABASE,
+        )
+    })?;
+    let db = tauri::async_runtime::block_on(protection::history::open(dir, &protection))?;
+    let vault = security::Vault::open(dir, protection).map_err(|e| {
+        format!(
+            "无法读取本机加密数据。{e}\n\n\
+             若确认无法恢复，可退出 uTalk，将数据文件夹中的 {} 移到其他位置后重新打开，\
+             uTalk 会以新设备身份启动。聊天记录会保留，但信任的设备、隐私设置和 MCP 授权需要重新设置。\
+             uTalk 不会自动删除这些文件。",
+            protection::SEALED.join("、")
+        )
+    })?;
     tauri::async_runtime::block_on(vault.cleanup(&db))
         .map_err(|e| format!("无法清理过期聊天记录。{e}"))?;
     Ok((db, vault))

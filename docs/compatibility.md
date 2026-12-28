@@ -845,7 +845,7 @@ Windows 本机通过 70 项常规 Rust 测试、3 项依赖本机环境的测试
 
 - 发现继续使用 IPMsg 的公开 UTF-8 扩展，能力 `secure/1` 和 `UK` 字段声明 32 字节静态公钥。指纹是完整公钥的十六进制显示。发现本身没有认证，初次使用应通过其他可信方式逐字核对。已验证公钥与既有地址、设备编号或旧协议身份冲突时，本机暂停该设备收发。其他身份仍可作为新联系人出现。
 - TCP 2425 按前缀区分传统 GETFILEDATA 和新版请求。新版使用 [snow](https://docs.rs/snow/0.10.3/snow/) 实现的 [Noise XX](https://noiseprotocol.org/noise.html)，套件为 `Noise_XX_25519_ChaChaPoly_BLAKE2s`。每次请求新建会话，握手不携带应用内容。发起方核对静态公钥，接收方匹配设备公钥和来源，再处理消息。确认在同一加密通道返回。下载请求另建验证过的通道，按 32 KiB 分块，收齐后发布文件。
-- 使用 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 用户范围保护密钥、隐私设置及独立备份，PIN 校验使用 [Argon2id](https://docs.rs/argon2/0.5.3/argon2/)。应用锁用于防止他人直接查看应用，不能抵御控制 Windows 用户账户的程序。SQLite、草稿和落盘文件未加密。清理记录不会安全擦除磁盘残留。
+- 使用 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 用户范围保护密钥、隐私设置及独立备份，PIN 校验使用 [Argon2id](https://docs.rs/argon2/0.5.3/argon2/)。应用锁用于防止他人直接查看应用，不能抵御控制 Windows 用户账户的程序。聊天数据库用 SQLCipher 加密，其密钥同样由 DPAPI 保护；草稿和落盘文件未加密。清理记录不会安全擦除磁盘残留。
 - 群聊成员协议继续兼容 v0.8。向支持新版的设备逐份发送时可走加密通道，旧版接收者仍用明文。群组未实现端到端加密。原明文单聊记录与加密设备记录分开保留。
 
 ### 可复测步骤和后续验收

@@ -96,7 +96,7 @@
 | --- | --- | --- | --- |
 | D01 | 已实现 | 六类设置共用固定面板。个人资料含原生名片，网络设置内含地址和诊断。支持浅色、深色、跟随系统、字号、密度、分栏和窗口位置 | [设置](src/features/settings/Preferences.tsx) · [外观用例](tests/ui/appearance.cases.mjs) |
 | D02 | 已实现 | Windows 单实例、关闭到托盘、红点和未读总数、通知节流、唤回未读会话。登录启动与自动上线分别设置 | [托盘](src-tauri/src/tray.rs) · [启动选项](src-tauri/src/settings.rs) |
-| D03 | 已实现 | 支持 uTalk 设备间的安全单聊与指纹核对、应用锁、闲置锁定和通知隐私。锁定期间仍可收消息。应用锁不等于本地数据库加密，明文兼容协议另有边界 | [安全连接](crates/utalk-core/src/secure.rs) · [应用锁](src-tauri/src/security.rs) |
+| D03 | 已实现 | 支持 uTalk 设备间的安全单聊与指纹核对、应用锁、闲置锁定和通知隐私。锁定期间仍可收消息。本地聊天数据库用 SQLCipher 加密，密钥由系统账户保护；明文兼容协议另有边界 | [安全连接](crates/utalk-core/src/secure.rs) · [应用锁](src-tauri/src/security.rs) |
 | D04 | 已实现 | 设置 → 安全与隐私 → 备份。受保护的 `.utbackup` 限本机当前 Windows 账户和安装，归档上限 128 MiB。聊天、收藏、联系人、群、附件元数据、消息置顶、提醒和待办可恢复，附件实体、草稿、待发、私钥和偏好不随备份恢复 | [桌面备份](src-tauri/src/archive.rs) · [归档清单](crates/utalk-storage/src/archive.rs) |
 | D05 | 已实现 | 成功还原会清空 MCP 客户端授权。常用语独立保留。新版自动备份含个人标记，已到期的提醒仅在列表显示。还原旧格式会清空置顶、提醒和待办，见 A02 | [还原与授权](src-tauri/src/mcp/history.rs) · [新旧格式回归](crates/utalk-storage/src/archive/tests.rs) |
 | D06 | 已实现 | 支持保留期限、启动清理与断开后手动清理。活跃任务有保护条件。删除聊天记录不会删除磁盘上的文件 | [清理逻辑](crates/utalk-storage/src/archive.rs) · [设置](src/features/settings/Security.tsx) |
