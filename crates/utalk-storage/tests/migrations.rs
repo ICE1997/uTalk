@@ -145,6 +145,7 @@ fn transfer(
         paused: false,
         interrupted: false,
         outbox_managed: false,
+        pushed: false,
         items: 0,
         items_done: 0,
         stage,
@@ -368,6 +369,7 @@ async fn populate(db: &mut SqliteConnection, name: &str) {
                     parallel: 2,
                     upload_kib: 100,
                     download_kib: 0,
+                    active_send: false,
                 })
                 .unwrap(),
             ],

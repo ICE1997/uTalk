@@ -38,6 +38,10 @@ pub struct TransferLimits {
     pub parallel: u8,
     pub upload_kib: u32,
     pub download_kib: u32,
+    /// 「允许对方主动发送」: advertise `ACTIVE_SEND` and take files a 内网通
+    /// sender pushes (1010/1014 OP 2) into the receive directory.
+    #[serde(default)]
+    pub active_send: bool,
 }
 
 impl Default for TransferLimits {
@@ -46,6 +50,7 @@ impl Default for TransferLimits {
             parallel: 3,
             upload_kib: 0,
             download_kib: 0,
+            active_send: false,
         }
     }
 }

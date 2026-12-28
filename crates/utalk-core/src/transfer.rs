@@ -169,6 +169,11 @@ impl Pool {
         self.active.len() + additional <= MAX_OFFERS
     }
 
+    /// 「允许对方主动发送」 from the transfer settings.
+    pub(crate) fn active_send(&self) -> bool {
+        self.limits.active_send
+    }
+
     pub fn listen(&self) -> bool {
         self.jobs.len() < MAX_OFFERS + 16
     }

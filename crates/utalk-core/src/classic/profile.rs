@@ -40,6 +40,8 @@ impl Handle {
             signature,
             status,
             image,
+            // The engine keeps the transfer setting; see `set_card`.
+            active_send: false,
         }))
         .await
     }
@@ -62,7 +64,8 @@ impl Handle {
 }
 
 impl Engine {
-    pub(crate) fn set_card(&mut self, card: OwnCard) -> Result<()> {
+    pub(crate) fn set_card(&mut self, mut card: OwnCard) -> Result<()> {
+        card.active_send = self.pool.active_send();
         if let Some(worker) = self
             .discovery
             .native

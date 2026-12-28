@@ -13,11 +13,12 @@ fn card_fields(name: &str, department: &str, card: &OwnCard) -> String {
         .map(|(id, hash, _)| (*id, hex::encode_upper(hash)))
         .unwrap_or_default();
     let status = card.status;
+    let active_send = u8::from(card.active_send);
     format!(
         "<NAME>{name}</NAME><GROUP>Default</GROUP><CORPORATION></CORPORATION><DEPARTMENT>{department}</DEPARTMENT>\
         <SEX>0</SEX><POST></POST><TEL></TEL><MOBILE></MOBILE><EMAIL></EMAIL>\
         <SIGN>{sign}</SIGN><SYS_FACE>0</SYS_FACE><USER_FACE id=\"{id}\">{hash}</USER_FACE>\
-        <STATUS>{status}</STATUS><ACTIVE_SEND>0</ACTIVE_SEND><ONLINE_POPUP>0</ONLINE_POPUP>\
+        <STATUS>{status}</STATUS><ACTIVE_SEND>{active_send}</ACTIVE_SEND><ONLINE_POPUP>0</ONLINE_POPUP>\
         <HIDE_IP>0</HIDE_IP><COLOR_NAME>0</COLOR_NAME><SORT_NAME>0</SORT_NAME><DECORATE_NAME>0</DECORATE_NAME>"
     )
 }
@@ -96,9 +97,24 @@ pub(super) fn status(node: Node) -> Option<NativeStatus> {
     })
 }
 
+/// `ACTIVE_SEND` as 3.4.3055 reads it (FUN_00669cc0, FUN_00660e40): an
+/// `atoi`-style integer, non-zero meaning the peer takes pushed files.
+fn flag(value: &str) -> bool {
+    let value = value.trim_start();
+    let digits = value
+        .strip_prefix(['+', '-'])
+        .unwrap_or(value)
+        .bytes()
+        .take_while(u8::is_ascii_digit);
+    digits.clone().any(|b| b != b'0')
+}
+
 pub(super) fn update_profile(card: &mut NativeInfo, info: Node) {
     if child(info, "STATUS").is_some() {
         card.status = status(info);
+    }
+    if let Some(value) = child(info, "ACTIVE_SEND") {
+        card.active_send = flag(value.text().unwrap_or_default());
     }
     if let Some(sign) = child(info, "SIGN") {
         let value = sign.text().unwrap_or_default().trim();

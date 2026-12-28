@@ -516,6 +516,7 @@ async fn live_limit_change_promotes_queued_downloads_and_reports_elapsed_time() 
         parallel: 2,
         download_kib: 128,
         upload_kib: 0,
+        active_send: false,
     };
     b.set_transfer_limits(limits).await.unwrap();
     let mut ids = vec![];
