@@ -418,3 +418,127 @@ mod receive_again {
         ));
     }
 }
+
+mod serve_again {
+    use super::engine;
+    use crate::{Addr, classic::streams as tcp, transfer::classic::Served};
+    use md5::{Digest, Md5};
+    use std::{io, net::Ipv4Addr, path::Path, time::UNIX_EPOCH};
+    use tokio::net::TcpListener;
+
+    const PNG: &str = "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082";
+
+    fn sent(path: &Path, ip: Ipv4Addr) -> Served {
+        let bytes = std::fs::read(path).unwrap();
+        let modified = std::fs::metadata(path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        Served {
+            ip,
+            fid: 5,
+            path: path.to_owned(),
+            size: bytes.len() as u64,
+            modified,
+            digest: Md5::digest(&bytes).into(),
+        }
+    }
+
+    /// One pull by the 内网通 receiver at 127.0.0.1, answered by the engine.
+    async fn pull(engine: &mut crate::Engine, fid: u64, digest: [u8; 16]) -> io::Result<Vec<u8>> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = Addr::new(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port());
+        let dir = tempfile::tempdir().unwrap();
+        let receiver = tokio::spawn({
+            let dir = dir.path().to_owned();
+            async move {
+                tcp::download(
+                    Ipv4Addr::LOCALHOST,
+                    addr,
+                    &dir,
+                    fid,
+                    0,
+                    Some(digest),
+                    Default::default(),
+                )
+                .await
+                .and_then(|d| std::fs::read(&d.path))
+            }
+        });
+        let (stream, requested) = tcp::request(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        engine.serve_native(stream, requested);
+        while let Some(done) = engine.pool.jobs.join_next().await {
+            engine.job(done.unwrap()).await;
+        }
+        receiver.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_sent_native_image_is_served_again_only_while_it_matches() {
+        let mut engine = engine();
+        let png = hex::decode(PNG).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sent.png");
+        std::fs::write(&path, &png).unwrap();
+        let served = sent(&path, Ipv4Addr::LOCALHOST);
+        let digest = served.digest;
+        // Another address is never answered with this image.
+        engine.pool.served.push_back(Served {
+            ip: Ipv4Addr::new(192, 0, 2, 9),
+            ..served.clone()
+        });
+        assert!(pull(&mut engine, 5, digest).await.is_err());
+        engine.pool.served.clear();
+        engine.pool.served.push_back(served);
+        assert_eq!(pull(&mut engine, 5, digest).await.unwrap(), png);
+        // Unknown file IDs close without metadata, like 内网通.
+        assert!(pull(&mut engine, 6, digest).await.is_err());
+        // Same size, different bytes: no longer what was sent.
+        let mut changed = png.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &changed).unwrap();
+        assert!(pull(&mut engine, 5, digest).await.is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(pull(&mut engine, 5, digest).await.is_err());
+        assert!(engine.pool.active.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_finished_direct_images_are_kept_for_another_pull() {
+        let mut engine = engine();
+        let addr = Addr::new(Ipv4Addr::LOCALHOST, 2425);
+        let offer = |fid| crate::nwt_codec::Offer {
+            task: fid,
+            fid,
+            name: "sent.png".into(),
+            size: 0,
+            digest: Some([3; 16]),
+        };
+        for (fid, stage, room) in [
+            (1, crate::Stage::Completed, false),
+            (2, crate::Stage::Expired, false),
+            (3, crate::Stage::Failed, false),
+            (4, crate::Stage::Completed, true),
+        ] {
+            let item = engine.native_item(addr, "c".repeat(32), 9, offer(fid));
+            let a = engine.pool.active.get_mut(&item.uid).unwrap();
+            a.item.outgoing = true;
+            a.item.path = Some("/sent.png".into());
+            if room {
+                engine
+                    .groups
+                    .files
+                    .insert(item.uid.clone(), ("room".into(), "c".repeat(32)));
+            }
+            engine.end(&item.uid, stage, None);
+        }
+        let mut kept: Vec<u64> = engine.pool.served.iter().map(|s| s.fid).collect();
+        kept.sort();
+        assert_eq!(kept, [1, 2]);
+    }
+}

@@ -144,6 +144,8 @@ pub(super) struct Pool {
     active: HashMap<String, Active>,
     replay: VecDeque<Active>,
     image_cache: VecDeque<(String, [u8; 16], PathBuf)>,
+    // Direct 内网通 images already sent, served again to the same IP.
+    served: VecDeque<classic::Served>,
     // 尚未发出的邀请，按对端限制待处理数量。
     offers: VecDeque<(String, Vec<u8>)>,
     // 已确认的上传和下载，共享全局并发上限。
