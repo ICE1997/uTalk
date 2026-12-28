@@ -164,6 +164,21 @@ pub(crate) async fn retry_file(
         .map_err(CommandError::from)
 }
 
+/// 重新接收 a failed incoming 内网通 image into the download directory.
+#[tauri::command]
+pub(crate) async fn receive_again(
+    app: AppHandle,
+    state: State<'_, Connection>,
+    db: State<'_, History>,
+    uid: String,
+) -> CommandResult<()> {
+    let handle = node(&state).await?;
+    let dir = download_root(&app, &db).await?;
+    attachments::receive_again(&db, &handle, &uid, dir)
+        .await
+        .map_err(CommandError::from)
+}
+
 #[tauri::command]
 pub(crate) async fn save_copy(
     window: tauri::Window,

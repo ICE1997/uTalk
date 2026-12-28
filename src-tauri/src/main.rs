@@ -232,6 +232,7 @@ fn main() {
             files::transfer_limits,
             files::retry_file,
             files::retry_group_file,
+            files::receive_again,
             group_jobs::retry_group_batch,
             group_jobs::cancel_group_job,
             files::download_directory,

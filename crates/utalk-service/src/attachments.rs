@@ -301,6 +301,27 @@ pub async fn forward(
         .await
 }
 
+/// 重新接收 a failed incoming 内网通 image on its original card. The engine
+/// resolves the sender's current route; `dir` is the download directory.
+pub async fn receive_again(db: &History, handle: &Handle, uid: &str, dir: PathBuf) -> Result<()> {
+    let item = db.transfer(uid).await?;
+    let recalled = db
+        .direct_download(uid)
+        .await?
+        .map(|(_, _, recalled)| recalled);
+    if recalled != Some(false)
+        || item.native_image.is_none()
+        || item.outgoing
+        || item.folder
+        || !item.file.image
+        || item.group_share.is_some()
+        || !matches!(item.stage, Stage::Failed | Stage::Cancelled)
+    {
+        return Err(Error::Invalid("该图片无法重新接收"));
+    }
+    Ok(handle.retry_native_image(item, dir).await?)
+}
+
 pub async fn retry(
     handoffs: &crate::Handoffs,
     db: &History,
