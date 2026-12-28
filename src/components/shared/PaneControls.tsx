@@ -54,7 +54,9 @@ export function ListDivider() {
       }}
       onPointerUp={(e) => {
         if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-        if (drag !== null && drag !== width) resize(drag);
+        // The last pointermove may not have rendered yet; read the pointer.
+        const next = clamp(e.clientX - start.current);
+        if (drag !== null && next !== width) resize(next);
         setDrag(null);
       }}
       onLostPointerCapture={() => {
