@@ -1,6 +1,7 @@
 //! Keep the user's LAN intent separate from the lifetime of a socket. The
 //! connection mutex covers teardown, rebinding and manual disconnect together.
 use super::{Connection, Session, SessionMode, start_session};
+use crate::error::{CommandError, CommandResult};
 use serde::Serialize;
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -237,7 +238,8 @@ impl Link {
         let result = match next {
             Ok(plan) => start_session(app, plan.config(nick.clone()), mode)
                 .await
-                .map(|s| (s, plan)),
+                .map(|s| (s, plan))
+                .map_err(String::from),
             Err(e) => Err(e),
         };
         match result {
@@ -259,17 +261,16 @@ impl Link {
         self.publish_status(app, self.session.is_some());
     }
 
-    pub async fn refresh(&mut self, app: &AppHandle) -> Result<Status, String> {
+    pub async fn refresh(&mut self, app: &AppHandle) -> CommandResult<Status> {
         if self.lan.is_some() {
             self.check(app, false, true).await;
         } else {
             self.session
                 .as_ref()
-                .ok_or("未连接")?
+                .ok_or_else(|| CommandError::offline("未连接"))?
                 .node()
                 .discover()
-                .await
-                .map_err(|e| e.to_string())?;
+                .await?;
         }
         Ok(self.status())
     }
@@ -296,10 +297,10 @@ pub async fn network_info(
     state: State<'_, Connection>,
     db: State<'_, History>,
     initialize: Option<bool>,
-) -> Result<Info, String> {
+) -> CommandResult<Info> {
     let interfaces = adapters().await?;
     let slot = state.lock().await;
-    let prefs = db.network().await.map_err(|e| e.to_string())?;
+    let prefs = db.network().await.map_err(CommandError::from)?;
     let startup =
         initialize == Some(true) && FIRST_LOAD.swap(false, Ordering::Relaxed) && prefs.auto_connect;
     Ok(Info {
@@ -316,23 +317,23 @@ pub async fn configure_network(
     state: State<'_, Connection>,
     db: State<'_, History>,
     prefs: Preferences,
-) -> Result<Info, String> {
+) -> CommandResult<Info> {
     let interfaces = adapters().await?;
-    prefs.validate(&interfaces)?;
+    prefs.validate(&interfaces).map_err(CommandError::invalid)?;
     let mut slot = state.lock().await;
-    let old = db.network().await.map_err(|e| e.to_string())?;
+    let old = db.network().await.map_err(CommandError::from)?;
     if slot.lan.is_some() && (prefs.native_only != old.native_only || prefs.nwt != old.nwt) {
-        return Err("修改连接模式或内网通发现前请断开局域网".into());
+        return Err(CommandError::busy("修改连接模式或内网通发现前请断开局域网"));
     }
     if prefs.adapter != old.adapter {
         if slot.lan.is_some() {
-            return Err("切换网卡前请先断开局域网连接".into());
+            return Err(CommandError::busy("切换网卡前请先断开局域网连接"));
         }
         if !prefs.adapter.is_empty() && !interfaces.iter().any(|i| i.id == prefs.adapter) {
-            return Err("网卡已不可用，请重新选择".into());
+            return Err(CommandError::conflict("网卡已不可用，请重新选择"));
         }
     }
-    db.save_network(&prefs).await.map_err(|e| e.to_string())?;
+    db.save_network(&prefs).await.map_err(CommandError::from)?;
     if let Some((_, current)) = slot.lan.as_mut() {
         *current = prefs.clone();
         slot.reconcile(&app, prefs.plan(&interfaces), false, false)
@@ -361,7 +362,7 @@ pub async fn merge_native(
     state: State<'_, Connection>,
     db: State<'_, History>,
     request: MoveRequest,
-) -> Result<utalk_storage::Relocated, String> {
+) -> CommandResult<utalk_storage::Relocated> {
     let MoveRequest {
         old,
         current,
@@ -374,12 +375,12 @@ pub async fn merge_native(
         .session
         .as_ref()
         .filter(|s| s.echo().is_none())
-        .ok_or("请连接局域网")?;
+        .ok_or_else(|| CommandError::offline("请连接局域网"))?;
     session
         .node()
         .check_native_move(old, current, uid.clone())
         .await
-        .map_err(|_| "新地址尚未就绪或设备已变化，请重新发现")?;
+        .map_err(|_| CommandError::conflict("新地址尚未就绪或设备已变化，请重新发现"))?;
     let bridge = tauri::Manager::state::<crate::mcp::Bridge>(&app);
     let merged = bridge
         .change_history(
@@ -393,16 +394,16 @@ pub async fn merge_native(
 }
 
 #[tauri::command]
-pub async fn contact_profiles(db: State<'_, History>) -> Result<Vec<Profile>, String> {
-    db.profiles().await.map_err(|e| e.to_string())
+pub async fn contact_profiles(db: State<'_, History>) -> CommandResult<Vec<Profile>> {
+    db.profiles().await.map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub async fn save_profile(
     db: State<'_, History>,
     profile: Profile,
-) -> Result<Option<Profile>, String> {
-    db.save_profile(profile).await.map_err(|e| e.to_string())
+) -> CommandResult<Option<Profile>> {
+    db.save_profile(profile).await.map_err(CommandError::from)
 }
 
 // Driven by the Windows tray integration tests.
@@ -524,19 +525,16 @@ pub async fn verify_recovery(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn nwt_contacts(
     db: State<'_, History>,
-) -> Result<Vec<utalk_storage::DirectoryEntry>, String> {
-    db.nwt_contacts().await.map_err(|e| e.to_string())
+) -> CommandResult<Vec<utalk_storage::DirectoryEntry>> {
+    db.nwt_contacts().await.map_err(CommandError::from)
 }
 #[tauri::command]
-pub async fn clear_nwt(
-    state: State<'_, Connection>,
-    db: State<'_, History>,
-) -> Result<u64, String> {
+pub async fn clear_nwt(state: State<'_, Connection>, db: State<'_, History>) -> CommandResult<u64> {
     let slot = state.lock().await;
     if slot.active() {
-        return Err("断开连接后可清空内网通通讯录".into());
+        return Err(CommandError::busy("断开连接后可清空内网通通讯录"));
     }
-    db.clear_nwt().await.map_err(|e| e.to_string())
+    db.clear_nwt().await.map_err(CommandError::from)
 }
 
 // The export is built entirely from typed, local counters. It never contains
@@ -559,16 +557,16 @@ enum LinkState {
 }
 
 #[tauri::command]
-pub async fn trace_native(state: State<'_, Connection>, enabled: bool) -> Result<(), String> {
+pub async fn trace_native(state: State<'_, Connection>, enabled: bool) -> CommandResult<()> {
     super::node(&state)
         .await?
         .trace_native(enabled)
         .await
-        .map_err(|_| "连接已变化，请刷新诊断".to_string())
+        .map_err(|_| CommandError::conflict("连接已变化，请刷新诊断"))
 }
 
 #[tauri::command]
-pub async fn network_diagnostics(state: State<'_, Connection>) -> Result<Report, String> {
+pub async fn network_diagnostics(state: State<'_, Connection>) -> CommandResult<Report> {
     let (status, recovery, node) = {
         let slot = state.lock().await;
         let link = match (slot.lan.is_some(), slot.session.is_some()) {
@@ -587,8 +585,8 @@ pub async fn network_diagnostics(state: State<'_, Connection>) -> Result<Report,
         Some(
             tokio::time::timeout(Duration::from_secs(2), h.diagnostics())
                 .await
-                .map_err(|_| "诊断请求超时，请稍后重试")?
-                .map_err(|_| "连接已变化，请刷新诊断")?,
+                .map_err(|_| CommandError::busy("诊断请求超时，请稍后重试"))?
+                .map_err(|_| CommandError::conflict("连接已变化，请刷新诊断"))?,
         )
     } else {
         None
@@ -604,10 +602,10 @@ pub async fn network_diagnostics(state: State<'_, Connection>) -> Result<Report,
 fn write_report(
     report: &Report,
     mut path: std::path::PathBuf,
-) -> Result<std::path::PathBuf, String> {
+) -> CommandResult<std::path::PathBuf> {
     use std::io::Write;
     if !path.is_absolute() || path.file_name().is_none() {
-        return Err("请选择本机文件".into());
+        return Err(CommandError::invalid("请选择本机文件"));
     }
     if path.extension().is_none() {
         path.set_extension("json");
@@ -616,26 +614,26 @@ fn write_report(
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("json"))
     {
-        return Err("诊断报告请保存为 .json 文件".into());
+        return Err(CommandError::invalid("诊断报告请保存为 .json 文件"));
     }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or("文件名无效")?;
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("目录无效")?)
-        .map_err(|e| e.to_string())?;
-    serde_json::to_writer_pretty(&mut temp, report).map_err(|e| e.to_string())?;
-    temp.flush()
-        .and_then(|_| temp.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
-    utalk_core::publish_download(temp.into_temp_path(), name).map_err(|e| e.to_string())
+        .ok_or_else(|| CommandError::invalid("文件名无效"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(
+        path.parent()
+            .ok_or_else(|| CommandError::invalid("目录无效"))?,
+    )?;
+    serde_json::to_writer_pretty(&mut temp, report)?;
+    temp.flush().and_then(|_| temp.as_file().sync_all())?;
+    Ok(utalk_core::publish_download(temp.into_temp_path(), name)?)
 }
 
 #[tauri::command]
 pub async fn export_diagnostics(
     window: tauri::Window,
     state: State<'_, Connection>,
-) -> Result<bool, String> {
+) -> CommandResult<bool> {
     use crate::dialogs::{Picker, pick};
     let report = network_diagnostics(state).await?;
     let Some(path) = pick(&window, Picker::Save("uTalk-网络诊断.json".into()))
@@ -646,7 +644,7 @@ pub async fn export_diagnostics(
     };
     tokio::task::spawn_blocking(move || write_report(&report, path))
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(CommandError::from)??;
     Ok(true)
 }
 

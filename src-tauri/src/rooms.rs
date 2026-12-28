@@ -1,3 +1,4 @@
+use crate::error::{CommandError, CommandResult};
 use crate::{Connection, node, outbox, security::Vault};
 use tauri::{AppHandle, Manager, State};
 use utalk_core::{
@@ -13,18 +14,24 @@ use utalk_service::{
 use utalk_storage::History;
 
 pub(crate) const BOT: &str = "00000000000000000000000000000001";
-
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
 #[tauri::command]
-pub async fn room_list(db: State<'_, History>) -> Result<Vec<Seat>, String> {
-    Ok(db.book().await.map_err(err)?.seats.into_values().collect())
+pub async fn room_list(db: State<'_, History>) -> CommandResult<Vec<Seat>> {
+    Ok(db
+        .book()
+        .await
+        .map_err(CommandError::from)?
+        .seats
+        .into_values()
+        .collect())
 }
 
 #[tauri::command]
-pub async fn edit_room(state: State<'_, Connection>, edit: Edit) -> Result<(), String> {
-    node(&state).await?.edit_room(edit).await.map_err(err)
+pub async fn edit_room(state: State<'_, Connection>, edit: Edit) -> CommandResult<()> {
+    node(&state)
+        .await?
+        .edit_room(edit)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -38,25 +45,25 @@ pub async fn post_room(
     mentions: Vec<String>,
     source: Option<crate::chat::ForwardSource>,
     automatic: Option<bool>,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let forwarded = source.is_some();
     if let Some(source) = source {
-        source.check(&db).await.map_err(err)?;
+        source.check(&db).await.map_err(CommandError::from)?;
     }
     let post = room
         .compose(&db, text, reply, mentions)
         .await
-        .map_err(err)?;
+        .map_err(CommandError::from)?;
     let h = node(&state).await?;
     if forwarded {
         Audience::All
             .publish(&h, post, Content::Text)
             .await
-            .map_err(err)
+            .map_err(CommandError::from)
     } else {
         h.post_room_text(post, automatic.unwrap_or(false))
             .await
-            .map_err(err)
+            .map_err(CommandError::from)
     }
 }
 
@@ -67,11 +74,11 @@ pub async fn recall_message(
     db: State<'_, History>,
     key: String,
     id: i64,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let h = node(&state).await?;
     recall::recall(&handoffs, &db, &h, &key, id)
         .await
-        .map_err(err)
+        .map_err(CommandError::from)
 }
 
 #[derive(serde::Deserialize)]
@@ -89,12 +96,12 @@ pub(crate) async fn send_batch(
     text: String,
     tokens: Vec<String>,
     options: BatchOptions,
-) -> Result<Vec<Report>, String> {
+) -> CommandResult<Vec<Report>> {
     let BatchOptions { routes, pictures } = options;
     if routes.len() != peers.len() {
-        return Err("收件人已变化，请重新选择".into());
+        return Err(CommandError::conflict("收件人已变化，请重新选择"));
     }
-    let batch = Broadcast::new(peers, text, !tokens.is_empty()).map_err(err)?;
+    let batch = Broadcast::new(peers, text, !tokens.is_empty()).map_err(CommandError::from)?;
     let (handle, files) = {
         let mut slot = state.lock().await;
         let handle = slot.session.as_ref().map(|s| s.node().clone());
@@ -143,7 +150,7 @@ pub async fn forward_direct(
     db: State<'_, History>,
     state: State<'_, Connection>,
     plan: ForwardPlan,
-) -> Result<ForwardReport, String> {
+) -> CommandResult<ForwardReport> {
     let handle = state
         .lock()
         .await
@@ -158,7 +165,7 @@ pub async fn forward_direct(
         handle: handle.as_ref(),
         authorize: &|key, peer| authorize(&vault, key, peer),
     };
-    let result = plan.deliver(&dispatch).await.map_err(err)?;
+    let result = plan.deliver(&dispatch).await.map_err(CommandError::from)?;
     if result.queued {
         outbox::queue_changed(&app, &plan.target.key).await;
     }

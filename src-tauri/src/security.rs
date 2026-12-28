@@ -1,4 +1,5 @@
 use super::{Connection, History, protection};
+use crate::error::{CommandError, CommandResult};
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
     password_hash::{PasswordHash, SaltString},
@@ -66,17 +67,14 @@ pub struct Vault {
     writer: Mutex<()>,
 }
 const DOMAIN: &[u8] = b"uTalk/preferences/v1";
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-fn hash(pin: &str) -> Result<String, String> {
+fn hash(pin: &str) -> CommandResult<String> {
     if !(6..=12).contains(&pin.len()) || !pin.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("请输入 6 至 12 位数字 PIN".into());
+        return Err(CommandError::invalid("请输入 6 至 12 位数字 PIN"));
     }
     Argon2::default()
         .hash_password(pin.as_bytes(), &SaltString::generate(&mut OsRng))
         .map(|hash| hash.to_string())
-        .map_err(err)
+        .map_err(CommandError::text)
 }
 fn millis(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH)
@@ -148,17 +146,13 @@ impl Vault {
     /// attempt can start per delay: the delay is claimed before hashing and
     /// cleared only on success. `then` runs under the same lock as the final
     /// check, so the verifier cannot change in between.
-    fn verify_pin<T>(
-        &self,
-        pin: &str,
-        then: impl FnOnce(&mut StateData) -> T,
-    ) -> Result<T, String> {
+    fn verify_pin<T>(&self, pin: &str, then: impl FnOnce(&mut StateData) -> T) -> CommandResult<T> {
         let hash = {
             let mut state = self.inner.lock().unwrap();
             match state.settings.verifier.clone() {
                 None => return Ok(then(&mut state)),
                 Some(_) if state.retry.is_some_and(|at| at > SystemTime::now()) => {
-                    return Err("请稍后重试".into());
+                    return Err(CommandError::busy("请稍后重试"));
                 }
                 Some(hash) => {
                     state.retry = Some(SystemTime::now() + RETRY_DELAY);
@@ -175,7 +169,7 @@ impl Vault {
         let mut state = self.inner.lock().unwrap();
         if !correct || state.settings.verifier.as_deref() != Some(hash.as_str()) {
             state.retry = Some(SystemTime::now() + RETRY_DELAY);
-            return Err(WRONG_PIN.into());
+            return Err(CommandError::invalid(WRONG_PIN));
         }
         state.retry = None;
         Ok(then(&mut state))
@@ -195,24 +189,27 @@ impl Vault {
     /// encryption and the durable write run without the state lock.
     fn change(
         &self,
-        apply: impl FnOnce(&mut Settings) -> Result<(), String>,
-    ) -> Result<Info, String> {
+        apply: impl FnOnce(&mut Settings) -> CommandResult<()>,
+    ) -> CommandResult<Info> {
         let _writer = self.writer.lock().unwrap();
         let mut settings = {
             let mut state = self.inner.lock().unwrap();
             if state.expired() {
-                return Err("应用已锁定".into());
+                return Err(CommandError::locked());
             }
             state.settings.clone()
         };
         apply(&mut settings)?;
-        let bytes = Zeroizing::new(serde_json::to_vec(&settings).map_err(err)?);
+        let bytes = Zeroizing::new(serde_json::to_vec(&settings).map_err(CommandError::from)?);
         protection::save(
             &self.path,
-            &self.protection.crypt(&bytes, DOMAIN, true).map_err(err)?,
+            &self
+                .protection
+                .crypt(&bytes, DOMAIN, true)
+                .map_err(CommandError::from)?,
             true,
         )
-        .map_err(err)?;
+        .map_err(CommandError::from)?;
         let mut state = self.inner.lock().unwrap();
         state.access_epoch = state.access_epoch.wrapping_add(1);
         state.settings = settings;
@@ -228,7 +225,7 @@ impl Vault {
         let state = self.inner.lock().unwrap();
         state.settings.previews && state.settings.minutes == 0 && !state.locked
     }
-    pub async fn cleanup(&self, db: &History) -> Result<u64, String> {
+    pub async fn cleanup(&self, db: &History) -> CommandResult<u64> {
         let days = self.info().days;
         if days == 0 {
             return Ok(0);
@@ -239,7 +236,7 @@ impl Vault {
             .as_millis() as i64;
         db.expire_before(now - days as i64 * 86_400_000)
             .await
-            .map_err(err)
+            .map_err(CommandError::from)
     }
     // Background queries must not count as user activity or unlock the vault.
     pub fn mcp_access(&self) -> impl Fn() -> Option<(u64, Policy)> + Send + Sync + 'static {
@@ -262,7 +259,7 @@ type Request = tauri::ipc::Invoke<tauri::Wry>;
 pub fn guard(handle: impl Fn(Request) -> bool) -> impl Fn(Request) -> bool {
     move |invoke| {
         if !permitted(&invoke) {
-            invoke.resolver.reject("应用已锁定");
+            invoke.resolver.reject(CommandError::locked());
             return true;
         }
         handle(invoke)
@@ -293,7 +290,7 @@ fn update_lock(vault: &Vault, active: bool, lock: bool) -> bool {
     locked
 }
 #[tauri::command]
-pub async fn unlock(app: tauri::AppHandle, pin: String) -> Result<(), String> {
+pub async fn unlock(app: tauri::AppHandle, pin: String) -> CommandResult<()> {
     tokio::task::spawn_blocking(move || {
         app.state::<Vault>()
             .verify_pin(&Zeroizing::new(pin), |state| {
@@ -304,7 +301,7 @@ pub async fn unlock(app: tauri::AppHandle, pin: String) -> Result<(), String> {
             })
     })
     .await
-    .map_err(err)?
+    .map_err(CommandError::from)?
 }
 #[tauri::command]
 pub fn security_info(vault: State<'_, Vault>) -> Info {
@@ -318,9 +315,9 @@ pub async fn set_privacy(
     days: u32,
     current: String,
     pin: String,
-) -> Result<Info, String> {
+) -> CommandResult<Info> {
     if ![0, 1, 5, 15, 30].contains(&minutes) || ![0, 7, 30, 90, 365].contains(&days) {
-        return Err("无效的隐私选项".into());
+        return Err(CommandError::invalid("无效的隐私选项"));
     }
     tokio::task::spawn_blocking(move || {
         let current = Zeroizing::new(current);
@@ -342,7 +339,7 @@ pub async fn set_privacy(
         };
         vault.change(|s| {
             if s.minutes != before || s.verifier.is_some() != protected {
-                return Err("隐私设置已变化，请重试".into());
+                return Err(CommandError::conflict("隐私设置已变化，请重试"));
             }
             if needs_pin {
                 if minutes == 0 {
@@ -358,7 +355,7 @@ pub async fn set_privacy(
         })
     })
     .await
-    .map_err(err)?
+    .map_err(CommandError::from)?
 }
 #[tauri::command]
 pub async fn device_action(
@@ -367,7 +364,7 @@ pub async fn device_action(
     peer: Peer,
     action: String,
     confirm: String,
-) -> Result<Info, String> {
+) -> CommandResult<Info> {
     let slot = state.lock().await;
     let info = vault.change(|s| {
         let same = |p: &Peer| {
@@ -379,16 +376,21 @@ pub async fn device_action(
         };
         match action.as_str() {
             "trust" => {
-                let k = peer.fingerprint.as_deref().ok_or("对方没有设备指纹")?;
+                let k = peer
+                    .fingerprint
+                    .as_deref()
+                    .ok_or_else(|| CommandError::invalid("对方没有设备指纹"))?;
                 if k.len() != 64
                     || !k.bytes().all(|b| b.is_ascii_hexdigit())
                     || !k.ends_with(&confirm.trim().to_ascii_lowercase())
                     || confirm.trim().len() != 8
                 {
-                    return Err("末 8 位不匹配，请重新核对完整指纹".into());
+                    return Err(CommandError::invalid("末 8 位不匹配，请重新核对完整指纹"));
                 }
                 if s.policy.changed(&peer) || s.policy.blocked(&peer) {
-                    return Err("请先核对原设备并在安全设置中解除旧记录".into());
+                    return Err(CommandError::conflict(
+                        "请先核对原设备并在安全设置中解除旧记录",
+                    ));
                 }
                 if !s.policy.trusted.iter().any(same) {
                     s.policy.trusted.push(peer)
@@ -401,7 +403,7 @@ pub async fn device_action(
                 }
             }
             "unblock" => s.policy.blocked.retain(|p| !same(p)),
-            _ => return Err("无效操作".into()),
+            _ => return Err(CommandError::invalid("无效操作")),
         }
         Ok(())
     })?;
@@ -410,9 +412,13 @@ pub async fn device_action(
             .node()
             .set_policy(info.policy.clone())
             .await
-            .map_err(err)?;
+            .map_err(CommandError::from)?;
         if action == "unblock" {
-            session.node().discover().await.map_err(err)?
+            session
+                .node()
+                .discover()
+                .await
+                .map_err(CommandError::from)?
         }
     }
     Ok(info)

@@ -4,6 +4,7 @@ use super::{
     Connection,
     dialogs::{Picker, pick},
 };
+use crate::error::{CommandError, CommandResult};
 use serde::Serialize;
 use std::{path::PathBuf, time::SystemTime};
 use tauri::{DragDropEvent, Emitter, Manager, State, Window, WindowEvent};
@@ -50,13 +51,13 @@ pub fn drag(window: &Window, event: &WindowEvent) {
 /// read the paths from the system clipboard here. The WebView receives just a
 /// token, and the paths take the same slot and checks as a drag and drop.
 #[tauri::command]
-pub async fn paste_files(window: Window) -> Result<Option<String>, String> {
+pub async fn paste_files(window: Window) -> CommandResult<Option<String>> {
     let paths = tokio::task::spawn_blocking(|| {
         use clipboard_rs::{Clipboard, ClipboardContext};
         ClipboardContext::new().ok()?.get_files().ok()
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(CommandError::from)?
     .unwrap_or_default();
     let paths: Vec<PathBuf> = paths
         .into_iter()
@@ -71,9 +72,11 @@ pub async fn paste_files(window: Window) -> Result<Option<String>, String> {
     Ok(Some(token))
 }
 
-pub(super) async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> {
+pub(super) async fn inspect(paths: Vec<PathBuf>) -> CommandResult<Vec<Picked>> {
     if paths.len() > LIMIT {
-        return Err(format!("每批最多选择 {LIMIT} 个文件"));
+        return Err(CommandError::invalid(format!(
+            "每批最多选择 {LIMIT} 个文件"
+        )));
     }
     let mut files = vec![];
     let mut total_items = 0;
@@ -81,7 +84,7 @@ pub(super) async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> 
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or("无法读取文件名")?
+            .ok_or_else(|| CommandError::invalid("无法读取文件名"))?
             .to_owned();
         let meta = tokio::fs::symlink_metadata(&path)
             .await
@@ -92,14 +95,16 @@ pub(super) async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> 
                 .map_err(|e| format!("{name} · {e}"))?;
             total_items += tree.items();
             if total_items > 10000 {
-                return Err("每批文件夹合计最多 10000 项".into());
+                return Err(CommandError::invalid("每批文件夹合计最多 10000 项"));
             }
             Some(tree)
         } else {
             None
         };
         if folder.is_none() && (!meta.is_file() || meta.len() == 0) {
-            return Err(format!("「{name}」无法发送，请只选择非空普通文件"));
+            return Err(CommandError::invalid(format!(
+                "「{name}」无法发送，请只选择非空普通文件"
+            )));
         }
         files.push(Picked {
             token: Uuid::new_v4().to_string(),
@@ -107,7 +112,7 @@ pub(super) async fn inspect(paths: Vec<PathBuf>) -> Result<Vec<Picked>, String> 
             size: folder.as_ref().map_or(meta.len(), utalk_core::Folder::size),
             items: folder.as_ref().map(utalk_core::Folder::items),
             folder,
-            modified: meta.modified().map_err(|e| e.to_string())?,
+            modified: meta.modified().map_err(CommandError::from)?,
             path,
         });
     }
@@ -120,7 +125,7 @@ pub async fn choose_files(
     state: State<'_, Connection>,
     drop_token: Option<String>,
     folder: Option<bool>,
-) -> Result<Vec<Picked>, String> {
+) -> CommandResult<Vec<Picked>> {
     let paths = if let Some(id) = drop_token {
         window
             .state::<DropSlot>()
@@ -128,7 +133,7 @@ pub async fn choose_files(
             .lock()
             .unwrap()
             .take_if(|(token, _)| *token == id)
-            .ok_or("请重新拖入文件")?
+            .ok_or_else(|| CommandError::conflict("请重新拖入文件"))?
             .1
     } else {
         pick(
@@ -161,7 +166,7 @@ pub(crate) fn remember(pool: &mut Vec<Picked>, files: &[Picked]) {
 pub async fn preview_selection(
     state: State<'_, Connection>,
     token: String,
-) -> Result<String, String> {
+) -> CommandResult<String> {
     let file = state
         .lock()
         .await
@@ -169,14 +174,14 @@ pub async fn preview_selection(
         .iter()
         .find(|f| f.token == token && f.folder.is_none() && f.size <= 16 * 1024 * 1024)
         .cloned()
-        .ok_or("请重新选择图片")?;
+        .ok_or_else(|| CommandError::conflict("请重新选择图片"))?;
     file.check().await?;
     crate::files::preview_path(file.path).await
 }
 pub(crate) fn take_selected(
     picked: &mut Vec<Picked>,
     tokens: &[String],
-) -> Result<Vec<Picked>, String> {
+) -> CommandResult<Vec<Picked>> {
     if tokens.is_empty()
         || tokens.len() > LIMIT
         || tokens
@@ -184,14 +189,14 @@ pub(crate) fn take_selected(
             .enumerate()
             .any(|(i, id)| tokens[..i].contains(id) || !picked.iter().any(|p| &p.token == id))
     {
-        return Err("请重新选择要发送的文件".into());
+        return Err(CommandError::conflict("请重新选择要发送的文件"));
     }
     let chosen: Vec<_> = tokens
         .iter()
         .map(|id| picked.iter().find(|f| f.token == *id).unwrap())
         .collect();
     if chosen.iter().filter_map(|f| f.items).sum::<usize>() > 10000 {
-        return Err("每批文件夹合计最多 10000 项".into());
+        return Err(CommandError::invalid("每批文件夹合计最多 10000 项"));
     }
     Ok(tokens
         .iter()
@@ -200,7 +205,7 @@ pub(crate) fn take_selected(
 }
 
 impl Picked {
-    pub(crate) async fn picture_path(&self) -> Result<PathBuf, String> {
+    pub(crate) async fn picture_path(&self) -> CommandResult<PathBuf> {
         self.check().await?;
         crate::files::preview_path(self.path.clone()).await?;
         Ok(self.path.clone())
@@ -214,8 +219,8 @@ impl Picked {
         }
     }
 
-    pub(crate) async fn check(&self) -> Result<(), String> {
-        self.source().check().await.map_err(|e| e.to_string())
+    pub(crate) async fn check(&self) -> CommandResult<()> {
+        self.source().check().await.map_err(CommandError::from)
     }
 }
 

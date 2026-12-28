@@ -1,3 +1,4 @@
+use crate::error::{CommandError, CommandResult};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use utalk_storage::{
@@ -6,8 +7,8 @@ use utalk_storage::{
 };
 
 #[tauri::command]
-pub async fn list_phrases(db: State<'_, History>) -> Result<Vec<Phrase>, String> {
-    db.phrases().await.map_err(|e| e.to_string())
+pub async fn list_phrases(db: State<'_, History>) -> CommandResult<Vec<Phrase>> {
+    db.phrases().await.map_err(CommandError::from)
 }
 #[tauri::command]
 pub async fn save_phrase(
@@ -15,18 +16,18 @@ pub async fn save_phrase(
     id: Option<i64>,
     category: String,
     body: String,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     db.save_phrase(id, &category, &body)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CommandError::from)
 }
 #[tauri::command]
-pub async fn remove_phrase(db: State<'_, History>, id: i64) -> Result<(), String> {
-    db.remove_phrase(id).await.map_err(|e| e.to_string())
+pub async fn remove_phrase(db: State<'_, History>, id: i64) -> CommandResult<()> {
+    db.remove_phrase(id).await.map_err(CommandError::from)
 }
 #[tauri::command]
-pub async fn message_marks(db: State<'_, History>) -> Result<Vec<Mark>, String> {
-    db.marks().await.map_err(|e| e.to_string())
+pub async fn message_marks(db: State<'_, History>) -> CommandResult<Vec<Mark>> {
+    db.marks().await.map_err(CommandError::from)
 }
 #[tauri::command]
 pub async fn mark_message(
@@ -35,11 +36,11 @@ pub async fn mark_message(
     key: String,
     id: i64,
     change: Marker,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let task = matches!(change, Marker::FinishAction);
     db.set_mark(&key, id, change)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(CommandError::from)?;
     if task {
         bridge.action_changed(&key);
     }

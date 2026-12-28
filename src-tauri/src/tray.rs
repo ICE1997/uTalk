@@ -2,6 +2,7 @@
 //! built on Tauri's tray icon. Alerts go through the notification plugin, which
 //! reports a click so it can open the unread conversation or the reminders.
 //! All icon and window calls run on the main thread.
+use crate::error::{CommandError, CommandResult};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use tauri::{
     AppHandle, Emitter, Manager, WindowEvent,
@@ -54,10 +55,10 @@ impl Tray {
 
 /// Visible, not minimized and focused: the user can see new messages arrive.
 /// WebView focus events can lag a native hide or minimize, so ask the window.
-pub fn focused(window: &tauri::WebviewWindow) -> Result<bool, String> {
-    let visible = window.is_visible().map_err(|e| e.to_string())?;
-    let minimized = window.is_minimized().map_err(|e| e.to_string())?;
-    let focused = window.is_focused().map_err(|e| e.to_string())?;
+pub fn focused(window: &tauri::WebviewWindow) -> CommandResult<bool> {
+    let visible = window.is_visible().map_err(CommandError::from)?;
+    let minimized = window.is_minimized().map_err(CommandError::from)?;
+    let focused = window.is_focused().map_err(CommandError::from)?;
     Ok(visible && !minimized && focused)
 }
 

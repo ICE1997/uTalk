@@ -53,6 +53,8 @@ export function desktop() {
     ],
     b: [msg(5, "今天先确定评审时间。"), msg(6, "收到", true)],
   };
+  // Rejected commands carry src-tauri's CommandError: a code and the message.
+  const rejection = (code, message) => ({ code, message });
   const handlers = {};
   const marks = new Map();
   let phrases = [{ id: 1, category: "日常", body: "收到，谢谢！" }];
@@ -475,7 +477,7 @@ export function desktop() {
     image: { token: "photo-token", name: "设计稿.png", size: 512 },
   };
   async function queueComposition({ key, peer, parts, reply }) {
-    if (window.failQueue) throw Error(window.failQueue);
+    if (window.failQueue) throw rejection("invalid", window.failQueue);
     if (window.pauseQueue)
       await new Promise((done) => (window.releaseQueue = done));
     const previous = window.outbox ?? [];
@@ -553,10 +555,10 @@ export function desktop() {
   };
   const verify = (pin) => {
     if (storedPin === null) return;
-    if (retryAt > Date.now()) throw Error("请稍后重试");
+    if (retryAt > Date.now()) throw rejection("busy", "请稍后重试");
     if (pin !== storedPin) {
       retryAt = Date.now() + 2000;
-      throw Error("PIN 不正确，请稍后重试");
+      throw rejection("invalid", "PIN 不正确，请稍后重试");
     }
     retryAt = 0;
   };
@@ -633,6 +635,9 @@ export function desktop() {
     transformCallback: (callback) => callback,
     invoke: async (cmd, args = {}) => {
       calls.push({ cmd, args });
+      // Mirrors security::guard: while locked only these two commands run.
+      if (cmd !== "lock_status" && cmd !== "unlock" && expired())
+        throw rejection("locked", "应用已锁定");
       const { key, change, id, text, filter } = args;
       switch (cmd) {
         case "mcp_pick_root":
@@ -690,7 +695,7 @@ export function desktop() {
           return;
         case "mcp_locate":
           if (args.reference !== "utalk:" + "a".repeat(32) + ":4")
-            throw Error("引用已过期或无权访问");
+            throw rejection("internal", "引用已过期或无权访问");
           return { key: "a", id: 4 };
         case "list_phrases":
           return structuredClone(phrases);
@@ -751,9 +756,12 @@ export function desktop() {
               args.setting,
             )
           )
-            throw Error("保存桌面设置失败。无效设置");
+            throw rejection("internal", "保存桌面设置失败。无效设置");
           if (window.failDesktopSetting)
-            throw Error("保存桌面设置失败。" + window.failDesktopSetting);
+            throw rejection(
+              "internal",
+              "保存桌面设置失败。" + window.failDesktopSetting,
+            );
           desktopSettings[args.setting] = args.enabled;
           return { ...desktopSettings };
         case "set_privacy": {
@@ -762,7 +770,7 @@ export function desktop() {
             ![0, 1, 5, 15, 30].includes(minutes) ||
             ![0, 7, 30, 90, 365].includes(days)
           )
-            throw Error("无效的隐私选项");
+            throw rejection("invalid", "无效的隐私选项");
           if (minutes !== security.minutes || pin) {
             verify(current);
             if (minutes === 0) storedPin = null;
@@ -774,7 +782,8 @@ export function desktop() {
           return structuredClone(security);
         }
         case "expire_history": {
-          if (networkStatus.bound) throw Error("请先断开连接再清理历史记录");
+          if (networkStatus.bound)
+            throw rejection("busy", "请先断开连接再清理历史记录");
           if (!security.days) return 0;
           const cutoff = Date.now() - security.days * 86400000;
           let removed = 0;
@@ -790,7 +799,7 @@ export function desktop() {
         case "device_action":
           if (args.action === "trust") {
             if (!args.peer.fingerprint.endsWith(args.confirm))
-              throw Error("末 8 位不匹配");
+              throw rejection("invalid", "末 8 位不匹配");
             security.policy.trusted.push(args.peer);
           }
           if (args.action === "block") security.policy.blocked.push(args.peer);
@@ -918,7 +927,7 @@ export function desktop() {
         case "enqueue_files": {
           const files = args.tokens.map((token) => pendingChoices.get(token));
           if (files.some((file) => !file))
-            throw Error("所选文件已失效，请重新选择");
+            throw rejection("conflict", "所选文件已失效，请重新选择");
           window.outbox ??= [];
           let next = Math.max(0, ...window.outbox.map((i) => i.id));
           for (const file of files)
@@ -938,7 +947,7 @@ export function desktop() {
           return;
         }
         case "enqueue_text":
-          if (window.failQueue) throw Error(window.failQueue);
+          if (window.failQueue) throw rejection("invalid", window.failQueue);
           if (window.pauseQueue)
             await new Promise((done) => (window.releaseQueue = done));
           window.outbox ??= [];
@@ -1184,7 +1193,7 @@ export function desktop() {
         case "send_composition":
           if (window.pauseComposition) {
             await new Promise((done) => (window.releaseComposition = done));
-            throw Error("模拟提交中断");
+            throw rejection("internal", "模拟提交中断");
           }
           return window.report ?? { submitted: args.draft.parts.length };
         case "transfer_limits":
@@ -1439,7 +1448,8 @@ export function desktop() {
             const parts = items.map((i) => {
               if (i.text != null) return { kind: "text", text: i.text };
               const original = messages[source].find((m) => m.id === i.ids[0]);
-              if (!original?.transfer) throw Error("原文件不可用");
+              if (!original?.transfer)
+                throw rejection("notFound", "原文件不可用");
               return {
                 kind: "file",
                 token: "picked",
@@ -1453,7 +1463,7 @@ export function desktop() {
         case "forward_file":
           if (window.failForward && args.room) {
             window.failForward = false;
-            throw Error("接收方暂不可用");
+            throw rejection("offline", "接收方暂不可用");
           }
           return;
         case "reveal":
@@ -1462,7 +1472,8 @@ export function desktop() {
           const item = Object.values(messages)
             .flat()
             .find((m) => m.transfer?.uid === args.uid)?.transfer;
-          if (!item && !window.nextSaveCopy) throw Error("文件不可用");
+          if (!item && !window.nextSaveCopy)
+            throw rejection("notFound", "文件不可用");
           if (window.cancelSaveCopy) return null;
           return window.nextSaveCopy ?? "D:/Downloads/" + item.file.name;
         }

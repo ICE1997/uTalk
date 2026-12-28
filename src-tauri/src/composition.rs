@@ -1,6 +1,7 @@
 //! Submit the editor document in order through the existing protocol transports.
 //! Only the acknowledged prefix is removed from the local composer. This is a
 //! submission cursor, not a guarantee of remote delivery.
+use crate::error::{CommandError, CommandResult};
 mod deferred;
 
 use crate::{
@@ -60,9 +61,9 @@ struct Prepared {
 
 // Drop each base64 string as it is decoded. Both the single-image and rich
 // document paths receive only checked PNG bytes, and neither has to decode again.
-fn validate(parts: Vec<Part>, reply: Option<i64>) -> Result<Prepared, String> {
+fn validate(parts: Vec<Part>, reply: Option<i64>) -> CommandResult<Prepared> {
     if parts.is_empty() || parts.len() > 65 {
-        return Err("消息已空或分段太多".into());
+        return Err(CommandError::invalid("消息已空或分段太多"));
     }
     let mut tokens = vec![];
     let mut checked = Vec::with_capacity(parts.len());
@@ -73,7 +74,7 @@ fn validate(parts: Vec<Part>, reply: Option<i64>) -> Result<Prepared, String> {
         checked.push(match part {
             Part::Text { text, mentions } => {
                 if text.trim().is_empty() || text.chars().count() > 4096 || mentions.len() > 32 {
-                    return Err("请检查每段文字，最多 4096 个字符".into());
+                    return Err(CommandError::invalid("请检查每段文字，最多 4096 个字符"));
                 }
                 has_text = true;
                 Part::Text { text, mentions }
@@ -90,7 +91,7 @@ fn validate(parts: Vec<Part>, reply: Option<i64>) -> Result<Prepared, String> {
                 images += 1;
                 total += data.len();
                 if total > 64 * 1024 * 1024 {
-                    return Err("粘贴图片合计过大，请分批发送".into());
+                    return Err(CommandError::invalid("粘贴图片合计过大，请分批发送"));
                 }
                 Part::Image {
                     data: files::decode_image(&data)?,
@@ -99,10 +100,10 @@ fn validate(parts: Vec<Part>, reply: Option<i64>) -> Result<Prepared, String> {
         });
     }
     if tokens.len() + images > 32 {
-        return Err("每批最多 32 个附件".into());
+        return Err(CommandError::invalid("每批最多 32 个附件"));
     }
     if reply.is_some() && !has_text {
-        return Err("引用消息时请填写回复文字".into());
+        return Err(CommandError::invalid("引用消息时请填写回复文字"));
     }
     Ok(Prepared {
         tokens,
@@ -172,7 +173,7 @@ impl Composition<Vec<u8>> {
                         reply.take(),
                     )
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(CommandError::from),
                     Part::Image { data } => {
                         files::send_image(app, handle, &self.peer, data, self.room.clone()).await
                     }
@@ -189,14 +190,14 @@ impl Composition<Vec<u8>> {
                                     },
                                 )
                                 .await
-                                .map_err(|e| e.to_string()),
+                                .map_err(CommandError::from),
                             (Part::File { picture: false, .. }, Some(room))
                                 if room.id.starts_with("nwt:") =>
                             {
                                 file.source()
                                     .send_group(handle, room, Share::Card)
                                     .await
-                                    .map_err(|e| e.to_string())
+                                    .map_err(CommandError::from)
                             }
                             (Part::File { picture, .. }, _) => {
                                 async {
@@ -206,11 +207,11 @@ impl Composition<Vec<u8>> {
                                     file.source()
                                         .send(handle, &self.peer, self.room.as_ref(), *picture)
                                         .await
-                                        .map_err(|e| e.to_string())
+                                        .map_err(CommandError::from)
                                 }
                                 .await
                             }
-                            _ => Err("请选择原生群".into()),
+                            _ => Err(CommandError::invalid("请选择原生群")),
                         };
                         if r.is_ok() {
                             selected.pop_front();
@@ -222,7 +223,7 @@ impl Composition<Vec<u8>> {
             if let Err(error) = result {
                 return Report {
                     submitted: i,
-                    error: Some(error),
+                    error: Some(error.into()),
                 };
             }
             i += run.max(1);
@@ -241,7 +242,7 @@ impl Composition<Vec<u8>> {
         chunk: &[Part<Vec<u8>>],
         reply: Option<i64>,
         selected: &mut std::collections::VecDeque<Picked>,
-    ) -> Result<(), String> {
+    ) -> CommandResult<()> {
         use utalk_core::rooms::Inline;
         let mut created = Vec::new();
         let mut used = 0;
@@ -253,11 +254,13 @@ impl Composition<Vec<u8>> {
                         text: text.clone(),
                         mentions: mentions.clone(),
                     },
-                    Part::MemberFile { .. } => return Err("逐人发送的文件不能合并到图文".into()),
+                    Part::MemberFile { .. } => {
+                        return Err(CommandError::invalid("逐人发送的文件不能合并到图文"));
+                    }
                     Part::File { .. } => {
                         let p = selected
                             .get(used)
-                            .ok_or("请重新选择图片")?
+                            .ok_or_else(|| CommandError::conflict("请重新选择图片"))?
                             .picture_path()
                             .await?;
                         used += 1;
@@ -273,7 +276,7 @@ impl Composition<Vec<u8>> {
             Body::Rich(parts)
                 .submit(db, handle, &self.peer, self.room.as_ref(), &self.key, reply)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(CommandError::from)
         }
         .await;
         if result.is_ok() {
@@ -293,7 +296,7 @@ pub(crate) async fn send_composition(
     state: State<'_, Connection>,
     db: State<'_, History>,
     draft: Composition,
-) -> Result<Report, String> {
+) -> CommandResult<Report> {
     submit_request(app, state, db, draft, false).await
 }
 
@@ -303,9 +306,9 @@ pub(crate) async fn enqueue_composition(
     state: State<'_, Connection>,
     db: State<'_, History>,
     draft: Composition,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     if draft.room.is_some() {
-        return Err("仅单聊支持待发图文".into());
+        return Err(CommandError::invalid("仅单聊支持待发图文"));
     }
     submit_request(app, state, db, draft, true)
         .await
@@ -318,7 +321,7 @@ async fn submit_request(
     db: State<'_, History>,
     draft: Composition,
     defer: bool,
-) -> Result<Report, String> {
+) -> CommandResult<Report> {
     let _turn = if draft.room.is_none() {
         Some(
             tauri::Manager::state::<utalk_service::Handoffs>(&app)
@@ -338,7 +341,7 @@ async fn submit_request(
     let Prepared { tokens, parts } = if parts.iter().any(|p| matches!(p, Part::Image { .. })) {
         tokio::task::spawn_blocking(move || validate(parts, reply))
             .await
-            .map_err(|e| e.to_string())??
+            .map_err(CommandError::from)??
     } else {
         validate(parts, reply)?
     };
@@ -358,32 +361,35 @@ async fn submit_request(
             .as_ref()
             .is_some_and(|r| r.id.starts_with("nwt:"))
     {
-        return Err("逐人发送仅支持内网通原生群".into());
+        return Err(CommandError::invalid("逐人发送仅支持内网通原生群"));
     }
     if defer
         || (draft.room.is_none()
             && db
                 .has_pending(&draft.key)
                 .await
-                .map_err(|e| e.to_string())?)
+                .map_err(CommandError::from)?)
     {
         return deferred::enqueue(&app, &state, &db, draft, tokens).await;
     }
     let (handle, mut selected) = {
         let mut slot = state.lock().await;
-        let session = slot.session.as_mut().ok_or("已断开连接")?;
+        let session = slot
+            .session
+            .as_mut()
+            .ok_or_else(|| CommandError::offline("已断开连接"))?;
         let key = if let Some(room) = &draft.room {
             format!("room:{}", room.id)
         } else if let Some(bot) = session.echo() {
             if bot.addr() != draft.peer.addr {
-                return Err("测试联系人不匹配".into());
+                return Err(CommandError::invalid("测试联系人不匹配"));
             }
             ECHO_KEY.into()
         } else {
-            peer_key(&draft.peer).map_err(|e| e.to_string())?
+            peer_key(&draft.peer).map_err(CommandError::from)?
         };
         if draft.key != key || draft.peer.changed {
-            return Err("收件人已变化，请重新确认".into());
+            return Err(CommandError::conflict("收件人已变化，请重新确认"));
         }
         let handle = session.node().clone();
         let selected = if tokens.is_empty() {

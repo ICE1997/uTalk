@@ -1,4 +1,5 @@
 import { settingsApi } from "@/api/settings";
+import { onLocked } from "@/api/errors";
 export type { SecurityInfo } from "@/types/security";
 import type { SecurityInfo } from "@/types/security";
 import { isTauri } from "@tauri-apps/api/core";
@@ -52,4 +53,11 @@ export async function deviceAction(
   });
   useSecurity.setState({ info });
 }
-if (isTauri()) void checkLock();
+if (isTauri()) {
+  void checkLock();
+  // A command refused by the desktop's lock guard shows the lock screen at
+  // once instead of waiting for the next check.
+  onLocked(() => {
+    if (useSecurity.getState().locked === false) void checkLock();
+  });
+}

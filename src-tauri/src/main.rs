@@ -4,6 +4,7 @@ mod archive;
 mod chat;
 mod composition;
 mod dialogs;
+mod error;
 mod events;
 mod files;
 mod group_jobs;

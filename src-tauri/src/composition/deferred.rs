@@ -1,6 +1,7 @@
 //! Convert only a confirmed direct document. Never persist WebView tokens
 //! or expose local paths to callers. No row is visible before the batch commits.
 use super::{Composition, Part, Picked, Report, remember, rich_run, take_selected};
+use crate::error::{CommandError, CommandResult};
 use crate::{Connection, outbox, security::Vault};
 use std::collections::VecDeque;
 use tauri::{AppHandle, Manager};
@@ -10,7 +11,7 @@ use utalk_storage::{
     outbox::{Entry, QueuedInline},
 };
 
-async fn snapshot(file: &Picked, picture: bool) -> Result<FileSnapshot, String> {
+async fn snapshot(file: &Picked, picture: bool) -> CommandResult<FileSnapshot> {
     if picture {
         file.picture_path().await?;
     } else {
@@ -19,9 +20,9 @@ async fn snapshot(file: &Picked, picture: bool) -> Result<FileSnapshot, String> 
     let source = file.source();
     let checked = CheckedOffer::inspect(source.path)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(CommandError::from)?;
     if source.folder != checked.folder() {
-        return Err("所选文件夹已变化，请重新选择".into());
+        return Err(CommandError::conflict("所选文件夹已变化，请重新选择"));
     }
     file.check().await?;
     Ok(checked.snapshot().clone())
@@ -34,7 +35,7 @@ async fn entries(
     mut reply: Option<i64>,
     native: bool,
     files: &[Picked],
-) -> Result<Vec<Entry>, String> {
+) -> CommandResult<Vec<Entry>> {
     let mut parts = VecDeque::from(parts);
     let mut picks = files.iter();
     let mut result = Vec::new();
@@ -61,7 +62,9 @@ async fn entries(
                 }
                 Part::Image { data } => inline.push(QueuedInline::Png(data)),
                 Part::File { picture, .. } => {
-                    let selected = picks.next().ok_or("请重新选择附件")?;
+                    let selected = picks
+                        .next()
+                        .ok_or_else(|| CommandError::conflict("请重新选择附件"))?;
                     let source = snapshot(selected, picture).await?;
                     if picture {
                         inline.push(QueuedInline::Picture(source));
@@ -69,7 +72,7 @@ async fn entries(
                         result.push(Entry::File(source));
                     }
                 }
-                _ => return Err("单聊不支持群成员操作".into()),
+                _ => return Err(CommandError::invalid("单聊不支持群成员操作")),
             }
         }
         if !inline.is_empty() {
@@ -89,7 +92,7 @@ pub(super) async fn enqueue(
     db: &History,
     draft: Composition<Vec<u8>>,
     tokens: Vec<String>,
-) -> Result<Report, String> {
+) -> CommandResult<Report> {
     let Composition {
         key,
         peer,
@@ -111,7 +114,7 @@ pub(super) async fn enqueue(
         outbox::check_recipient(&vault, &key, &peer)?;
         db.schedule_composition(&key, &peer, &rows)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(CommandError::from)
     }
     .await;
     if let Err(error) = result {

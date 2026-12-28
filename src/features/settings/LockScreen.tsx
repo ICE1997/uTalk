@@ -50,7 +50,7 @@ export function LockScreen({ children }: { children: ReactNode }) {
     try {
       await unlock(pin);
     } catch (e) {
-      fail(String(e).replace(/^Error:\s*/, ""));
+      fail(String(e));
     } finally {
       wait(false);
       setPin("");

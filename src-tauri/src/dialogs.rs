@@ -5,6 +5,7 @@
 //! Callers still apply their own rule afterwards: numbering, skipping or
 //! replacing. A picked shortcut or alias resolves to its target, which then
 //! goes through the same link and reparse checks as any other path.
+use crate::error::{CommandError, CommandResult};
 use std::path::PathBuf;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
@@ -19,21 +20,21 @@ pub enum Picker {
     Restore,
 }
 
-pub async fn pick(window: &tauri::Window, kind: Picker) -> Result<Vec<PathBuf>, String> {
+pub async fn pick(window: &tauri::Window, kind: Picker) -> CommandResult<Vec<PathBuf>> {
     let window = window.clone();
     // The blocking calls hand the panel to the main thread and wait here.
     tokio::task::spawn_blocking(move || show(&window, kind))
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("无法选择文件或目录。{e}"))
+        .map_err(CommandError::from)?
+        .map_err(|e| e.reword(|e| format!("无法选择文件或目录。{e}")))
 }
 
-fn local(path: FilePath) -> Result<PathBuf, String> {
+fn local(path: FilePath) -> CommandResult<PathBuf> {
     path.into_path()
-        .map_err(|_| "只能选择本机文件或目录".to_string())
+        .map_err(|_| CommandError::invalid("只能选择本机文件或目录"))
 }
 
-fn show(window: &tauri::Window, kind: Picker) -> Result<Vec<PathBuf>, String> {
+fn show(window: &tauri::Window, kind: Picker) -> CommandResult<Vec<PathBuf>> {
     let (title, name) = match &kind {
         Picker::SkipSave(name) => ("另存为（同名时跳过）", Some(name.clone())),
         Picker::ConfirmSave(name) => ("选择接收位置（确认后覆盖同名文件）", Some(name.clone())),

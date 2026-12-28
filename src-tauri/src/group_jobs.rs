@@ -1,4 +1,5 @@
 //! Desktop commands use the same checked invitation path as the MCP bridge.
+use crate::error::{CommandError, CommandResult};
 use crate::{Connection, node, outbox::publish};
 use tauri::{AppHandle, State};
 use utalk_service::group_jobs;
@@ -12,7 +13,7 @@ pub(super) async fn retry_group_batch(
     uid: String,
     recipients: Option<Vec<String>>,
     interrupted_only: Option<bool>,
-) -> Result<usize, String> {
+) -> CommandResult<usize> {
     let h = node(&state).await?;
     group_jobs::retry_batch(
         &tauri::Manager::state::<utalk_service::Handoffs>(&app),
@@ -27,7 +28,7 @@ pub(super) async fn retry_group_batch(
     )
     .await
     .and_then(group_jobs::RetryReport::count)
-    .map_err(|e| e.to_string())
+    .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -37,9 +38,9 @@ pub(super) async fn cancel_group_job(
     db: State<'_, History>,
     uid: String,
     recipient: String,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let h = node(&state).await.ok();
     group_jobs::cancel_group_job(&db, h.as_ref(), &uid, &recipient, &|n| publish(&app, n))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CommandError::from)
 }

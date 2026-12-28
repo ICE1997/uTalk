@@ -1,3 +1,4 @@
+use crate::error::{CommandError, CommandResult};
 use crate::{Connection, node};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::PathBuf;
@@ -11,10 +12,6 @@ use utalk_service::attachments;
 use utalk_service::attachments::previewable;
 pub(crate) use utalk_service::attachments::{IMAGE_LIMIT, preview_type, valid_png};
 
-fn error(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-
 use crate::dialogs::{Picker, pick};
 
 #[tauri::command]
@@ -22,19 +19,21 @@ pub(crate) async fn transfer_limits(
     db: State<'_, History>,
     state: State<'_, Connection>,
     limits: Option<utalk_core::TransferLimits>,
-) -> Result<utalk_core::TransferLimits, String> {
+) -> CommandResult<utalk_core::TransferLimits> {
     let Some(limits) = limits else {
-        return db.transfer_limits().await.map_err(error);
+        return db.transfer_limits().await.map_err(CommandError::from);
     };
-    limits.validate().map_err(error)?;
+    limits.validate().map_err(CommandError::from)?;
     let slot = state.lock().await;
-    db.store_transfer_limits(limits).await.map_err(error)?;
+    db.store_transfer_limits(limits)
+        .await
+        .map_err(CommandError::from)?;
     if let Some(session) = &slot.session {
         session
             .node()
             .set_transfer_limits(limits)
             .await
-            .map_err(error)?;
+            .map_err(CommandError::from)?;
     }
     Ok(limits)
 }
@@ -43,8 +42,8 @@ pub(crate) async fn transfer_limits(
 pub(crate) async fn file_page(
     db: State<'_, History>,
     filter: utalk_storage::FileFilter,
-) -> Result<Vec<TransferRecord>, String> {
-    db.file_page(filter).await.map_err(error)
+) -> CommandResult<Vec<TransferRecord>> {
+    db.file_page(filter).await.map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -53,22 +52,24 @@ pub(crate) async fn image_policy(
     key: String,
     scope: String,
     mib: Option<u8>,
-) -> Result<u8, String> {
+) -> CommandResult<u8> {
     if scope.is_empty() || scope.len() > 80 || key.len() > 512 {
-        return Err("会话标识无效".into());
+        return Err(CommandError::invalid("会话标识无效"));
     }
     if let Some(mib) = mib {
         if !matches!(mib, 0 | 1 | 2 | 4 | 8 | 16) {
-            return Err("图片大小限制无效".into());
+            return Err(CommandError::invalid("图片大小限制无效"));
         }
-        db.set_image_rule(&key, &scope, mib).await.map_err(error)?;
+        db.set_image_rule(&key, &scope, mib)
+            .await
+            .map_err(CommandError::from)?;
         return Ok(mib);
     }
     // A rule set for another device or group falls back to the default.
     Ok(db
         .image_rule(&key)
         .await
-        .map_err(error)?
+        .map_err(CommandError::from)?
         .filter(|(s, _)| s == &scope)
         .map_or(DEFAULT_IMAGE_MIB, |(_, n)| n))
 }
@@ -102,10 +103,14 @@ pub(crate) async fn auto_image(app: &AppHandle, h: &utalk_core::Handle, key: &st
         .receive_image(uid, None, dir, bytes(DEFAULT_IMAGE_MIB))
         .await;
 }
-async fn download_root(app: &AppHandle, db: &History) -> Result<PathBuf, String> {
-    match db.download_dir().await.map_err(error)? {
+async fn download_root(app: &AppHandle, db: &History) -> CommandResult<PathBuf> {
+    match db.download_dir().await.map_err(CommandError::from)? {
         Some(dir) => Ok(PathBuf::from(dir)),
-        None => Ok(app.path().download_dir().map_err(error)?.join("uTalk")),
+        None => Ok(app
+            .path()
+            .download_dir()
+            .map_err(CommandError::from)?
+            .join("uTalk")),
     }
 }
 
@@ -114,17 +119,23 @@ pub(crate) async fn download_directory(
     window: tauri::Window,
     db: State<'_, History>,
     action: Option<String>,
-) -> Result<PathBuf, String> {
+) -> CommandResult<PathBuf> {
     match action.as_deref() {
-        Some("reset") => db.set_download_dir(None).await.map_err(error)?,
+        Some("reset") => db
+            .set_download_dir(None)
+            .await
+            .map_err(CommandError::from)?,
         Some("choose") => {
             if let Some(path) = pick(&window, Picker::Folder).await?.pop() {
                 if !path.is_absolute() || !path.is_dir() {
-                    return Err("请选择可用的目录".into());
+                    return Err(CommandError::invalid("请选择可用的目录"));
                 }
-                db.set_download_dir(Some(path.to_str().ok_or("目录名称无效")?))
-                    .await
-                    .map_err(error)?;
+                db.set_download_dir(Some(
+                    path.to_str()
+                        .ok_or_else(|| CommandError::invalid("目录名称无效"))?,
+                ))
+                .await
+                .map_err(CommandError::from)?;
             }
         }
         _ => {}
@@ -139,15 +150,18 @@ pub(crate) async fn retry_file(
     key: String,
     uid: String,
     handoffs: State<'_, utalk_service::Handoffs>,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let (handle, echo) = {
         let slot = state.lock().await;
-        let s = slot.session.as_ref().ok_or("未连接")?;
+        let s = slot
+            .session
+            .as_ref()
+            .ok_or_else(|| CommandError::offline("未连接"))?;
         (s.node().clone(), s.echo().map(utalk_core::Handle::addr))
     };
     attachments::retry(&handoffs, &db, &handle, &key, &uid, echo)
         .await
-        .map_err(error)
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -155,12 +169,14 @@ pub(crate) async fn save_copy(
     window: tauri::Window,
     db: State<'_, History>,
     uid: String,
-) -> Result<Option<PathBuf>, String> {
-    let source = attachments::saved(&db, &uid, false).await.map_err(error)?;
+) -> CommandResult<Option<PathBuf>> {
+    let source = attachments::saved(&db, &uid, false)
+        .await
+        .map_err(CommandError::from)?;
     let name = source
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or("文件名无效")?
+        .ok_or_else(|| CommandError::invalid("文件名无效"))?
         .to_owned();
     let Some(path) = pick(&window, Picker::Save(name)).await?.pop() else {
         return Ok(None);
@@ -168,33 +184,39 @@ pub(crate) async fn save_copy(
     copy_to(source, path).await.map(Some)
 }
 
-async fn copy_to(source: PathBuf, path: PathBuf) -> Result<PathBuf, String> {
-    let parent = path.parent().ok_or("目录无效")?;
+async fn copy_to(source: PathBuf, path: PathBuf) -> CommandResult<PathBuf> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| CommandError::invalid("目录无效"))?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or("文件名无效")?;
-    let mut input = tokio::fs::File::open(&source).await.map_err(error)?;
+        .ok_or_else(|| CommandError::invalid("文件名无效"))?;
+    let mut input = tokio::fs::File::open(&source)
+        .await
+        .map_err(CommandError::from)?;
     let (file, tmp) = tempfile::NamedTempFile::new_in(parent)
-        .map_err(error)?
+        .map_err(CommandError::from)?
         .into_parts();
     let mut output = tokio::fs::File::from_std(file);
     tokio::io::copy(&mut input, &mut output)
         .await
-        .map_err(error)?;
-    output.flush().await.map_err(error)?;
-    output.sync_all().await.map_err(error)?;
+        .map_err(CommandError::from)?;
+    output.flush().await.map_err(CommandError::from)?;
+    output.sync_all().await.map_err(CommandError::from)?;
     drop(output);
-    utalk_core::publish_download(tmp, name).map_err(error)
+    utalk_core::publish_download(tmp, name).map_err(CommandError::from)
 }
 
-pub(crate) fn decode_image(data: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_image(data: &str) -> CommandResult<Vec<u8>> {
     if data.len() > IMAGE_LIMIT.div_ceil(3) * 4 {
-        return Err("图片不能超过 16 MB".into());
+        return Err(CommandError::invalid("图片不能超过 16 MB"));
     }
-    let bytes = STANDARD.decode(data).map_err(error)?;
+    let bytes = STANDARD.decode(data).map_err(CommandError::text)?;
     if !valid_png(&bytes) {
-        return Err("请粘贴有效的 PNG 图片，最多 3200 万像素".into());
+        return Err(CommandError::invalid(
+            "请粘贴有效的 PNG 图片，最多 3200 万像素",
+        ));
     }
     Ok(bytes)
 }
@@ -204,31 +226,33 @@ pub(crate) async fn send_image(
     peer: &utalk_core::Peer,
     bytes: &[u8],
     room: Option<crate::rooms::Target>,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let path = stage_png(app, bytes).await?;
     let result = attachments::Route::local(peer, room.as_ref())
         .send(handle, path.clone(), true)
         .await
-        .map_err(error);
+        .map_err(CommandError::from);
     if result.is_err() {
         let _ = tokio::fs::remove_file(path).await;
     }
     result
 }
 
-pub(crate) async fn stage_png(app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, String> {
+pub(crate) async fn stage_png(app: &AppHandle, bytes: &[u8]) -> CommandResult<PathBuf> {
     let dir = app
         .path()
         .app_local_data_dir()
-        .map_err(error)?
+        .map_err(CommandError::from)?
         .join("images");
-    attachments::stage_png(&dir, bytes).await.map_err(error)
+    attachments::stage_png(&dir, bytes)
+        .await
+        .map_err(CommandError::from)
 }
 
 // Start the system's interactive snip, which copies to the clipboard. Only a
 // fixed system tool is launched; reading the image still needs a user paste.
 #[tauri::command]
-pub(crate) async fn screen_clip(app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) async fn screen_clip(app: tauri::AppHandle) -> CommandResult<()> {
     #[cfg(target_os = "macos")]
     {
         let _ = app;
@@ -262,13 +286,13 @@ pub(crate) async fn accept_file(
     uid: String,
     save_as: Option<bool>,
     collision: Option<Collision>,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let handle = node(&state).await?;
     let policy = collision.unwrap_or(Collision::Rename);
     let dir = if save_as == Some(true) || matches!(policy, Collision::Replace) {
-        let item = db.transfer(&uid).await.map_err(error)?;
+        let item = db.transfer(&uid).await.map_err(CommandError::from)?;
         if item.outgoing || item.stage != Stage::Waiting {
-            return Err("邀请已失效".into());
+            return Err(CommandError::not_found("邀请已失效"));
         }
         if !item.folder {
             let picker = if matches!(policy, Collision::Replace) {
@@ -282,15 +306,21 @@ pub(crate) async fn accept_file(
                 return Ok(());
             };
             return if matches!(policy, Collision::Replace) {
-                handle.accept_confirmed(uid, to).await.map_err(error)
+                handle
+                    .accept_confirmed(uid, to)
+                    .await
+                    .map_err(CommandError::from)
             } else if matches!(policy, Collision::Skip) {
-                handle.accept_as_unless_exists(uid, to).await.map_err(error)
+                handle
+                    .accept_as_unless_exists(uid, to)
+                    .await
+                    .map_err(CommandError::from)
             } else {
-                handle.accept_as(uid, to).await.map_err(error)
+                handle.accept_as(uid, to).await.map_err(CommandError::from)
             };
         }
         if matches!(policy, Collision::Replace) {
-            return Err("不支持覆盖整个文件夹".into());
+            return Err(CommandError::invalid("不支持覆盖整个文件夹"));
         }
         let Some(parent) = pick(&window, Picker::Folder).await?.pop() else {
             return Ok(());
@@ -300,9 +330,12 @@ pub(crate) async fn accept_file(
         download_root(window.app_handle(), &db).await?
     };
     if matches!(policy, Collision::Skip) {
-        handle.accept_unless_exists(uid, dir).await.map_err(error)
+        handle
+            .accept_unless_exists(uid, dir)
+            .await
+            .map_err(CommandError::from)
     } else {
-        handle.accept(uid, dir).await.map_err(error)
+        handle.accept(uid, dir).await.map_err(CommandError::from)
     }
 }
 #[tauri::command]
@@ -313,7 +346,7 @@ pub(crate) async fn retry_group_file(
     uid: String,
     recipient: Option<String>,
     to_direct: Option<bool>,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let handle = node(&state).await?;
     utalk_service::group_jobs::retry_file(
         &app.state::<utalk_service::Handoffs>(),
@@ -325,7 +358,7 @@ pub(crate) async fn retry_group_file(
         &|notice| crate::outbox::publish(&app, notice),
     )
     .await
-    .map_err(error)
+    .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -334,14 +367,14 @@ pub(crate) async fn tune_transfer(
     uid: String,
     rate: Option<u32>,
     first: bool,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     // 前端命令沿用 first 字段，内部明确表示将任务移到队首。
     let move_to_front = first;
     node(&state)
         .await?
         .tune_transfer(uid, rate, move_to_front)
         .await
-        .map_err(error)
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -349,20 +382,26 @@ pub(crate) async fn pause_file(
     state: State<'_, Connection>,
     uid: String,
     paused: bool,
-) -> Result<(), String> {
-    node(&state).await?.pause(uid, paused).await.map_err(error)
+) -> CommandResult<()> {
+    node(&state)
+        .await?
+        .pause(uid, paused)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
-pub(crate) async fn cancel_file(state: State<'_, Connection>, uid: String) -> Result<(), String> {
-    node(&state).await?.cancel(uid).await.map_err(error)
+pub(crate) async fn cancel_file(state: State<'_, Connection>, uid: String) -> CommandResult<()> {
+    node(&state)
+        .await?
+        .cancel(uid)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
-pub(crate) async fn recent_transfers(
-    db: State<'_, History>,
-) -> Result<Vec<TransferRecord>, String> {
-    db.recent_transfers().await.map_err(error)
+pub(crate) async fn recent_transfers(db: State<'_, History>) -> CommandResult<Vec<TransferRecord>> {
+    db.recent_transfers().await.map_err(CommandError::from)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -376,40 +415,40 @@ pub(crate) async fn own_card(
     state: State<'_, Connection>,
     db: State<'_, History>,
     card: Option<Card>,
-) -> Result<Card, String> {
+) -> CommandResult<Card> {
     if let Some(card) = card {
         if card.status > 3
             || card.signature.chars().count() > 128
             || card.signature.chars().any(char::is_control)
         {
-            return Err("名片内容无效".into());
+            return Err(CommandError::invalid("名片内容无效"));
         }
         let png = card
             .avatar
             .as_deref()
-            .map(|s| -> Result<_, String> {
+            .map(|s| -> CommandResult<_> {
                 if s.len() > 512 * 1024 {
-                    return Err("头像过大".into());
+                    return Err(CommandError::invalid("头像过大"));
                 }
-                let bytes = STANDARD.decode(s).map_err(error)?;
-                let size = imagesize::blob_size(&bytes).map_err(error)?;
+                let bytes = STANDARD.decode(s).map_err(CommandError::text)?;
+                let size = imagesize::blob_size(&bytes).map_err(CommandError::text)?;
                 if size.width > 256 || size.height > 256 || preview_type(&bytes) != Some("png") {
-                    return Err("请选择有效头像".into());
+                    return Err(CommandError::invalid("请选择有效头像"));
                 }
                 Ok(bytes)
             })
             .transpose()?;
         db.store_card(card.status, &card.signature, png.as_deref())
             .await
-            .map_err(error)?;
+            .map_err(CommandError::from)?;
         if let Ok(h) = node(&state).await {
             h.update_card(card.status, card.signature.clone(), png)
                 .await
-                .map_err(error)?;
+                .map_err(CommandError::from)?;
         }
         return Ok(card);
     }
-    let (status, signature, png) = db.own_card().await.map_err(error)?;
+    let (status, signature, png) = db.own_card().await.map_err(CommandError::from)?;
     Ok(Card {
         status,
         signature,
@@ -421,16 +460,16 @@ pub(crate) async fn native_avatar(
     state: State<'_, Connection>,
     addr: std::net::SocketAddrV4,
     device: String,
-) -> Result<String, String> {
+) -> CommandResult<String> {
     let bytes = node(&state)
         .await?
         .native_avatar(addr, &device)
         .await
         .map_err(|_| "头像暂时不可用，请刷新联系人后重试")?;
-    let mime = preview_type(&bytes).ok_or("头像格式无效")?;
+    let mime = preview_type(&bytes).ok_or_else(|| CommandError::invalid("头像格式无效"))?;
     let size = imagesize::blob_size(&bytes).map_err(|_| "头像尺寸无效")?;
     if size.width > 1024 || size.height > 1024 {
-        return Err("头像尺寸超过限制".into());
+        return Err(CommandError::invalid("头像尺寸超过限制"));
     }
     Ok(format!(
         "data:image/{mime};base64,{}",
@@ -439,20 +478,23 @@ pub(crate) async fn native_avatar(
 }
 
 #[tauri::command]
-pub(crate) async fn preview(db: State<'_, History>, uid: String) -> Result<String, String> {
-    let path = attachments::saved(&db, &uid, true).await.map_err(error)?;
+pub(crate) async fn preview(db: State<'_, History>, uid: String) -> CommandResult<String> {
+    let path = attachments::saved(&db, &uid, true)
+        .await
+        .map_err(CommandError::from)?;
     preview_path(path).await
 }
-pub(crate) async fn preview_path(path: PathBuf) -> Result<String, String> {
+pub(crate) async fn preview_path(path: PathBuf) -> CommandResult<String> {
     let mut data = Vec::new();
     tokio::fs::File::open(path)
         .await
-        .map_err(error)?
+        .map_err(CommandError::from)?
         .take(IMAGE_LIMIT as u64 + 1)
         .read_to_end(&mut data)
         .await
-        .map_err(error)?;
-    let mime = preview_type(&data).ok_or("图片格式或尺寸不支持预览")?;
+        .map_err(CommandError::from)?;
+    let mime =
+        preview_type(&data).ok_or_else(|| CommandError::invalid("图片格式或尺寸不支持预览"))?;
     Ok(format!(
         "data:image/{mime};base64,{}",
         STANDARD.encode(data)
@@ -463,34 +505,38 @@ pub(crate) async fn preview_path(path: PathBuf) -> Result<String, String> {
 pub(crate) async fn adjacent_images(
     db: State<'_, History>,
     uid: String,
-) -> Result<[Option<utalk_core::Transfer>; 2], String> {
-    db.adjacent_images(&uid).await.map_err(error)
+) -> CommandResult<[Option<utalk_core::Transfer>; 2]> {
+    db.adjacent_images(&uid).await.map_err(CommandError::from)
 }
 #[tauri::command]
 pub(crate) async fn reveal(
     app: tauri::AppHandle,
     db: State<'_, History>,
     uid: String,
-) -> Result<(), String> {
-    let item = db.transfer(&uid).await.map_err(error)?;
+) -> CommandResult<()> {
+    let item = db.transfer(&uid).await.map_err(CommandError::from)?;
     let path = if item.folder {
         let path = item
             .path
             .filter(|_| item.stage == Stage::Completed)
-            .ok_or("文件夹未完成")?;
+            .ok_or_else(|| CommandError::busy("文件夹未完成"))?;
         if !tokio::fs::symlink_metadata(&path)
             .await
-            .map_err(error)?
+            .map_err(CommandError::from)?
             .is_dir()
         {
-            return Err("文件夹已移动或删除".into());
+            return Err(CommandError::not_found("文件夹已移动或删除"));
         }
         path
     } else {
-        attachments::saved(&db, &uid, false).await.map_err(error)?
+        attachments::saved(&db, &uid, false)
+            .await
+            .map_err(CommandError::from)?
     };
     use tauri_plugin_opener::OpenerExt;
-    app.opener().reveal_item_in_dir(path).map_err(error)
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(CommandError::text)
 }
 #[cfg(test)]
 mod tests {
