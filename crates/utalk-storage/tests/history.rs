@@ -2425,17 +2425,14 @@ async fn outbox_without_deadline_column_is_upgraded_in_place() {
     use sqlx::Connection;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old-outbox.db");
-    History::open(&path).await.unwrap().close().await;
-    let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+    let opts = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true);
     let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
-    // Reconstruct the pre-deadline table exactly as the old schema created it.
+    // An unversioned file (user_version 0) holding the pre-deadline table
+    // exactly as the old schema created it.
     sqlx::raw_sql(
-        "PRAGMA foreign_keys=OFF;
-         DROP TRIGGER IF EXISTS trim_expired_outbox;
-         DROP INDEX IF EXISTS outbox_deadlines;
-         DROP INDEX IF EXISTS queued_for;
-         DROP TABLE outbox;
-         CREATE TABLE outbox (
+        "CREATE TABLE outbox (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           thread TEXT NOT NULL,
           identity TEXT NOT NULL,
