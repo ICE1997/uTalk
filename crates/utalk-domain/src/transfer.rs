@@ -131,6 +131,8 @@ pub enum TransferFailure {
     NotFound,
     Disconnected,
     TimedOut,
+    /// A retried 内网通 image the sender no longer serves.
+    Unavailable,
     Other,
 }
 

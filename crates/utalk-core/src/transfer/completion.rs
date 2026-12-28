@@ -100,10 +100,23 @@ impl Engine {
                 self.diagnostics.file_error(error.kind());
             }
         }
-        let kind = failure::classify(&error);
-        // Only the sender (or a group share's retry) can start it again.
-        let resend = !active.item.outgoing && active.item.group_share.is_none();
-        let message = failure::display_message(kind, &error, resend);
+        // A retried image the sender closes without metadata is gone for good.
+        let kind = if active.native.as_ref().is_some_and(|n| n.retry) && failure::refused(&error) {
+            active.item.native_image = None;
+            TransferFailure::Unavailable
+        } else {
+            failure::classify(&error)
+        };
+        // Only the sender (or a group share's retry) can start it again,
+        // unless the card can receive a 内网通 image again by itself.
+        let recovery = if active.item.outgoing || active.item.group_share.is_some() {
+            failure::Recovery::Wait
+        } else if active.item.native_image.is_some() {
+            failure::Recovery::Receive
+        } else {
+            failure::Recovery::Resend
+        };
+        let message = failure::display_message(kind, &error, recovery);
         self.finish_transfer(uid, Stage::Failed, Some(message), Some(kind));
     }
 

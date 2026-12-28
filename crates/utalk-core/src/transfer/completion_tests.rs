@@ -190,3 +190,231 @@ async fn panicked_stream_task_fails_its_transfer_and_frees_the_slot() {
     };
     assert_eq!(item.stage, Stage::Failed);
 }
+
+mod receive_again {
+    use super::engine;
+    use crate::{
+        Addr, Error, Event, Stage, Transfer, classic::streams as tcp, nwt_codec as codec,
+        transfer::GroupShare,
+    };
+    use md5::{Digest, Md5};
+    use std::{
+        io,
+        net::Ipv4Addr,
+        time::{Duration, UNIX_EPOCH},
+    };
+    use tokio::{net::TcpListener, sync::mpsc};
+
+    const DEVICE: &str = "cccccccccccccccccccccccccccccccc";
+    const FID: u64 = 0x1_2345_6789;
+    const PNG: &str = "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082";
+
+    fn transfer(rx: &mut mpsc::UnboundedReceiver<Event>) -> Option<Transfer> {
+        match rx.try_recv() {
+            Ok(Event::Transfer { item }) => Some(item),
+            Ok(_) => transfer(rx),
+            Err(_) => None,
+        }
+    }
+
+    /// The card a broken first download leaves behind.
+    fn failed(engine: &mut crate::Engine, port: u16, digest: [u8; 16]) -> Transfer {
+        let offer = codec::Offer {
+            task: 41,
+            fid: FID,
+            name: format!("图片-{FID}.png"),
+            size: 0,
+            digest: Some(digest),
+        };
+        let addr = Addr::new(Ipv4Addr::LOCALHOST, 2425);
+        let item = engine.native_item(addr, DEVICE.into(), port, offer);
+        engine
+            .pool
+            .active
+            .get_mut(&item.uid)
+            .unwrap()
+            .item
+            .native_image = Some(utalk_domain::NativeImage::new(DEVICE, FID, digest));
+        engine.fail_io(&item.uid, io::ErrorKind::ConnectionReset.into());
+        item
+    }
+
+    #[tokio::test]
+    async fn a_failed_native_image_is_received_again_on_the_same_card() {
+        let mut engine = engine();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        engine.emit = Box::new(move |event| tx.send(event).unwrap());
+        let png = hex::decode(PNG).unwrap();
+        let digest: [u8; 16] = Md5::digest(&png).into();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let first = failed(&mut engine, port, digest);
+        let failed = transfer(&mut rx).unwrap();
+        assert_eq!(failed.uid, first.uid);
+        assert_eq!(failed.stage, Stage::Failed);
+        // The card offers 重新接收 instead of asking for a resend.
+        assert_eq!(failed.detail.as_deref(), Some("连接已中断"));
+        assert!(failed.native_image.is_some());
+
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("sent.png");
+        std::fs::write(&path, &png).unwrap();
+        let modified = std::fs::metadata(&path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let sender = tokio::spawn(async move {
+            let (stream, fid) = tcp::request(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            assert_eq!(fid, FID);
+            let file = tokio::fs::File::open(&path).await.unwrap();
+            let size = png_len();
+            tcp::upload(stream, file, fid, size, modified, Default::default())
+                .await
+                .unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        engine
+            .receive_again(failed.clone(), port, dir.path().to_owned())
+            .unwrap();
+        let receiving = transfer(&mut rx).unwrap();
+        assert_eq!(receiving.uid, failed.uid);
+        assert_eq!(receiving.stage, Stage::Transferring);
+        assert_eq!(receiving.native_image, failed.native_image);
+        // A second request while the first runs is refused.
+        assert!(matches!(
+            engine.receive_again(failed.clone(), port, dir.path().to_owned()),
+            Err(Error::Inactive)
+        ));
+        let job = tokio::time::timeout(Duration::from_secs(10), engine.pool.jobs.join_next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        engine.job(job).await;
+        sender.await.unwrap();
+        let done = transfer(&mut rx).unwrap();
+        assert_eq!(
+            (done.uid.as_str(), done.stage),
+            (failed.uid.as_str(), Stage::Completed)
+        );
+        assert_eq!(done.file.name, format!("图片-{FID}.png"));
+        assert_eq!(done.file.size, png_len());
+        assert_eq!(std::fs::read(done.path.unwrap()).unwrap(), png);
+        assert!(engine.pool.active.is_empty());
+    }
+
+    fn png_len() -> u64 {
+        PNG.len() as u64 / 2
+    }
+
+    #[tokio::test]
+    async fn a_sender_that_closes_without_metadata_no_longer_has_the_image() {
+        let mut engine = engine();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        engine.emit = Box::new(move |event| tx.send(event).unwrap());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        failed(&mut engine, port, [7; 16]);
+        let failed = transfer(&mut rx).unwrap();
+        // 内网通 closes the connection for a file ID it no longer knows.
+        let sender = tokio::spawn(async move {
+            let (stream, fid) = tcp::request(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            assert_eq!(fid, FID);
+            drop(stream);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        engine
+            .receive_again(failed.clone(), port, dir.path().to_owned())
+            .unwrap();
+        assert_eq!(transfer(&mut rx).unwrap().stage, Stage::Transferring);
+        let job = tokio::time::timeout(Duration::from_secs(10), engine.pool.jobs.join_next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        engine.job(job).await;
+        sender.await.unwrap();
+        let gone = transfer(&mut rx).unwrap();
+        assert_eq!(
+            (gone.uid.as_str(), gone.stage),
+            (failed.uid.as_str(), Stage::Failed)
+        );
+        assert_eq!(
+            gone.detail.as_deref(),
+            Some("对方已无法提供，请让对方重新发送")
+        );
+        assert_eq!(
+            gone.failure,
+            Some(utalk_domain::TransferFailure::Unavailable)
+        );
+        // The card no longer offers 重新接收.
+        assert!(gone.native_image.is_none());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn only_a_failed_incoming_direct_image_is_received_again() {
+        let mut engine = engine();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        engine.emit = Box::new(move |event| tx.send(event).unwrap());
+        failed(&mut engine, 9, [7; 16]);
+        let failed = transfer(&mut rx).unwrap();
+        let refused = |change: fn(&mut Transfer)| {
+            let mut item = failed.clone();
+            change(&mut item);
+            item
+        };
+        for item in [
+            refused(|t| t.native_image = None),
+            refused(|t| t.outgoing = true),
+            refused(|t| t.folder = true),
+            refused(|t| t.file.image = false),
+            refused(|t| t.stage = Stage::Completed),
+            refused(|t| t.stage = Stage::Rejected),
+            refused(|t| t.stage = Stage::Waiting),
+            refused(|t| t.native_image.as_mut().unwrap().digest = "zz".into()),
+            refused(|t| {
+                t.group_share = Some(Box::new(GroupShare {
+                    durable: false,
+                    auto_until: 0,
+                    plan: None,
+                    repeated: false,
+                    room: "r".into(),
+                    member: DEVICE.into(),
+                    ticket: None,
+                    post: "p".into(),
+                }))
+            }),
+        ] {
+            let result = engine.receive_again(item.clone(), 9, Default::default());
+            assert!(matches!(result, Err(Error::Room(_))), "{item:?}");
+        }
+        // A retransmitted offer already receiving the same file ID wins.
+        let offer = codec::Offer {
+            task: 42,
+            fid: FID,
+            name: "again.png".into(),
+            size: 0,
+            digest: Some([7; 16]),
+        };
+        engine.native_item(failed.addr, DEVICE.into(), 9, offer);
+        assert!(matches!(
+            engine.receive_again(failed.clone(), 9, Default::default()),
+            Err(Error::Room("该图片正在接收"))
+        ));
+        assert!(transfer(&mut rx).is_none());
+        assert_eq!(engine.pool.active.len(), 1);
+        // A peer without a live 内网通 route cannot be asked at all.
+        assert!(matches!(
+            engine.retry_native_image(failed, Default::default()),
+            Err(Error::Offline)
+        ));
+    }
+}

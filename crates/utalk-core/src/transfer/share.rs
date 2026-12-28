@@ -248,6 +248,7 @@ impl Engine {
         let a = self.pool.active.get_mut(&item.uid).unwrap();
         a.item = item.clone();
         a.native = Some(classic::Native {
+            retry: false,
             share: Some(id),
             device,
             port,

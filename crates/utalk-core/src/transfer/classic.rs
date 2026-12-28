@@ -36,6 +36,9 @@ pub(super) struct Native {
     pub(super) folder: Option<String>,
     pub(super) fid: u64,
     pub(super) digest: Option<[u8; 16]>,
+    /// A 重新接收 attempt: a sender that closes without metadata no longer
+    /// has the image.
+    pub(super) retry: bool,
 }
 
 impl Engine {

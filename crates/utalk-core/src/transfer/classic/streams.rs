@@ -67,6 +67,24 @@ impl Engine {
             a.waiting_share = Some(tx);
             rx
         });
+        self.pull_native(uid, dir, name, n, image_limit, reply);
+        Ok(())
+    }
+
+    /// Queue the download from the sender's file port. The caller has
+    /// checked the route and sent any request the sender needs first.
+    pub(in crate::transfer) fn pull_native(
+        &mut self,
+        uid: String,
+        dir: PathBuf,
+        name: Option<String>,
+        n: Native,
+        image_limit: Option<u64>,
+        reply: Option<oneshot::Receiver<u64>>,
+    ) {
+        let a = self.pool.active.get_mut(&uid).unwrap();
+        let addr = a.item.addr;
+        let port = n.port;
         a.save_as = name;
         // A rejected automatic request must not cap a later manual download.
         a.count.image_limit = image_limit;
@@ -123,7 +141,6 @@ impl Engine {
                 .await,
             )
         });
-        Ok(())
     }
 
     pub(in crate::transfer) fn serve_native(&mut self, stream: TcpStream, fid: u64) {

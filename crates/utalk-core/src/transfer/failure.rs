@@ -41,9 +41,22 @@ pub(super) fn classify(error: &io::Error) -> TransferFailure {
     }
 }
 
-/// `resend` marks a receiver that has no retry of its own: the sender must
-/// send the file again.
-pub(super) fn display_message(failure: TransferFailure, error: &io::Error, resend: bool) -> String {
+/// Who can start a failed transfer again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Recovery {
+    /// Retried from this side later (an upload or a group share).
+    Wait,
+    /// A receiver without a retry of its own: the sender must send it again.
+    Resend,
+    /// A 内网通 image the card can receive again by itself.
+    Receive,
+}
+
+pub(super) fn display_message(
+    failure: TransferFailure,
+    error: &io::Error,
+    recovery: Recovery,
+) -> String {
     match failure {
         TransferFailure::StorageFull => "磁盘空间不足，请释放空间或更换接收目录后重试".into(),
         TransferFailure::PermissionDenied => "无法读写文件，请检查权限或文件占用".into(),
@@ -52,16 +65,20 @@ pub(super) fn display_message(failure: TransferFailure, error: &io::Error, resen
             "无法连接对方。如果对方在线，请在“系统设置 → 隐私与安全性 → 本地网络”中允许 uTalk，然后重试"
                 .into()
         }
-        TransferFailure::Disconnected if resend => "连接已中断，请让对方重新发送".into(),
+        TransferFailure::Disconnected if recovery == Recovery::Receive => "连接已中断".into(),
+        TransferFailure::Disconnected if recovery == Recovery::Resend => {
+            "连接已中断，请让对方重新发送".into()
+        }
         TransferFailure::Disconnected => "连接已中断，请等待对方上线后重试".into(),
         TransferFailure::TimedOut => "传输超时，请检查网络和限速设置".into(),
+        TransferFailure::Unavailable => "对方已无法提供，请让对方重新发送".into(),
         TransferFailure::SourceChanged | TransferFailure::Other => error.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceChange, TransferFailure, classify, display_message};
+    use super::{Recovery, SourceChange, TransferFailure, classify, display_message};
     use std::io;
 
     #[test]
@@ -84,8 +101,11 @@ mod tests {
     #[test]
     fn a_receiver_without_retry_asks_for_a_resend() {
         let reset = io::Error::from(io::ErrorKind::ConnectionReset);
-        let text = display_message(TransferFailure::Disconnected, &reset, true);
+        let text = display_message(TransferFailure::Disconnected, &reset, Recovery::Resend);
         assert_eq!(text, "连接已中断，请让对方重新发送");
+        // A card that can receive the image again offers the action instead.
+        let text = display_message(TransferFailure::Disconnected, &reset, Recovery::Receive);
+        assert_eq!(text, "连接已中断");
     }
 
     #[test]
@@ -103,13 +123,14 @@ mod tests {
         let error = io::Error::new(io::ErrorKind::ConnectionRefused, Refused::Image);
         let failure = classify(&error);
         assert_eq!(failure, TransferFailure::Other);
-        let message = display_message(failure, &error, false);
+        let message = display_message(failure, &error, Recovery::Wait);
         assert!(message.contains("对方拒绝了下载请求"), "{message}");
         // A reset in the middle of a transfer is still a disconnect.
         let reset = io::Error::from(io::ErrorKind::ConnectionReset);
         assert_eq!(classify(&reset), TransferFailure::Disconnected);
         assert!(
-            display_message(TransferFailure::Disconnected, &reset, false).contains("连接已中断")
+            display_message(TransferFailure::Disconnected, &reset, Recovery::Wait)
+                .contains("连接已中断")
         );
     }
 
@@ -129,7 +150,7 @@ mod tests {
         ] {
             let error = io::Error::from(kind);
             assert_eq!(classify(&error), expected);
-            assert!(display_message(expected, &error, false).contains(message));
+            assert!(display_message(expected, &error, Recovery::Wait).contains(message));
         }
     }
 
@@ -138,13 +159,13 @@ mod tests {
         let error = io::Error::from(io::ErrorKind::HostUnreachable);
         let failure = classify(&error);
         assert_eq!(failure, TransferFailure::Disconnected);
-        let text = display_message(failure, &error, false);
+        let text = display_message(failure, &error, Recovery::Wait);
         assert_eq!(
             cfg!(target_os = "macos"),
             text.contains("本地网络"),
             "{text}"
         );
         let reset = io::Error::from(io::ErrorKind::ConnectionReset);
-        assert!(!display_message(classify(&reset), &reset, false).contains("本地网络"));
+        assert!(!display_message(classify(&reset), &reset, Recovery::Wait).contains("本地网络"));
     }
 }
