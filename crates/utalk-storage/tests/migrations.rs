@@ -122,6 +122,7 @@ fn transfer(
     serde_json::to_string(&Transfer {
         group_share: share.map(Box::new),
         classic_document: None,
+        native_image: None,
         uid: uid.into(),
         addr: "192.0.2.5:2425".parse::<SocketAddrV4>().unwrap(),
         packet: 7,
@@ -672,6 +673,10 @@ async fn check_data(db: &History, name: &str) {
         ("报告.pdf", 2048)
     );
     assert_eq!(received.stage, Stage::Completed);
+    assert!(
+        received.native_image.is_none(),
+        "{name}: no 重新接收 details"
+    );
     let sent = by_id(5).transfer.as_ref().unwrap();
     assert_eq!(sent.stage, Stage::Cancelled);
     assert!(sent.interrupted && sent.outgoing && sent.file.image);
@@ -786,4 +791,89 @@ async fn edited_objects_are_recreated_on_an_existing_database() {
     db.close().await.unwrap();
     History::open(&path).await.unwrap().close().await;
     assert_eq!(layout(&path).await, expected);
+}
+
+/// Version 8 adds a column to a populated version 7 database. Existing rows
+/// read back without an image to receive again; new ones keep it.
+#[tokio::test]
+async fn version_7_gains_native_images_without_changing_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("history.sqlite3");
+    std::fs::copy(fixture("v1.8.0"), &path).unwrap();
+    History::open(&path).await.unwrap().close().await;
+    let expected = layout(&path).await;
+    // Turn it back into what version 7 left: no column, no objects using it.
+    let mut db = connect(&path).await;
+    let objects: Vec<(String, String)> = sqlx::query_as(
+        "SELECT type,name FROM sqlite_master WHERE type IN ('trigger','view')
+         ORDER BY CASE type WHEN 'trigger' THEN 0 ELSE 1 END",
+    )
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    for (kind, name) in objects {
+        sqlx::raw_sql(&format!("DROP {kind} \"{name}\""))
+            .execute(&mut db)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        "ALTER TABLE attachments DROP COLUMN native_image;
+         DELETE FROM schema_meta WHERE key='objects';
+         PRAGMA user_version=7;",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    assert_eq!(cookie(&path).await.0, 7);
+
+    let history = History::open(&path).await.unwrap();
+    check_data(&history, "v7").await;
+    let uid: String = {
+        let mut db = connect(&path).await;
+        let uid = sqlx::query_scalar("SELECT uid FROM attachments WHERE message_id=4")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        uid
+    };
+    assert!(history.transfer(&uid).await.unwrap().native_image.is_none());
+    history.close().await;
+    assert_eq!(layout(&path).await, expected);
+    assert_eq!(
+        count(&path, "attachments WHERE native_image IS NOT NULL").await,
+        0
+    );
+    assert_eq!(
+        count(
+            &path,
+            "attachment_json WHERE json_type(data,'$.native_image') IS NOT NULL"
+        )
+        .await,
+        0
+    );
+
+    // A stored image round-trips through its column, not the residual JSON.
+    let image = utalk_domain::NativeImage::new(&"c".repeat(32), u64::MAX - 1, [0xab; 16]);
+    let mut db = connect(&path).await;
+    sqlx::query(
+        "UPDATE attachment_json SET data=json_set(data,'$.native_image',json(?)) WHERE uid=?",
+    )
+    .bind(serde_json::to_string(&image).unwrap())
+    .bind(&uid)
+    .execute(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    assert_eq!(
+        count(&path, "attachments WHERE native_image IS NOT NULL AND json_type(extra,'$.native_image') IS NULL").await,
+        1
+    );
+    let history = History::open(&path).await.unwrap();
+    let item = history.transfer(&uid).await.unwrap();
+    assert_eq!(item.native_image.as_ref(), Some(&image));
+    assert_eq!(image.parts(), Some((u64::MAX - 1, [0xab; 16])));
+    history.close().await;
 }

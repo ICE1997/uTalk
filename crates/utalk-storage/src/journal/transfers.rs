@@ -44,6 +44,21 @@ impl Journal {
         if item.group_share.is_some() {
             return Ok(None);
         }
+        // 重新接收 reuses the transfer UID of the original card.
+        if !item.outgoing
+            && item.native_image.is_some()
+            && matches!(
+                item.stage,
+                Stage::Queued | Stage::Waiting | Stage::Transferring
+            )
+            && let Some((key, row, _)) = self.db.direct_download(&item.uid).await?
+        {
+            let mut item = item;
+            self.db.finish_file(&mut item).await?;
+            self.transfers.insert(item.uid.clone(), key.clone());
+            let message = self.db.get_message(&key, row).await?;
+            return Ok(Some(Notice::Revised { key, message }));
+        }
         if matches!(item.stage, Stage::Queued | Stage::Waiting) {
             return self.new_offer(item).await.map(Some);
         }

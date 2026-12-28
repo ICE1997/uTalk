@@ -192,3 +192,65 @@ async fn attachment_constraint_failure_leaves_no_thread_or_pending_route() {
     assert_eq!(next.id, message.id + 1);
     assert_eq!(db.unread_total().await.unwrap(), 2);
 }
+
+/// 重新接收 reuses the UID of a failed 内网通 image, so the original card
+/// changes in place instead of a second message appearing.
+#[tokio::test]
+async fn receiving_an_image_again_revises_the_original_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("events.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(1, &"a".repeat(32));
+    journal
+        .push(Event::Online { peer: a.clone() })
+        .await
+        .unwrap();
+    let mut item = image(&a, &"Ab".repeat(16), "first");
+    item.native_image = Some(utalk_domain::NativeImage::new(
+        a.nwt_uid.as_deref().unwrap(),
+        301,
+        [1; 16],
+    ));
+    let Some(Notice::Message { message, key }) = journal
+        .push(Event::Transfer { item: item.clone() })
+        .await
+        .unwrap()
+    else {
+        panic!("a new image is a new message");
+    };
+    item.stage = Stage::Failed;
+    item.detail = Some("连接已中断".into());
+    journal
+        .push(Event::Transfer { item: item.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        db.transfer("first").await.unwrap().native_image,
+        item.native_image
+    );
+
+    for stage in [Stage::Transferring, Stage::Completed] {
+        item.stage = stage;
+        item.detail = None;
+        let notice = journal
+            .push(Event::Transfer { item: item.clone() })
+            .await
+            .unwrap();
+        match (stage, notice) {
+            (Stage::Transferring, Some(Notice::Revised { key: k, message: m })) => {
+                assert_eq!((k.as_str(), m.id), (key.as_str(), message.id));
+                assert_eq!(m.transfer.unwrap().stage, Stage::Transferring);
+            }
+            (Stage::Completed, Some(Notice::Transfer { key: k, item: t })) => {
+                assert_eq!((k.as_str(), t.uid.as_str()), (key.as_str(), "first"));
+            }
+            (_, other) => panic!("{stage:?}: {other:?}"),
+        }
+    }
+    let messages = db.page(&key, None, "").await.unwrap().messages;
+    assert_eq!(messages.len(), 1);
+    let stored = messages[0].transfer.as_ref().unwrap();
+    assert_eq!(stored.stage, Stage::Completed);
+    assert!(stored.native_image.is_some());
+    db.close().await;
+}

@@ -164,6 +164,7 @@ impl Engine {
         };
         let packet = share::ticket();
         let item = Transfer {
+            native_image: None,
             uid: first.uid.clone().unwrap(),
             addr: addresses
                 .get(&first.member.id)
