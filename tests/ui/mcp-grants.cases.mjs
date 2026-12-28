@@ -43,11 +43,13 @@ test("MCP 新客户端全部只读，无会话也能切换快捷授权，不选�
   assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   assert.deepEqual(await grant(), read);
   await click("保存授权");
-  await modal
-    .getByText(
-      /全部会话 · 最近 7 天 · 单聊直发、群聊直发、本机文件直发、群成员读取/,
-    )
-    .waitFor();
+  await modal.getByText("全部会话 · 最近 7 天 · 可发消息和文件").waitFor();
+  assert.match(
+    await modal
+      .getByText("全部会话 · 最近 7 天 · 可发消息和文件")
+      .getAttribute("title"),
+    /单聊直发、群聊直发、本机文件直发、群成员读取/,
+  );
   assert.deepEqual(await grant(), {
     ...read,
     can_draft: true,
@@ -93,7 +95,9 @@ test("MCP 自定义会话范围与附件目录各自独立，保存时忽略隐�
   await toggle("允许直接发送群聊消息");
   await click("授权并生成配置");
   await click("暂不复制");
-  await modal.getByText(/全部会话.*指定目录附件直发/).waitFor();
+  await modal
+    .locator('.mcp-client-info small[title*="指定目录附件直发"]')
+    .waitFor();
   const first = await grant();
   assert.equal(first.all_conversations, true);
   assert.equal(first.any_file, false);
@@ -108,7 +112,7 @@ test("MCP 自定义会话范围与附件目录各自独立，保存时忽略隐�
   await modal.getByRole("checkbox", { name: /陈松/ }).check();
   await toggle("不限制附件目录");
   await click("保存授权");
-  await modal.getByText(/1 个会话.*本机文件直发/).waitFor();
+  await modal.locator('.mcp-client-info small[title*="本机文件直发"]').waitFor();
   const second = await grant();
   assert.equal(second.all_conversations, false);
   assert.equal(second.any_file, true);
@@ -159,7 +163,10 @@ test("MCP 旧版指定授权往返切换不会扩大范围，快捷授权须显�
   await click("编辑授权");
   await click("快捷授权");
   await click("保存授权");
-  await modal.getByText(/全部会话 · 最近 21 天.*本机文件直发/).waitFor();
+  await modal.getByText(/全部会话 · 最近 21 天/).waitFor();
+  await modal
+    .locator('.mcp-client-info small[title*="本机文件直发"]')
+    .waitFor();
   const updated = await page.evaluate(() => window.mcp.clients[0]);
   assert.equal(updated.id, "old");
   assert.equal(updated.tools, null);
@@ -481,7 +488,7 @@ test("MCP 旧授权仅含已移除工具时保持零权限，可按需开启单�
   });
   await click("设置");
   await click("AI 与 MCP");
-  await modal.getByText(/暂无可用工具，请编辑授权/).waitFor();
+  await modal.getByText(/无可用工具/).waitFor();
   await click("编辑授权");
   await modal.getByText(/旧授权的工具已移除/).waitFor();
   const save = modal.getByRole("button", { name: "保存授权" });

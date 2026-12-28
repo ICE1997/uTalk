@@ -291,8 +291,26 @@
     justify-content: flex-end;
     flex-wrap: wrap;
   }
-  .mcp-client .mcp-actions {
-    margin-top: 0.5rem;
+  .mcp-client {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.75rem;
+  }
+  .mcp-client-info {
+    display: grid;
+    gap: 0.15rem;
+    min-width: 0;
+  }
+  .mcp-client-info .mcp-row {
+    justify-content: flex-start;
+    gap: 0.5rem;
+  }
+  .mcp-client-info > small {
+    color: var(--color-muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .mcp-list {
     max-height: min(39dvh, 21rem);
@@ -414,9 +432,13 @@
     .mcp-fields {
       grid-template-columns: minmax(0, 1fr) 5rem;
     }
+    .mcp-client {
+      grid-template-columns: minmax(0, 1fr);
+    }
     .mcp-client .mcp-actions {
       justify-content: flex-start;
       gap: 0.3rem;
+      margin-top: 0.4rem;
     }
     .mcp-client .mcp-actions button {
       padding-inline: 0.45rem;

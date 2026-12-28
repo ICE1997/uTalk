@@ -70,7 +70,7 @@ test("MCP 关闭或直接发送时无审批入口和浮层，输入中的消息�
   await modal.getByText(/无需确认/).waitFor();
   await click("授权并生成配置");
   await click("暂不复制");
-  await modal.getByText(/单聊直发/).waitFor();
+  await modal.locator('.mcp-client-info small[title*="单聊直发"]').waitFor();
   await page.keyboard.press("Escape");
   await modal.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 390, height: 680 });
@@ -236,7 +236,7 @@ test("MCP 直发同时受会话、权限开关和工具白名单约束，记录�
     "list_sends",
     "get_send_status",
   ]);
-  await modal.getByText(/群聊直发/).waitFor();
+  await modal.locator('.mcp-client-info small[title*="群聊直发"]').waitFor();
   await page.evaluate(() => {
     window.mcp.logs = [
       "send_group_message",

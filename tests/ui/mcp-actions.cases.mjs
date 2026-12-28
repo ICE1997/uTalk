@@ -24,7 +24,7 @@ test("MCP 关键词直接创建本机待办，不遮挡新消息", async (t) => 
   await modal.getByText(/可直接创建待办/).waitFor();
   await click("授权并生成配置");
   await click("暂不复制");
-  await modal.getByText(/关键词规则/).waitFor();
+  await modal.locator('.mcp-client-info small[title*="关键词规则"]').waitFor();
   const client = await page.evaluate(() => window.mcp.clients[0]);
   assert.equal(client.can_draft, false);
   assert.equal(client.can_group, false);
