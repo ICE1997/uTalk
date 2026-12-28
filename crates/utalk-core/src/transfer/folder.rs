@@ -70,6 +70,7 @@ impl Engine {
             w.hold(*item.addr.ip(), true)
         }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(classic::Native {
+            retry: false,
             share: None,
             device,
             port,

@@ -88,6 +88,40 @@ pub struct GroupShare {
     pub ticket: Option<String>,
     pub post: String,
 }
+/// What a later 重新接收 needs for an incoming 内网通 inline image: the
+/// sender's device, its file ID and the image's MD5. The file ID is decimal
+/// text because SQLite JSON cannot hold every u64.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NativeImage {
+    pub device: String,
+    pub fid: String,
+    pub digest: String,
+}
+
+impl NativeImage {
+    pub fn new(device: &str, fid: u64, digest: [u8; 16]) -> Self {
+        Self {
+            device: device.to_owned(),
+            fid: fid.to_string(),
+            digest: digest.iter().map(|b| format!("{b:02x}")).collect(),
+        }
+    }
+
+    /// The file ID and digest, if both are well formed.
+    pub fn parts(&self) -> Option<(u64, [u8; 16])> {
+        let fid = self.fid.parse().ok().filter(|&fid| fid > 0)?;
+        if self.digest.len() != 32 || !self.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut digest = [0; 16];
+        for (i, byte) in digest.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&self.digest[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some((fid, digest))
+    }
+}
+
 /// 当前传输尝试的错误分类。消息摘要在入库时生成，恢复历史无需重建系统错误。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferFailure {
@@ -97,6 +131,8 @@ pub enum TransferFailure {
     NotFound,
     Disconnected,
     TimedOut,
+    /// A retried 内网通 image the sender no longer serves.
+    Unavailable,
     Other,
 }
 
@@ -108,6 +144,10 @@ pub struct Transfer {
     /// Document UUID for a single Classic group attachment (not a share ticket).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classic_document: Option<String>,
+    /// Present only for a direct incoming 内网通 inline image that can be
+    /// received again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_image: Option<NativeImage>,
     pub uid: String,
     pub addr: Addr,
     pub packet: u64,

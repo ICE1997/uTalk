@@ -672,3 +672,90 @@ test("文件传输只对选中的任务生效，状态变化清除勾选，已�
   await dialog.getByText("会议纪要.pdf").waitFor();
   assert.equal(await dialog.locator(".traffic, progress").count(), 0);
 });
+
+test("内网通图片接收失败后可在原卡片重新接收，旧记录和群文件没有此操作", async (t) => {
+  const { page } = await screen(t);
+  const card = (name) => page.locator(".file-card").filter({ hasText: name });
+  const again = (name) => card(name).getByRole("button", { name: "重新接收" });
+  await page.evaluate(() => {
+    window.failedImage = {
+      uid: "image461",
+      file: { name: "图片-301.png", size: 0, image: true },
+      outgoing: false,
+      stage: "failed",
+      done: 0,
+      detail: "连接已中断",
+      native_image: {
+        device: "a".repeat(32),
+        fid: "301",
+        digest: "0".repeat(32),
+      },
+    };
+    const failed = window.failedImage;
+    window.mockTransfer({ id: 461, item: failed });
+    // Rows written before this version have no stored digest.
+    window.mockTransfer({
+      id: 462,
+      item: {
+        ...failed,
+        uid: "old-row",
+        native_image: undefined,
+        file: { ...failed.file, name: "旧图.png" },
+        detail: "连接已中断，请让对方重新发送",
+      },
+    });
+    window.mockTransfer({
+      id: 463,
+      item: {
+        ...failed,
+        uid: "share-row",
+        file: { ...failed.file, name: "群图.png" },
+        group_share: {
+          durable: false,
+          auto_until: 0,
+          repeated: false,
+          room: "r",
+          member: "a".repeat(32),
+          ticket: "t",
+          post: "p",
+        },
+      },
+    });
+  });
+  await again("图片-301.png").waitFor();
+  await card("图片-301.png").getByText("连接已中断", { exact: true }).waitFor();
+  assert.equal(await again("旧图.png").count(), 0);
+  await card("旧图.png").getByText("连接已中断，请让对方重新发送").waitFor();
+  assert.equal(await again("群图.png").count(), 0);
+  await page.evaluate(() => window.peerOffline());
+  assert.ok(await again("图片-301.png").isDisabled());
+  await page.evaluate(() => window.peerOnline());
+  await again("图片-301.png").click();
+  await card("图片-301.png").getByText("接收中", { exact: true }).waitFor();
+  assert.equal(await again("图片-301.png").count(), 0);
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.calls
+        .filter((c) => c.cmd === "receive_again")
+        .map((c) => c.args.uid),
+    ),
+    ["image461"],
+  );
+  await page.evaluate(() =>
+    window.mockProgress({
+      ...window.failedImage,
+      file: { ...window.failedImage.file, size: 80 },
+      stage: "completed",
+      done: 80,
+      detail: null,
+      path: "D:/Files/图片-301.png",
+    }),
+  );
+  // The same card now shows the saved picture.
+  await page
+    .locator('.file-card[data-stage="completed"][data-photo="true"]')
+    .filter({ hasText: "图片-301.png" })
+    .waitFor();
+  assert.equal(await card("图片-301.png").getByText("连接已中断").count(), 0);
+  assert.equal(await page.locator(".file-card").count(), 4);
+});

@@ -9,7 +9,7 @@ import { ImagePreview, isImage } from "@/components/shared/ImagePreview";
 import { formatSize } from "@/lib/fileSize";
 
 import { RetryFile } from "./RetryFile";
-import { fileKind, fileStatus } from "./fileStatus";
+import { canReceiveAgain, fileKind, fileStatus } from "./fileStatus";
 import { useFileCommand } from "./useFileCommand";
 import { AcceptFile } from "./AcceptFile";
 import { FileHints, FileProgress } from "./FileNotes";
@@ -34,6 +34,7 @@ export function FileCard({
         s.peers[thread]?.addr !== item.addr
       ),
   );
+  const online = useSession((s) => !!s.peers[thread]?.online);
   const { busy, error, saved, run } = useFileCommand(item);
   const { stage, file, done, outgoing } = item;
   const groupUpload = outgoing && thread.startsWith("room:");
@@ -121,6 +122,16 @@ export function FileCard({
             onClick={() => run("retry_group_file")}
           >
             {stage === "completed" ? "再次接收" : "重试接收"}
+          </Button>
+        )}
+        {!thread.startsWith("room:") && canReceiveAgain(item) && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || !online || moved}
+            onClick={() => run("receive_again")}
+          >
+            重新接收
           </Button>
         )}
         {!thread.startsWith("room:") &&

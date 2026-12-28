@@ -46,6 +46,11 @@ const STEPS: &[Step] = &[
         rebuild: true,
         sql: include_str!("v7_lifecycle.sql"),
     },
+    Step {
+        version: 8,
+        rebuild: false,
+        sql: include_str!("v8_native_image.sql"),
+    },
 ];
 
 pub(super) const LATEST: i64 = STEPS[STEPS.len() - 1].version;

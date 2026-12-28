@@ -100,15 +100,16 @@ export function desktop() {
     });
   window.mockProgress = (item) =>
     announce({ type: "transfer", key: "a", item });
-  window.mockTransfer = ({ id, item }) =>
-    announce({
-      type: "message",
-      key: "a",
-      message: {
-        ...msg(id, "[文件] " + item.file.name, item.outgoing),
-        transfer: item,
-      },
-    });
+  // Cards announced by mockTransfer, by transfer UID, for receive_again.
+  const mockedCards = new Map();
+  window.mockTransfer = ({ id, item }) => {
+    const message = {
+      ...msg(id, "[文件] " + item.file.name, item.outgoing),
+      transfer: item,
+    };
+    mockedCards.set(item.uid, message);
+    announce({ type: "message", key: "a", message });
+  };
   window.mockRecall = (id) =>
     announce({
       type: "revised",
@@ -1204,6 +1205,22 @@ export function desktop() {
         case "retry_file":
         case "retry_group_batch":
           return 1;
+        case "receive_again": {
+          // The engine reuses the UID: the original card turns to receiving.
+          const message = mockedCards.get(args.uid);
+          const item = message?.transfer;
+          if (!item?.native_image || item.outgoing || item.group_share)
+            throw rejection("invalid", "该图片无法重新接收");
+          announce({
+            type: "revised",
+            key: "a",
+            message: {
+              ...message,
+              transfer: { ...item, stage: "transferring", detail: null },
+            },
+          });
+          return;
+        }
         case "cancel_group_job":
         case "retry_group_file":
         case "tune_transfer":

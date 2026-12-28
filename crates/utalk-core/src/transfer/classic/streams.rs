@@ -22,6 +22,7 @@ impl Pool {
                     && (a.source.is_some() || a.waiting_folder.is_some())
                     && *a.item.addr.ip() == ip
             })
+            || self.served.iter().any(|s| s.ip == ip)
         {
             self.jobs
                 .spawn(async move { Job::NativeHeader(tcp::incoming(stream).await) });
@@ -67,6 +68,24 @@ impl Engine {
             a.waiting_share = Some(tx);
             rx
         });
+        self.pull_native(uid, dir, name, n, image_limit, reply);
+        Ok(())
+    }
+
+    /// Queue the download from the sender's file port. The caller has
+    /// checked the route and sent any request the sender needs first.
+    pub(in crate::transfer) fn pull_native(
+        &mut self,
+        uid: String,
+        dir: PathBuf,
+        name: Option<String>,
+        n: Native,
+        image_limit: Option<u64>,
+        reply: Option<oneshot::Receiver<u64>>,
+    ) {
+        let a = self.pool.active.get_mut(&uid).unwrap();
+        let addr = a.item.addr;
+        let port = n.port;
         a.save_as = name;
         // A rejected automatic request must not cap a later manual download.
         a.count.image_limit = image_limit;
@@ -123,7 +142,6 @@ impl Engine {
                 .await,
             )
         });
-        Ok(())
     }
 
     pub(in crate::transfer) fn serve_native(&mut self, stream: TcpStream, fid: u64) {
@@ -154,7 +172,7 @@ impl Engine {
                 && a.item.addr.ip() == remote.ip()
                 && a.native.as_ref().is_some_and(|n| n.fid == fid)
         }) else {
-            return;
+            return self.serve_again(stream, *remote.ip(), fid);
         };
         let n = a.native.as_ref().unwrap();
         if !matches!(self.transfer_endpoint(&a.item,&n.device),Ok((_,port)) if port==n.port) {
@@ -187,6 +205,38 @@ impl Engine {
                     .await
                     .map(|_| None),
             )
+        });
+    }
+
+    /// Serve a direct image sent earlier in this session to the IP it went
+    /// to, once its file still has the size, time and MD5 that were sent.
+    /// The finished card is left as it is.
+    fn serve_again(&mut self, stream: TcpStream, ip: Ipv4Addr, fid: u64) {
+        let Some(s) = self
+            .pool
+            .served
+            .iter()
+            .find(|s| s.ip == ip && s.fid == fid)
+            .cloned()
+        else {
+            return;
+        };
+        let count = crate::transfer::Counter::limited(self.pool.bandwidth.select(true));
+        self.pool.jobs.spawn(async move {
+            let _ = async {
+                let mut file = File::open(&s.path).await?;
+                let meta = file.metadata().await?;
+                if !meta.is_file()
+                    || meta.len() != s.size
+                    || tcp::image_digest(&mut file, s.size).await? != s.digest
+                {
+                    return Err(io::Error::other(crate::transfer::SourceChange::File));
+                }
+                tcp::upload(stream, file, fid, s.size, s.modified, count).await
+            }
+            .await;
+            // Detached like an avatar: no transfer follows this stream.
+            Job::Avatar
         });
     }
 }

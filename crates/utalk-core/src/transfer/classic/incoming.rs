@@ -2,6 +2,8 @@
 use super::Native;
 use crate::{Addr, Engine, Error, Event, Result, Signal, Stage, Transfer, nwt_codec as codec};
 use std::path::PathBuf;
+use utalk_domain::NativeImage;
+use uuid::Uuid;
 
 impl Engine {
     pub(crate) fn active_native_id(&self, addr: Addr, offer: &codec::Offer) -> bool {
@@ -70,6 +72,7 @@ impl Engine {
                         document: document.clone(),
                     }),
                     Part::Image(offer) => {
+                        let image = offer.digest.map(|d| NativeImage::new(device, offer.fid, d));
                         let mut item = self.native_item(
                             addr,
                             device.to_owned(),
@@ -79,6 +82,14 @@ impl Engine {
                         if let Some(doc) = &document {
                             self.bind_classic_document(&mut item, doc);
                         }
+                        // Only a direct image keeps what 重新接收 needs.
+                        item.native_image = image;
+                        self.pool
+                            .active
+                            .get_mut(&item.uid)
+                            .unwrap()
+                            .item
+                            .native_image = item.native_image.clone();
                         (self.emit)(Event::Transfer { item });
                     }
                 }
@@ -129,11 +140,22 @@ impl Engine {
         port: u16,
         offer: codec::Offer,
     ) -> Transfer {
+        self.native_item_with_id(Uuid::new_v4(), addr, device, port, offer)
+    }
+
+    fn native_item_with_id(
+        &mut self,
+        uid: Uuid,
+        addr: Addr,
+        device: String,
+        port: u16,
+        offer: codec::Offer,
+    ) -> Transfer {
         let file = offer.meta();
         let codec::Offer {
             task, fid, digest, ..
         } = offer;
-        let item = self.invite(addr, task, file, None, None);
+        let item = self.invite_with_id(uid, addr, task, file, None, None);
         if let Some(w) = self
             .discovery
             .native
@@ -143,6 +165,7 @@ impl Engine {
             w.hold(*addr.ip(), true);
         }
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
+            retry: false,
             share: None,
             folder: None,
             device,
@@ -180,4 +203,66 @@ impl Engine {
         }
         self.accept_native(uid, dir, None, n, Some(limit))
     }
+
+    /// 重新接收: pull a failed direct 内网通 image again by its original
+    /// file ID from the sender's current file port. 内网通 keeps serving the
+    /// images it sent until its process restarts.
+    pub(crate) fn retry_native_image(&mut self, old: Transfer, dir: PathBuf) -> Result<()> {
+        let device = retryable(&old)?.device.clone();
+        let (_, port) = self.native_route(old.addr, &device)?;
+        self.receive_again(old, port, dir)
+    }
+
+    /// Reuse the transfer UID so the journal updates the original card.
+    pub(in crate::transfer) fn receive_again(
+        &mut self,
+        mut old: Transfer,
+        port: u16,
+        dir: PathBuf,
+    ) -> Result<()> {
+        let image = retryable(&old)?.clone();
+        let (fid, digest) = image.parts().ok_or(NOT_RETRYABLE)?;
+        let uid = Uuid::parse_str(&old.uid).map_err(|_| NOT_RETRYABLE)?;
+        if self.pool.active.contains_key(&old.uid) || self.groups.files.contains_key(&old.uid) {
+            return Err(Error::Inactive);
+        }
+        let offer = codec::Offer {
+            task: old.packet,
+            fid,
+            name: format!("图片-{fid}.png"),
+            size: 0,
+            digest: Some(digest),
+        };
+        if self.active_native_id(old.addr, &offer) {
+            return Err(Error::Room("该图片正在接收"));
+        }
+        if !self.pool.has_capacity(1) {
+            return Err(Error::Capacity);
+        }
+        let item = self.native_item_with_id(uid, old.addr, image.device.clone(), port, offer);
+        let a = self.pool.active.get_mut(&item.uid).unwrap();
+        a.item.classic_document = old.classic_document.take();
+        a.item.native_image = Some(image);
+        let native = a.native.as_mut().unwrap();
+        native.retry = true;
+        let native = native.clone();
+        self.pull_native(item.uid, dir, None, native, None, None);
+        Ok(())
+    }
+}
+
+const NOT_RETRYABLE: Error = Error::Room("该图片无法重新接收");
+
+/// An incoming direct 内网通 image that ended without its bytes.
+fn retryable(item: &Transfer) -> Result<&NativeImage> {
+    item.native_image
+        .as_ref()
+        .filter(|_| {
+            !item.outgoing
+                && !item.folder
+                && item.file.image
+                && item.group_share.is_none()
+                && matches!(item.stage, Stage::Failed | Stage::Cancelled)
+        })
+        .ok_or(NOT_RETRYABLE)
 }

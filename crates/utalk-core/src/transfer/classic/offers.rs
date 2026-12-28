@@ -24,6 +24,12 @@ impl Handle {
         self.request(Action::ReceiveImage(uid, scope, dir, limit))
             .await
     }
+    /// 重新接收 a failed incoming 内网通 image stored by the journal. The
+    /// existing card's transfer UID is reused.
+    pub async fn retry_native_image(&self, item: Transfer, dir: PathBuf) -> Result<()> {
+        self.request(Action::ReceiveAgain(Box::new(item), dir))
+            .await
+    }
     /// One approved attachment, with an optional native inline image caption.
     /// A chosen classic route must never downgrade to a plain IPMsg invitation.
     pub async fn offer_reviewed(
@@ -215,6 +221,7 @@ impl Engine {
             None,
         );
         self.pool.active.get_mut(&item.uid).unwrap().native = Some(Native {
+            retry: false,
             share: None,
             folder: None,
             device,

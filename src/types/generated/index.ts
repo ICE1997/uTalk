@@ -16,6 +16,7 @@ export type { Mark } from "./Mark";
 export type { Marker } from "./Marker";
 export type { Member } from "./Member";
 export type { Message } from "./Message";
+export type { NativeImage } from "./NativeImage";
 export type { NativeInfo } from "./NativeInfo";
 export type { NativeStatus } from "./NativeStatus";
 export type { NetworkInfo } from "./NetworkInfo";

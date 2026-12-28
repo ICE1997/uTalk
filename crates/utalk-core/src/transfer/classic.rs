@@ -28,6 +28,20 @@ pub(super) enum Destination<'a> {
     },
 }
 
+/// An outgoing direct 内网通 image that completed or expired. 内网通 keeps
+/// serving the images it sent for the rest of its process, so a receiver
+/// whose pull failed can ask again. Only its own IP is answered, and only
+/// while the file still matches what was sent.
+#[derive(Clone)]
+pub(super) struct Served {
+    pub(super) ip: std::net::Ipv4Addr,
+    pub(super) fid: u64,
+    pub(super) path: std::path::PathBuf,
+    pub(super) size: u64,
+    pub(super) modified: u64,
+    pub(super) digest: [u8; 16],
+}
+
 #[derive(Clone)]
 pub(super) struct Native {
     pub(super) device: String,
@@ -36,6 +50,9 @@ pub(super) struct Native {
     pub(super) folder: Option<String>,
     pub(super) fid: u64,
     pub(super) digest: Option<[u8; 16]>,
+    /// A 重新接收 attempt: a sender that closes without metadata no longer
+    /// has the image.
+    pub(super) retry: bool,
 }
 
 impl Engine {

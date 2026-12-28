@@ -42,6 +42,9 @@ SELECT a.*, json_set(a.extra,
     -- Only a group share has a durable flag; otherwise rewrite uid (a no-op).
     iif(a.durable IS NULL,'$.uid','$.group_share.durable'),
     iif(a.durable IS NULL,a.uid,json(iif(a.durable,'true','false'))),
+    -- Likewise only an incoming 内网通 image has native_image.
+    iif(a.native_image IS NULL,'$.uid','$.native_image'),
+    iif(a.native_image IS NULL,a.uid,json(a.native_image)),
     '$.uid',a.uid,'$.stage',a.stage,
     '$.file.name',a.name,'$.file.size',a.size,'$.file.image',json(iif(a.image,'true','false')),
     '$.folder',json(iif(a.folder,'true','false')),
@@ -54,7 +57,7 @@ SELECT a.*, json_set(a.extra,
 FROM attachments a;
 CREATE TRIGGER attachment_json_insert INSTEAD OF INSERT ON attachment_json BEGIN
     INSERT INTO attachments(message_id,uid,stage,name,size,image,folder,outgoing,done,retained,
-        interrupted,acknowledged,outbox_managed,classic_document,durable,extra)
+        interrupted,acknowledged,outbox_managed,classic_document,durable,native_image,extra)
     VALUES(NEW.message_id,NEW.uid,
         json_extract(NEW.data,'$.stage'),json_extract(NEW.data,'$.file.name'),
         json_extract(NEW.data,'$.file.size'),coalesce(json_extract(NEW.data,'$.file.image'),0),
@@ -66,9 +69,11 @@ CREATE TRIGGER attachment_json_insert INSTEAD OF INSERT ON attachment_json BEGIN
         json_extract(NEW.data,'$.classic_document'),
         CASE WHEN json_type(NEW.data,'$.group_share')='object'
              THEN coalesce(json_extract(NEW.data,'$.group_share.durable'),0) END,
+        CASE WHEN json_type(NEW.data,'$.native_image')='object'
+             THEN json_extract(NEW.data,'$.native_image') END,
         json_remove(NEW.data,'$.uid','$.stage','$.file.name','$.file.size','$.file.image',
             '$.folder','$.outgoing','$.done','$.retained','$.interrupted','$.image_acknowledged',
-            '$.outbox_managed','$.classic_document','$.group_share.durable'));
+            '$.outbox_managed','$.classic_document','$.group_share.durable','$.native_image'));
 END;
 CREATE TRIGGER attachment_json_update INSTEAD OF UPDATE OF data ON attachment_json BEGIN
     UPDATE attachments SET
@@ -85,9 +90,11 @@ CREATE TRIGGER attachment_json_update INSTEAD OF UPDATE OF data ON attachment_js
         classic_document=json_extract(NEW.data,'$.classic_document'),
         durable=CASE WHEN json_type(NEW.data,'$.group_share')='object'
             THEN coalesce(json_extract(NEW.data,'$.group_share.durable'),0) END,
+        native_image=CASE WHEN json_type(NEW.data,'$.native_image')='object'
+            THEN json_extract(NEW.data,'$.native_image') END,
         extra=json_remove(NEW.data,'$.uid','$.stage','$.file.name','$.file.size','$.file.image',
             '$.folder','$.outgoing','$.done','$.retained','$.interrupted','$.image_acknowledged',
-            '$.outbox_managed','$.classic_document','$.group_share.durable')
+            '$.outbox_managed','$.classic_document','$.group_share.durable','$.native_image')
     WHERE message_id=OLD.message_id;
 END;
 

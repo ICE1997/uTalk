@@ -90,6 +90,27 @@ impl History {
         .await?)
     }
 
+    /// The direct conversation, message row and recall flag of a received
+    /// attachment. Group rows and uploads have none.
+    pub async fn direct_download(&self, uid: &str) -> Result<Option<(String, i64, bool)>> {
+        let row = sqlx::query(
+            "SELECT m.thread,m.id,coalesce(x.recalled,0) AS recalled FROM attachments a
+             JOIN messages m ON a.message_id=m.id LEFT JOIN message_context x ON x.id=m.id
+             WHERE a.uid=? AND a.outgoing=0 AND m.thread NOT LIKE 'room:%'",
+        )
+        .bind(uid)
+        .fetch_optional(&self.0)
+        .await?;
+        row.map(|r| {
+            Ok((
+                r.try_get("thread")?,
+                r.try_get("id")?,
+                r.try_get("recalled")?,
+            ))
+        })
+        .transpose()
+    }
+
     pub(super) async fn record_image_ack(&self, item: &Transfer) -> Result<()> {
         sqlx::query("UPDATE attachment_json SET data=? WHERE uid=?")
             .bind(serde_json::to_string(item)?)

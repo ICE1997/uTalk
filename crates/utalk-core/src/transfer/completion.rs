@@ -81,6 +81,32 @@ impl Pool {
     }
 }
 
+impl Pool {
+    fn keep_served(&mut self, item: &Transfer, native: &Native) {
+        if item.outgoing
+            && item.file.image
+            && !item.folder
+            && item.group_share.is_none()
+            && native.share.is_none()
+            && matches!(item.stage, Stage::Completed | Stage::Expired)
+            && let Some(digest) = native.digest
+            && let Some(path) = &item.path
+        {
+            let ip = *item.addr.ip();
+            self.served.retain(|s| s.ip != ip || s.fid != native.fid);
+            self.served.push_front(super::classic::Served {
+                ip,
+                fid: native.fid,
+                path: path.clone(),
+                size: item.file.size,
+                modified: item.file.modified,
+                digest,
+            });
+            self.served.truncate(128);
+        }
+    }
+}
+
 impl Engine {
     pub(super) fn end(&mut self, uid: &str, outcome: Stage, detail: Option<String>) {
         self.finish_transfer(uid, outcome, detail, None);
@@ -100,10 +126,23 @@ impl Engine {
                 self.diagnostics.file_error(error.kind());
             }
         }
-        let kind = failure::classify(&error);
-        // Only the sender (or a group share's retry) can start it again.
-        let resend = !active.item.outgoing && active.item.group_share.is_none();
-        let message = failure::display_message(kind, &error, resend);
+        // A retried image the sender closes without metadata is gone for good.
+        let kind = if active.native.as_ref().is_some_and(|n| n.retry) && failure::refused(&error) {
+            active.item.native_image = None;
+            TransferFailure::Unavailable
+        } else {
+            failure::classify(&error)
+        };
+        // Only the sender (or a group share's retry) can start it again,
+        // unless the card can receive a 内网通 image again by itself.
+        let recovery = if active.item.outgoing || active.item.group_share.is_some() {
+            failure::Recovery::Wait
+        } else if active.item.native_image.is_some() {
+            failure::Recovery::Receive
+        } else {
+            failure::Recovery::Resend
+        };
+        let message = failure::display_message(kind, &error, recovery);
         self.finish_transfer(uid, Stage::Failed, Some(message), Some(kind));
     }
 
@@ -117,7 +156,7 @@ impl Engine {
         let Some(mut active) = self.pool.take_active(uid) else {
             return;
         };
-        self.groups.files.remove(uid);
+        let room = self.groups.files.remove(uid).is_some();
         // 仅在本次失败事件上附加原因。中断会转换成取消，重放票据也不继承旧错误。
         let mut item = active.terminal_snapshot(outcome, detail);
         if item.stage == Stage::Failed {
@@ -126,6 +165,9 @@ impl Engine {
         if let Some(native) = &active.native {
             if active.count.image_limit.is_some() {
                 self.pool.cache_image(&item, native);
+            }
+            if !room {
+                self.pool.keep_served(&item, native);
             }
             self.finish_native_transfer(&item, native, active.detached);
         } else if item.outgoing {

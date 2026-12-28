@@ -51,6 +51,7 @@ impl Pool {
             folder: false,
             group_share: None,
             classic_document: None,
+            native_image: None,
             image_acknowledged: false,
             done: 0,
             resumed: 0,
