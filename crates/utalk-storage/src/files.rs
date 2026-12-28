@@ -143,7 +143,7 @@ impl History {
         };
         let sql = format!(
             "SELECT m.id,thread,sent_at,a.data,x.details FROM attachment_json a JOIN messages m ON message_id=m.id
-             LEFT JOIN message_context x ON x.id=m.id AND m.status IS NOT NULL
+             LEFT JOIN message_context_json x ON x.id=m.id AND m.status IS NOT NULL
              WHERE m.id < ?1 AND (?2 IS NULL OR thread=?2)
              AND (?3='' OR instr(lower(a.name),lower(?3))>0)
              AND (?4 IS NULL OR (status IS NOT NULL)=?4)

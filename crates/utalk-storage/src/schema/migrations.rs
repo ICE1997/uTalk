@@ -21,6 +21,11 @@ const STEPS: &[Step] = &[
         rebuild: true,
         sql: include_str!("v2_attachments.sql"),
     },
+    Step {
+        version: 3,
+        rebuild: false,
+        sql: include_str!("v3_receipts.sql"),
+    },
 ];
 
 pub(super) const LATEST: i64 = STEPS[STEPS.len() - 1].version;

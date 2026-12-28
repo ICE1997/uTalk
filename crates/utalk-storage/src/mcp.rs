@@ -88,15 +88,15 @@ fn mentions() -> String {
         "SELECT {COLUMNS},
         CASE WHEN m.data IS NULL THEN substr(m.body,1,240) END AS text,
         m.data IS NULL AND length(m.body)>240 AS truncated
-        FROM message_context x INDEXED BY mentioned_posts
+        FROM (SELECT DISTINCT message_id FROM message_mentions) k
+        CROSS JOIN message_context x ON x.id=k.message_id
         CROSS JOIN message_details m ON m.id=x.id
         JOIN scope s ON s.thread=m.thread
-        WHERE x.recalled=0 AND x.details IS NOT NULL AND json_valid(x.details)
-        AND json_array_length(x.details,'$.mentions')>0
+        WHERE x.recalled=0 AND x.details IS NOT NULL
         AND m.thread GLOB 'room:*' AND m.status IS NULL AND m.sent_at>=?3 AND m.sent_at<?4
         AND x.id<={UPPER}
-        AND EXISTS(SELECT 1 FROM json_each(x.details,'$.mentions') j
-            WHERE j.type='text' AND j.value=coalesce(
+        AND EXISTS(SELECT 1 FROM message_mentions j
+            WHERE j.message_id=x.id AND j.member=coalesce(
                 (SELECT json_extract(r.data,'$.me') FROM rooms r WHERE r.id=substr(m.thread,6)),
                 (SELECT device FROM installation WHERE singleton=1)))
         ORDER BY x.id DESC LIMIT ?7"
@@ -178,8 +178,7 @@ fn transfers(exact: bool, filtered: bool) -> String {
         SELECT {COLUMNS},
             a.size AS size, a.done AS done, a.stage AS stage,
             a.acknowledged AS acknowledged, a.interrupted AS interrupted,
-            a.classic_document IS NOT NULL AS classic,
-            CASE WHEN m.status IS NOT NULL THEN json_extract(m.details,'$.deliveries') END AS deliveries
+            a.classic_document IS NOT NULL AS classic
             {extra}
         FROM attachments a CROSS JOIN message_details m ON m.id=a.message_id
         JOIN scope s ON s.thread=m.thread
@@ -187,13 +186,14 @@ fn transfers(exact: bool, filtered: bool) -> String {
         {cap}
     ),
     totals AS (
-        SELECT c.*, count(d.key) AS recipients,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status')='delivered') AS completed,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status')='sent') AS sent,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status')='queued') AS queued,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status')='pending') AS pending,
-            count(*) FILTER(WHERE json_extract(d.value,'$.status') IN ('pending','offline')) AS waiting
-        FROM cards c LEFT JOIN json_each(c.deliveries) d GROUP BY c.id
+        SELECT c.*, count(d.position) AS recipients,
+            count(*) FILTER(WHERE d.status='delivered') AS completed,
+            count(*) FILTER(WHERE d.status='sent') AS sent,
+            count(*) FILTER(WHERE d.status='queued') AS queued,
+            count(*) FILTER(WHERE d.status='pending') AS pending,
+            count(*) FILTER(WHERE d.status IN ('pending','offline')) AS waiting
+        FROM cards c LEFT JOIN message_deliveries d ON d.message_id=c.id AND c.outgoing
+        GROUP BY c.id
     ),
     summary AS (
         SELECT *, CASE

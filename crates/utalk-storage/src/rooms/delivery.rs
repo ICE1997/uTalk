@@ -47,11 +47,25 @@ impl History {
 
         let aggregate = GroupStatus::aggregate(&details.deliveries);
         msg.status = Some(aggregate.as_str().into());
-        sqlx::query("UPDATE message_context SET details=? WHERE id=?")
-            .bind(serde_json::to_string(details)?)
-            .bind(message_id)
-            .execute(&mut *tx)
-            .await?;
+        let member = &details.deliveries[index];
+        sqlx::query(
+            "UPDATE message_deliveries SET status=?,individual=?,uid=?,summary=?
+             WHERE message_id=? AND position=?",
+        )
+        .bind(&member.status)
+        .bind(member.individual)
+        .bind(&member.uid)
+        .bind(
+            member
+                .summary
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        )
+        .bind(message_id)
+        .bind(index as i64)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("UPDATE messages SET status=? WHERE id=?")
             .bind(aggregate.legacy_column())
             .bind(message_id)

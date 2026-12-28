@@ -8,8 +8,8 @@ pub(super) async fn recover(db: &mut SqliteConnection) -> Result<()> {
     group_jobs::recover(db).await?;
     room_text::recover(db).await?;
     sqlx::query(
-        r#"UPDATE message_context SET details=replace(details,'"status":"pending"','"status":"failed"')
-           WHERE id IN (SELECT id FROM messages WHERE status='pending')"#,
+        "UPDATE message_deliveries SET status='failed' WHERE status='pending'
+         AND message_id IN (SELECT id FROM messages WHERE status='pending')",
     )
     .execute(&mut *db)
     .await?;

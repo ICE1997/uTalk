@@ -107,7 +107,7 @@ impl Content {
                 .await?;
         }
         if self.details.is_some() || self.device.is_some() {
-            sqlx::query("INSERT INTO message_context(id,device,details) VALUES(?,?,?)")
+            sqlx::query("INSERT INTO message_context_json(id,device,details) VALUES(?,?,?)")
                 .bind(id)
                 .bind(&self.device)
                 .bind(

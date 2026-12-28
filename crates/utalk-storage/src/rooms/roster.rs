@@ -90,11 +90,13 @@ async fn cancel_recipient(
     message_id: i64,
     position: i64,
 ) -> Result<()> {
-    sqlx::query("UPDATE message_context SET details=json_set(details,?,'cancelled') WHERE id=?")
-        .bind(format!("$.deliveries[{position}].status"))
-        .bind(message_id)
-        .execute(&mut *connection)
-        .await?;
+    sqlx::query(
+        "UPDATE message_deliveries SET status='cancelled' WHERE message_id=? AND position=?",
+    )
+    .bind(message_id)
+    .bind(position)
+    .execute(&mut *connection)
+    .await?;
 
     // 旧版群文件卡片只投影第一位成员的传输。取消其他成员不能改动这张卡片。
     if position == 0 {

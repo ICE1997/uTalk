@@ -79,7 +79,7 @@ async fn archive_matches_the_desktop_classification_fixture() -> Result<()> {
             }).collect();
             deliveries.push(json!({"member":member,"uid":null,"status":"failed"}));
             let details = json!({"author":member,"id":"p","mentions":[],"deliveries":deliveries});
-            sqlx::query("INSERT INTO message_context(id,details) VALUES(?,?)")
+            sqlx::query("INSERT INTO message_context_json(id,details) VALUES(?,?)")
                 .bind(id)
                 .bind(details.to_string())
                 .execute(&db.0)
@@ -197,7 +197,7 @@ async fn mixed_group_cards_use_member_outcomes_and_automatic_deadlines() -> Resu
                 {"member":member,"uid":null,"status":"failed"}
             ]
         });
-        sqlx::query("INSERT INTO message_context(id,details) VALUES(?,?)")
+        sqlx::query("INSERT INTO message_context_json(id,details) VALUES(?,?)")
             .bind(id)
             .bind(details.to_string())
             .execute(&db.0)

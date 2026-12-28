@@ -38,8 +38,9 @@ pub struct Task {
 pub(super) const REVIEWABLE_JOBS: &str = "
     FROM room_text_jobs j JOIN messages m ON m.id=j.message_id
     JOIN message_context x ON x.id=m.id JOIN conversations c ON c.thread=m.thread
+    JOIN message_deliveries d ON d.message_id=j.message_id AND d.position=j.position
     WHERE j.claim IS NULL AND x.recalled=0 AND m.status IS NOT NULL
-        AND json_extract(x.details,'$.deliveries['||j.position||'].status') IN ('offline','failed')";
+        AND d.status IN ('offline','failed')";
 
 pub(super) async fn record(
     tx: &mut sqlx::SqliteConnection,
@@ -132,18 +133,24 @@ pub(super) async fn revoke(tx: &mut sqlx::SqliteConnection, seat: &Seat) -> Resu
 
 async fn set_state(tx: &mut sqlx::SqliteConnection, id: i64, pos: i64, state: &str) -> Result<()> {
     sqlx::query(
-        "UPDATE message_context SET details=json_set(details,?,?) WHERE id=? AND recalled=0",
+        "UPDATE message_deliveries SET status=? WHERE message_id=? AND position=?
+         AND message_id IN (SELECT id FROM message_context WHERE recalled=0)",
     )
-    .bind(format!("$.deliveries[{pos}].status"))
     .bind(state)
     .bind(id)
+    .bind(pos)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("UPDATE messages SET status=(SELECT CASE
-        WHEN max(json_extract(value,'$.status')='pending') THEN 'pending'
-        WHEN min(json_extract(value,'$.status') IN ('sent','delivered')) THEN 'delivered'
-        ELSE 'timeout' END FROM message_context x,json_each(x.details,'$.deliveries') WHERE x.id=messages.id)
-        WHERE id=? AND status IS NOT NULL").bind(id).execute(tx).await?;
+    sqlx::query(
+        "UPDATE messages SET status=coalesce((SELECT CASE
+            WHEN max(status='pending') THEN 'pending'
+            WHEN min(status IN ('sent','delivered')) THEN 'delivered'
+            ELSE 'timeout' END FROM message_deliveries WHERE message_id=messages.id),status)
+         WHERE id=? AND status IS NOT NULL",
+    )
+    .bind(id)
+    .execute(tx)
+    .await?;
     Ok(())
 }
 
@@ -184,8 +191,7 @@ impl History {
         let mut query = sqlx::QueryBuilder::new(
             "SELECT m.id,m.thread,m.body,m.sent_at,j.member,j.auto_until,j.generation,
             json_extract(c.peer_json,'$.nick') AS room,
-            json_extract(x.details,'$.deliveries['||j.position||'].member.nick') AS nick,
-            json_extract(x.details,'$.deliveries['||j.position||'].status') AS delivery",
+            d.nick AS nick, d.status AS delivery",
         );
         query.push(REVIEWABLE_JOBS);
         if let Some(id) = id {
@@ -198,7 +204,7 @@ impl History {
             query.push(" AND j.member=").push_bind(member);
         }
         if auto {
-            query.push(" AND delivery='offline' AND j.auto_until>unixepoch()*1000");
+            query.push(" AND d.status='offline' AND j.auto_until>unixepoch()*1000");
         }
         let rows = query
             .push(" ORDER BY m.id,j.position")
@@ -375,8 +381,9 @@ impl History {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let positions:Vec<i64>=sqlx::query_scalar("DELETE FROM room_text_jobs WHERE message_id=? AND claim IS NULL
             AND member IN (SELECT value FROM json_each(?))
-            AND EXISTS(SELECT 1 FROM messages m JOIN message_context x ON x.id=m.id WHERE m.id=message_id AND m.thread=?
-                AND json_extract(x.details,'$.deliveries['||position||'].status') IN ('offline','failed'))
+            AND EXISTS(SELECT 1 FROM messages m JOIN message_deliveries d ON d.message_id=m.id
+                WHERE m.id=room_text_jobs.message_id AND m.thread=? AND d.position=room_text_jobs.position
+                AND d.status IN ('offline','failed'))
             RETURNING position").bind(id).bind(serde_json::to_string(members)?).bind(key).fetch_all(&mut *tx).await?;
         if positions.is_empty() {
             return Ok(None);

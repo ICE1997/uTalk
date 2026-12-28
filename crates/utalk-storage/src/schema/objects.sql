@@ -9,10 +9,9 @@ CREATE INDEX awaiting_ack ON messages(id) WHERE status = 'pending';
 CREATE INDEX message_packets ON messages(thread,packet,id);
 CREATE INDEX reply_targets ON replies(target);
 CREATE INDEX classic_documents ON message_context(device) WHERE device IS NOT NULL;
--- The desktop resolves real member IDs when reading this small set. Do not
--- index the text of a message or bind a restored database to an old identity.
-CREATE INDEX mentioned_posts ON message_context(id)
-    WHERE recalled=0 AND json_valid(details) AND json_array_length(details,'$.mentions')>0;
+-- The desktop resolves the local member ID (roster or installation) when
+-- reading; a restored database is never bound to an old identity.
+CREATE INDEX mentioned_members ON message_mentions(member, message_id);
 CREATE INDEX nwt_device_id ON nwt_contacts(json_extract(peer_json,'$.nwt_uid'));
 CREATE INDEX queued_for ON outbox(thread,identity,state,id);
 CREATE INDEX outbox_deadlines ON outbox(expires) WHERE expires IS NOT NULL;
@@ -90,6 +89,55 @@ CREATE TRIGGER attachment_json_update INSTEAD OF UPDATE OF data ON attachment_js
     WHERE message_id=OLD.message_id;
 END;
 
+-- The serialized group post Details, reassembled from the residual JSON and
+-- the receipt and mention rows. Writes go through the triggers below.
+CREATE VIEW message_context_json AS
+SELECT x.id, x.device, x.recalled,
+    CASE WHEN x.details IS NOT NULL THEN json_set(x.details,
+        '$.mentions', json((SELECT json_group_array(member) FROM (
+            SELECT member FROM message_mentions WHERE message_id=x.id ORDER BY position))),
+        '$.deliveries', json((SELECT json_group_array(json(d)) FROM (
+            SELECT json_patch(json_object(
+                'individual', json(iif(individual,'true','false')),
+                'member', json_object('id',member,'nick',nick,'joined',json(iif(joined,'true','false'))),
+                'status', status, 'uid', uid),
+                -- A merge patch drops "summary" when there is none.
+                json_object('summary', json(summary))) AS d
+            FROM message_deliveries WHERE message_id=x.id ORDER BY position))))
+    END AS details
+FROM message_context x;
+CREATE TRIGGER message_context_json_insert INSTEAD OF INSERT ON message_context_json BEGIN
+    INSERT INTO message_context(id,device,details,recalled)
+    VALUES(NEW.id,NEW.device,json_remove(NEW.details,'$.mentions','$.deliveries'),
+        coalesce(NEW.recalled,0));
+    INSERT INTO message_deliveries(message_id,position,member,nick,joined,status,uid,individual,summary)
+    SELECT NEW.id, d.key, json_extract(d.value,'$.member.id'), json_extract(d.value,'$.member.nick'),
+        coalesce(json_extract(d.value,'$.member.joined'),1), json_extract(d.value,'$.status'),
+        json_extract(d.value,'$.uid'), coalesce(json_extract(d.value,'$.individual'),0),
+        json_extract(d.value,'$.summary')
+    FROM json_each(NEW.details,'$.deliveries') d
+    WHERE json_type(NEW.details,'$.deliveries')='array';
+    INSERT INTO message_mentions(message_id,position,member)
+    SELECT NEW.id, j.key, j.value FROM json_each(NEW.details,'$.mentions') j
+    WHERE json_type(NEW.details,'$.mentions')='array' AND j.type='text';
+END;
+CREATE TRIGGER message_context_json_update INSTEAD OF UPDATE OF details ON message_context_json BEGIN
+    UPDATE message_context SET details=json_remove(NEW.details,'$.mentions','$.deliveries')
+    WHERE id=OLD.id;
+    DELETE FROM message_deliveries WHERE message_id=OLD.id;
+    DELETE FROM message_mentions WHERE message_id=OLD.id;
+    INSERT INTO message_deliveries(message_id,position,member,nick,joined,status,uid,individual,summary)
+    SELECT OLD.id, d.key, json_extract(d.value,'$.member.id'), json_extract(d.value,'$.member.nick'),
+        coalesce(json_extract(d.value,'$.member.joined'),1), json_extract(d.value,'$.status'),
+        json_extract(d.value,'$.uid'), coalesce(json_extract(d.value,'$.individual'),0),
+        json_extract(d.value,'$.summary')
+    FROM json_each(NEW.details,'$.deliveries') d
+    WHERE json_type(NEW.details,'$.deliveries')='array';
+    INSERT INTO message_mentions(message_id,position,member)
+    SELECT OLD.id, j.key, j.value FROM json_each(NEW.details,'$.mentions') j
+    WHERE json_type(NEW.details,'$.mentions')='array' AND j.type='text';
+END;
+
 CREATE VIEW message_details AS
 SELECT m.id,m.thread,m.packet,
     CASE WHEN p.id IS NULL THEN m.body ELSE substr(m.body,1,p.visible_chars) END AS body,
@@ -99,7 +147,7 @@ SELECT m.id,m.thread,m.packet,
     x.device,x.details,coalesce(x.recalled,0) AS recalled
 FROM messages m LEFT JOIN attachment_json a ON a.message_id=m.id
 LEFT JOIN bookmarks b ON b.id=m.id LEFT JOIN replies r ON r.id=m.id
-LEFT JOIN message_context x ON x.id=m.id
+LEFT JOIN message_context_json x ON x.id=m.id
 LEFT JOIN nwt_promotion p ON p.id=m.id;
 
 -- 过期历史与有效队列分开计数。所有过期路径共用相同的上限，保留最近到期的 32 项。

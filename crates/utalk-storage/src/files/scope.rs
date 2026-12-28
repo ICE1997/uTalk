@@ -6,14 +6,13 @@ pub(super) const TAB: &str = "
     coalesce(
         CASE WHEN m.thread GLOB 'room:*' AND x.details IS NOT NULL THEN (
             SELECT CASE max(
-                CASE json_extract(x.details,d.fullkey||'.status')
+                CASE d.status
                     WHEN 'delivered' THEN 1 WHEN 'sent' THEN 1
                     WHEN 'queued' THEN 3 WHEN 'pending' THEN 3
                     WHEN 'failed' THEN 4 WHEN 'changed' THEN 4
                     ELSE CASE
-                        WHEN json_extract(x.details,d.fullkey||'.status') NOT IN ('offline','interrupted') THEN 2
-                        WHEN json_extract(x.details,d.fullkey||'.individual')
-                            AND a.durable
+                        WHEN d.status NOT IN ('offline','interrupted') THEN 2
+                        WHEN d.individual AND a.durable
                             AND json_extract(a.extra,'$.group_share.auto_until')>unixepoch() THEN 3
                         ELSE 4
                     END
@@ -24,8 +23,8 @@ pub(super) const TAB: &str = "
                 WHEN 2 THEN ''
                 WHEN 1 THEN 'completed'
             END
-            FROM json_each(x.details,'$.deliveries') d
-            WHERE coalesce(json_extract(x.details,d.fullkey||'.uid'),'')<>''
+            FROM message_deliveries d
+            WHERE d.message_id=x.id AND coalesce(d.uid,'')<>''
         ) END,
         CASE
             WHEN a.stage='completed' THEN 'completed'
@@ -48,12 +47,12 @@ pub(super) const TAB: &str = "
 
 // 保留原始状态查询语义。内部 live 查询只用于加载所有仍可收到进度事件的记录。
 pub(super) const RAW: &str = "
-    CASE WHEN json_array_length(x.details,'$.deliveries')>0 THEN EXISTS (
-        SELECT 1 FROM json_each(x.details,'$.deliveries') d
-        WHERE json_extract(d.value,'$.status')=?6
-            OR (?6='failed' AND json_extract(d.value,'$.status')='changed')
-            OR (?6='live' AND json_extract(d.value,'$.status') IN ('queued','pending'))
-            OR (?6='waiting' AND json_extract(d.value,'$.status')='pending'))
+    CASE WHEN EXISTS(SELECT 1 FROM message_deliveries d WHERE d.message_id=x.id) THEN EXISTS (
+        SELECT 1 FROM message_deliveries d
+        WHERE d.message_id=x.id AND (d.status=?6
+            OR (?6='failed' AND d.status='changed')
+            OR (?6='live' AND d.status IN ('queued','pending'))
+            OR (?6='waiting' AND d.status='pending')))
     ELSE
         (?6='live' AND a.stage IN ('queued','waiting','transferring'))
         OR (?6='interrupted' AND (a.interrupted OR

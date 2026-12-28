@@ -85,18 +85,12 @@ pub(super) async fn record(
 // A crash in the gap between committing a claim and journaling the invitation
 // leaves delivery uncertain. Such a task must not silently send on startup.
 pub(super) async fn recover(tx: &mut sqlx::SqliteConnection) -> Result<()> {
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT message_id,position FROM group_jobs WHERE state IN ('queued','claimed','pending')",
+    sqlx::query(
+        "UPDATE message_deliveries SET status='failed' WHERE (message_id,position) IN
+         (SELECT message_id,position FROM group_jobs WHERE state IN ('queued','claimed','pending'))",
     )
-    .fetch_all(&mut *tx)
+    .execute(&mut *tx)
     .await?;
-    for (row, pos) in rows {
-        sqlx::query("UPDATE message_context SET details=json_set(details,?,'failed') WHERE id=?")
-            .bind(format!("$.deliveries[{pos}].status"))
-            .bind(row)
-            .execute(&mut *tx)
-            .await?;
-    }
     sqlx::query(
         "UPDATE group_jobs SET state='failed' WHERE state IN ('queued','claimed','pending')",
     )
@@ -151,7 +145,7 @@ impl History {
         let query = format!(
             "SELECT j.*,s.source,s.auto_until,m.thread,x.details,a.data
             FROM group_jobs j JOIN group_sources s ON j.message_id=s.message_id
-            JOIN messages m ON m.id=j.message_id JOIN message_context x ON x.id=m.id
+            JOIN messages m ON m.id=j.message_id JOIN message_context_json x ON x.id=m.id
             JOIN attachment_json a ON a.message_id=m.id
             WHERE m.status IS NOT NULL AND x.recalled=0 AND m.thread LIKE 'room:nwt:%'
             AND (?1 IS NULL OR a.uid=?1) AND (?2 IS NULL OR j.uid=?2)
@@ -286,11 +280,12 @@ impl History {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "UPDATE message_context SET details=json_set(details,?,?) WHERE id=? AND recalled=0",
+            "UPDATE message_deliveries SET status=? WHERE message_id=? AND position=?
+             AND message_id IN (SELECT id FROM message_context WHERE recalled=0)",
         )
-        .bind(format!("$.deliveries[{pos}].status"))
         .bind(status.as_str())
         .bind(id)
+        .bind(pos)
         .execute(&mut *tx)
         .await?;
         sqlx::query("UPDATE attachments SET stage=? WHERE uid=? AND stage='queued'")

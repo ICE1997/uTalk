@@ -45,7 +45,12 @@ pub(super) const TABLES: &[Table] = &[
     table("bookmarks", "id"),
     table("replies", "id,target,mine,excerpt"),
     table("rooms", "id,data"),
-    table("message_context", "id,device,details,recalled"),
+    Table {
+        name: "message_context",
+        columns: "id,device,details,recalled",
+        view: "message_context_json",
+        key: "id",
+    },
     table("received_posts", "thread,author,post"),
     table("nwt_contacts", "addr,peer_json"),
     table("message_marks", "id,pinned,due,notified"),
@@ -236,12 +241,13 @@ impl History {
         // authorize opening local paths or silently scheduling new sends.
         // A group can have an already completed primary transfer and other
         // pending recipients. None of those invitations survive a restore.
-        sqlx::query("UPDATE message_context SET details=json_set(details,'$.deliveries',(
-             SELECT json_group_array(json(CASE WHEN json_extract(d.value,'$.status')
-                IN ('queued','pending','offline','interrupted') THEN json_set(d.value,'$.status','cancelled')
-                ELSE d.value END)) FROM json_each(message_context.details,'$.deliveries') d))
-             WHERE id IN (SELECT message_id FROM attachments WHERE durable=1)")
-            .execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE message_deliveries SET status='cancelled'
+             WHERE status IN ('queued','pending','offline','interrupted')
+               AND message_id IN (SELECT message_id FROM attachments WHERE durable=1)",
+        )
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "UPDATE messages SET status='timeout' WHERE status='pending' AND id IN
             (SELECT message_id FROM attachments WHERE durable=1)",
@@ -266,7 +272,8 @@ impl History {
     }
 
     pub async fn expire_before(&self, cutoff_ms: i64) -> Result<u64> {
-        let result=sqlx::query("DELETE FROM messages WHERE id IN (
+        let result = sqlx::query(
+            "DELETE FROM messages WHERE id IN (
             SELECT id FROM message_details WHERE sent_at<? AND status IS NOT 'pending'
             AND (stage IS NULL OR stage NOT IN ('waiting','transferring','queued'))
             AND NOT EXISTS(SELECT 1 FROM room_text_jobs j WHERE j.message_id=message_details.id
@@ -274,8 +281,13 @@ impl History {
             AND NOT EXISTS(SELECT 1 FROM group_jobs j JOIN group_sources s USING(message_id)
                 WHERE j.message_id=message_details.id AND (j.state IN ('queued','claimed','pending')
                 OR (j.state IN ('offline','interrupted') AND s.auto_until>unixepoch())))
-            AND NOT EXISTS(SELECT 1 FROM json_each(details,'$.deliveries') WHERE json_extract(value,'$.status')='pending')
-        )").bind(cutoff_ms).execute(&self.0).await?;
+            AND NOT EXISTS(SELECT 1 FROM message_deliveries d
+                WHERE d.message_id=message_details.id AND d.status='pending')
+        )",
+        )
+        .bind(cutoff_ms)
+        .execute(&self.0)
+        .await?;
         Ok(result.rows_affected())
     }
 }

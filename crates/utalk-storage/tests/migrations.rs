@@ -577,6 +577,9 @@ async fn fixtures_upgrade_to_the_fresh_schema_and_keep_their_data() {
         for (table, n) in &before {
             assert_eq!(count(&path, table).await, *n, "{name}: rows of {table}");
         }
+        // Receipts and mentions moved out of the details JSON.
+        assert_eq!(count(&path, "message_deliveries").await, 5);
+        assert_eq!(count(&path, "message_mentions").await, 2);
         // The first table rebuild copied the baseline database aside.
         let backup = schema::backup_path(&path, 2);
         assert_eq!(cookie(&backup).await.0, 1, "{name}: backup is the baseline");

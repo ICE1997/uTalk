@@ -93,7 +93,11 @@ impl History {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("UPDATE message_context SET recalled=1, details=CASE WHEN details IS NOT NULL THEN json_set(details,'$.reply',null,'$.mentions',json('[]')) END WHERE id=?").bind(id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE message_context SET recalled=1, details=CASE WHEN details IS NOT NULL THEN json_set(details,'$.reply',null) END WHERE id=?").bind(id).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM message_mentions WHERE message_id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("DELETE FROM replies WHERE id=?")
                 .bind(id)
                 .execute(&mut *tx)
