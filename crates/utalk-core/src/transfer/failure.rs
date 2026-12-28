@@ -35,6 +35,10 @@ pub(super) fn display_message(failure: TransferFailure, error: &io::Error) -> St
         TransferFailure::StorageFull => "磁盘空间不足，请释放空间或更换接收目录后重试".into(),
         TransferFailure::PermissionDenied => "无法读写文件，请检查权限或文件占用".into(),
         TransferFailure::NotFound => "文件或目录不存在，请核对原路径".into(),
+        TransferFailure::Disconnected if crate::net_errors::local_network_blocked(error) => {
+            "无法连接对方。如果对方在线，请在“系统设置 → 隐私与安全性 → 本地网络”中允许 uTalk，然后重试"
+                .into()
+        }
         TransferFailure::Disconnected => "连接已中断，请等待对方上线后重试".into(),
         TransferFailure::TimedOut => "传输超时，请检查网络和限速设置".into(),
         TransferFailure::SourceChanged | TransferFailure::Other => error.to_string(),
@@ -90,5 +94,20 @@ mod tests {
             assert_eq!(classify(&error), expected);
             assert!(display_message(expected, &error).contains(message));
         }
+    }
+
+    #[test]
+    fn unreachable_peer_points_to_local_network_access_on_macos() {
+        let error = io::Error::from(io::ErrorKind::HostUnreachable);
+        let failure = classify(&error);
+        assert_eq!(failure, TransferFailure::Disconnected);
+        let text = display_message(failure, &error);
+        assert_eq!(
+            cfg!(target_os = "macos"),
+            text.contains("本地网络"),
+            "{text}"
+        );
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        assert!(!display_message(classify(&reset), &reset).contains("本地网络"));
     }
 }

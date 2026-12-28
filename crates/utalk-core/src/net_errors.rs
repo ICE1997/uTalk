@@ -61,6 +61,13 @@ pub(crate) fn is_disconnect(e: &io::Error) -> bool {
     ) || transient(e)
 }
 
+/// macOS refuses an app's outgoing LAN connections with EHOSTUNREACH until
+/// the user allows Local Network access, while the same address answers from
+/// Terminal. Elsewhere this error only means a real routing problem.
+pub(crate) fn local_network_blocked(e: &io::Error) -> bool {
+    cfg!(target_os = "macos") && e.kind() == io::ErrorKind::HostUnreachable
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
