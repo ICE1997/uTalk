@@ -28,9 +28,18 @@ pub(super) async fn retry_room_text(
     members: Vec<String>,
 ) -> Result<usize, String> {
     let h = node(&state).await?;
-    room_text::retry(&db, &h, &key, id, &members, &|n| publish(&app, n), &|key| {
-        let _ = app.emit("utalk-outbox", key);
-    })
+    room_text::retry(
+        &tauri::Manager::state::<utalk_service::Handoffs>(&app),
+        &db,
+        &h,
+        &key,
+        id,
+        &members,
+        &|n| publish(&app, n),
+        &|key| {
+            let _ = app.emit("utalk-outbox", key);
+        },
+    )
     .await
     .map_err(err)
 }

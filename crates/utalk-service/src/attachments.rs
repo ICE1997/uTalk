@@ -174,9 +174,13 @@ impl Selection<'_> {
     }
 }
 
-async fn online_turn(db: &History, peer: &Peer) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+async fn online_turn(
+    handoffs: &crate::Handoffs,
+    db: &History,
+    peer: &Peer,
+) -> Result<tokio::sync::OwnedMutexGuard<()>> {
     let key = utalk_storage::journal::peer_key(peer)?;
-    crate::outbox::immediate_turn(db, &key).await
+    crate::outbox::immediate_turn(handoffs, db, &key).await
 }
 
 pub fn previewable(name: &str, clipboard: bool, size: u64) -> bool {
@@ -258,6 +262,7 @@ fn modified(meta: &std::fs::Metadata) -> Result<u64> {
 }
 
 pub async fn forward(
+    handoffs: &crate::Handoffs,
     db: &History,
     handle: &Handle,
     key: &str,
@@ -266,7 +271,7 @@ pub async fn forward(
     room: Option<&RoomTarget>,
 ) -> Result<()> {
     let _turn = if room.is_none() {
-        Some(online_turn(db, peer).await?)
+        Some(online_turn(handoffs, db, peer).await?)
     } else {
         None
     };
@@ -297,6 +302,7 @@ pub async fn forward(
 }
 
 pub async fn retry(
+    handoffs: &crate::Handoffs,
     db: &History,
     handle: &Handle,
     key: &str,
@@ -305,7 +311,7 @@ pub async fn retry(
 ) -> Result<()> {
     // Both single and batch retries arrive here. Echo uses its stable local
     // conversation key, not the temporary network identity of this session.
-    let _turn = crate::outbox::immediate_turn(db, key).await?;
+    let _turn = crate::outbox::immediate_turn(handoffs, db, key).await?;
     let item = db.transfer(uid).await?;
     let (original, mut peer) = db.transfer_peer(uid).await?;
     if key.starts_with("nwt:") && item.addr != peer.addr {

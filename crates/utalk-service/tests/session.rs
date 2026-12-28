@@ -88,6 +88,7 @@ async fn session(db: &History, target: &Handle, sink: Recorder) -> Session {
         bot: String::new(),
         echo: None,
         publish_card: false,
+        handoffs: Default::default(),
     };
     Session::start(options, db.clone(), Quiet, sink)
         .await
@@ -151,6 +152,7 @@ async fn a_failed_start_stops_the_echo_engine() {
             ready,
         }),
         publish_card: false,
+        handoffs: Default::default(),
     };
     assert!(
         Session::start(options, db.clone(), Quiet, ())

@@ -156,6 +156,8 @@ struct Live {
 
 struct Store {
     db: History,
+    /// Shared with the desktop so MCP and desktop sends take the same turns.
+    handoffs: utalk_service::Handoffs,
     access: Box<dyn Fn() -> Option<(u64, Policy)> + Send + Sync>,
     seal: Box<dyn Seal>,
     /// Fingerprint of the local echo identity.

@@ -5,7 +5,7 @@
 //! the engine → writer channel is unbounded: a bounded channel would either
 //! block the actor (stalling every socket) or drop events that the journal
 //! must persist. [`Session::backlog`] reports how far the writer lags behind.
-use crate::{Delivery, Error, Events, Result, Roster};
+use crate::{Delivery, Error, Events, Handoffs, Result, Roster};
 use std::{
     future::Future,
     net::SocketAddrV4,
@@ -102,6 +102,8 @@ pub struct Options {
     pub echo: Option<Echo>,
     /// Announce the stored status, signature and photo.
     pub publish_card: bool,
+    /// The profile's handoff locks, shared with work outside the session.
+    pub handoffs: Handoffs,
 }
 
 /// Events queued between the engine and the writer.
@@ -144,6 +146,7 @@ impl Session {
             bot,
             echo,
             publish_card,
+            handoffs,
         } = options;
         let roster = Roster::from(&book);
         if let Some(echo) = &echo {
@@ -186,7 +189,7 @@ impl Session {
             echo.handle
         });
         let journal = Journal::new(history.clone(), echo.as_ref().map(Handle::addr));
-        let delivery = Delivery::start(history, node.clone(), bot, roster, events);
+        let delivery = Delivery::start(history, node.clone(), bot, roster, handoffs, events);
         let writer = tokio::spawn(write_events(
             node.clone(),
             journal,

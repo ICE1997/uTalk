@@ -130,6 +130,7 @@ pub async fn reply_message(
 
 #[tauri::command]
 pub async fn forward_file(
+    handoffs: State<'_, utalk_service::Handoffs>,
     state: State<'_, Connection>,
     db: State<'_, History>,
     key: String,
@@ -138,7 +139,7 @@ pub async fn forward_file(
     room: Option<crate::rooms::Target>,
 ) -> Result<(), String> {
     let handle = node(&state).await?;
-    attachments::forward(&db, &handle, &key, id, &peer, room.as_ref())
+    attachments::forward(&handoffs, &db, &handle, &key, id, &peer, room.as_ref())
         .await
         .map_err(err)
 }

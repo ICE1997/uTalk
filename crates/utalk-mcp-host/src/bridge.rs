@@ -73,6 +73,8 @@ const MCP_EXE: &str = "utalk-mcp";
 /// What the desktop provides when it opens the bridge.
 pub struct Setup {
     pub db: History,
+    /// The profile's handoff locks, shared with desktop sends and sessions.
+    pub handoffs: utalk_service::Handoffs,
     /// The current lock epoch and effective policy, or `None` while locked.
     pub access: Box<dyn Fn() -> Option<(u64, Policy)> + Send + Sync>,
     /// Protects `mcp.dat` for the current OS user.
@@ -102,6 +104,7 @@ impl Bridge {
     ) -> Self {
         let setup = Setup {
             db,
+            handoffs: Default::default(),
             access: Box::new(access),
             seal: Box::new(super::desktop::TestSeal),
             bot: String::new(),
@@ -113,6 +116,7 @@ impl Bridge {
     pub fn with_adapter(dir: &Path, exe: PathBuf, setup: Setup) -> Self {
         let Setup {
             db,
+            handoffs,
             access,
             seal,
             bot,
@@ -121,6 +125,7 @@ impl Bridge {
         let bridge = Self {
             store: Arc::new(Store {
                 db,
+                handoffs,
                 access,
                 seal,
                 bot,

@@ -1,7 +1,7 @@
 //! User-confirmed broadcasts and forwards share direct ordering. Decide whether
 //! to persist before the first handoff. Never replay an ambiguous live send.
 use super::{Route, Selection, completed, modified};
-use crate::{Error, Result, outbox, routing::DirectText};
+use crate::{Error, Result, routing::DirectText};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
@@ -20,6 +20,7 @@ pub struct Destination {
 
 pub struct Dispatch<'a> {
     pub db: &'a History,
+    pub handoffs: &'a crate::Handoffs,
     pub handle: Option<&'a Handle>,
     pub authorize: &'a (dyn Fn(&str, &Peer) -> Result<()> + Sync),
 }
@@ -93,11 +94,13 @@ impl Broadcast {
     pub async fn submit(
         self,
         db: &History,
+        handoffs: &crate::Handoffs,
         handle: &Handle,
         files: &[Selection<'_>],
     ) -> Vec<Report> {
         let dispatch = Dispatch {
             db,
+            handoffs,
             handle: Some(handle),
             authorize: &|_, _| Ok(()),
         };
@@ -138,7 +141,7 @@ impl Broadcast {
         cache: &OnceCell<Vec<Entry>>,
     ) -> Result<Report> {
         let key = peer_key(peer)?;
-        let _turn = outbox::sequence(&key).await;
+        let _turn = ctx.handoffs.direct(&key).await;
         if let Some(target) = target {
             if ctx.deferred(peer, target).await? {
                 let entries = cache.get_or_try_init(|| self.snapshots(files)).await?;
@@ -235,7 +238,7 @@ impl ForwardPlan {
         {
             return Err(Error::Invalid("请重新选择转发内容"));
         }
-        let _turn = outbox::sequence(key).await;
+        let _turn = ctx.handoffs.direct(key).await;
         let queued = ctx.deferred(&self.peer, &self.target).await?;
         let mut errors = Vec::with_capacity(self.items.len());
         if queued {

@@ -15,6 +15,7 @@ pub(super) async fn retry_group_batch(
 ) -> Result<usize, String> {
     let h = node(&state).await?;
     group_jobs::retry_batch(
+        &tauri::Manager::state::<utalk_service::Handoffs>(&app),
         &db,
         &h,
         &uid,

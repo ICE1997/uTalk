@@ -162,7 +162,7 @@ pub(crate) async fn enqueue_files(
     schedule: Schedule,
 ) -> Result<(), String> {
     check_recipient(&app.state::<Vault>(), &key, &peer)?;
-    let _turn = utalk_service::outbox::sequence(&key).await;
+    let _turn = app.state::<utalk_service::Handoffs>().direct(&key).await;
     let mut choices = pool.0.lock().await;
     let files = selected(&choices, &tokens).map_err(|e| e.to_string())?;
     let ids = db
@@ -208,7 +208,7 @@ pub(crate) async fn enqueue_text(
     schedule: Option<Schedule>,
 ) -> Result<(), String> {
     check_recipient(&app.state::<Vault>(), &key, &peer)?;
-    let _turn = utalk_service::outbox::sequence(&key).await;
+    let _turn = app.state::<utalk_service::Handoffs>().direct(&key).await;
     let schedule = schedule.unwrap_or_default();
     db.schedule_text(&key, &peer, &text, schedule)
         .await

@@ -335,9 +335,15 @@ pub(crate) async fn verify_batch(
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            if crate::files::retry_file(app.state(), db.clone(), "other".into(), failed.uid.clone())
-                .await
-                .is_ok()
+            if crate::files::retry_file(
+                app.state(),
+                db.clone(),
+                "other".into(),
+                failed.uid.clone(),
+                app.state(),
+            )
+            .await
+            .is_ok()
             {
                 return Err("wrong recipient accepted".into());
             }
@@ -346,6 +352,7 @@ pub(crate) async fn verify_batch(
                 db.clone(),
                 original.key.clone(),
                 failed.uid.clone(),
+                app.state(),
             )
             .await?;
             loop {
@@ -364,9 +371,15 @@ pub(crate) async fn verify_batch(
                 tokio::time::sleep(std::time::Duration::from_millis(30)).await;
             }
             std::fs::write(failed.path.unwrap(), b"changed").map_err(|e| e.to_string())?;
-            if crate::files::retry_file(app.state(), db.clone(), original.key.clone(), failed.uid)
-                .await
-                .is_ok()
+            if crate::files::retry_file(
+                app.state(),
+                db.clone(),
+                original.key.clone(),
+                failed.uid,
+                app.state(),
+            )
+            .await
+            .is_ok()
             {
                 return Err("modified file was retried".into());
             }

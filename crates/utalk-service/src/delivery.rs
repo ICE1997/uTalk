@@ -24,6 +24,7 @@ pub trait Events: Send + Sync + 'static {
 
 pub(crate) struct Context {
     pub db: History,
+    pub handoffs: crate::Handoffs,
     pub handle: Handle,
     pub events: Box<dyn Events>,
     pub bot: String,
@@ -79,10 +80,12 @@ impl Delivery {
         handle: Handle,
         bot: String,
         roster: Roster,
+        handoffs: crate::Handoffs,
         events: impl Events,
     ) -> Self {
         let context = Arc::new(Context {
             db,
+            handoffs,
             handle,
             events: Box::new(events),
             bot,
@@ -103,6 +106,11 @@ impl Delivery {
             }),
             context,
         }))
+    }
+
+    /// The handoff locks this dispatcher shares with work outside it.
+    pub fn handoffs(&self) -> &crate::Handoffs {
+        &self.0.context.handoffs
     }
 
     /// Called in journal order. Never waits for disk, an actor or a network response.
@@ -195,8 +203,8 @@ impl Delivery {
     ) -> Result<()> {
         use crate::{compose::ReplyAccess, routing::DirectText};
         use utalk_storage::outbox::Entry;
-        let _turn = outbox::sequence(key).await;
         let ctx = &self.0.context;
+        let _turn = ctx.handoffs.direct(key).await;
         ctx.authorize(key, peer)?;
         if ctx.db.has_pending(key).await? {
             if !allow_queue {

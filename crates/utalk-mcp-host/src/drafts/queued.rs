@@ -5,7 +5,6 @@ use super::{PENDING, Status, recipient};
 use crate::{DENIED, Live, Store, now};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use utalk_core::Peer;
-use utalk_service::outbox::sequence;
 
 pub(super) const TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -38,7 +37,7 @@ impl Store {
         if key.starts_with("room:") {
             return self.submit(id, None, epoch, version).await;
         }
-        let _turn = sequence(&key).await;
+        let _turn = self.handoffs.direct(&key).await;
         if deferred
             || self
                 .db
@@ -197,7 +196,7 @@ impl Store {
                 self.advance_queue(&key).await;
                 continue;
             };
-            let turn = sequence(&key).await;
+            let turn = self.handoffs.direct(&key).await;
             let Ok(Some((row, text))) = self.db.claim_mcp_text(&key, &p, &id).await else {
                 continue;
             };

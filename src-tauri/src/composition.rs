@@ -320,7 +320,11 @@ async fn submit_request(
     defer: bool,
 ) -> Result<Report, String> {
     let _turn = if draft.room.is_none() {
-        Some(utalk_service::outbox::sequence(&draft.key).await)
+        Some(
+            tauri::Manager::state::<utalk_service::Handoffs>(&app)
+                .direct(&draft.key)
+                .await,
+        )
     } else {
         None
     };

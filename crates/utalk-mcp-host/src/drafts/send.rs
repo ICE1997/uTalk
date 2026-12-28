@@ -44,6 +44,7 @@ impl Dispatch<'_> {
     }
     async fn retry_files(&self, card: &str) -> Result<(), String> {
         let result = group_jobs::retry_batch(
+            &self.owner.handoffs,
             &self.owner.db,
             self.handle,
             card,

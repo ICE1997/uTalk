@@ -20,6 +20,8 @@ pub mod outgoing;
 #[cfg(feature = "history")]
 mod queue;
 #[cfg(feature = "history")]
+pub use queue::Handoffs;
+#[cfg(feature = "history")]
 pub mod recall;
 #[cfg(feature = "history")]
 pub mod room_text;

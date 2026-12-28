@@ -81,6 +81,7 @@ pub(super) async fn start_session(
         bot: vault.bot.fingerprint(),
         echo,
         publish_card: !local,
+        handoffs: app.state::<utalk_service::Handoffs>().inner().clone(),
     };
     let sink = (events::Ui::new(app.clone()), events::Mcp(app.clone()));
     Session::start(options, history, outbox::Desktop(app.clone()), sink)

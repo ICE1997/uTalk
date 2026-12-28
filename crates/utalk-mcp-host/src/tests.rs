@@ -496,6 +496,7 @@ pub(super) fn installed(dir: &std::path::Path, db: History) -> Bridge {
         dir,
         crate::Setup {
             db,
+            handoffs: Default::default(),
             access: Box::new(|| Some((0, Policy::default()))),
             seal: Box::new(TestSeal),
             bot: String::new(),

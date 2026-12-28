@@ -26,6 +26,7 @@ async fn finish_claim(
 type Validation = std::result::Result<GroupPlan, FileSnapshot>;
 
 async fn dispatch(
+    handoffs: &crate::Handoffs,
     db: &History,
     h: &Handle,
     job: Job,
@@ -33,8 +34,8 @@ async fn dispatch(
     trigger: Trigger,
     notify: &impl Fn(Notice),
 ) -> Result<()> {
-    let _room = Handoff::Room(format!("room:{}", job.target.room))
-        .lock()
+    let _room = handoffs
+        .lock(Handoff::Room(format!("room:{}", job.target.room)))
         .await;
     let run = Attempt {
         db,
@@ -245,6 +246,7 @@ impl RetryReport {
 }
 
 pub async fn retry_batch(
+    handoffs: &crate::Handoffs,
     db: &History,
     handle: &Handle,
     card: &str,
@@ -264,7 +266,17 @@ pub async fn retry_batch(
             continue;
         }
         let uid = job.target.uid.clone();
-        match dispatch(db, handle, job, &mut prepared, Trigger::Batch, notify).await {
+        match dispatch(
+            handoffs,
+            db,
+            handle,
+            job,
+            &mut prepared,
+            Trigger::Batch,
+            notify,
+        )
+        .await
+        {
             Ok(()) => {
                 report.started.insert(uid);
             }
@@ -276,6 +288,7 @@ pub async fn retry_batch(
 
 /// Look up original attachment paths, room and tickets only in the journal.
 pub async fn retry_file(
+    handoffs: &crate::Handoffs,
     db: &History,
     handle: &Handle,
     uid: &str,
@@ -304,7 +317,7 @@ pub async fn retry_file(
                 .await?
                 .pop()
                 .ok_or(Error::Invalid("原任务已失效或正在处理，请核对群成员"))?;
-            return dispatch(db, handle, job, &mut None, trigger, notify).await;
+            return dispatch(handoffs, db, handle, job, &mut None, trigger, notify).await;
         }
         item.uid = recipient;
     } else if recipient.is_some() {

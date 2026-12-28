@@ -106,6 +106,7 @@ fn main() {
         )
         .manage(tray::Tray::default())
         .manage(Connection::default())
+        .manage(utalk_service::Handoffs::default())
         .manage(selection::DropSlot::default())
         .manage(outbox::Choices::default())
         .on_window_event(|window, event| {
@@ -121,7 +122,12 @@ fn main() {
                 }
             };
             app.manage(tauri::async_runtime::block_on(async {
-                mcp::open(&dir, db.clone(), &vault)
+                mcp::open(
+                    &dir,
+                    db.clone(),
+                    &vault,
+                    app.state::<utalk_service::Handoffs>().inner().clone(),
+                )
             }));
             app.manage(vault);
             app.manage(db);

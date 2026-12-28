@@ -73,11 +73,17 @@ fn resolve(key: &str, message: Message, now: i64) -> Result<Target> {
     })
 }
 
-pub async fn recall(db: &History, handle: &Handle, key: &str, id: i64) -> Result<()> {
+pub async fn recall(
+    handoffs: &crate::Handoffs,
+    db: &History,
+    handle: &Handle,
+    key: &str,
+    id: i64,
+) -> Result<()> {
     // A retry can have reached the actor before its receipt was journaled.
     // Hold this guard through both handoff and invalidation of later retries.
     let _guard = if key.starts_with("room:") {
-        let guard = room_text::handoff(id).await;
+        let guard = room_text::handoff(handoffs, id).await;
         if db.room_text_submitting(id).await? {
             return Err(Error::Submitting);
         }

@@ -56,7 +56,7 @@ pub(crate) async fn run(ctx: Arc<Context>, key: String, batch: Batch) {
     // release it. Wait before the query, or the online wakeup could miss it.
     let _room = tokio::select! {
         _ = ctx.cancelled() => None,
-        guard = Handoff::Room(key.clone()).lock() => Some(guard),
+        guard = ctx.handoffs.lock(Handoff::Room(key.clone())) => Some(guard),
     };
     if batch.texts.requested() && !ctx.stopping() {
         room_text::scan(&ctx, &key, &batch.texts).await;
@@ -340,9 +340,16 @@ mod tests {
             Identity::generate().unwrap(),
         )
         .await;
-        let delivery = Delivery::start(db, handle.clone(), String::new(), Roster::default(), Local);
+        let delivery = Delivery::start(
+            db,
+            handle.clone(),
+            String::new(),
+            Roster::default(),
+            Default::default(),
+            Local,
+        );
         let seat = seat("blocked", "alice");
-        let held = Handoff::Room(seat.key()).lock().await;
+        let held = delivery.handoffs().lock(Handoff::Room(seat.key())).await;
         delivery.observe_mut(&mut Notice::Room { seat });
         assert!(
             timeout(Duration::from_millis(15), delivery.idle())

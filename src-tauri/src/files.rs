@@ -138,13 +138,14 @@ pub(crate) async fn retry_file(
     db: State<'_, History>,
     key: String,
     uid: String,
+    handoffs: State<'_, utalk_service::Handoffs>,
 ) -> Result<(), String> {
     let (handle, echo) = {
         let slot = state.lock().await;
         let s = slot.session.as_ref().ok_or("未连接")?;
         (s.node().clone(), s.echo().map(utalk_core::Handle::addr))
     };
-    attachments::retry(&db, &handle, &key, &uid, echo)
+    attachments::retry(&handoffs, &db, &handle, &key, &uid, echo)
         .await
         .map_err(error)
 }
@@ -315,6 +316,7 @@ pub(crate) async fn retry_group_file(
 ) -> Result<(), String> {
     let handle = node(&state).await?;
     utalk_service::group_jobs::retry_file(
+        &app.state::<utalk_service::Handoffs>(),
         &db,
         &handle,
         &uid,

@@ -24,7 +24,7 @@ impl Seal for Protection {
     }
 }
 
-pub fn open(dir: &Path, db: History, vault: &Vault) -> Bridge {
+pub fn open(dir: &Path, db: History, vault: &Vault, handoffs: utalk_service::Handoffs) -> Bridge {
     let relocate = std::env::current_exe()
         .is_ok_and(|exe| settings::temporary_location(&exe))
         .then_some(settings::MOVE_FIRST);
@@ -32,6 +32,7 @@ pub fn open(dir: &Path, db: History, vault: &Vault) -> Bridge {
         dir,
         Setup {
             db,
+            handoffs,
             access: Box::new(vault.mcp_access()),
             seal: Box::new(Protection),
             bot: vault.bot.fingerprint(),
