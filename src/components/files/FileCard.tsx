@@ -9,7 +9,12 @@ import { ImagePreview, isImage } from "@/components/shared/ImagePreview";
 import { formatSize } from "@/lib/fileSize";
 
 import { RetryFile } from "./RetryFile";
-import { canReceiveAgain, fileKind, fileStatus } from "./fileStatus";
+import {
+  canContinue,
+  canReceiveAgain,
+  fileKind,
+  fileStatus,
+} from "./fileStatus";
 import { useFileCommand } from "./useFileCommand";
 import { AcceptFile } from "./AcceptFile";
 import { FileHints, FileProgress } from "./FileNotes";
@@ -121,7 +126,11 @@ export function FileCard({
             disabled={busy}
             onClick={() => run("retry_group_file")}
           >
-            {stage === "completed" ? "再次接收" : "重试接收"}
+            {stage === "completed"
+              ? "再次接收"
+              : canContinue(item)
+                ? "继续"
+                : "重试接收"}
           </Button>
         )}
         {!thread.startsWith("room:") && canReceiveAgain(item) && (

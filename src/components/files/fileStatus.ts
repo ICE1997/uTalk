@@ -48,6 +48,17 @@ export function fileStatus(item: Transfer) {
   return { label, imageConfirmed, unconfirmedGroupImage };
 }
 
+/** An interrupted incoming group card that knows where its checkpoint is.
+ * 继续 receives into that directory again (Transfer::continue_dir). */
+export function canContinue(item: Transfer) {
+  return (
+    !item.outgoing &&
+    !!item.group_share?.resume_dir &&
+    (item.retained ?? 0) > 0 &&
+    (item.stage === "failed" || item.stage === "cancelled")
+  );
+}
+
 /** A failed incoming 内网通 image the card can receive again by itself. */
 export function canReceiveAgain(item: Transfer) {
   return (

@@ -293,6 +293,20 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
     },
   );
   await page.keyboard.press("Escape");
+  await page.evaluate(() => window.roomIncoming());
+  const resumable = page.locator('.line[data-id="125"]');
+  await resumable.getByText("已保留 512 KB，可继续").waitFor();
+  await resumable.getByRole("button", { name: "继续" }).click();
+  assert.deepEqual(
+    await page.evaluate(
+      () =>
+        window.calls.filter((c) => c.cmd === "retry_group_file").at(-1).args,
+    ),
+    { uid: "in-resume" },
+  );
+  const plain = page.locator('.line[data-id="126"]');
+  await plain.getByText(/已保留 512 KB，重试接收时选原目录可续传/).waitFor();
+  await plain.getByRole("button", { name: "重试接收" }).waitFor();
   await click("群成员与管理");
   await dialog.getByText(/2 人在线/).waitFor();
   await shot("native-group-panel");
