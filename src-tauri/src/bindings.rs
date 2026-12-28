@@ -24,6 +24,7 @@ fn export_bindings() {
     export::<crate::error::CommandError>(&cfg);
     export::<crate::security::Info>(&cfg);
     export::<crate::network::Info>(&cfg);
+    export::<crate::faces::Faces>(&cfg);
     export::<utalk_storage::journal::Notice>(&cfg);
     export::<utalk_domain::Thread>(&cfg);
     export::<utalk_domain::Page>(&cfg);

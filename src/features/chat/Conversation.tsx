@@ -1,4 +1,5 @@
 import { GroupRoster } from "@/features/groups/GroupRoster";
+import { FaceText } from "@/components/shared/FaceText";
 import { useQueuedItems } from "@/hooks/useQueuedItems";
 import { ArrowDown } from "lucide-react";
 import { SelectionBar } from "./ChatActions";
@@ -141,7 +142,7 @@ export function Conversation({
               </DialogHeader>
               <blockquote className="max-h-[30dvh] overflow-auto rounded-lg bg-muted p-3 whitespace-pre-wrap wrap-anywhere">
                 {retry.quote && "> " + retry.quote.excerpt + "\n"}
-                {retry.text}
+                <FaceText text={retry.text} />
               </blockquote>
               <DialogFooter>
                 <Button

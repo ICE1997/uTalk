@@ -1,4 +1,5 @@
 import { messageApi, type SearchHit } from "@/api/messages";
+import { flattenFaces } from "@/lib/faces";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
@@ -180,7 +181,7 @@ function Results({
                 </small>
                 <span className="block truncate">
                   {i < 0 ? (
-                    m.text
+                    flattenFaces(m.text)
                   ) : (
                     <>
                       {i > 18 ? "…" : ""}

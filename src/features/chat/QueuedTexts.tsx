@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { flattenFaces } from "@/lib/faces";
 import {
   CircleAlert,
   Clock,
@@ -57,7 +58,7 @@ function ReplyPreview({ item }: { item: Item }) {
   // 引用可能不在当前页。不要查其它会话，也不要在原消息撤回后回显旧摘录。
   const text =
     original && !original.recalled && item.state !== "changed"
-      ? original.transfer?.file.name || original.text
+      ? original.transfer?.file.name || flattenFaces(original.text)
       : "";
   return (
     <span className="queue-quote" aria-label="引用消息">

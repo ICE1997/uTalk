@@ -216,7 +216,13 @@ async fn isolation_revoke_reopen_and_remove_grants_before_restore() {
         })
     };
     let bridge = create();
-    let a = seed(&bridge, 4011, "小王", "排期确认").await;
+    let a = seed(
+        &bridge,
+        4011,
+        "小王",
+        "排期确认[表情:9192084c38f8edfb1579381efd8ad654]",
+    )
+    .await;
     let b = seed(&bridge, 4012, "小李", "排期保密").await;
     let c = seed(&bridge, 4013, "小周", "").await;
     assert_eq!(bridge.status()["enabled"], false);
@@ -266,7 +272,7 @@ async fn isolation_revoke_reopen_and_remove_grants_before_restore() {
         .await
         .unwrap();
     assert_eq!(hits["items"].as_array().unwrap().len(), 1);
-    assert_eq!(hits["items"][0]["text"], "排期确认");
+    assert_eq!(hits["items"][0]["text"], "排期确认[表情]");
     assert!(!hits.to_string().contains("127.0.0.1"));
     let reference = hits["items"][0]["reference"].as_str().unwrap();
     assert_eq!(bridge.store.locate(reference).await.unwrap()["key"], a);
@@ -319,7 +325,7 @@ async fn isolation_revoke_reopen_and_remove_grants_before_restore() {
     )
     .await
     .unwrap();
-    assert_eq!(direct["items"][0]["text"], "排期确认");
+    assert_eq!(direct["items"][0]["text"], "排期确认[表情]");
     let updated = reopened
         .grant(Some(id.clone()), "test".into(), vec![b.clone()], 1, false)
         .await

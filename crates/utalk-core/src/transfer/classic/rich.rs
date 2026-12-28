@@ -95,7 +95,11 @@ impl Engine {
                 match p {
                     Prepared::Text(text, reply) => {
                         let body = reply.as_ref().map(|q| q.plain(&text));
-                        dt.push(serde_json::json!({"txt":{"t":"normal","v":body.as_ref().unwrap_or(&text)}}));
+                        if let serde_json::Value::Array(text) =
+                            codec::text_parts(body.as_ref().unwrap_or(&text))
+                        {
+                            dt.extend(text);
+                        }
                         events.push(if let Some(quote) = reply {
                             Event::Reply {
                                 addr,

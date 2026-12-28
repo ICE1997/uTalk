@@ -2,6 +2,7 @@
 mod card;
 mod delivery;
 mod event;
+pub mod faces;
 pub mod folder;
 mod group;
 mod settings;

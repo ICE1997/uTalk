@@ -278,6 +278,11 @@ impl Store {
                 self.current_transfer(&scope.key, id.parse().map_err(|_| STORAGE)?, item)
                     .await?;
             }
+            if let Some(text) = item["text"].as_str()
+                && utalk_domain::faces::contains(text)
+            {
+                item["text"] = json!(utalk_domain::faces::flatten(text));
+            }
             item["reference"] = json!(reference);
             item["conversation_id"] = json!(scope.id);
             item["name"] = json!(person.name);

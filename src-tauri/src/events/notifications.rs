@@ -55,8 +55,7 @@ pub(super) async fn incoming(
     let muted = continuation || app.state::<History>().is_muted(key).await.unwrap_or(true);
     let preview = (!muted && app.state::<security::Vault>().preview() && !message.text.is_empty())
         .then(|| {
-            message
-                .text
+            utalk_domain::faces::flatten(&message.text)
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")

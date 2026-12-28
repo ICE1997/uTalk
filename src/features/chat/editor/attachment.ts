@@ -3,20 +3,79 @@ import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Block, Media } from "@/stores/drafts";
 import { formatSize } from "@/lib/fileSize";
+import { FACE_FALLBACK, faceToken, splitFaces } from "@/lib/faces";
+import { faceImage, faceName } from "@/stores/faces";
 
-/** The draft blocks a document holds, in order. */
+/** The draft blocks a document holds, in order. Faces join the text. */
 export function parts(doc: PMNode) {
   const list: Block[] = [];
-  doc.forEach((n) =>
-    list.push(n.isText ? { kind: "text", text: n.text! } : n.attrs.media),
-  );
+  doc.forEach((n) => {
+    const text = n.isText
+      ? n.text!
+      : n.type.name === "face"
+        ? faceToken(n.attrs.digest)
+        : null;
+    if (text === null) return void list.push(n.attrs.media);
+    const last = list.at(-1);
+    if (last?.kind === "text")
+      list[list.length - 1] = { ...last, text: last.text + text };
+    else list.push({ kind: "text", text });
+  });
   return list;
 }
-export function content(part: Block): JSONContent {
-  return part.kind === "text"
-    ? { type: "text", text: part.text }
-    : { type: "attachment", attrs: { media: part } };
+/** Editor nodes for text that may hold face tokens. */
+export function textContent(text: string): JSONContent[] {
+  return splitFaces(text).map((p) =>
+    p.kind === "text"
+      ? { type: "text", text: p.text }
+      : { type: "face", attrs: { digest: p.digest } },
+  );
 }
+export function content(part: Block): JSONContent[] {
+  return part.kind === "text"
+    ? textContent(part.text)
+    : [{ type: "attachment", attrs: { media: part } }];
+}
+/** Plain text for a leaf node, as the clipboard carries it. */
+export function leafText(n: PMNode) {
+  return n.type.name === "face"
+    ? faceToken(n.attrs.digest)
+    : "[" + n.attrs.media.name + "]";
+}
+
+// A 内网通 built-in face. It joins the text as [表情:<md5>].
+export const Face = Node.create({
+  name: "face",
+  inline: true,
+  group: "inline",
+  atom: true,
+  selectable: true,
+  addAttributes: () => ({ digest: { default: "", rendered: false } }),
+  renderHTML: ({ node }) => ["span", {}, faceToken(node.attrs.digest)],
+  addNodeView() {
+    return ({ node }) => {
+      const digest: string = node.attrs.digest;
+      const name = faceName(digest);
+      const dom = document.createElement("span");
+      dom.className = "compose-face";
+      dom.contentEditable = "false";
+      dom.title = name ?? digest;
+      dom.textContent = name ? "[" + name + "]" : FACE_FALLBACK;
+      if (name)
+        faceImage(digest).then(
+          (url) => {
+            const img = document.createElement("img");
+            img.src = url;
+            img.alt = "[" + name + "]";
+            img.draggable = false;
+            dom.replaceChildren(img);
+          },
+          () => {},
+        );
+      return { dom, ignoreMutation: () => true };
+    };
+  },
+});
 
 // Clipboard HTML never carries local selection tokens or image bytes.
 export const Attachment = Node.create({

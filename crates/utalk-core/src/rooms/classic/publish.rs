@@ -7,7 +7,7 @@ use crate::rooms::{
     Attachment, Delivery, Details, Inline, Member, Post, Room, Update, check, new_id,
 };
 use crate::{Addr, Engine, Error, Result, Transfer, transfer::GroupFile};
-use serde_json::{Value, json};
+use serde_json::Value;
 use utalk_protocol::valid_id;
 
 pub(super) enum Content {
@@ -286,7 +286,9 @@ impl Engine {
             let post = &row.post;
             let mut item = match &row.attachment {
                 None => {
-                    parts.push(json!({"txt":{"t":"normal","v":quoted_text(post)}}));
+                    if let Value::Array(text) = crate::nwt_codec::text_parts(&quoted_text(post)) {
+                        parts.extend(text);
+                    }
                     continue;
                 }
                 Some(Attachment::MemberFile(path)) if publication.direct() => {
@@ -322,7 +324,8 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Attachment, Inline, Post, Publication, Room, group, json, new_id};
+    use super::{Attachment, Inline, Post, Publication, Room, group, new_id};
+    use serde_json::json;
 
     async fn attachment(name: &str, image: bool) -> super::GroupFile {
         let dir = tempfile::tempdir().unwrap();

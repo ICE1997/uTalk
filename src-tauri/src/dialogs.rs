@@ -18,6 +18,7 @@ pub enum Picker {
     SkipSave(String),
     Backup,
     Restore,
+    Faces,
 }
 
 pub async fn pick(window: &tauri::Window, kind: Picker) -> CommandResult<Vec<PathBuf>> {
@@ -44,6 +45,7 @@ fn show(window: &tauri::Window, kind: Picker) -> CommandResult<Vec<PathBuf>> {
         Picker::AttachmentRoot => ("选择 MCP 授权目录", None),
         Picker::Restore => ("选择本机的 uTalk 备份", None),
         Picker::Files => ("选择要发送的文件", None),
+        Picker::Faces => ("选择内网通安装目录或 Emotion 文件夹", None),
     };
     let dialog = window.dialog().file().set_parent(window).set_title(title);
     let one = |path: Option<FilePath>| path.map(local).transpose().map(Vec::from_iter);
@@ -51,7 +53,9 @@ fn show(window: &tauri::Window, kind: Picker) -> CommandResult<Vec<PathBuf>> {
         _ if name.is_some() => one(dialog
             .set_file_name(name.unwrap_or_default())
             .blocking_save_file()),
-        Picker::Folder | Picker::AttachmentRoot => one(dialog.blocking_pick_folder()),
+        Picker::Folder | Picker::AttachmentRoot | Picker::Faces => {
+            one(dialog.blocking_pick_folder())
+        }
         Picker::Restore => one(dialog.blocking_pick_file()),
         _ => dialog
             .blocking_pick_files()

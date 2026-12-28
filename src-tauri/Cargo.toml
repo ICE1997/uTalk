@@ -26,6 +26,8 @@ utalk-core.workspace = true
 serde.workspace = true
 utalk-storage.workspace = true
 base64 = "0.22"
+md-5 = "0.10.6"
+roxmltree = "0.21"
 time = "0.3"
 tempfile = "3"
 uuid = {version = "1", features = ["v4"] }

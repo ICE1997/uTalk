@@ -704,6 +704,28 @@ export function desktop() {
         throw rejection("locked", "应用已锁定");
       const { key, change, id, text, filter } = args;
       switch (cmd) {
+        // Synthetic faces only: colored squares, never 内网通 artwork.
+        case "classic_faces":
+          return { faces: structuredClone(window.classicFaces ?? []) };
+        case "import_classic_faces":
+          if (!window.nextFaces) return null;
+          window.classicFaces = window.nextFaces;
+          return { faces: structuredClone(window.classicFaces) };
+        case "remove_classic_faces":
+          window.classicFaces = [];
+          return;
+        case "classic_face_image": {
+          const n = (window.classicFaces ?? []).findIndex(
+            (f) => f.image === args.digest || f.thumb === args.digest,
+          );
+          if (n < 0) throw rejection("notFound", "没有这个表情");
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 24;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = ["#d9a400", "#136c62", "#a33a3a"][n % 3];
+          ctx.fillRect(0, 0, 24, 24);
+          return canvas.toDataURL("image/png");
+        }
         case "mcp_pick_root":
           return window.nextRoot ?? null;
         case "mcp_sends":

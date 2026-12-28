@@ -1,4 +1,5 @@
 import { settingsApi, type Settings } from "@/api/settings";
+import { ClassicFaces } from "./ClassicFaces";
 import { preloadable } from "@/lib/preload";
 import { Suspense, useEffect, useState } from "react";
 import { SettingsNavigation, SettingsPage } from "./SettingsPage";
@@ -260,6 +261,7 @@ function AppearancePanel() {
           <div className="bubble">会议时间确定了吗？</div>
           <div className="bubble">明天上午十点见。</div>
         </div>
+        <ClassicFaces />
         {issue && (
           <p role="alert" className="file-error">
             {issue}

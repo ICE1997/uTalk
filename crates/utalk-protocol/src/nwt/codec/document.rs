@@ -169,7 +169,7 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
     let mut total = 0;
     let mut flush = |text: &mut String, output: &mut Vec<Part>| {
         if !text.trim().is_empty() {
-            total += text.chars().count();
+            total += utalk_domain::faces::visible_len(text);
             if total > MAX_TEXT || !valid_text(text) {
                 return None;
             }
@@ -214,11 +214,14 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
         }
         if let Some(img) = part.get("img") {
             // 3.4.3055 also knows "md5" (its built-in faces, referenced by
-            // digest and drawn from its own assets) and "p2p". uTalk has neither
-            // asset, so it keeps the message and names what was there.
+            // digest and drawn from its own assets) and "p2p". A face becomes
+            // an inline token the desktop draws from the imported library.
             match img["t"].as_str() {
                 Some("md5") => {
-                    text.push_str("[表情]");
+                    match img["v"].as_str().and_then(Face::parse) {
+                        Some(face) => text.push_str(&face.token()),
+                        None => text.push_str(utalk_domain::faces::FALLBACK),
+                    }
                     continue;
                 }
                 Some("p2p") => {

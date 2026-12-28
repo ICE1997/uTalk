@@ -15,7 +15,15 @@ import { Fragment } from "@tiptap/pm/model";
 import type { Seat } from "@/types/rooms";
 import type { Block, Media } from "@/stores/drafts";
 import { composeIntent } from "@/lib/composeIntent";
-import { Attachment, content, parts } from "./editor/attachment";
+import {
+  Attachment,
+  Face,
+  content,
+  leafText,
+  parts,
+  textContent,
+} from "./editor/attachment";
+import { hasFaces } from "@/lib/faces";
 import { candidates, type Options } from "./editor/suggestions";
 
 /**
@@ -91,7 +99,8 @@ export default function RichText(props: Props) {
       insert(value) {
         const e = editor.current;
         if (!e?.isEditable) return;
-        e.view.dispatch(e.state.tr.insertText(value).scrollIntoView());
+        if (hasFaces(value)) e.commands.insertContent(textContent(value));
+        else e.view.dispatch(e.state.tr.insertText(value).scrollIntoView());
         e.view.focus();
       },
       attach(items) {
@@ -129,9 +138,13 @@ export default function RichText(props: Props) {
         Document.extend({ content: "inline*", whitespace: "pre" }),
         Text,
         Attachment,
+        Face,
         UndoRedo.configure({ depth: 32 }),
       ],
-      content: { type: "doc", content: latest.current.initial.map(content) },
+      content: {
+        type: "doc",
+        content: latest.current.initial.flatMap(content),
+      },
       injectCSS: false,
       enableInputRules: false,
       enablePasteRules: false,
@@ -144,12 +157,7 @@ export default function RichText(props: Props) {
           spellcheck: "false",
         },
         clipboardTextSerializer: (s) =>
-          s.content.textBetween(
-            0,
-            s.content.size,
-            "\n",
-            (n) => "[" + n.attrs.media.name + "]",
-          ),
+          s.content.textBetween(0, s.content.size, "\n", leafText),
         handleDOMEvents: {
           // Chromium splits multiline insertText into block DOM mutations.
           // Our schema has only inline content, so preserve the original LF here.
@@ -197,7 +205,9 @@ export default function RichText(props: Props) {
             if (images.length || files) latest.current.paste(images, files);
             else {
               const text = data.getData("text/plain").replace(/\r\n?/g, "\n");
-              if (text)
+              if (text && hasFaces(text))
+                e.commands.insertContent(textContent(text));
+              else if (text)
                 view.dispatch(view.state.tr.insertText(text).scrollIntoView());
             }
             return true;

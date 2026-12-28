@@ -20,6 +20,8 @@ import { ImagePreview } from "@/components/shared/ImagePreview";
 import { type Message } from "@/types/session";
 import { useSession, useView } from "@/stores/session";
 import { FileCard } from "@/components/files/FileCard";
+import { FaceText } from "@/components/shared/FaceText";
+import { soleFace } from "@/lib/faces";
 
 const status = {
   sent: "已发送",
@@ -70,9 +72,11 @@ function MessageBubble({
   const index = query
     ? message.text.toLowerCase().indexOf(query.toLowerCase())
     : -1;
+  const sole = useMemo(() => soleFace(body), [body]);
   return (
     <div
       className="bubble"
+      data-face={sole ? true : undefined}
       onDoubleClick={(e) => {
         if (selected === null && !(e.target as Element).closest("button,a")) {
           window.getSelection()?.removeAllRanges();
@@ -100,15 +104,15 @@ function MessageBubble({
         <TranscriptCard data={transcript} />
       ) : index < 0 ? (
         folded ? (
-          preview + "…"
+          <FaceText text={preview + "…"} />
         ) : (
-          body
+          <FaceText text={body} large={!!sole} />
         )
       ) : (
         <>
-          {body.slice(0, index)}
+          <FaceText text={body.slice(0, index)} />
           <mark>{body.slice(index, index + query.length)}</mark>
-          {body.slice(index + query.length)}
+          <FaceText text={body.slice(index + query.length)} />
         </>
       )}
       {!transcript && preview !== body && (

@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { flattenFaces } from "@/lib/faces";
 import { BellOff, Monitor, Pin, Star } from "lucide-react";
 import { avatarTone } from "@/stores/appearance";
 import { groupStatus, joined } from "@/lib/rooms";
@@ -124,7 +125,7 @@ export const ContactSummary = memo(function ContactSummary({
           ) : recent && draft ? (
             <>
               <b className="text-primary">[草稿] </b>
-              {draft.text ||
+              {flattenFaces(draft.text) ||
                 (draft.parts || draft.missing ? "待发送附件" : "引用回复")}
             </>
           ) : recent && p.last ? (
@@ -134,7 +135,7 @@ export const ContactSummary = memo(function ContactSummary({
                 ? "我："
                 : p.last.details
                   ? p.last.details.author.nick + "："
-                  : "") + p.last.text
+                  : "") + flattenFaces(p.last.text)
           ) : (
             (p.online
               ? p.discovery_only || p.native_chat

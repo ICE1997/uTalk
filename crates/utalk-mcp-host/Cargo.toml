@@ -8,6 +8,7 @@ publish.workspace = true
 # sends. Runs inside the desktop process but never depends on its UI toolkit.
 [dependencies]
 utalk-core.workspace = true
+utalk-domain.workspace = true
 utalk-mcp-contract.workspace = true
 utalk-service = { workspace = true, features = ["history"] }
 utalk-storage.workspace = true
