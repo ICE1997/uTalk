@@ -70,7 +70,7 @@ test("统一设置六个分类和 MCP 子页共用固定布局，窄屏下只滚
   const pages = [
     ["个人资料", dialog.getByLabel("显示昵称")],
     ["外观与聊天", button("恢复默认外观")],
-    ["桌面与文件", dialog.getByText("文件接收目录")],
+    ["桌面与文件", dialog.getByText("接收目录", { exact: true })],
     ["网络与连接", dialog.getByRole("switch", { name: "广播发现" })],
     ["安全与隐私", button("隐私")],
     ["AI 与 MCP", button("新增客户端")],
@@ -181,7 +181,7 @@ test("外观主题跟随系统、字号与密度重启后保留", async (t) => {
   await click("紧凑");
   await shot("theme");
   await click("桌面与文件");
-  await dialog.getByText("文件接收目录").waitFor();
+  await dialog.getByText("接收目录", { exact: true }).waitFor();
   assert.equal(
     await dialog.getByRole("button", { name: /断点管理|临时文件/ }).count(),
     0,

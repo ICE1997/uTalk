@@ -178,10 +178,15 @@
 .profile-panel {
   gap: 1.15rem;
 }
-.preferences-content .download-setting > div {
-  flex-wrap: wrap;
+.preference-name {
+  font-size: 0.91rem;
+  font-weight: 500;
 }
-.preferences-content .download-setting p,
+.desktop-options .preference .preference-value {
+  display: block;
+  margin-top: 0.1rem;
+  overflow-wrap: anywhere;
+}
 .preferences-content .desktop-options small {
   font-size: 0.8rem;
   color: var(--color-muted-foreground);

@@ -173,30 +173,35 @@ function DownloadFolder() {
     }
   }
   return (
-    <section className="download-setting">
-      <div className="flex items-center gap-2">
-        <FolderDown className="size-4 text-primary" />
-        <strong className="mr-auto">文件接收目录</strong>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={pending || !isTauri()}
-          onClick={() => update("reset")}
-        >
-          恢复默认
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={pending || !isTauri()}
-          onClick={() => update("choose")}
-        >
-          更改目录
-        </Button>
+    <section className="desktop-options" aria-labelledby="receive-heading">
+      <h3 id="receive-heading">文件接收</h3>
+      <div className="preference">
+        <FolderDown aria-hidden />
+        <div>
+          <span className="preference-name">接收目录</span>
+          <small className="preference-value" title={directory}>
+            {directory}
+          </small>
+        </div>
+        <div className="flex gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={pending || !isTauri()}
+            onClick={() => update("reset")}
+          >
+            恢复默认
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending || !isTauri()}
+            onClick={() => update("choose")}
+          >
+            更改
+          </Button>
+        </div>
       </div>
-      <p className="hint wrap-anywhere mt-1" title={directory}>
-        {directory}
-      </p>
       <ActiveSend />
       {error && (
         <p className="file-error" role="alert">
