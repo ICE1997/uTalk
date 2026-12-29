@@ -60,6 +60,7 @@ test("会话增强：姓名拼音、首字母、设备和部门联合搜索，�
   await list.getByText("陈松").waitFor({ state: "hidden" });
   await list.getByText("林清").waitFor();
   await search.fill("chensong yf pc-b");
+  await list.getByText("林清").waitFor({ state: "hidden" });
   await list.getByText("陈松").waitFor();
   assert.equal(await list.locator(".person").count(), 1);
   await search.fill("chensong 设计");
@@ -196,8 +197,14 @@ test("会话增强：多部门共用滚动窗口，按部门和设备检索未�
   await list.getByTitle("总部 · 在线 0 人，共 1024 人").waitFor();
   assert.ok((await list.locator(".person").count()) < 50);
   await page.getByLabel("搜索联系人或 IP").fill("yf255 pc1023");
+  // The pinyin table loads on first use; the list settles once it has.
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('[aria-label="联系人列表"] .person').length ===
+      1,
+  );
   await list.getByText("成员1023").waitFor();
-  assert.equal(await list.locator(".person").count(), 1);
+  assert.equal(await list.getByText("未找到联系人").count(), 0);
 });
 
 test("手动标记未读、首条未读定位和全部已读", async (t) => {

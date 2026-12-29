@@ -55,15 +55,25 @@ function phonetic(item: Entry, romanize: Romanize, cache: Map<string, string>) {
   return item.phonetic;
 }
 
+type Pinyin = typeof import("pinyin-pro");
+// Loaded once on first use and shared by every search box.
+let pinyin: Pinyin | undefined;
+let loading: Promise<Pinyin> | undefined;
+/** Start loading the pinyin table, e.g. when a search box gets focus. */
+export function preloadPinyin() {
+  loading ??= import("pinyin-pro").then((lib) => (pinyin = lib));
+  return loading;
+}
+
 // 调用方先按协议、在线状态及授权范围确定候选人。仅会话列表允许匹配最近消息。
 export function useContactSearch(query: string, recent = false) {
-  const [module, load] = useState<typeof import("pinyin-pro")>();
+  const [module, load] = useState(pinyin);
   const term = fold(query.trim());
   const needsPinyin = /[a-z]/.test(term);
   useEffect(() => {
     if (!needsPinyin || module) return;
     let active = true;
-    void import("pinyin-pro").then((lib) => {
+    void preloadPinyin().then((lib) => {
       if (active) load(lib);
     });
     return () => {
@@ -89,10 +99,11 @@ export function useContactSearch(query: string, recent = false) {
             last ??= contact.last.text.toLowerCase();
             if (last.includes(word)) return true;
           }
+          if (!spelling) return false;
+          // Until the table loads, a spelled word does not narrow the list:
+          // the rest of the query filters now, and the spelling once loaded.
           return (
-            !!module &&
-            !!spelling &&
-            phonetic(item, module.pinyin, cache).includes(spelling)
+            !module || phonetic(item, module.pinyin, cache).includes(spelling)
           );
         });
       });

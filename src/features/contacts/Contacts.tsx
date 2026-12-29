@@ -22,6 +22,7 @@ import { requestComposeFocus } from "@/lib/composeIntent";
 import { useSession, useView } from "@/stores/session";
 import { filters, useListFilters } from "./listFilters";
 import { useListMenu } from "./useListMenu";
+import { preloadPinyin } from "@/lib/contactSearch";
 import { useContactRows } from "./useContactRows";
 import { ListMenu } from "./ListMenu";
 
@@ -171,6 +172,7 @@ export function Contacts({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onFocus={() => void preloadPinyin()}
             placeholder="搜索"
             aria-label={hint}
           />
