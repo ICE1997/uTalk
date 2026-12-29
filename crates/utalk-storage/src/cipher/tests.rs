@@ -67,12 +67,6 @@ async fn search(db: &History, query: &str) -> Vec<i64> {
     .collect()
 }
 
-/// `History::close` can return while the pool still finishes closing its
-/// connections (and their `PRAGMA optimize`) in the background.
-async fn settle() {
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-}
-
 /// Every file in `dir`, with its contents, to prove a refusal changed nothing.
 fn snapshot(dir: &Path) -> BTreeMap<OsString, Vec<u8>> {
     std::fs::read_dir(dir)
@@ -159,11 +153,11 @@ async fn new_databases_are_encrypted_and_reopen_only_with_their_key() {
     seed(&db).await;
     assert_eq!(find(&db, 321).await, vec![100321]);
     db.close().await;
-    settle().await;
     assert_ne!(header(&path), HEADER);
-    assert_eq!(names(dir.path()), ["history.sqlite3"]);
+    // Closed means checkpointed: no WAL or index is left to change later.
+    let files: Vec<_> = snapshot(dir.path()).into_keys().collect();
+    assert_eq!(files, ["history.sqlite3"]);
 
-    settle().await;
     let before = snapshot(dir.path());
     assert!(matches!(
         History::open_encrypted(&path, &key(8)).await.err(),
@@ -187,7 +181,6 @@ async fn new_databases_are_encrypted_and_reopen_only_with_their_key() {
         .unwrap();
     assert!(!cipher.is_empty());
     db.close().await;
-    settle().await;
     assert_sealed(dir.path());
 }
 
@@ -197,7 +190,6 @@ async fn upgraded_plaintext(dir: &Path, release: &str) -> PathBuf {
     let path = dir.join("history.sqlite3");
     std::fs::copy(fixture(release), &path).unwrap();
     History::open(&path).await.unwrap().close().await;
-    settle().await;
     path
 }
 
@@ -214,7 +206,6 @@ async fn plaintext_databases_convert_with_every_row_and_drop_plaintext_copies() 
         let db = History::open(&path).await.unwrap();
         seed(&db).await;
         db.close().await;
-        settle().await;
         let mut conn = plain(&path).await;
         let expected = content(&mut conn).await;
         conn.close().await.unwrap();
@@ -222,7 +213,6 @@ async fn plaintext_databases_convert_with_every_row_and_drop_plaintext_copies() 
         let db = History::open_encrypted(&path, &key(3)).await.unwrap();
         assert_eq!(find(&db, 77).await, vec![100077]);
         db.close().await;
-        settle().await;
         assert_ne!(header(&path), HEADER);
         assert_eq!(names(dir.path()), ["history.sqlite3"], "{release}");
         assert_sealed(dir.path());
@@ -252,7 +242,6 @@ async fn an_old_plaintext_release_converts_before_its_schema_upgrade() {
         .unwrap();
     assert_eq!(after, messages);
     db.close().await;
-    settle().await;
     // The schema upgrade ran on the encrypted file, so its backup copy is
     // encrypted too and is kept.
     let copies: Vec<_> = names(dir.path())
@@ -279,7 +268,6 @@ async fn an_interrupted_conversion_leaves_a_usable_database_at_every_step() {
         let db = History::open(&path).await.unwrap();
         seed(&db).await;
         db.close().await;
-        settle().await;
         let mut conn = plain(&path).await;
         let expected = content(&mut conn).await;
         conn.close().await.unwrap();
@@ -292,7 +280,6 @@ async fn an_interrupted_conversion_leaves_a_usable_database_at_every_step() {
             let db = History::open(&path).await.unwrap();
             assert_eq!(find(&db, 9).await, vec![100009]);
             db.close().await;
-            settle().await;
         } else {
             assert_eq!(format(&path).unwrap(), Format::Encrypted);
             assert!(names(dir.path()).iter().any(|n| n.contains(".bak-v")));
@@ -302,7 +289,6 @@ async fn an_interrupted_conversion_leaves_a_usable_database_at_every_step() {
         let db = History::open_encrypted(&path, &key(9)).await.unwrap();
         assert_eq!(find(&db, 9).await, vec![100009], "{stop:?}");
         db.close().await;
-        settle().await;
         assert_eq!(names(dir.path()), ["history.sqlite3"], "{stop:?}");
         assert_sealed(dir.path());
         let mut conn = keyed(&path, &key(9)).await;
@@ -356,7 +342,6 @@ async fn a_failed_verification_keeps_the_plaintext_original() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let db = History::open(&path).await.unwrap();
     db.close().await;
-    settle().await;
 }
 
 #[tokio::test]
@@ -372,7 +357,6 @@ async fn plaintext_copies_next_to_a_new_database_are_kept() {
     assert!(!copies.is_empty() && copies.iter().all(|n| n.contains(".bak-v")));
     let db = History::open_encrypted(&path, &key(1)).await.unwrap();
     db.close().await;
-    settle().await;
     assert_eq!(format(&path).unwrap(), Format::Encrypted);
     for copy in copies {
         assert_eq!(format(&dir.path().join(copy)).unwrap(), Format::Plaintext);

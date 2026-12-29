@@ -213,7 +213,31 @@ impl History {
         Ok(Self(db, fts))
     }
 
+    /// Close every connection and leave no WAL behind, so the database file
+    /// alone holds the history once this returns.
+    ///
+    /// sqlx 0.8's `Pool::close` can miss a connection whose return to the
+    /// idle queue races with it; that one would stay open until the pool is
+    /// dropped, so close again until none is left. And when two connections
+    /// close at once, each sees the other and neither checkpoints: one lone
+    /// connection opened and closed afterwards does.
     pub async fn close(&self) {
-        self.0.close().await;
+        for _ in 0..1000 {
+            self.0.close().await;
+            if self.0.size() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let options = self.0.connect_options();
+        let mut wal = options.get_filename().as_os_str().to_owned();
+        wal.push("-wal");
+        if Path::new(&wal).exists() {
+            use sqlx::Connection;
+            let last = sqlx::SqliteConnection::connect_with(&options).await;
+            if let Ok(last) = last {
+                let _ = last.close().await;
+            }
+        }
     }
 }
