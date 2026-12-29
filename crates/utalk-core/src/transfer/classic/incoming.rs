@@ -176,7 +176,7 @@ impl Engine {
         item
     }
 
-    pub(crate) fn auto_image(
+    pub(crate) async fn auto_image(
         &mut self,
         uid: String,
         scope: Option<String>,
@@ -184,20 +184,40 @@ impl Engine {
         limit: u64,
     ) -> Result<()> {
         let a = self.pool.active.get(&uid).ok_or(Error::Inactive)?;
-        let n = a.native.clone().ok_or(Error::Inactive)?;
+        if a.item.outgoing
+            || !a.item.file.image
+            || a.item.stage != Stage::Waiting
+            || !(1..=16 * 1024 * 1024).contains(&limit)
+        {
+            return Err(Error::Inactive);
+        }
+        let Some(n) = a.native.clone() else {
+            // An IPMsg clipboard image, as uTalk and IPMsg send a pasted
+            // picture: rules are kept per 内网通 device or group only.
+            if scope.is_some()
+                || a.item.group_share.is_some()
+                || a.item.file.size > limit
+                || !picture_name(&a.item.file.name)
+            {
+                return Err(Error::Inactive);
+            }
+            return self
+                .accept_file(crate::transfer::Acceptance {
+                    uid,
+                    dir,
+                    name: None,
+                    policy: crate::transfer::Conflict::Rename,
+                    checked: None,
+                })
+                .await;
+        };
         let identity = self
             .groups
             .files
             .get(&uid)
             .map(|(room, _)| room)
             .unwrap_or(&n.device);
-        if scope.is_some_and(|scope| &scope != identity)
-            || n.digest.is_none()
-            || n.share.is_some()
-            || a.item.outgoing
-            || !a.item.file.image
-            || a.item.stage != Stage::Waiting
-            || !(1..=16 * 1024 * 1024).contains(&limit)
+        if scope.is_some_and(|scope| &scope != identity) || n.digest.is_none() || n.share.is_some()
         {
             return Err(Error::Inactive);
         }
@@ -265,4 +285,16 @@ fn retryable(item: &Transfer) -> Result<&NativeImage> {
                 && matches!(item.stage, Stage::Failed | Stage::Cancelled)
         })
         .ok_or(NOT_RETRYABLE)
+}
+
+/// Extensions a clipboard image may carry to be received unasked.
+fn picture_name(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            ["png", "jpg", "jpeg", "gif", "bmp", "webp"]
+                .iter()
+                .any(|x| e.eq_ignore_ascii_case(x))
+        })
 }

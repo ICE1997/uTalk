@@ -79,6 +79,52 @@ async fn confirm_before_download_no_clobber_and_exact_content() {
     b.stop().await.unwrap();
 }
 
+/// A pasted picture from uTalk or IPMsg arrives as a clipboard image offer.
+/// It is received unasked within the size limit, as 内网通 images are.
+#[tokio::test]
+async fn clipboard_images_are_received_unasked_within_the_limit() {
+    let (a, mut ra, b, mut rb, p) = pair().await;
+    let src = tempfile::tempdir().unwrap();
+    let inbox = tempfile::tempdir().unwrap();
+    let path = src.path().join("图片-1.png");
+    let data: Vec<u8> = (0..6006).map(|i| i as u8).collect();
+    fs::write(&path, &data).unwrap();
+    let text = src.path().join("说明.txt");
+    fs::write(&text, b"x").unwrap();
+
+    a.offer(p.addr, p.user.clone(), p.host.clone(), path.clone(), true)
+        .await
+        .unwrap();
+    let rx = stage(&mut rb, Stage::Waiting).await;
+    assert!(rx.file.image);
+    let dir = inbox.path().to_owned();
+    // Too large for the limit, or limited to one 内网通 device: left waiting.
+    assert!(
+        b.receive_image(rx.uid.clone(), None, dir.clone(), 6005)
+            .await
+            .is_err()
+    );
+    assert!(
+        b.receive_image(rx.uid.clone(), Some("b".repeat(32)), dir.clone(), 1 << 20)
+            .await
+            .is_err()
+    );
+    b.receive_image(rx.uid.clone(), None, dir.clone(), 1 << 20)
+        .await
+        .unwrap();
+    let done = stage(&mut rb, Stage::Completed).await;
+    assert_eq!(fs::read(done.path.unwrap()).unwrap(), data);
+    stage(&mut ra, Stage::Waiting).await;
+    stage(&mut ra, Stage::Completed).await;
+
+    // A file that is not a picture is never received unasked.
+    a.offer(p.addr, p.user, p.host, text, false).await.unwrap();
+    let rx = stage(&mut rb, Stage::Waiting).await;
+    assert!(b.receive_image(rx.uid, None, dir, 1 << 20).await.is_err());
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn reject_clears_offer_and_disconnect_invalidates_pending() {
     let (a, mut ra, b, mut rb, p) = pair().await;

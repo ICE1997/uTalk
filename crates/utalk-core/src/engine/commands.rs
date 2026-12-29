@@ -177,7 +177,9 @@ impl Engine {
                 payload,
             } => self.send_direct(to, expected, payload).await,
             Action::Space(cmd) => self.room_command(*cmd).await,
-            Action::ReceiveImage(uid, scope, dir, limit) => self.auto_image(uid, scope, dir, limit),
+            Action::ReceiveImage(uid, scope, dir, limit) => {
+                self.auto_image(uid, scope, dir, limit).await
+            }
             Action::ReceiveAgain(item, dir) => self.retry_native_image(*item, dir),
             Action::Limits(limits) => self.configure_transfers(limits),
             Action::Pause { uid, paused } => self.pause_file(&uid, paused),
