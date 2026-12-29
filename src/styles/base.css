@@ -38,6 +38,18 @@ i[data-active="true"] {
     animation: none !important;
   }
 }
+/* The window is fixed: only lists and the timeline scroll. Without this,
+   scrollIntoView and trackpad bounce move the whole page. */
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+/* clip, unlike hidden, also refuses programmatic scrolling. */
+body {
+  overflow: clip;
+}
 body {
   background: var(--color-background);
   -webkit-font-smoothing: antialiased;

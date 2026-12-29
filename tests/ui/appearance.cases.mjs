@@ -28,6 +28,31 @@ test("小窗口不溢出", async (t) => {
   }
 });
 
+test("整个窗口不随滚动移动，只有列表和聊天记录滚动", async (t) => {
+  const { page } = await screen(t);
+  await page.locator(".layout").waitFor();
+  const shifted = await page.evaluate(() => {
+    // scrollIntoView and caret-follow scroll every ancestor; none of these may move.
+    const roots = [
+      document.scrollingElement,
+      document.body,
+      document.getElementById("root"),
+      document.querySelector(".layout"),
+      document.querySelector(".layout > main"),
+    ];
+    document.body.style.paddingBottom = "200px";
+    for (const el of roots) if (el) el.scrollTop = 120;
+    window.scrollTo(0, 120);
+    const moved = roots
+      .filter((el) => el && el.scrollTop !== 0)
+      .map((el) => el.className || el.tagName);
+    if (window.scrollY !== 0) moved.push("window");
+    document.body.style.paddingBottom = "";
+    return moved;
+  });
+  assert.deepEqual(shifted, []);
+});
+
 test("统一设置六个分类和 MCP 子页共用固定布局，窄屏下只滚动内容", async (t) => {
   const { page, click } = await screen(t);
   await page.evaluate(() => {
