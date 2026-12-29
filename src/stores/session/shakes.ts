@@ -4,7 +4,7 @@ import type { Session } from "@/types/session";
 import type { SessionAccess } from "./access";
 import { peerInfo } from "./capabilities";
 
-// Session only: shown in the open timeline, never stored, counted or searched.
+// Shown at once; the desktop also keeps it for the timeline (not counted or searched).
 function addShake({ set }: SessionAccess, key: string, mine: boolean) {
   set((s) => ({
     shakes: {

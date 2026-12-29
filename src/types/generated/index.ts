@@ -44,6 +44,7 @@ export type { SearchPage } from "./SearchPage";
 export type { Seat } from "./Seat";
 export type { SeatState } from "./SeatState";
 export type { SecurityInfo } from "./SecurityInfo";
+export type { Shake } from "./Shake";
 export type { Thread } from "./Thread";
 export type { Transfer } from "./Transfer";
 export type { TransferLimits } from "./TransferLimits";

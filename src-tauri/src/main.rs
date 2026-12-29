@@ -230,6 +230,7 @@ fn main() {
             timeline::threads,
             timeline::history,
             timeline::relocations,
+            timeline::shakes,
             outbox::queued_texts,
             outbox::queued_thread_keys,
             outbox::queued_files,

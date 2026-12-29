@@ -20,6 +20,14 @@ pub(super) async fn history(
         .await
         .map_err(CommandError::from)
 }
+/// The 振屏 shown in a thread's timeline, oldest first.
+#[tauri::command]
+pub(super) async fn shakes(
+    db: State<'_, History>,
+    key: String,
+) -> CommandResult<Vec<utalk_storage::Shake>> {
+    db.shakes(&key).await.map_err(CommandError::from)
+}
 /// The address changes shown in a thread's timeline, oldest first.
 #[tauri::command]
 pub(super) async fn relocations(

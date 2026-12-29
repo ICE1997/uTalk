@@ -37,6 +37,7 @@ fn export_bindings() {
     export::<utalk_storage::Profile>(&cfg);
     export::<utalk_storage::Relocated>(&cfg);
     export::<utalk_storage::Relocation>(&cfg);
+    export::<utalk_storage::Shake>(&cfg);
     export::<utalk_storage::DirectoryEntry>(&cfg);
     export::<utalk_storage::outbox::Queued>(&cfg);
     export::<utalk_storage::room_text::Task>(&cfg);

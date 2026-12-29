@@ -116,3 +116,28 @@ test("振屏：关闭接受振屏后只显示提示，不振动", async (t) => {
   assert.deepEqual(await commands(page, "shake_window"), []);
   assert.equal(await page.locator("#root.shaking").count(), 0);
 });
+
+test("振屏：提示行保存在聊天记录里，切换会话或重新打开后仍在，且不重复", async (t) => {
+  const { page } = await screen(t);
+  await openNative(page);
+  await page.getByRole("button", { name: "振屏", disabled: false }).click();
+  const lines = page.locator(".shake-line");
+  await lines.getByText("你发送了一个振屏", { exact: true }).waitFor();
+  await page.evaluate(() => window.receiveShake());
+  await lines.getByText("对方发送了一个振屏", { exact: true }).waitFor();
+  // Leave and come back: the lines come from the stored history.
+  await page.getByLabel("联系人列表").getByText("林清").click();
+  await page.getByLabel("输入消息").waitFor();
+  assert.equal(await lines.count(), 0);
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await lines.getByText("对方发送了一个振屏", { exact: true }).waitFor();
+  assert.deepEqual(await lines.allTextContents(), [
+    "你发送了一个振屏",
+    "对方发送了一个振屏",
+  ]);
+  // A reload keeps them as well (the mock's store survives in the page).
+  assert.equal(
+    await page.evaluate(() => window.storedShakes["192.0.2.13:2425"].length),
+    2,
+  );
+});

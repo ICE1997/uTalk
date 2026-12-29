@@ -10,6 +10,7 @@ CREATE INDEX message_packets ON messages(thread,packet,id);
 CREATE INDEX reply_targets ON replies(target);
 CREATE INDEX received_post_ages ON received_posts(seen_at);
 CREATE INDEX relocation_order ON relocations(thread, at);
+CREATE INDEX shake_order ON shakes(thread, at);
 CREATE INDEX classic_documents ON message_context(device) WHERE device IS NOT NULL;
 -- The desktop resolves the local member ID (roster or installation) when
 -- reading; a restored database is never bound to an old identity.

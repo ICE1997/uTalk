@@ -660,8 +660,14 @@ export function desktop() {
   };
   // As src-tauri/src/shake.rs: one 振屏 per thread every 30 s.
   const shakes = new Map();
-  window.receiveShake = (key = "192.0.2.13:2425") =>
+  // As the journal: a received 振屏 is kept before it is announced.
+  const storedShakes = (window.storedShakes = {});
+  const keepShake = (key, mine) =>
+    (storedShakes[key] ??= []).push({ at: Date.now(), mine });
+  window.receiveShake = (key = "192.0.2.13:2425") => {
+    keepShake(key, false);
     announce({ type: "shake", key });
+  };
   // Files chosen with pick_pending wait here until enqueue_files takes them.
   const pendingChoices = new Map();
   window.ageMessage = (key, id, days) => {
@@ -1530,6 +1536,8 @@ export function desktop() {
         }
         case "relocations":
           return window.relocations?.[args.key] ?? [];
+        case "shakes":
+          return storedShakes[args.key] ?? [];
         case "history_after":
           return {
             messages: messages[key].filter((m) => m.id > args.after),
@@ -1588,6 +1596,7 @@ export function desktop() {
           if (Date.now() - (shakes.get(key) ?? -Infinity) < 30000)
             throw rejection("busy", "振屏太频繁，稍后再试");
           shakes.set(key, Date.now());
+          keepShake(key, true);
           return;
         }
         case "shake_window":

@@ -70,7 +70,7 @@ pub enum Notice {
     Warning {
         detail: String,
     },
-    /// A live 内网通 contact shook the window. Shown once, never stored.
+    /// A live 内网通 contact shook the window. Kept as a timeline line.
     Shake {
         key: String,
     },
@@ -156,10 +156,14 @@ impl Journal {
             Event::Timeout { addr, id } => self.receipt((addr, id), false).await,
             Event::Transfer { item } => self.transfer(item).await,
             Event::Warning { detail } => Ok(Some(Notice::Warning { detail })),
-            Event::Shake { addr } => Ok(self
-                .live
-                .get(&addr)
-                .map(|(key, _)| Notice::Shake { key: key.clone() })),
+            // Kept as a timeline line, not a message: no unread, no search.
+            Event::Shake { addr } => match self.live.get(&addr).cloned() {
+                Some((key, peer)) => {
+                    self.db.add_shake(&key, &peer, false).await?;
+                    Ok(Some(Notice::Shake { key }))
+                }
+                None => Ok(None),
+            },
             Event::Typing { addr } => Ok(self
                 .live
                 .get(&addr)

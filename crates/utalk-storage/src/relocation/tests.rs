@@ -373,3 +373,47 @@ async fn retention_drops_old_moves() -> Result<()> {
     assert!(f.db.relocations(&b).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn shakes_are_kept_follow_a_move_and_go_with_the_history() -> Result<()> {
+    let mut f = fixture().await?;
+    // Received through the journal, sent from the desktop.
+    f.journal.push(Event::Shake { addr: f.old.addr }).await?;
+    f.db.add_shake(&f.a, &f.old, true).await?;
+    let kept = f.db.shakes(&f.a).await?;
+    assert_eq!(
+        kept.iter().map(|s| s.mine).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(kept[0].at <= kept[1].at);
+    // Not messages: no unread, no extra rows.
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE thread=?")
+        .bind(&f.a)
+        .fetch_one(&f.db.0)
+        .await?;
+    assert_eq!(count, 1);
+
+    f.leave().await?;
+    let (b_peer, b) = f.arrive("李川").await?;
+    f.db.merge_native(f.old.addr, b_peer.addr, UID, Some(f.last), false)
+        .await?;
+    assert_eq!(f.db.shakes(&b).await?, kept);
+    assert!(f.db.shakes(&f.a).await?.is_empty());
+
+    f.db.change(&b, Change::Clear { through: f.last }).await?;
+    assert!(f.db.shakes(&b).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shake_opens_a_thread_without_history_and_expires() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("shake.db")).await?;
+    let peer = card("192.0.2.7:2425", "李川");
+    let key = crate::journal::peer_key(&peer)?;
+    let shake = db.add_shake(&key, &peer, true).await?;
+    assert_eq!(db.shakes(&key).await?, std::slice::from_ref(&shake));
+    db.expire_before(shake.at + 1).await?;
+    assert!(db.shakes(&key).await?.is_empty());
+    Ok(())
+}

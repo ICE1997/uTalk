@@ -1,7 +1,12 @@
 import { command, query } from "./transport";
 import type { Change, Page, Peer, Thread } from "@/types/session";
 import type { Mark, Marker, Phrase } from "@/types/personal";
-import type { Relocation, SearchFilter, SearchPage } from "@/types/generated";
+import type {
+  Relocation,
+  SearchFilter,
+  SearchPage,
+  Shake,
+} from "@/types/generated";
 type ThreadKey = { key: string };
 type MessageRef = ThreadKey & { id: number };
 type Day = {
@@ -22,6 +27,7 @@ export const messageApi = {
   ),
   after: command<ThreadKey & { after: number }, Page>("history_after"),
   relocations: command<ThreadKey, Relocation[]>("relocations"),
+  shakes: command<ThreadKey, Shake[]>("shakes"),
   day: command<ThreadKey & { start: number; end: number }, Day>("history_day"),
   /** One page of hits; pass `next` as `before` to continue, null at the end. */
   search: command<{ filter: SearchFilter }, SearchPage>("search_messages"),

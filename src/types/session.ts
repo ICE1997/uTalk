@@ -32,7 +32,7 @@ export type {
 
 export type Mode = "local" | "lan";
 
-/** A 振屏 sent or received this session. */
+/** A 振屏 sent or received; kept in the thread. */
 export type Shake = { at: number; mine: boolean };
 /** A line between messages, placed by time. */
 export type TimelineMark = Relocation | Shake;
@@ -136,8 +136,8 @@ export type View = {
   anchor: number;
   unreadJump: number;
   page: Page;
-  /** The open thread's address changes, oldest first; shown by time. */
-  moves: Relocation[];
+  /** The open thread's address changes and 振屏, oldest first; shown by time. */
+  moves: TimelineMark[];
   loading: boolean;
   locate: (key: string, id: number) => Promise<void>;
   select: (key: string) => void;

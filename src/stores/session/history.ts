@@ -1,22 +1,32 @@
 import { messageApi } from "@/api/messages";
-import type { Session, View } from "@/types/session";
+import type { Session, TimelineMark, View } from "@/types/session";
 import { mergeMessages } from "@/stores/session/messageUpdates";
 import type { SessionAccess } from "./access";
 import { emptyPage, type PageRequests } from "./paging";
 
 type Actions = Pick<View, "locate" | "select" | "load" | "later">;
 
-/** Only a 内网通 thread can change address; a failure hides the lines only. */
-const relocations = (key: string) =>
-  key.startsWith("nwt:")
-    ? messageApi.relocations({ key }).catch(() => [])
-    : Promise.resolve([]);
+/** Address changes (内网通 only) and 振屏; a failure hides the lines only. */
+async function relocations(key: string): Promise<TimelineMark[]> {
+  const [moves, shakes] = await Promise.all([
+    key.startsWith("nwt:")
+      ? messageApi.relocations({ key }).catch(() => [])
+      : [],
+    messageApi.shakes({ key }).catch(() => []),
+  ]);
+  return [...moves, ...shakes].sort((a, b) => a.at - b.at);
+}
 
 /** The open conversation's window: which thread, which page, and where. */
 export function historyActions(
   { set: setSession, view: { set, get } }: SessionAccess,
   requests: PageRequests,
 ): Actions {
+  // The stored 振屏 now include those shown live this run.
+  const dropLive = (key: string) =>
+    setSession((s) =>
+      s.shakes[key]?.length ? { shakes: { ...s.shakes, [key]: [] } } : {},
+    );
   const fail = (e: unknown) => {
     set({ loading: false });
     setSession({ error: String(e) });
@@ -31,6 +41,7 @@ export function historyActions(
           messageApi.around({ key, id }),
           relocations(key),
         ]);
+        if (current()) dropLive(key);
         if (current())
           set((s) => ({
             selected: key,
@@ -76,6 +87,7 @@ export function historyActions(
           older ? null : relocations(key),
         ]);
         if (!current() || get().selected !== key) return;
+        if (moves) dropLive(key);
         // 查询期间收到的实时消息可能与返回页重叠，保留客户端最新版本。
         set((s) => ({
           loading: false,

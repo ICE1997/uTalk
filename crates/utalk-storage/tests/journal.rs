@@ -256,7 +256,7 @@ async fn receiving_an_image_again_revises_the_original_card() {
 }
 
 #[tokio::test]
-async fn shakes_name_the_live_thread_and_leave_no_record() {
+async fn shakes_name_the_live_thread_and_count_no_unread() {
     let dir = tempfile::tempdir().unwrap();
     let db = History::open(&dir.path().join("events.db")).await.unwrap();
     let mut journal = Journal::new(db.clone(), None);

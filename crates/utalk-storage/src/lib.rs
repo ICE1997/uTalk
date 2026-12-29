@@ -33,6 +33,7 @@ mod relocation;
 pub mod room_text;
 mod rooms;
 pub mod schema;
+mod shake;
 mod timeline;
 
 use append::Extra;
@@ -43,6 +44,7 @@ pub use directory::DirectoryEntry;
 pub use files::{FileFilter, FileStatus};
 pub use preferences::Profile;
 pub use relocation::{Move, Relocated, Relocation, Verdict, movable};
+pub use shake::Shake;
 use timeline::{message, native_sent};
 
 pub const PAGE_SIZE: i64 = 50;

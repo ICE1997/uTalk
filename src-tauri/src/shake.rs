@@ -41,6 +41,7 @@ impl Shakes {
 pub async fn send_shake(
     state: State<'_, Connection>,
     shakes: State<'_, Shakes>,
+    db: State<'_, utalk_storage::History>,
     key: String,
     peer: Peer,
 ) -> CommandResult<()> {
@@ -64,7 +65,12 @@ pub async fn send_shake(
     node.shake_for(&peer).await.map_err(|e| {
         shakes.release(&key);
         CommandError::from(e)
-    })
+    })?;
+    // Sent is sent: a failure to keep the line only loses it after a restart.
+    if let Err(e) = db.add_shake(&key, &peer, true).await {
+        log::warn!("振屏 sent but not kept: {e}");
+    }
+    Ok(())
 }
 
 static SHAKING: AtomicBool = AtomicBool::new(false);

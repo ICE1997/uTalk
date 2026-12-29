@@ -823,6 +823,7 @@ async fn version_7_gains_native_images_without_changing_rows() {
     sqlx::raw_sql(
         "ALTER TABLE attachments DROP COLUMN native_image;
          DROP TABLE relocations;
+         DROP TABLE shakes;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=7;",
     )
@@ -906,6 +907,7 @@ async fn version_8_gains_an_empty_relocation_table() {
     }
     sqlx::raw_sql(
         "DROP TABLE relocations;
+         DROP TABLE shakes;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=8;",
     )
@@ -920,4 +922,43 @@ async fn version_8_gains_an_empty_relocation_table() {
     history.close().await;
     assert_eq!(layout(&path).await, expected);
     assert_eq!(count(&path, "relocations").await, 0);
+}
+
+#[tokio::test]
+async fn version_9_gains_an_empty_shake_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("history.sqlite3");
+    std::fs::copy(fixture("v1.8.0"), &path).unwrap();
+    History::open(&path).await.unwrap().close().await;
+    let expected = layout(&path).await;
+    let mut db = connect(&path).await;
+    let objects: Vec<(String, String)> = sqlx::query_as(
+        "SELECT type,name FROM sqlite_master WHERE type IN ('trigger','view','index')
+         AND sql IS NOT NULL ORDER BY CASE type WHEN 'trigger' THEN 0 WHEN 'view' THEN 1 ELSE 2 END",
+    )
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    for (kind, name) in objects {
+        sqlx::raw_sql(&format!("DROP {kind} IF EXISTS \"{name}\""))
+            .execute(&mut db)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        "DROP TABLE shakes;
+         DELETE FROM schema_meta WHERE key='objects';
+         PRAGMA user_version=9;",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    assert_eq!(cookie(&path).await.0, 9);
+
+    let history = History::open(&path).await.unwrap();
+    check_data(&history, "v9").await;
+    history.close().await;
+    assert_eq!(layout(&path).await, expected);
+    assert_eq!(count(&path, "shakes").await, 0);
 }
