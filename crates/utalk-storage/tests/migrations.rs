@@ -796,6 +796,77 @@ async fn edited_objects_are_recreated_on_an_existing_database() {
     assert_eq!(layout(&path).await, expected);
 }
 
+/// The schema_meta rowid of each object changes only when it is recreated.
+async fn object_rows(path: &Path) -> Vec<(String, i64)> {
+    let mut db = connect(path).await;
+    let rows = sqlx::query_as(
+        "SELECT name,rowid FROM sqlite_master
+         WHERE type IN ('index','view','trigger') AND sql IS NOT NULL ORDER BY name",
+    )
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    rows
+}
+
+#[tokio::test]
+async fn an_objects_edit_rebuilds_only_what_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("history.sqlite3");
+    History::open(&path).await.unwrap().close().await;
+    let expected = layout(&path).await;
+    let before = object_rows(&path).await;
+    // An older build: one index defined differently, one no longer wanted.
+    let mut db = connect(&path).await;
+    sqlx::raw_sql(
+        "DROP INDEX message_date;
+         CREATE INDEX message_date ON messages(sent_at);
+         CREATE INDEX retired ON messages(packet);
+         UPDATE schema_meta SET value='stale' WHERE key='objects';",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    History::open(&path).await.unwrap().close().await;
+    assert_eq!(layout(&path).await, expected);
+    let after = object_rows(&path).await;
+    let changed: Vec<_> = before
+        .iter()
+        .filter(|row| !after.contains(row))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(changed, ["message_date"]);
+}
+
+#[tokio::test]
+async fn a_table_only_step_keeps_existing_indexes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("history.sqlite3");
+    History::open(&path).await.unwrap().close().await;
+    let expected = layout(&path).await;
+    let mut db = connect(&path).await;
+    sqlx::raw_sql(&format!(
+        "DROP TABLE shakes; PRAGMA user_version={};",
+        schema::LATEST - 1
+    ))
+    .execute(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    let before = object_rows(&path).await;
+    History::open(&path).await.unwrap().close().await;
+    assert_eq!(layout(&path).await, expected);
+    let after = object_rows(&path).await;
+    for (name, row) in before
+        .iter()
+        .filter(|(name, _)| name == "message_order" || name == "message_date")
+    {
+        assert!(after.contains(&(name.clone(), *row)), "{name} was rebuilt");
+    }
+}
+
 /// Version 8 adds a column to a populated version 7 database. Existing rows
 /// read back without an image to receive again; new ones keep it.
 #[tokio::test]

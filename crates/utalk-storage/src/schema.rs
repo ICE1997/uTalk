@@ -1,8 +1,9 @@
 //! Versioned schema. `PRAGMA user_version` records the last applied table
 //! migration; every database, fresh or upgraded, walks the same ordered list
 //! starting from the frozen 1.7/1.8 baseline. Indexes, views and triggers
-//! live in objects.sql and are recreated whenever it (or the version)
-//! changes, so their definitions always reach existing databases.
+//! live in objects.sql. Whenever it (or the version) changes, objects whose
+//! definition differs are dropped and missing ones created, so edits always
+//! reach existing databases while untouched indexes are not rebuilt.
 use crate::{Error, Result, directory, promotion};
 use sqlx::{Connection, SqliteConnection};
 use std::path::{Path, PathBuf};
@@ -38,9 +39,12 @@ pub(crate) async fn migrate(db: &mut SqliteConnection, path: &Path) -> Result<bo
         .fetch_one(&mut *db)
         .await?;
     // Table rebuilds rename tables, which SQLite refuses while a view or
-    // trigger refers to the old name, so the first step drops every object
-    // and the last one recreates them, each inside its own transaction.
+    // trigger refers to the old name, and data migrations must not fire
+    // triggers. So the first step drops every trigger and view (and, before
+    // a rebuild, every index) and the last one reconciles them, each inside
+    // its own transaction. Indexes are what take long on a big history.
     let steps: Vec<_> = migrations::pending(version).collect();
+    let indexes = steps.iter().any(|step| step.rebuild);
     let mut backed_up = fresh;
     for (i, step) in steps.iter().enumerate() {
         if step.rebuild && !backed_up {
@@ -48,7 +52,7 @@ pub(crate) async fn migrate(db: &mut SqliteConnection, path: &Path) -> Result<bo
             backed_up = true;
         }
         let objects = Objects {
-            drop: i == 0,
+            drop: (i == 0).then_some(indexes),
             create: (i + 1 == steps.len()).then_some(hash.as_str()),
             fts,
         };
@@ -56,7 +60,6 @@ pub(crate) async fn migrate(db: &mut SqliteConnection, path: &Path) -> Result<bo
     }
     if steps.is_empty() {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-        drop_objects(&mut tx).await?;
         create_objects(&mut tx, fts, &hash).await?;
         tx.commit().await?;
     }
@@ -64,15 +67,34 @@ pub(crate) async fn migrate(db: &mut SqliteConnection, path: &Path) -> Result<bo
 }
 
 struct Objects<'a> {
-    drop: bool,
+    /// Drop objects before the step; `true` includes indexes.
+    drop: Option<bool>,
     create: Option<&'a str>,
     fts: bool,
 }
 
+/// Bring indexes, views and triggers in line with objects.sql (and
+/// search.sql): drop what differs or is gone from the files, then create
+/// what is missing in file order. Unchanged objects are left alone.
 async fn create_objects(db: &mut SqliteConnection, fts: bool, hash: &str) -> Result<()> {
-    sqlx::raw_sql(OBJECTS).execute(&mut *db).await?;
-    if fts {
-        sqlx::raw_sql(SEARCH).execute(&mut *db).await?;
+    let wanted: Vec<Object> = statements(OBJECTS)
+        .chain(statements(if fts { SEARCH } else { "" }))
+        .collect();
+    let existing = existing_objects(db).await?;
+    for (kind, name, sql) in &existing {
+        let same = wanted
+            .iter()
+            .any(|o| o.name == *name && o.kind == kind.as_str() && o.sql == normalize(sql));
+        if !same {
+            drop_object(db, kind, name).await?;
+        }
+    }
+    // Dropping a view also drops its INSTEAD OF triggers: ask again.
+    let existing = existing_objects(db).await?;
+    for object in &wanted {
+        if !existing.iter().any(|(_, name, _)| *name == object.name) {
+            sqlx::raw_sql(object.text).execute(&mut *db).await?;
+        }
     }
     sqlx::query(
         "INSERT INTO schema_meta(key,value) VALUES('objects',?)
@@ -99,8 +121,8 @@ async fn apply(
     }
     let result = async {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-        if objects.drop {
-            drop_objects(&mut tx).await?;
+        if let Some(indexes) = objects.drop {
+            drop_objects(&mut tx, indexes).await?;
         }
         migrations::run(&mut tx, step, objects.fts).await?;
         if step.rebuild {
@@ -130,28 +152,114 @@ async fn apply(
     result
 }
 
-async fn drop_objects(db: &mut SqliteConnection) -> Result<()> {
-    let objects: Vec<(String, String)> = sqlx::query_as(
-        "SELECT type,name FROM sqlite_master
+async fn drop_objects(db: &mut SqliteConnection, indexes: bool) -> Result<()> {
+    for (kind, name, _) in existing_objects(db).await? {
+        if indexes || kind != "index" {
+            drop_object(db, &kind, &name).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Every trigger, view and explicit index, triggers first.
+async fn existing_objects(db: &mut SqliteConnection) -> Result<Vec<(String, String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT type,name,sql FROM sqlite_master
          WHERE type IN ('trigger','view') OR (type='index' AND sql IS NOT NULL)
          ORDER BY CASE type WHEN 'trigger' THEN 0 WHEN 'view' THEN 1 ELSE 2 END",
     )
     .fetch_all(&mut *db)
+    .await?)
+}
+
+async fn drop_object(db: &mut SqliteConnection, kind: &str, name: &str) -> Result<()> {
+    let kind = match kind {
+        "trigger" => "TRIGGER",
+        "view" => "VIEW",
+        _ => "INDEX",
+    };
+    sqlx::raw_sql(&format!(
+        "DROP {kind} IF EXISTS \"{}\"",
+        name.replace('"', "\"\"")
+    ))
+    .execute(&mut *db)
     .await?;
-    for (kind, name) in objects {
-        let kind = match kind.as_str() {
-            "trigger" => "TRIGGER",
-            "view" => "VIEW",
-            _ => "INDEX",
-        };
-        sqlx::raw_sql(&format!(
-            "DROP {kind} IF EXISTS \"{}\"",
-            name.replace('"', "\"\"")
-        ))
-        .execute(&mut *db)
-        .await?;
-    }
     Ok(())
+}
+
+/// One CREATE statement of objects.sql or search.sql.
+struct Object<'a> {
+    kind: &'static str,
+    name: &'a str,
+    /// As executed, without the semicolon.
+    text: &'a str,
+    /// Whitespace collapsed, for comparing with sqlite_master.sql.
+    sql: String,
+}
+
+/// Split an objects file into its CREATE statements. Lines starting with
+/// `--` between statements are comments. A statement ends with a line ending
+/// in `;`, except a trigger, which ends with `END;`.
+fn statements(file: &str) -> impl Iterator<Item = Object<'_>> {
+    let mut rest = file;
+    std::iter::from_fn(move || {
+        loop {
+            let line_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
+            let line = rest[..line_end].trim();
+            if line.is_empty() || line.starts_with("--") {
+                if line_end == 0 || rest.is_empty() {
+                    return None;
+                }
+                rest = &rest[line_end..];
+                continue;
+            }
+            break;
+        }
+        let start = rest;
+        let mut words = start.split_whitespace();
+        let (create, kind) = (words.next(), words.next());
+        assert_eq!(
+            create,
+            Some("CREATE"),
+            "objects.sql: {}",
+            &start[..40.min(start.len())]
+        );
+        let kind = match kind {
+            Some("INDEX") => "index",
+            Some("VIEW") => "view",
+            Some("TRIGGER") => "trigger",
+            other => panic!("objects.sql: CREATE {other:?}"),
+        };
+        let name = words.next().expect("objects.sql: unnamed object");
+        let mut end = 0;
+        loop {
+            let line_end = start[end..].find('\n').map_or(start.len(), |i| end + i + 1);
+            let line = start[end..line_end].trim();
+            let last = if kind == "trigger" {
+                line == "END;"
+            } else {
+                !line.starts_with("--") && line.ends_with(';')
+            };
+            if last || line_end == start.len() {
+                let semicolon = start[..line_end]
+                    .rfind(';')
+                    .expect("objects.sql: no semicolon");
+                let text = &start[..semicolon];
+                rest = &start[line_end..];
+                return Some(Object {
+                    kind,
+                    name,
+                    text,
+                    sql: normalize(text),
+                });
+            }
+            end = line_end;
+        }
+    })
+}
+
+fn normalize(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 async fn stored_hash(db: &mut SqliteConnection) -> Result<Option<String>> {
