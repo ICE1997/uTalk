@@ -69,11 +69,22 @@ pub async fn send_shake(
 
 static SHAKING: AtomicBool = AtomicBool::new(false);
 
-/// Ask for attention when the window is in the background, then shake it for
-/// about half a second. Returns false when the window cannot move (hidden,
-/// minimized, maximized or full screen) so the page can shake itself instead.
+/// Shake the window for about half a second. With `raise` (a received
+/// 振屏, as in 内网通) a hidden, minimized or background window is first
+/// brought to the front. Returns false when the window cannot move
+/// (maximized or full screen) so the page can shake itself instead.
 #[tauri::command]
-pub async fn shake_window(window: WebviewWindow) -> CommandResult<bool> {
+pub async fn shake_window(window: WebviewWindow, raise: Option<bool>) -> CommandResult<bool> {
+    if raise.unwrap_or(false) {
+        let restore = !window.is_visible()? || window.is_minimized()?;
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        if restore {
+            // Let the restore animation finish so the shake is seen.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
     if !crate::tray::focused(&window)? {
         let _ = window.request_user_attention(Some(UserAttentionType::Informational));
     }

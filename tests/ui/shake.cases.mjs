@@ -53,6 +53,13 @@ test("振屏：收到时显示提示并振动窗口，不计未读", async (t) =
     window.calls.some((c) => c.cmd === "shake_window"),
   );
   await page.locator("#root.shaking").waitFor({ state: "attached" });
+  assert.deepEqual(
+    await page.evaluate(
+      () => window.calls.find((c) => c.cmd === "shake_window").args,
+    ),
+    { raise: true },
+    "a received shake raises the window first",
+  );
   assert.equal(
     await list.locator(".unread").count(),
     0,

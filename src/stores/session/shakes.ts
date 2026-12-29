@@ -15,8 +15,8 @@ function addShake({ set }: SessionAccess, key: string, mine: boolean) {
 }
 
 /** Shake the native window, or the page when the window cannot move. */
-export async function shakeWindow() {
-  const moved = await shakeApi.window().catch(() => false);
+export async function shakeWindow(raise = false) {
+  const moved = await shakeApi.window({ raise }).catch(() => false);
   if (moved) return;
   const root = document.getElementById("root");
   if (!root) return;
@@ -31,7 +31,8 @@ export async function receiveShake(access: SessionAccess, key: string) {
   const settings = await settingsApi.desktop().catch(() => undefined);
   if (settings && !settings.acceptShake) return;
   if (!document.hasFocus()) access.view.get().select(key);
-  await shakeWindow();
+  // Like 内网通: bring the window to the front, then shake it.
+  await shakeWindow(true);
 }
 
 export function shakeActions(access: SessionAccess): Pick<Session, "shake"> {
