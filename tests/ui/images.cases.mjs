@@ -52,14 +52,21 @@ test("内网通切换作为图片时重算连续图文字数，分开发送的�
     process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
   );
   await page.keyboard.insertText("后".repeat(2000));
-  await click("发送");
-  const dialog = page.getByRole("dialog");
-  const send = dialog.getByRole("button", { name: "确认发送" });
-  await dialog.getByLabel("作为图片").check();
-  await dialog.getByText(/内网通文字最多 4096/).waitFor();
+  const sent = () =>
+    page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "send_composition").length,
+    );
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  await click("改为图片发送 设计稿.png");
+  await page.getByText(/内网通文字最多 4096/).waitFor();
   assert.ok(await send.isDisabled());
-  await dialog.getByLabel("作为图片").uncheck();
-  assert.ok(await send.isEnabled());
+  assert.equal(await sent(), 0);
+  await click("改为文件发送 设计稿.png");
+  await click("发送");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "send_composition"),
+  );
+  assert.equal(await sent(), 1);
 });
 
 test("内网通离线图文校验总字数，17 张图片占用两项且容量不足时整批不入队", async (t) => {
@@ -89,11 +96,7 @@ test("内网通离线图文校验总字数，17 张图片占用两项且容量�
   await pasteImages(edit, 17);
   await edit.getByAltText("待发送图片").nth(16).waitFor();
   await click("发送");
-  await click("确认发送");
-  await page
-    .getByRole("dialog")
-    .getByText(/最多保留 32 项/)
-    .waitFor();
+  await page.getByText(/最多保留 32 项/).waitFor();
   assert.equal(
     await page.evaluate(() =>
       window.calls.some((c) => c.cmd === "enqueue_composition"),
@@ -106,28 +109,28 @@ test("内网通离线图文校验总字数，17 张图片占用两项且容量�
   });
   await page.locator(".queued-line").first().waitFor({ state: "detached" });
   assert.equal(await page.locator(".queued-line").count(), 0);
-  await click("确认发送");
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await click("发送");
+  await page.locator(".queued-line").nth(1).waitFor();
   assert.deepEqual(
     await page.evaluate(() => window.outbox.map((item) => item.images)),
     [16, 1],
   );
 });
 
-test("在线选图确认时掉线仍保留文件令牌、名称和图片选择", async (t) => {
+test("在线选图后掉线仍保留文件令牌、名称和图片选择", async (t) => {
   const { page, click, edit } = await screen(t);
   await page.evaluate(() => (window.pickImage = true));
   await click("选择文件");
   await edit.getByAltText("待发送图片").waitFor();
-  await click("发送");
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("作为图片").check();
+  await click("改为图片发送 设计稿.png");
   await page.evaluate(() => window.peerOffline());
-  await dialog.getByText(/待发 24 小时/).waitFor();
-  await dialog.getByText("设计稿.png").waitFor();
-  assert.ok(await dialog.getByLabel("作为图片").isChecked());
-  await click("确认发送");
-  await dialog.waitFor({ state: "hidden" });
+  await page.locator(".peer-security").getByText(/^离线/).waitFor();
+  const mode = page.getByRole("button", { name: "改为文件发送 设计稿.png" });
+  assert.equal(await mode.getAttribute("aria-pressed"), "true");
+  await click("发送");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "enqueue_composition"),
+  );
   const calls = await page.evaluate(() =>
     window.calls.filter((c) =>
       ["send_composition", "enqueue_composition"].includes(c.cmd),
@@ -170,12 +173,11 @@ test("内网通离线可截图粘贴、插入自定义表情、选图和拖入�
     window.dropTest([(x + 40) * devicePixelRatio, (y + 36) * devicePixelRatio]);
   });
   await edit.getByText("设计资料").waitFor();
+  await click("改为图片发送 设计稿.png");
   await click("发送");
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("作为图片").check();
-  assert.equal(await dialog.getByAltText("图片预览").count(), 3);
-  await click("确认发送");
-  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "enqueue_composition"),
+  );
   const { calls, outbox } = await page.evaluate(() => ({
     calls: window.calls,
     outbox: window.outbox,

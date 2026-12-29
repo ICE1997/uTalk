@@ -113,7 +113,6 @@ test("过期记录可核对且不占用离线附件和会话待发名额", async
   await page.locator(".queued-line").getByText("已过期").nth(31).waitFor();
   await click("选择文件");
   await click("发送");
-  await click("确认发送");
   await page.locator(".queued-line").getByText("排期.xlsx").waitFor();
   await click("会话设置");
   await entry("待发送消息");
@@ -438,7 +437,7 @@ test("会话列表保留失去联系人的旧任务，只能查看和取消该�
   ]);
 });
 
-test("离线文字和附件在同一输入框按顺序确认，按令牌排队并在原会话中取消", async (t) => {
+test("离线文字和附件在同一输入框按顺序直接排队，按令牌排队并在原会话中取消", async (t) => {
   const { page, click, shot, edit, listMenu } = await screen(t);
   await page.evaluate(() => window.presence("ready"));
   await page.getByLabel("联系人列表").getByText("李川").click();
@@ -453,29 +452,10 @@ test("离线文字和附件在同一输入框按顺序确认，按令牌排队�
   const dialog = page.getByRole("dialog");
   assert.equal(await dialog.count(), 0);
   await click("发送");
-  await dialog.getByText("排期.xlsx").waitFor();
-  await dialog.getByText("设计资料").waitFor();
-  await dialog.getByText("请查看附件").waitFor();
-  await dialog.getByText(/24 小时/).waitFor();
-  assert.equal(await dialog.locator("textarea,select").count(), 0);
-  assert.equal(
-    await page.evaluate(() =>
-      window.calls.some((c) =>
-        [
-          "pick_pending",
-          "enqueue_files",
-          "enqueue_composition",
-          "enqueue_text",
-        ].includes(c.cmd),
-      ),
-    ),
-    false,
-  );
-  await shot("pending-preview");
-  await click("确认发送");
   const rows = page.locator(".queued-line");
   await rows.getByText("排期.xlsx").waitFor();
   await rows.getByText("设计资料").waitFor();
+  assert.equal(await dialog.count(), 0);
   assert.equal(await rows.getByText("等待上线").count(), 3);
   const calls = await page.evaluate(() =>
     window.calls.filter((c) => c.cmd === "enqueue_composition"),
@@ -528,14 +508,11 @@ test("离线文字和附件在同一输入框按顺序确认，按令牌排队�
   );
 });
 
-test("离线附件可取消选择、排队失败后重试、直接从聊天取消，身份变化后不提交", async (t) => {
+test("离线附件可取消选择、排队失败后重试、直接从聊天取消", async (t) => {
   const { page, click, listMenu } = await screen(t);
   await page.evaluate(() => window.peerOffline());
   await offlineComposer(page);
   await click("选择文件");
-  await click("发送");
-  await click("返回编辑");
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
   await click("移除 排期.xlsx");
   assert.equal(
     await page.evaluate(() =>
@@ -550,26 +527,16 @@ test("离线附件可取消选择、排队失败后重试、直接从聊天取�
   });
   await click("选择文件夹");
   await click("发送");
-  await click("确认发送");
-  await page
-    .getByRole("dialog")
-    .getByText(/文件校验失败/)
-    .waitFor();
+  await page.getByText(/文件校验失败/).waitFor();
   assert.equal(await page.locator(".queued-line").count(), 0);
   await page.evaluate(() => {
     window.failQueue = "";
   });
-  await click("确认发送");
+  await click("发送");
   await page.locator(".queued-line").getByText("设计资料").waitFor();
   await click("取消待发附件");
   await page.locator(".queued-line").waitFor({ state: "detached" });
   assert.deepEqual(await page.evaluate(() => window.outbox), []);
-  await click("选择文件");
-  await click("发送");
-  await page.getByRole("dialog").getByText("排期.xlsx").waitFor();
-  await page.evaluate(() => window.replaceDevice());
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page.getByText(/设备身份有变/).waitFor();
   assert.equal(
     await page.evaluate(
       () => window.calls.filter((c) => c.cmd === "enqueue_composition").length,

@@ -38,7 +38,6 @@ test("单聊断线重连不重建编辑器，保留焦点、选区、附件和�
   assert.match(await edit.textContent(), /^甲乙丙丁/);
   await edit.getByText("排期.xlsx").waitFor();
   await click("发送");
-  await click("确认发送");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   assert.deepEqual(
     await page.evaluate(() =>
@@ -60,17 +59,12 @@ test("已经在线提交的图文断线后保留草稿，不自动重复排队",
   await edit.getByAltText("待发送图片").waitFor();
   await page.evaluate(() => (window.pauseComposition = true));
   await click("发送");
-  await click("确认发送");
   await page.waitForFunction(() => !!window.releaseComposition);
   await page.evaluate(() => {
     window.peerOffline();
     window.releaseComposition();
   });
-  await page
-    .getByRole("dialog")
-    .getByText(/核对发送结果后再试/)
-    .waitFor();
-  await click("返回编辑");
+  await page.getByText(/核对发送结果后再试/).waitFor();
   await edit.getByAltText("待发送图片").waitFor();
   assert.match(await edit.textContent(), /只发一次/);
   assert.deepEqual(
@@ -119,7 +113,14 @@ test("编辑器图文混排、调整顺序、跨会话和部分提交后重试",
   await page.getByAltText("待发送图片").nth(1).waitFor();
   await edit.press("End");
   await page.keyboard.insertText("这两版你觉得哪版好？");
-  await page.getByTitle("前移 QG1.png").click();
+  const [first, second] = await Promise.all(
+    [0, 1].map((i) => page.getByAltText("待发送图片").nth(i).boundingBox()),
+  );
+  await page.mouse.move(second.x + 10, second.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(first.x + 2, first.y + first.height / 2, { steps: 12 });
+  await page.locator(".compose-drop-marker").waitFor();
+  await page.mouse.up();
   const cards = () =>
     edit
       .locator(".compose-attachment")
@@ -135,21 +136,19 @@ test("编辑器图文混排、调整顺序、跨会话和部分提交后重试",
     /data:image|QG[01]\.png/,
   );
   await shot("rich-editor");
+  await edit.locator(".compose-attachment").first().hover();
   await page.getByTitle("移除 QG1.png").click();
   assert.deepEqual(await cards(), ["QG0.png"]);
   await edit.press(mod + "+z");
   assert.deepEqual(await cards(), ["QG1.png", "QG0.png"]);
-  await click("发送");
   await page.evaluate(
     () => (window.report = { submitted: 2, error: "模拟中断" }),
   );
-  await shot("rich-review");
-  await click("确认发送");
+  await click("发送");
   await page.getByText(/其余仍在草稿中/).waitFor();
   assert.deepEqual(await cards(), ["QG0.png"]);
   await page.evaluate(() => delete window.report);
   await click("发送");
-  await click("确认发送");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   const attempts = await page.evaluate(() =>
     window.calls

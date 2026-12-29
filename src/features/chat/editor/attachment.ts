@@ -1,8 +1,9 @@
 import { Node, type JSONContent } from "@tiptap/core";
-import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Block, Media } from "@/stores/drafts";
 import { formatSize } from "@/lib/fileSize";
+import { canPicture } from "../attachments/attachmentMedia";
 import { FACE_FALLBACK, faceToken, splitFaces } from "@/lib/faces";
 import { faceImage, faceName } from "@/stores/faces";
 
@@ -77,6 +78,17 @@ export const Face = Node.create({
   },
 });
 
+// Lucide file, folder and x, drawn outside React inside the node view.
+const svg = (body: string) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const FILE_ICON = svg(
+  '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+);
+const FOLDER_ICON = svg(
+  '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+);
+const CLOSE_ICON = svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>');
+
 // Clipboard HTML never carries local selection tokens or image bytes.
 export const Attachment = Node.create({
   name: "attachment",
@@ -89,6 +101,7 @@ export const Attachment = Node.create({
   addNodeView() {
     return ({ node, editor, getPos }) => {
       const media: Media = node.attrs.media;
+      const controls: HTMLElement[] = [];
       const dom = document.createElement("span");
       dom.className = "compose-attachment";
       dom.contentEditable = "false";
@@ -99,51 +112,60 @@ export const Attachment = Node.create({
         img.src = media.url;
         img.draggable = false;
         dom.append(img);
+        // A chosen image file goes as a file unless switched to a picture.
+        if (media.kind === "file" && canPicture(media)) {
+          const mode = document.createElement("button");
+          mode.type = "button";
+          mode.className = "compose-mode";
+          mode.textContent = media.picture ? "图片" : "文件";
+          mode.title =
+            (media.picture ? "改为文件发送 " : "改为图片发送 ") + media.name;
+          mode.setAttribute("aria-label", mode.title);
+          mode.setAttribute("aria-pressed", String(!!media.picture));
+          mode.onmousedown = (e) => e.preventDefault();
+          mode.onclick = () => {
+            const pos = getPos();
+            if (pos === undefined || !editor.isEditable) return;
+            const tr = editor.state.tr.setNodeMarkup(pos, undefined, {
+              media: { ...media, picture: !media.picture },
+            });
+            editor.view.dispatch(closeHistory(tr));
+            editor.view.focus();
+          };
+          controls.push(mode);
+        }
       } else {
+        const folder = media.kind === "file" && !!media.items;
+        const icon = document.createElement("span");
+        icon.className = "compose-icon";
+        icon.innerHTML = folder ? FOLDER_ICON : FILE_ICON;
+        const text = document.createElement("span");
+        text.className = "compose-text";
         const label = document.createElement("span");
         label.textContent = media.name;
         const info = document.createElement("small");
         info.textContent =
-          (media.kind === "file" && media.items
-            ? "文件夹 · " + media.items + " 项 · "
-            : "文件 · ") + formatSize(media.size);
-        dom.append(label, info);
+          (folder ? media.items + " 项 · " : "") + formatSize(media.size);
+        text.append(label, info);
+        dom.append(icon, text);
       }
-      const actions = document.createElement("span");
-      actions.className = "compose-controls";
-      const control = (name: string, symbol: string, direction: number) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.title = name + " " + media.name;
-        button.setAttribute("aria-label", button.title);
-        button.textContent = symbol;
-        button.onmousedown = (e) => e.preventDefault();
-        button.onclick = () => {
-          const pos = getPos();
-          if (pos === undefined || !editor.isEditable) return;
-          const { tr, doc } = editor.state;
-          const at = doc.resolve(pos);
-          if (!direction) tr.delete(pos, pos + 1);
-          else {
-            const other =
-              direction < 0 ? at.nodeBefore : doc.resolve(pos + 1).nodeAfter;
-            if (!other) return;
-            const start = direction < 0 ? pos - other.nodeSize : pos;
-            tr.replaceWith(
-              start,
-              start + 1 + other.nodeSize,
-              Fragment.fromArray(direction < 0 ? [node, other] : [other, node]),
-            );
-          }
-          editor.view.dispatch(closeHistory(tr).scrollIntoView());
-          editor.view.focus();
-        };
-        actions.append(button);
+      // Reordering is by dragging; the only control is remove.
+      const actions = document.createElement("button");
+      actions.type = "button";
+      actions.className = "compose-remove";
+      actions.title = "移除 " + media.name;
+      actions.setAttribute("aria-label", actions.title);
+      actions.innerHTML = CLOSE_ICON;
+      actions.onmousedown = (e) => e.preventDefault();
+      actions.onclick = () => {
+        const pos = getPos();
+        if (pos === undefined || !editor.isEditable) return;
+        const tr = editor.state.tr.delete(pos, pos + 1);
+        editor.view.dispatch(closeHistory(tr).scrollIntoView());
+        editor.view.focus();
       };
-      control("前移", "←", -1);
-      control("后移", "→", 1);
-      control("移除", "×", 0);
-      dom.append(actions);
+      controls.push(actions);
+      dom.append(...controls);
       // WebView2 forwards OS file drops to Tauri. Use pointer capture for
       // internal moves so a reorder never reimports or duplicates a file.
       let drag:
@@ -164,7 +186,7 @@ export const Attachment = Node.create({
         if (
           e.button !== 0 ||
           !e.isPrimary ||
-          actions.contains(e.target as HTMLElement) ||
+          controls.some((c) => c.contains(e.target as HTMLElement)) ||
           !editor.isEditable ||
           editor.view.composing
         )
@@ -233,7 +255,8 @@ export const Attachment = Node.create({
       return {
         dom,
         destroy: reset,
-        stopEvent: (e) => actions.contains(e.target as HTMLElement),
+        stopEvent: (e) =>
+          controls.some((c) => c.contains(e.target as HTMLElement)),
         ignoreMutation: () => true,
       };
     };

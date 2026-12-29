@@ -113,7 +113,6 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
     .waitFor();
   await click("选择文件");
   await click("发送");
-  await click("确认发送");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await edit.evaluate(async (el) => {
     const c = document.createElement("canvas");
@@ -142,7 +141,6 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   await page.getByAltText("待发送图片").waitFor();
   await click("发送");
   assert.equal(await page.getByText(/作为 PNG 文件发送/).count(), 0);
-  await click("确认发送");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   const calls = await page.evaluate(() =>
     window.calls
@@ -224,11 +222,6 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   await page.getByText(/内网通 · 仅文字 ·/).waitFor();
   await click("选择文件");
   await click("发送");
-  await page
-    .getByRole("dialog")
-    .getByText(/待发 24 小时/)
-    .waitFor();
-  await click("确认发送");
   await page.locator(".queued-line").getByText("等待文件通道").waitFor();
   assert.equal(
     await page.evaluate(

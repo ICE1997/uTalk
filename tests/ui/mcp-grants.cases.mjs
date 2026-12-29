@@ -112,7 +112,9 @@ test("MCP 自定义会话范围与附件目录各自独立，保存时忽略隐�
   await modal.getByRole("checkbox", { name: /陈松/ }).check();
   await toggle("不限制附件目录");
   await click("保存授权");
-  await modal.locator('.mcp-client-info small[title*="本机文件直发"]').waitFor();
+  await modal
+    .locator('.mcp-client-info small[title*="本机文件直发"]')
+    .waitFor();
   const second = await grant();
   assert.equal(second.all_conversations, false);
   assert.equal(second.any_file, true);

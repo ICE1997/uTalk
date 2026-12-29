@@ -68,14 +68,15 @@ test("同一群邀请 uTalk 和内网通，能力丢失时禁止提交并保留�
   assert.deepEqual(edits[0].members, ["a".repeat(32), "c".repeat(32)]);
   await click("群成员与管理");
   await dialog.getByText(/3 人在线/).waitFor();
+  // A uTalk member only takes the group protocol: the switch is ignored.
+  await dialog.getByRole("switch", { name: "文件逐人发送" }).click();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   await click("选择文件");
   await click("发送");
-  await dialog.getByText("发送文件", { exact: true }).waitFor();
-  assert.equal(await dialog.getByLabel(/可靠传输/).count(), 0);
-  await click("确认发送");
-  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "send_composition"),
+  );
   const draft = await page.evaluate(
     () =>
       window.calls.filter((c) => c.cmd === "send_composition").at(-1).args
@@ -164,9 +165,9 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
   await page.getByAltText("待发送图片").waitFor();
   await page.keyboard.insertText("a@李川 不能误识别");
   await click("发送");
-  await dialog.getByText(/连续的文字和图片合为一条/).waitFor();
-  await click("确认发送");
-  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "send_composition"),
+  );
   const mixed = await page.evaluate(
     () =>
       window.calls.filter((c) => c.cmd === "send_composition").at(-1).args
@@ -184,39 +185,46 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
   await dialog.getByText("@李川").click();
   assert.match(await edit.innerText().then((s) => s.trimEnd()), /@李川/);
   await edit.fill("");
+  const sends = () =>
+    page.evaluate(
+      () => window.calls.filter((c) => c.cmd === "send_composition").length,
+    );
+  const sendWith = async (label) => {
+    const before = await sends();
+    await click(label);
+    await click("发送");
+    await page.waitForFunction(
+      (n) =>
+        window.calls.filter((c) => c.cmd === "send_composition").length > n,
+      before,
+    );
+    return page.evaluate(
+      () =>
+        window.calls.filter((c) => c.cmd === "send_composition").at(-1).args
+          .draft,
+    );
+  };
+  const reliable = async (on) => {
+    await click("群成员与管理");
+    const toggle = dialog.getByRole("switch", { name: "文件逐人发送" });
+    await dialog
+      .getByText(on ? "离线成员不补发" : /离线成员 24 小时内补发/)
+      .waitFor();
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-checked"), String(on));
+    if (on) await shot("native-group-reliable");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+  };
+  assert.equal((await sendWith("选择文件")).parts[0].kind, "file");
+  await reliable(true);
   for (const [label, token] of [
     ["选择文件", "picked"],
     ["选择文件夹", "folder-token"],
   ]) {
     await edit.fill("附件说明 " + token);
     await edit.press("End");
-    await click(label);
-    await click("发送");
-    const direct = dialog.getByLabel(/可靠传输/);
-    const remember = dialog.getByLabel("记住本群发送方式");
-    if (token === "picked") {
-      await dialog.getByText(/离线成员不补发/).waitFor();
-      assert.equal(await direct.isChecked(), false);
-      await direct.check();
-      await remember.check();
-    } else {
-      assert.equal(await direct.isChecked(), true);
-      assert.equal(await remember.isChecked(), true);
-      await remember.uncheck();
-      await shot("native-group-folder");
-    }
-    await dialog.getByText(/成员在单聊接收/).waitFor();
-    assert.equal(
-      await dialog.getByRole("checkbox", { name: /补发/ }).count(),
-      0,
-    );
-    await click("确认发送");
-    await dialog.waitFor({ state: "hidden" });
-    const args = await page.evaluate(
-      () =>
-        window.calls.filter((c) => c.cmd === "send_composition").at(-1).args
-          .draft,
-    );
+    const args = await sendWith(label);
     assert.equal(args.parts[0].text, "附件说明 " + token);
     assert.equal(args.parts[1].kind, "memberFile");
     assert.equal(args.parts[1].automatic, true);
@@ -227,19 +235,8 @@ test("统一建群只列出有群聊能力的设备，选择内网通成员后�
       [token],
     );
   }
-  await click("选择文件");
-  await click("发送");
-  assert.equal(await dialog.getByLabel(/可靠传输/).isChecked(), false);
-  await click("确认发送");
-  await dialog.waitFor({ state: "hidden" });
-  assert.equal(
-    await page.evaluate(
-      () =>
-        window.calls.filter((c) => c.cmd === "send_composition").at(-1).args
-          .draft.parts[0].kind,
-    ),
-    "file",
-  );
+  await reliable(false);
+  assert.equal((await sendWith("选择文件")).parts[0].kind, "file");
   await page.evaluate(() => window.roomFile(true));
   const memberLine = page.locator('.line[data-id="123"]');
   await memberLine.getByText("逐人发送 · 单聊接收").waitFor();

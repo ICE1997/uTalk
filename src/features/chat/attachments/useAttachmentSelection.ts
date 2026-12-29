@@ -47,7 +47,6 @@ export function useAttachmentSelection({
   contact,
   media,
   busy,
-  confirm,
   lock,
   report,
   textOnly,
@@ -62,7 +61,7 @@ export function useAttachmentSelection({
     editor.current?.attach(items);
   }
   async function prepare(action: () => Promise<Media[]>) {
-    if (busy || confirm) return;
+    if (busy) return;
     lock(true);
     setSnipping(false);
     report("");
@@ -100,7 +99,7 @@ export function useAttachmentSelection({
 
     void prepare(() => prepareImages(images, media.length));
   }
-  const hover = useFileDrop(!textOnly || folders, busy || !!confirm, choose);
+  const hover = useFileDrop(!textOnly || folders, busy, choose);
 
   async function screenshot() {
     try {

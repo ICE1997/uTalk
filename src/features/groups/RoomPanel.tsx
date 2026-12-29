@@ -9,7 +9,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Switch } from "@base-ui/react/switch";
 import { useSession } from "@/stores/session";
+import { reliableFiles, setReliableFiles } from "@/lib/groupFiles";
 import type { Seat } from "@/types/rooms";
 import {
   connected,
@@ -38,6 +40,7 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reliable, setReliable] = useState(() => reliableFiles(key));
   function openForm(next: "batch" | "edit") {
     // 表单接管焦点，关闭侧面板时不要把焦点移回已隐藏的标题栏。
     openingEditor.current = true;
@@ -142,6 +145,30 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
           >
             接受邀请
           </Button>
+        )}
+        {seat.native && state === "active" && (
+          <div className="preference">
+            <div>
+              <label htmlFor="reliable-files">文件逐人发送</label>
+              <p>
+                {reliable
+                  ? "支持续传，离线成员 24 小时内补发"
+                  : "离线成员不补发"}
+              </p>
+            </div>
+            <Switch.Root
+              className="setting-switch"
+              id="reliable-files"
+              aria-label="文件逐人发送"
+              checked={reliable}
+              onCheckedChange={(v) => {
+                setReliableFiles(key, v);
+                setReliable(v);
+              }}
+            >
+              <Switch.Thumb />
+            </Switch.Root>
+          </div>
         )}
         <Button
           variant="outline"

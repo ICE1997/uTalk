@@ -14,9 +14,9 @@ import {
   blocksOf,
   type Media,
   type Block,
-  type Draft,
 } from "@/stores/drafts";
 import { target, mentionsFor, utalkNodes } from "@/lib/rooms";
+import { reliableFiles } from "@/lib/groupFiles";
 import type { Contact } from "@/types/session";
 import {
   useSession,
@@ -25,6 +25,19 @@ import {
   peerInfo,
   useView,
 } from "@/stores/session";
+
+/** A 内网通 member in a uTalk-only room: classic reliable offers don't apply. */
+function isMixed(contact: Contact, peers: Record<string, Contact>) {
+  const seat = contact.seat;
+  if (!seat?.native) return false;
+  const nodes = utalkNodes(peers);
+  return seat.room.members.some(
+    (m) => m.joined && m.id !== seat.me && nodes.has(m.id),
+  );
+}
+function offersFiles(parts: Block[]) {
+  return parts.some((part) => part.kind === "file" && !part.picture);
+}
 
 // 会话切换会卸载编辑器，按联系人防止尚未返回的请求重复发送。
 const pending = new Set<string>();
@@ -47,20 +60,6 @@ function encodeParts(
       return { kind: "memberFile" as const, token: part.token, automatic };
     return { kind: part.kind, token: part.token, picture: !!part.picture };
   });
-}
-
-function rememberFileMode(
-  preference: string,
-  remember: boolean,
-  individually: boolean,
-) {
-  try {
-    if (remember)
-      localStorage.setItem(preference, individually ? "direct" : "card");
-    else localStorage.removeItem(preference);
-  } catch {
-    /* A preference failure must not resubmit the batch. */
-  }
 }
 
 export function useComposition({
@@ -96,38 +95,6 @@ export function useComposition({
   const [working, lock] = useState(false);
   const busy = working || sending;
   const [error, report] = useState("");
-  const [preview, setPreview] = useState<{
-    contact: Contact;
-    draft?: Draft;
-    parts: Block[];
-  } | null>(null);
-  const confirm = preview?.parts ?? null;
-  // 勾选“作为图片”会把原来由文件隔开的两段文字合成一条原生图文。
-  const tooLong = confirm
-    ? lengthError(contact, confirm, preview?.draft?.reply, waiting)
-    : "";
-  function review(parts: Block[] | null) {
-    setPreview((current) => (current && parts ? { ...current, parts } : null));
-  }
-  const [individually, setIndividually] = useState(false);
-  const preference = "utalk.groupFileMode." + key;
-  const [remember, setRemember] = useState(false);
-  // Individually sent members who were offline get the offer again for 24 h.
-  const automatic = individually;
-  // Classic's reliable option uses individual plaintext offers. A uTalk
-  // member in a mixed room only accepts the group attachment protocol.
-  const mixed = useSession((s) => {
-    const seat = contact.seat;
-    if (!confirm || !seat?.native) return false;
-    const nodes = utalkNodes(s.peers);
-    return seat.room.members.some(
-      (m) => m.joined && m.id !== seat.me && nodes.has(m.id),
-    );
-  });
-  const memberOption =
-    nativeRoom &&
-    !mixed &&
-    confirm?.some((part) => part.kind === "file" && !part.picture);
   function change(list: Block[]) {
     const store = useDrafts.getState();
     store.update(contact, plain(list), store.entries[key]?.reply, list);
@@ -159,29 +126,30 @@ export function useComposition({
       report("当前连接不支持这些附件，移除或等待重连");
       return;
     }
-    const saved = nativeRoom ? localStorage.getItem(preference) : null;
-    setIndividually(saved === "direct");
-    setRemember(!!saved);
-    setPreview({
-      contact,
-      draft,
-      parts: parts.filter((p) => p.kind !== "text" || p.text.trim()),
-    });
-  }
-  async function send() {
-    if (!confirm || busy || !canSend || tooLong || pending.has(key)) return;
+    const confirm = parts.filter((p) => p.kind !== "text" || p.text.trim());
+    // “作为图片”会把原来由文件隔开的两段文字合成一条原生图文。
+    const long = lengthError(contact, confirm, draft?.reply, waiting);
+    if (long) {
+      report(long);
+      return;
+    }
+    // Classic's reliable option uses individual plaintext offers. A uTalk
+    // member in a mixed room only accepts the group attachment protocol.
+    // Individually sent members who were offline get the offer again for 24 h.
+    const individually =
+      nativeRoom &&
+      !isMixed(contact, useSession.getState().peers) &&
+      offersFiles(confirm) &&
+      reliableFiles(key);
     const { peers } = useSession.getState();
     const { selected } = useView.getState();
     const current = peers[key];
     if (
-      !preview ||
       selected !== key ||
-      !sameRecipient(preview.contact, current) ||
-      useDrafts.getState().entries[key] !== preview.draft ||
+      !sameRecipient(contact, current) ||
       waiting !== needsQueue(current, media)
     ) {
-      review(null);
-      report("会话已变化，重新确认");
+      report("会话已变化，重新发送");
       return;
     }
     if (waiting && queueEntries(current, confirm) > queueSlots) {
@@ -195,12 +163,7 @@ export function useComposition({
       const outgoing = {
         peer: peerInfo(current),
         key,
-        parts: encodeParts(
-          confirm,
-          current,
-          !!memberOption && individually,
-          automatic,
-        ),
+        parts: encodeParts(confirm, current, individually, individually),
         reply: draft?.reply?.id,
       };
       // 发送路径只选一次。在线请求中断时无法确认对方是否已收到，不能自动再排队。
@@ -208,7 +171,6 @@ export function useComposition({
         await outboxApi.enqueueComposition({ draft: outgoing });
         const store = useDrafts.getState();
         if (store.entries[key] === draft) store.update(contact, "");
-        review(null);
         reset((v) => v + 1);
         if (useView.getState().selected === key) jump();
         return;
@@ -217,14 +179,6 @@ export function useComposition({
         draft: { ...outgoing, room: current.seat && target(current.seat) },
       });
       if (result.submitted > 0) {
-        if (
-          memberOption &&
-          confirm
-            .slice(0, result.submitted)
-            .some((p) => p.kind === "file" && !p.picture)
-        ) {
-          rememberFileMode(preference, remember, individually);
-        }
         const left = confirm.slice(result.submitted);
         const store = useDrafts.getState();
         // 部分成功时仅清除已提交的段落，保留尚未发送的回复和新编辑的草稿。
@@ -239,7 +193,6 @@ export function useComposition({
             left,
           );
         }
-        review(null);
         reset((v) => v + 1);
         if (useView.getState().selected === key) jump();
       }
@@ -268,7 +221,6 @@ export function useComposition({
     revision,
     busy,
     error,
-    confirm,
     change,
     insert,
     request,
@@ -277,30 +229,10 @@ export function useComposition({
       contact,
       media,
       busy,
-      confirm,
       lock,
       report,
       textOnly,
       folders,
-    },
-    dialog: {
-      waiting,
-      contact,
-      confirm,
-      review,
-      report,
-      busy,
-      canSend: canSend && !tooLong,
-      error: tooLong || error,
-      media,
-      hasFolder,
-      memberOption,
-      nativeRoom,
-      individually,
-      setIndividually,
-      remember,
-      setRemember,
-      send,
     },
   };
 }

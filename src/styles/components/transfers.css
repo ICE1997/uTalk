@@ -75,23 +75,6 @@
   max-width: 90%;
   overflow-wrap: anywhere;
 }
-.batch-dialog[data-slot] {
-  max-width: min(27rem, calc(100% - 2rem));
-  max-height: 94dvh;
-  grid-template-columns: minmax(0, 1fr);
-  overflow: auto;
-}
-.draft-list {
-  overflow: auto;
-  max-height: 45dvh;
-  min-height: 3.5rem;
-}
-.draft-list .file-top {
-  padding: 0.55rem 0.1rem;
-}
-.draft-list .file-top + .file-top {
-  border-top: 1px solid var(--color-border);
-}
 .pending-block {
   border: 1px solid var(--color-border);
   border-radius: 0.7rem;

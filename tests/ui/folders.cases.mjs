@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { screen } from "../support/screen.mjs";
 
-test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发送令牌，接收须手动选择", async (t) => {
+test("单聊文件夹未就绪时可选择，通道就绪后只发送令牌，接收须手动选择", async (t) => {
   const { page, click, shot } = await screen(t);
   const button = page.getByRole("button", { name: "选择文件夹", exact: true });
   await page.evaluate(() => window.presence("media"));
@@ -12,12 +12,6 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
     .waitFor();
   await button.click();
   await page.getByText(/18 项/).waitFor();
-  await click("发送");
-  await page
-    .getByRole("dialog")
-    .getByText(/待发 24 小时/)
-    .waitFor();
-  await click("返回编辑");
   assert.equal(
     await page.evaluate(() =>
       window.calls.some((c) =>
@@ -36,18 +30,9 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
   );
   await page.getByText(/18 项/).waitFor();
   await click("发送");
-  await page.getByText(/包含隐藏文件|包括隐藏文件/).waitFor();
-  await shot("folder-confirm");
-  await click("返回编辑");
-  assert.equal(
-    await page.evaluate(() =>
-      window.calls.some((c) => c.cmd === "send_composition"),
-    ),
-    false,
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "send_composition"),
   );
-  await click("发送");
-  await click("确认发送");
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
   const sent = await page.evaluate(
     () => window.calls.find((c) => c.cmd === "send_composition").args.draft,
   );
@@ -117,11 +102,6 @@ test("单聊文件夹未就绪时可编辑但不直发，通道就绪后只发�
   await page.evaluate(() => window.presence("media"));
   await button.click();
   await click("发送");
-  await page
-    .getByRole("dialog")
-    .getByText(/待发 24 小时/)
-    .waitFor();
-  await click("确认发送");
   await page.locator(".queued-line").getByText("等待文件夹通道").waitFor();
   assert.equal(
     await page.evaluate(

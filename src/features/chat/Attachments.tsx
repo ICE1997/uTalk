@@ -11,7 +11,6 @@ import { canText, displayName } from "@/stores/session";
 import "@/styles/features/outbox.css";
 import { useComposition } from "./attachments/useComposition";
 import { useAttachmentSelection } from "./attachments/useAttachmentSelection";
-import { CompositionDialog } from "./attachments/CompositionDialog";
 import { ComposerFrame } from "./attachments/ComposerFrame";
 import { isMac, mod } from "@/lib/platform";
 
@@ -48,7 +47,6 @@ export default function Composer({
     parts,
     folders,
     textOnly,
-    confirm,
     revision,
     error,
     busy,
@@ -81,7 +79,7 @@ export default function Composer({
       {!!draft?.missing && (
         <p className="hint">需重新添加 {draft.missing} 个附件</p>
       )}
-      {error && !confirm && (
+      {error && (
         <p className="file-error" role="alert">
           {error}
         </p>
@@ -219,7 +217,6 @@ export default function Composer({
           )}
         </section>
       </div>
-      <CompositionDialog dialog={composition.dialog} />
     </ComposerFrame>
   );
 }
