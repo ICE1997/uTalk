@@ -11,6 +11,7 @@ mod events;
 mod faces;
 mod files;
 mod group_jobs;
+mod logging;
 mod loopback;
 mod mcp;
 mod network;
@@ -98,8 +99,10 @@ fn startup_failed(app: &tauri::AppHandle, dir: &Path, reason: String) {
 }
 
 fn main() {
+    logging::panics();
     let builder = tauri::Builder::default();
     builder
+        .plugin(logging::plugin())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if app.try_state::<security::Vault>().is_some() {
                 tray::show(app)
@@ -128,6 +131,12 @@ fn main() {
             selection::drag(window, event);
         })
         .setup(|app| {
+            log::info!(
+                "uTalk {} on {} {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            );
             let dir = app.path().app_local_data_dir()?;
             let (db, vault) = match open_data(&dir) {
                 Ok(opened) => opened,

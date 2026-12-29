@@ -99,16 +99,24 @@ pub(crate) async fn auto_image(app: &AppHandle, h: &utalk_core::Handle, key: &st
     {
         return;
     }
-    let _ = h
-        .receive_image(uid, None, dir, bytes(DEFAULT_IMAGE_MIB))
-        .await;
+    if let Err(e) = h
+        .receive_image(uid.clone(), None, dir, bytes(DEFAULT_IMAGE_MIB))
+        .await
+    {
+        log::info!("image {uid} not received automatically: {e}");
+    }
 }
 /// A pushed 内网通 file or folder goes to the receive directory, renamed on
 /// a name clash, as if the user had clicked 接收.
 pub(crate) async fn accept_pushed(app: &AppHandle, h: &utalk_core::Handle, uid: String) {
     let db = app.state::<History>();
-    if let Ok(dir) = download_root(app, &db).await {
-        let _ = h.accept(uid, dir).await;
+    match download_root(app, &db).await {
+        Ok(dir) => {
+            if let Err(e) = h.accept(uid.clone(), dir).await {
+                log::warn!("pushed transfer {uid} not accepted: {e}");
+            }
+        }
+        Err(e) => log::warn!("pushed transfer {uid}: no receive directory: {e:?}"),
     }
 }
 async fn download_root(app: &AppHandle, db: &History) -> CommandResult<PathBuf> {

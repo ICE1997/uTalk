@@ -84,7 +84,10 @@ pub(super) async fn start_session(
         publish_card: !local,
         handoffs: app.state::<utalk_service::Handoffs>().inner().clone(),
     };
-    let sink = (events::Ui::new(app.clone()), events::Mcp(app.clone()));
+    let sink = (
+        (events::Ui::new(app.clone()), events::Mcp(app.clone())),
+        crate::logging::Log::default(),
+    );
     Session::start(options, history, outbox::Desktop(app.clone()), sink)
         .await
         .map_err(CommandError::from)
