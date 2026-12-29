@@ -36,6 +36,7 @@ fn a_push_marks_only_a_waiting_direct_file_when_allowed() {
     while pushed(&mut rx).is_some() {}
 
     // Off: 3.4.3055 would accept anyway, uTalk leaves the card waiting.
+    engine.pool.limits.active_send = false;
     engine.native_pushed(addr, 41);
     assert!(pushed(&mut rx).is_none());
     assert!(!engine.pool.active[&file.uid].item.pushed);

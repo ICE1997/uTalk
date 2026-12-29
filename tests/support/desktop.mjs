@@ -1317,7 +1317,14 @@ export function desktop() {
           return window.report ?? { submitted: args.draft.parts.length };
         case "transfer_limits":
           if (args?.limits) window.limits = args.limits;
-          return window.limits ?? { parallel: 3, uploadKib: 0, downloadKib: 0 };
+          return (
+            window.limits ?? {
+              parallel: 3,
+              uploadKib: 0,
+              downloadKib: 0,
+              activeSend: true,
+            }
+          );
         case "file_page":
           return window.tasks ?? [];
         case "retry_file":

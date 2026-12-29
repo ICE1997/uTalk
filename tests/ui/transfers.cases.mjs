@@ -317,6 +317,7 @@ test("传输中心调速、批量操作和恢复确认，不再提供断点管�
     parallel: 4,
     uploadKib: 0,
     downloadKib: 256,
+    activeSend: true,
   });
   await page.getByLabel("选择 会议资料2.bin").check();
   await click("批量恢复中断任务");
@@ -816,7 +817,12 @@ test("内网通对方允许时，待接收的发出文件可主动发送", async
 test("允许对方主动发送在桌面与文件中保存，不改动传输限速", async (t) => {
   const { page, click } = await screen(t);
   await page.evaluate(() => {
-    window.limits = { parallel: 4, uploadKib: 0, downloadKib: 256 };
+    window.limits = {
+      parallel: 4,
+      uploadKib: 0,
+      downloadKib: 256,
+      activeSend: false,
+    };
   });
   await click("设置");
   const dialog = page.getByRole("dialog");

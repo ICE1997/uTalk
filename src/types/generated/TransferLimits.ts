@@ -6,7 +6,8 @@ export type TransferLimits = {
   downloadKib: number;
   /**
    * 「允许对方主动发送」: advertise `ACTIVE_SEND` and take files a 内网通
-   * sender pushes (1010/1014 OP 2) into the receive directory.
+   * sender pushes (1010/1014 OP 2) into the receive directory. On by
+   * default, as in 内网通.
    */
   activeSend: boolean;
 };

@@ -39,9 +39,14 @@ pub struct TransferLimits {
     pub upload_kib: u32,
     pub download_kib: u32,
     /// 「允许对方主动发送」: advertise `ACTIVE_SEND` and take files a 内网通
-    /// sender pushes (1010/1014 OP 2) into the receive directory.
-    #[serde(default)]
+    /// sender pushes (1010/1014 OP 2) into the receive directory. On by
+    /// default, as in 内网通.
+    #[serde(default = "allow")]
     pub active_send: bool,
+}
+
+fn allow() -> bool {
+    true
 }
 
 impl Default for TransferLimits {
@@ -50,7 +55,7 @@ impl Default for TransferLimits {
             parallel: 3,
             upload_kib: 0,
             download_kib: 0,
-            active_send: false,
+            active_send: true,
         }
     }
 }
@@ -67,5 +72,18 @@ impl TransferLimits {
             return Err("并发数须为 2 至 8，限速须为 0 或 64 至 1048576 KiB/s");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TransferLimits;
+
+    #[test]
+    fn pushes_are_allowed_by_default_and_in_older_settings() {
+        assert!(TransferLimits::default().active_send);
+        let old: TransferLimits =
+            serde_json::from_str(r#"{"parallel":3,"uploadKib":0,"downloadKib":0}"#).unwrap();
+        assert!(old.active_send);
     }
 }
