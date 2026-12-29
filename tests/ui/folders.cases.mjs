@@ -64,17 +64,13 @@ test("单聊文件夹未就绪时可选择，通道就绪后只发送令牌，�
   const card = page.locator(".file-card").last();
   assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await shot("folder-small");
-  const collision = card.getByLabel("同名处理");
-  assert.equal(await collision.inputValue(), "rename");
-  assert.equal(await collision.locator("option[value=replace]").count(), 0);
-  await collision.selectOption("skip");
   await click("选目录");
   await page.waitForFunction(() =>
     window.calls.some(
       (c) =>
         c.cmd === "accept_file" &&
         c.args.saveAs === true &&
-        c.args.collision === "skip" &&
+        c.args.collision === "rename" &&
         c.args.uid === "dir-1",
     ),
   );

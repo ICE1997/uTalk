@@ -208,10 +208,7 @@ test("原生文件端口就绪后可选择文件、粘贴图片和手动接收",
   await unconfirmed.getByText("图片已发出，未确认下载").waitFor();
   assert.equal(await unconfirmed.getByText("图片消息已送达").count(), 0);
   await shot("native-files");
-  const policy = page.getByLabel("同名处理");
-  await policy.selectOption("replace");
-  await page.getByRole("button", { name: "选择文件…", exact: true }).waitFor();
-  await policy.selectOption("rename");
+  assert.equal(await page.getByLabel("同名处理").count(), 0);
   await click("接收");
   await page.waitForFunction(() =>
     window.calls.some(
