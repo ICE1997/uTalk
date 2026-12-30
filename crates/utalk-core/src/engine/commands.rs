@@ -63,6 +63,7 @@ pub(crate) enum Direct {
     NativeRich {
         device: String,
         parts: Vec<transfer::classic::Prepared>,
+        queued: Option<u64>,
     },
     Offer {
         user: String,
@@ -253,7 +254,11 @@ impl Engine {
                 }
                 Ok(())
             }
-            Direct::NativeRich { device, parts } => self.send_rich(to, device, parts),
+            Direct::NativeRich {
+                device,
+                parts,
+                queued,
+            } => self.send_rich(to, device, parts, queued),
             Direct::Shake { device } => self.send_shake(to, &device),
             Direct::OfferFolder {
                 device,

@@ -18,7 +18,31 @@ impl Handle {
         addr: Addr,
         device: String,
         parts: Vec<rooms::Inline>,
+        quote: Option<Quote>,
+    ) -> Result<()> {
+        self.rich(addr, device, parts, quote, None).await
+    }
+
+    /// A document that waited for its recipient since `queued` (Unix
+    /// seconds): the 内网通 contact shows it at that time.
+    pub async fn queued_native_rich(
+        &self,
+        addr: Addr,
+        device: String,
+        parts: Vec<rooms::Inline>,
+        quote: Option<Quote>,
+        queued: u64,
+    ) -> Result<()> {
+        self.rich(addr, device, parts, quote, Some(queued)).await
+    }
+
+    async fn rich(
+        &self,
+        addr: Addr,
+        device: String,
+        parts: Vec<rooms::Inline>,
         mut quote: Option<Quote>,
+        queued: Option<u64>,
     ) -> Result<()> {
         let images = parts
             .iter()
@@ -63,6 +87,7 @@ impl Handle {
                 Direct::NativeRich {
                     device,
                     parts: prepared,
+                    queued,
                 },
             )
             .await
@@ -74,6 +99,7 @@ impl Engine {
         addr: Addr,
         device: String,
         parts: Vec<Prepared>,
+        queued: Option<u64>,
     ) -> Result<()> {
         let images = parts
             .iter()
@@ -136,7 +162,7 @@ impl Engine {
                     }
                 }
             }
-            let frame = codec::direct_document(id, serde_json::Value::Array(dt), &doc, None);
+            let frame = codec::direct_document(id, serde_json::Value::Array(dt), &doc, queued);
             self.native_route(addr, &device)?
                 .0
                 .file(*addr.ip(), &device, Some(id), frame)

@@ -80,15 +80,15 @@ async fn handoff(
     entry: Entry,
     staged: &mut Vec<PathBuf>,
 ) -> Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let queued = waited(ctx.db.queued_ms(id).await?, now);
     match entry {
         Entry::Text { text, reply } => {
             let quote = ReplyAccess::Local.reply(&ctx.db, key, reply).await?;
             let peer = live(ctx, route, key, false)?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64;
-            let queued = waited(ctx.db.queued_ms(id).await?, now);
             DirectText::new(&peer, text, quote)
                 .queued(queued)
                 .submit(&ctx.handle)
@@ -107,7 +107,14 @@ async fn handoff(
                 if !peer.native_chat || peer.fingerprint.is_some() {
                     return Err(Error::RouteChanged);
                 }
-                ctx.handle.native_rich(peer.addr, uid, parts, quote).await?;
+                match queued {
+                    Some(at) => {
+                        ctx.handle
+                            .queued_native_rich(peer.addr, uid, parts, quote, at)
+                            .await?
+                    }
+                    None => ctx.handle.native_rich(peer.addr, uid, parts, quote).await?,
+                }
             }
         }
         Entry::File(_) => return Err(Error::Invalid("附件必须使用文件通道")),

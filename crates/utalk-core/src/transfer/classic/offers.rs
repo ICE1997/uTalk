@@ -63,6 +63,7 @@ impl Handle {
                             Prepared::Text(text, None),
                             Prepared::Image(Box::new(source), digest.ok_or(Error::File)?),
                         ],
+                        queued: None,
                     }
                 } else {
                     Direct::NativeOffer {
@@ -129,6 +130,7 @@ impl Engine {
                 addr,
                 device,
                 vec![Prepared::Image(Box::new(source), digest)],
+                None,
             );
         }
         let item = self.queue_native(addr, device, source, Destination::File)?;
