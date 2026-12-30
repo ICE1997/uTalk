@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { windowApi as appWindow } from "@/api/window";
+import appIcon from "@/app-icon.svg";
 
 // Windows draws no system frame (tauri.windows.conf.json), so the page
 // carries the 32px title bar: app name on the left, caption buttons right.
@@ -54,7 +55,7 @@ export function Titlebar() {
   return (
     <div className="titlebar" data-tauri-drag-region>
       <span className="titlebar-name" data-tauri-drag-region>
-        <i aria-hidden />
+        <img src={appIcon} alt="" draggable={false} />
         uTalk
       </span>
       <span className="titlebar-caps">

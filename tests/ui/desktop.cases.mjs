@@ -129,6 +129,14 @@ for (const platform of ["windows", "mac"]) {
     const windows = platform === "windows";
     const titlebar = page.locator(".titlebar");
     assert.equal(await titlebar.count(), windows ? 1 : 0);
+    if (windows) {
+      const icon = titlebar.locator(".titlebar-name img");
+      await icon.waitFor();
+      assert.ok(
+        await icon.evaluate((img) => img.complete && img.naturalWidth > 0),
+        "the title bar shows the app icon",
+      );
+    }
     if (windows)
       for (const name of ["最小化", "最大化", "关闭窗口"])
         await titlebar.getByRole("button", { name }).waitFor();

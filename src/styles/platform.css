@@ -39,11 +39,10 @@
   font-size: 12px;
   color: var(--color-muted-foreground);
 }
-.titlebar-name i {
+.titlebar-name img {
   width: 16px;
   height: 16px;
-  border-radius: 4px;
-  background: var(--color-primary);
+  pointer-events: none;
 }
 .titlebar-caps {
   margin-left: auto;
