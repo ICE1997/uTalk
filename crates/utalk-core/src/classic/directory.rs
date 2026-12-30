@@ -337,6 +337,12 @@ struct Connection {
     beat: Instant,
     /// When the session was dialed, for the closing log line.
     since: Instant,
+    /// When anything last arrived on the session.
+    heard: Instant,
+    /// Round-trip time and loss while alive: ENet resets both before it
+    /// reports a disconnect.
+    rtt: u128,
+    loss: u32,
 }
 impl Connection {
     fn handshake_expired(&self, now: Instant) -> bool {
@@ -358,12 +364,12 @@ impl Directory {
         if let Some(conn) = self.sessions.remove(&ip) {
             // Only established sessions: a failed dial retries quietly.
             if conn.state.sent {
-                let peer = self.host.peer(conn.peer);
                 log::info!(
-                    "native session {ip} closed: {why}, after {}s, rtt {}ms, loss {}",
+                    "native session {ip} closed: {why}, after {}s, last heard {}s ago, rtt {}ms, loss {}",
                     conn.since.elapsed().as_secs(),
-                    peer.round_trip_time().as_millis(),
-                    peer.packet_loss(),
+                    conn.heard.elapsed().as_secs(),
+                    conn.rtt,
+                    conn.loss,
                 );
             }
             self.host.peer_mut(conn.peer).disconnect_now(0);
@@ -587,10 +593,15 @@ impl Directory {
         let mut expired = Vec::new();
         let mut waiting = false;
         for (&ip, contact) in &mut self.contacts {
-            let conn = self.sessions.get_mut(&ip);
+            let mut conn = self.sessions.get_mut(&ip);
             let alive = conn
                 .as_ref()
                 .is_some_and(|c| c.state.sent && self.host.peer(c.peer).connected());
+            if alive && let Some(c) = conn.as_mut() {
+                let peer = self.host.peer(c.peer);
+                c.rtt = peer.round_trip_time().as_millis();
+                c.loss = peer.packet_loss();
+            }
             if alive {
                 // ENet acknowledges its own pings and drops a silent peer
                 // within 30 s. A live session outlasts missed discovery
@@ -636,6 +647,9 @@ impl Directory {
                         last: now,
                         beat: now,
                         since: now,
+                        heard: now,
+                        rtt: 0,
+                        loss: 0,
                     },
                 );
                 contact.dial_at = None;
@@ -679,13 +693,14 @@ impl Directory {
     fn event(&mut self, event: EventNoRef) {
         let id = match &event {
             EventNoRef::Connect { peer, .. } | EventNoRef::Receive { peer, .. } => *peer,
-            EventNoRef::Disconnect { peer, .. } => {
+            EventNoRef::Disconnect { peer, data } => {
                 if let Some(ip) = self
                     .sessions
                     .iter()
                     .find_map(|(&ip, c)| (c.peer == *peer).then_some(ip))
                 {
-                    self.close(ip, true, "ENet disconnect or timeout")
+                    let why = format!("ENet disconnect or timeout (data {data})");
+                    self.close(ip, true, &why)
                 }
                 return;
             }
@@ -735,6 +750,9 @@ impl Directory {
                         last: now,
                         beat: now,
                         since: now,
+                        heard: now,
+                        rtt: 0,
+                        loss: 0,
                     },
                 );
                 let mut card = wire::encode(
@@ -767,6 +785,7 @@ impl Directory {
                 let Some(conn) = self.sessions.get_mut(&ip).filter(|c| c.peer == id) else {
                     return;
                 };
+                conn.heard = Instant::now();
                 self.settings
                     .diagnostics
                     .observe(false, codec::command(packet.data()));
