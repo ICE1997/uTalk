@@ -5566,6 +5566,7 @@ version = "1.9.1"
 dependencies = [
  "hex",
  "if-addrs",
+ "log",
  "md-5",
  "rustix",
  "rusty_enet",
@@ -5621,6 +5622,7 @@ name = "utalk-mcp-host"
 version = "1.9.1"
 dependencies = [
  "libc",
+ "log",
  "rand_core 0.6.4",
  "serde",
  "serde_json",

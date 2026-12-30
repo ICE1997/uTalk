@@ -335,6 +335,8 @@ struct Connection {
     last: Instant,
     /// When we last sent X_HEARTBEAT on this session.
     beat: Instant,
+    /// When the session was dialed, for the closing log line.
+    since: Instant,
 }
 impl Connection {
     fn handshake_expired(&self, now: Instant) -> bool {
@@ -352,8 +354,18 @@ struct Directory {
     tx: mpsc::Sender<NativeEvent>,
 }
 impl Directory {
-    fn close(&mut self, ip: Ipv4Addr, notify: bool) {
+    fn close(&mut self, ip: Ipv4Addr, notify: bool, why: &str) {
         if let Some(conn) = self.sessions.remove(&ip) {
+            // Only established sessions: a failed dial retries quietly.
+            if conn.state.sent {
+                let peer = self.host.peer(conn.peer);
+                log::info!(
+                    "native session {ip} closed: {why}, after {}s, rtt {}ms, loss {}",
+                    conn.since.elapsed().as_secs(),
+                    peer.round_trip_time().as_millis(),
+                    peer.packet_loss(),
+                );
+            }
             self.host.peer_mut(conn.peer).disconnect_now(0);
             if notify && let Some(contact) = self.contacts.get_mut(&ip) {
                 // Retry the session, never replay text or attachment commands.
@@ -423,7 +435,7 @@ impl Directory {
             }
             Command::Forget(ips) => {
                 for ip in ips {
-                    self.close(ip, false);
+                    self.close(ip, false, "forgotten");
                     self.contacts.remove(&ip);
                 }
             }
@@ -476,7 +488,7 @@ impl Directory {
                         return;
                     }
                     self.settings.diagnostics.record(Signal::IdentityConflict);
-                    self.close(ip, true)
+                    self.close(ip, true, "identity changed")
                 } else if self.contacts.len() >= MAX_PEERS {
                     return;
                 }
@@ -534,7 +546,7 @@ impl Directory {
             .collect();
         for ip in stalled {
             self.settings.diagnostics.record(Signal::HandshakeTimeout);
-            self.close(ip, true);
+            self.close(ip, true, "handshake timeout");
         }
         for contact in self.contacts.values_mut() {
             if contact.dial_at.is_some() && now.duration_since(contact.seen) < TTL {
@@ -623,6 +635,7 @@ impl Directory {
                         state: Session::default(),
                         last: now,
                         beat: now,
+                        since: now,
                     },
                 );
                 contact.dial_at = None;
@@ -632,7 +645,12 @@ impl Directory {
             }
         }
         for (ip, stale) in expired {
-            self.close(ip, true);
+            let why = if stale {
+                "not seen for 110 s"
+            } else {
+                "handshake timeout"
+            };
+            self.close(ip, true, why);
             if stale {
                 self.contacts.remove(&ip);
             }
@@ -651,7 +669,7 @@ impl Directory {
                 })
                 .min_by_key(|(_, c)| c.last)
         {
-            self.close(ip, true);
+            self.close(ip, true, "rotated out for a waiting contact");
             if let Some(c) = self.contacts.get_mut(&ip) {
                 c.dial_at = None;
                 c.failures = 0;
@@ -667,7 +685,7 @@ impl Directory {
                     .iter()
                     .find_map(|(&ip, c)| (c.peer == *peer).then_some(ip))
                 {
-                    self.close(ip, true)
+                    self.close(ip, true, "ENet disconnect or timeout")
                 }
                 return;
             }
@@ -692,8 +710,18 @@ impl Directory {
                     && conn.peer != id
                 {
                     if conn.state.ready || self.uid < uid {
+                        if conn.state.ready {
+                            log::info!(
+                                "native session {ip}: refused a new dial, kept the ready one ({}s, last use {}s ago)",
+                                conn.since.elapsed().as_secs(),
+                                conn.last.elapsed().as_secs(),
+                            );
+                        }
                         self.host.peer_mut(id).reset();
                         return;
+                    }
+                    if conn.state.sent {
+                        log::info!("native session {ip}: replaced by the peer's simultaneous dial");
                     }
                     self.host.peer_mut(conn.peer).reset();
                 }
@@ -706,6 +734,7 @@ impl Directory {
                         state: Session::default(),
                         last: now,
                         beat: now,
+                        since: now,
                     },
                 );
                 let mut card = wire::encode(
@@ -724,7 +753,7 @@ impl Directory {
                         .send(0, &Frame::reliable(frame))
                         .is_err()
                     {
-                        self.close(ip, true);
+                        self.close(ip, true, "send failed");
                         break;
                     }
                     self.settings.diagnostics.observe(true, code);
@@ -743,7 +772,7 @@ impl Directory {
                     .observe(false, codec::command(packet.data()));
                 let Ok(events) = conn.state.receive(&uid, packet.data().to_vec()) else {
                     self.settings.diagnostics.record(Signal::InvalidFrame);
-                    self.close(ip, true);
+                    self.close(ip, true, "invalid frame");
                     return;
                 };
                 if conn.state.sent && contact.failures > 0 {
@@ -763,7 +792,7 @@ impl Directory {
                 }
                 for payload in events {
                     if payload == Payload::Quit {
-                        self.close(ip, false);
+                        self.close(ip, false, "peer quit");
                         self.contacts.remove(&ip);
                     }
                     self.emit(ip, &uid, payload);

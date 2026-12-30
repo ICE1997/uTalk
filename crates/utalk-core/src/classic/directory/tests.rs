@@ -84,6 +84,7 @@ async fn recovery_wakes_backoff_and_expired_handshakes_without_disturbing_live_f
                 state,
                 last,
                 beat: last,
+                since: last,
             },
         );
     }
@@ -125,6 +126,7 @@ async fn handshake_without_ready_completes_after_the_grace_period() {
                 state,
                 last: first,
                 beat: first,
+                since: first,
             },
         );
     }
@@ -187,6 +189,7 @@ async fn a_connected_session_outlives_missed_discovery_and_sends_heartbeats() {
             state,
             last: stale,
             beat: stale,
+            since: stale,
         },
     );
     directory.sweep();
