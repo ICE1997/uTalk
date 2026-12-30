@@ -129,8 +129,8 @@ impl Codec for IpMsg {
         }
         let mut parts = bytes.splitn(6, |b| *b == b':');
         let mut next = || parts.next().ok_or(Error::Invalid);
-        // uTalk marks its packets like 内网通 does while it runs 内网通
-        // discovery. Only a 内网通 presence then names a 内网通 client.
+        // uTalk marks its presence like 内网通 does while it runs 内网通
+        // discovery; its extension lines still tell it apart below.
         let tagged = match next()? {
             b"1" => false,
             tag if tag.eq_ignore_ascii_case(SHIYELINE) => true,
@@ -220,7 +220,7 @@ impl Codec for IpMsg {
                 Body::Online { kind, nick, group }
             }
             2 => Body::Exit,
-            246 if (client == Client::IpMsg || tagged) && cmd == (246 | UTF8 | SEND_CHECK) => {
+            246 if client == Client::IpMsg && cmd == (246 | UTF8 | SEND_CHECK) => {
                 let data = decode_text(
                     first.strip_prefix(b"UT8:").ok_or(Error::Invalid)?,
                     Charset::Utf8,
@@ -241,7 +241,7 @@ impl Codec for IpMsg {
                 let content = decode_text(first, encoding)?.replace("\r\n", "\n");
                 let receipt = cmd & SEND_CHECK != 0;
                 // Unknown extensions leave an ordinary, readable message.
-                if (client == Client::IpMsg || tagged)
+                if client == Client::IpMsg
                     && encoding == Charset::Utf8
                     && let Some(suffix) = extra.next().and_then(|b| b.strip_prefix(b"UTR1:"))
                     && let [direction, b':', seq @ ..] = suffix
@@ -281,7 +281,7 @@ impl Codec for IpMsg {
                 }
             }
             97 => Body::Release(number(first)?),
-            230 if cmd == 230 && (client == Client::IpMsg || tagged) => {
+            230 if cmd == 230 && client == Client::IpMsg => {
                 let (packet, file) = files::rejection(data)?;
                 Body::RejectFile { packet, file }
             }

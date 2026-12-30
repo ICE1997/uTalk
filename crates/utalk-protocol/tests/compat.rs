@@ -189,7 +189,7 @@ fn a_utalk_marked_like_nwt_is_still_a_utalk() {
             plain.folders
         )
     );
-    // A reply keeps its quote.
+    // Only presence is marked: a marked reply would read as 内网通 text.
     let reply = Body::Reply {
         content: "好".into(),
         quote: Quote {
@@ -201,10 +201,9 @@ fn a_utalk_marked_like_nwt_is_still_a_utalk() {
         receipt: true,
     };
     let raw = ipmsg::shiyeline(codec.encode(2, &reply, Charset::Utf8).unwrap()).unwrap();
-    assert!(matches!(
-        codec.decode(&raw).unwrap().body,
-        Body::Reply { .. }
-    ));
+    let marked = codec.decode(&raw).unwrap();
+    assert_eq!(marked.client, Client::Nwt);
+    assert!(matches!(marked.body, Body::Text { .. }));
     // Only a plain packet can be marked, and never past the size limit.
     assert!(ipmsg::shiyeline(b"2:1:a:b:1:".to_vec()).is_err());
     let mut full = b"1:".to_vec();

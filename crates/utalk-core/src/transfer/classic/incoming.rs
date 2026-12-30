@@ -42,14 +42,16 @@ impl Engine {
                     conflict |= self.active_native_id(addr, offer);
                 }
                 // A 离线文件 is pulled from the file or folder endpoint.
-                Part::Share(offer) => {
-                    conflict |= !self.can_receive_share(addr, offer);
+                // 内网通 replays its queue on every new session: a card still
+                // pending here is acknowledged again, not offered twice.
+                Part::Share(offer) if !self.pending_share(addr, offer) => {
                     shares.push(
                         self.native_endpoint(addr, device, offer.folder)
                             .ok()
                             .map(|(_, p)| p),
                     );
                 }
+                Part::Share(_) => {}
                 Part::Text(_) => {}
             }
         }
@@ -82,6 +84,7 @@ impl Engine {
         if first {
             for (index, part) in parts.into_iter().enumerate() {
                 match part {
+                    Part::Share(offer) if self.pending_share(addr, &offer) => {}
                     Part::Share(offer) => {
                         let port = shares.next().expect("preflighted share");
                         let mut item = self.incoming_offline(addr, device.to_owned(), port, offer);

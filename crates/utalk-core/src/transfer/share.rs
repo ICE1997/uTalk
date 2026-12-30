@@ -343,12 +343,16 @@ impl Engine {
         }
     }
     pub(crate) fn can_receive_share(&self, addr: Addr, offer: &Attachment) -> bool {
-        self.pool.has_capacity(1)
-            && !self.pool.active.values().any(|a| {
-                !a.item.outgoing
-                    && a.item.addr == addr
-                    && a.native.as_ref().and_then(|n| n.share.as_ref()) == Some(&offer.id)
-            })
+        self.pool.has_capacity(1) && !self.pending_share(addr, offer)
+    }
+
+    /// The offer is already waiting or downloading from this sender.
+    pub(crate) fn pending_share(&self, addr: Addr, offer: &Attachment) -> bool {
+        self.pool.active.values().any(|a| {
+            !a.item.outgoing
+                && a.item.addr == addr
+                && a.native.as_ref().and_then(|n| n.share.as_ref()) == Some(&offer.id)
+        })
     }
     pub(crate) fn incoming_share(
         &mut self,
