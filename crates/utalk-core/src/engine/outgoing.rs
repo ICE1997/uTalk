@@ -89,7 +89,7 @@ impl Engine {
         if expected.is_none()
             && let Some(Ok(uid)) = route.classic().and_then(ClassicRoute::chat_uid)
         {
-            return self.send_native(to, uid, text, quote, batch_item);
+            return self.send_native(to, uid, text, quote, batch_item, None);
         }
         if expected.is_some_and(|(user, host)| peer.user != user || peer.host != host) {
             return Err(Error::Offline);

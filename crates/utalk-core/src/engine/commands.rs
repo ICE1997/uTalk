@@ -57,6 +57,8 @@ pub(crate) enum Direct {
         text: String,
         quote: Option<Quote>,
         tracking: Option<TextTracking>,
+        /// When it was queued (Unix seconds): a 内网通 shows that time.
+        queued: Option<u64>,
     },
     NativeRich {
         device: String,
@@ -229,6 +231,7 @@ impl Engine {
                 text,
                 quote,
                 tracking,
+                queued,
             } => {
                 let (batch_item, receipt) = match tracking {
                     Some(TextTracking::BatchItem(uid)) => (Some(uid), None),
@@ -237,7 +240,7 @@ impl Engine {
                 };
                 let id = match route {
                     TextRoute::Classic(uid) => {
-                        self.send_native(to, &uid, text, quote, batch_item)?
+                        self.send_native(to, &uid, text, quote, batch_item, queued)?
                     }
                     TextRoute::Automatic => self.send(to, text, None, quote, batch_item).await?,
                     TextRoute::Login { user, host } => {

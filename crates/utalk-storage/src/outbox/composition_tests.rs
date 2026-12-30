@@ -772,3 +772,25 @@ async fn migration_keeps_pre_deadline_rows_and_protects_content_from_old_readers
     assert_eq!(db.queued_texts(&key).await?.len(), 3);
     Ok(())
 }
+
+#[tokio::test]
+async fn every_queued_row_records_when_it_was_queued() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("queued-time.sqlite")).await?;
+    let peer = classic();
+    let key = peer_key(&peer)?;
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    db.enqueue_text(&key, &peer, "稍后发送").await?;
+    db.schedule_composition(&key, &peer, &[text(None)]).await?;
+    let rows = db.queued_texts(&key).await?;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let at = db.queued_ms(row.id).await?.expect("stamped");
+        assert!((before - 1000..=before + 5000).contains(&at), "{at}");
+    }
+    assert_eq!(db.queued_ms(i64::MAX).await?, None);
+    Ok(())
+}

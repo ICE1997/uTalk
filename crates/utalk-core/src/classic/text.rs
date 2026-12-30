@@ -50,6 +50,7 @@ impl Engine {
         text: String,
         quote: Option<Quote>,
         batch_item: Option<String>,
+        queued: Option<u64>,
     ) -> Result<u64> {
         let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
         if !peer.native_chat || peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
@@ -77,7 +78,7 @@ impl Engine {
         }
         // Reserve the upper range for native messages, apart from IPMsg's u31 sequence.
         let id = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
-        let document = Some(service.message(*addr.ip(), uid, id, content)?);
+        let document = Some(service.message(*addr.ip(), uid, id, content, queued)?);
         self.messaging.receipts.native(addr, id);
         (self.emit)(if let Some(quote) = quote {
             Event::Reply {

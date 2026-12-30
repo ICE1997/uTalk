@@ -62,10 +62,21 @@ async fn discard(staged: Vec<PathBuf>) {
     }
 }
 
+/// A text queued at least this long before delivery goes to a 内网通 as an
+/// offline message, shown at the time it was written.
+const WAITED_MS: i64 = 30_000;
+
+pub(super) fn waited(queued_ms: Option<i64>, now_ms: i64) -> Option<u64> {
+    queued_ms
+        .filter(|&at| at > 0 && now_ms - at >= WAITED_MS)
+        .map(|at| (at / 1000) as u64)
+}
+
 async fn handoff(
     ctx: &Context,
     route: &Route,
     key: &str,
+    id: i64,
     entry: Entry,
     staged: &mut Vec<PathBuf>,
 ) -> Result<()> {
@@ -73,7 +84,13 @@ async fn handoff(
         Entry::Text { text, reply } => {
             let quote = ReplyAccess::Local.reply(&ctx.db, key, reply).await?;
             let peer = live(ctx, route, key, false)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            let queued = waited(ctx.db.queued_ms(id).await?, now);
             DirectText::new(&peer, text, quote)
+                .queued(queued)
                 .submit(&ctx.handle)
                 .await?;
         }
@@ -108,7 +125,7 @@ pub(super) async fn send(
 ) -> Result<()> {
     use utalk_core::Error as Wire;
     let mut staged = Vec::new();
-    let result = handoff(ctx, route, key, entry, &mut staged).await;
+    let result = handoff(ctx, route, key, id, entry, &mut staged).await;
     // Closed can mean the actor received the message but its answer was lost.
     // Never silently re-arm that row or unlink an image still in use.
     let outcome = match &result {
@@ -142,6 +159,14 @@ pub(super) async fn send(
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn only_a_text_that_really_waited_carries_its_time() {
+        let now = 1_767_000_100_000;
+        assert_eq!(super::waited(Some(now - 30_000), now), Some(1_767_000_070));
+        assert_eq!(super::waited(Some(now - 29_999), now), None);
+        assert_eq!(super::waited(None, now), None);
+        assert_eq!(super::waited(Some(0), now), None);
+    }
 
     #[tokio::test]
     async fn queued_image_stages_the_verified_version_and_discards_only_its_copy() {

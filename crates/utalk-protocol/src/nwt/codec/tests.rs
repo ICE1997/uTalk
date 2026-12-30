@@ -707,3 +707,28 @@ fn a_direct_offline_file_is_a_share_without_its_upgrade_hint() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_queued_text_is_received_as_a_replay_at_its_time() {
+    let mut s = Session {
+        chat: true,
+        sent: true,
+        ..Default::default()
+    };
+    let doc = "e".repeat(32);
+    let frame = direct_document(7, text_parts("稍后"), &doc, Some(1_767_000_000));
+    assert_eq!(
+        s.receive("", frame).unwrap(),
+        [Payload::Replay {
+            message: 7,
+            document: Some(doc.clone()),
+            parts: vec![Part::Text("稍后".into())],
+            sent_at: 1_767_000_000
+        }]
+    );
+    let live = direct_document(8, text_parts("现在"), &doc, None);
+    assert!(matches!(
+        &s.receive("", live).unwrap()[..],
+        [Payload::Message { .. }]
+    ));
+}

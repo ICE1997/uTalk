@@ -457,7 +457,7 @@ async fn profile_then_chat() {
     for _ in 0..2 {
         assert!(matches!(receive_event(&mut other).await,Payload::Ack{ack} if ack==number));
     }
-    other.message(a, &uid, number, "新内容").unwrap();
+    other.message(a, &uid, number, "新内容", None).unwrap();
     assert!(
         matches!(events.recv().await,Some(Event::Incoming{id,text,..}) if id==number && text=="新内容")
     );
@@ -527,7 +527,7 @@ async fn profile_then_chat() {
     assert!(
         matches!(events.recv().await,Some(Event::Online{peer}) if peer.discovery_only && peer.native_chat && peer.group.is_empty())
     );
-    other.message(a, &uid, 355, "互通关闭后").unwrap();
+    other.message(a, &uid, 355, "互通关闭后", None).unwrap();
     assert!(matches!(
         events.recv().await,
         Some(Event::Incoming { id: 355, .. })
@@ -778,7 +778,7 @@ async fn native_files(standalone: bool) {
         );
         other.ack(a, &uid, id);
         assert!(matches!(events.recv().await, Some(Event::Delivered { .. })));
-        other.message(a, &uid, 42, "收到").unwrap();
+        other.message(a, &uid, 42, "收到", None).unwrap();
         assert!(matches!(events.recv().await,Some(Event::Incoming{text,..}) if text=="收到"));
         assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 42 });
     }
@@ -1036,7 +1036,7 @@ async fn native_files(standalone: bool) {
     }
     // A second message cannot partially display while reusing active file IDs.
     other.file(a, &uid, None, codec::mixed_fixture(86)).unwrap();
-    other.message(a, &uid, 85, "第三条").unwrap();
+    other.message(a, &uid, 85, "第三条", None).unwrap();
     assert!(matches!(events.recv().await,Some(Event::Incoming{id:85,text,..}) if text=="第三条"));
     assert_eq!(receive_event(&mut other).await, Payload::Ack { ack: 85 });
     for uid in images {

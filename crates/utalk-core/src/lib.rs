@@ -164,6 +164,7 @@ impl Handle {
         text: String,
         quote: Option<Quote>,
         tracking: Option<TextTracking>,
+        queued: Option<u64>,
     ) -> Result<()> {
         self.direct(
             to,
@@ -172,6 +173,7 @@ impl Handle {
                 text,
                 quote,
                 tracking,
+                queued,
             },
         )
         .await
@@ -185,19 +187,38 @@ impl Handle {
         self.request(Action::Discover).await
     }
     pub async fn send(&self, to: Addr, text: String) -> Result<()> {
-        self.text(to, TextRoute::Automatic, text, None, None).await
+        self.text(to, TextRoute::Automatic, text, None, None, None)
+            .await
     }
     /// Use the same live route and identity checks for typing, quoting and forwarding.
     pub async fn text_for(&self, peer: &Peer, text: String, quote: Option<Quote>) -> Result<()> {
-        self.send_text(peer, text, quote, None).await
+        self.send_text(peer, text, quote, None, None).await
+    }
+
+    /// A text that waited for its recipient since `queued` (Unix seconds).
+    /// A 内网通 contact shows it at that time; other clients ignore it.
+    pub async fn queued_text_for(
+        &self,
+        peer: &Peer,
+        text: String,
+        quote: Option<Quote>,
+        queued: u64,
+    ) -> Result<()> {
+        self.send_text(peer, text, quote, None, Some(queued)).await
     }
 
     /// The local ID follows this one committed message through the journal.
     /// It is independent of the remote client's receipt counter.
     pub async fn batch_text_for(&self, peer: &Peer, text: String) -> Result<String> {
         let uid = uuid::Uuid::new_v4().to_string();
-        self.send_text(peer, text, None, Some(TextTracking::BatchItem(uid.clone())))
-            .await?;
+        self.send_text(
+            peer,
+            text,
+            None,
+            Some(TextTracking::BatchItem(uid.clone())),
+            None,
+        )
+        .await?;
         Ok(uid)
     }
 
@@ -210,7 +231,7 @@ impl Handle {
         quote: Option<Quote>,
     ) -> Result<oneshot::Receiver<()>> {
         let (tx, rx) = oneshot::channel();
-        self.send_text(peer, text, quote, Some(TextTracking::Receipt(tx)))
+        self.send_text(peer, text, quote, Some(TextTracking::Receipt(tx)), None)
             .await?;
         Ok(rx)
     }
@@ -221,6 +242,7 @@ impl Handle {
         text: String,
         quote: Option<Quote>,
         tracking: Option<TextTracking>,
+        queued: Option<u64>,
     ) -> Result<()> {
         let route = match Route::of(peer).classic().and_then(ClassicRoute::chat_uid) {
             Some(uid) => TextRoute::Classic(uid?.to_owned()),
@@ -230,7 +252,7 @@ impl Handle {
             },
         };
         self.expecting(peer.fingerprint.clone())
-            .text(peer.addr, route, text, quote, tracking)
+            .text(peer.addr, route, text, quote, tracking, queued)
             .await
     }
     /// 振屏 a connected 内网通 contact. Other clients have no such command.
@@ -252,7 +274,7 @@ impl Handle {
         text: String,
         quote: Option<Quote>,
     ) -> Result<()> {
-        self.text(to, TextRoute::Classic(uid), text, quote, None)
+        self.text(to, TextRoute::Classic(uid), text, quote, None, None)
             .await
     }
 
@@ -263,7 +285,7 @@ impl Handle {
         host: String,
         text: String,
     ) -> Result<()> {
-        self.text(to, TextRoute::Login { user, host }, text, None, None)
+        self.text(to, TextRoute::Login { user, host }, text, None, None, None)
             .await
     }
     pub async fn reply(
@@ -274,8 +296,15 @@ impl Handle {
         text: String,
         quote: Quote,
     ) -> Result<()> {
-        self.text(to, TextRoute::Login { user, host }, text, Some(quote), None)
-            .await
+        self.text(
+            to,
+            TextRoute::Login { user, host },
+            text,
+            Some(quote),
+            None,
+            None,
+        )
+        .await
     }
     pub async fn stop(&self) -> Result<()> {
         self.request(Action::Stop).await

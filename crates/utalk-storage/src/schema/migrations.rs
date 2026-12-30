@@ -66,6 +66,11 @@ const STEPS: &[Step] = &[
         rebuild: false,
         sql: include_str!("v11_mcp_sends.sql"),
     },
+    Step {
+        version: 12,
+        rebuild: false,
+        sql: include_str!("v12_queued_time.sql"),
+    },
 ];
 
 pub(super) const LATEST: i64 = STEPS[STEPS.len() - 1].version;

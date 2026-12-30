@@ -189,6 +189,11 @@ CREATE TRIGGER nwt_contact_json_insert INSTEAD OF INSERT ON nwt_contact_json BEG
     VALUES(NEW.addr,json_remove(NEW.peer_json,'$.last_seen'),json_extract(NEW.peer_json,'$.last_seen'));
 END;
 
+-- Every insert path records when the row was queued.
+CREATE TRIGGER stamp_queued_outbox AFTER INSERT ON outbox WHEN NEW.queued_ms IS NULL BEGIN
+    UPDATE outbox SET queued_ms=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE id=NEW.id;
+END;
+
 -- 过期历史与有效队列分开计数。所有过期路径共用相同的上限，保留最近到期的 32 项。
 CREATE TRIGGER trim_expired_outbox AFTER UPDATE OF state ON outbox
 WHEN NEW.state='expired' AND OLD.state!='expired' BEGIN

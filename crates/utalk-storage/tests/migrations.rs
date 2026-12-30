@@ -848,7 +848,7 @@ async fn a_table_only_step_keeps_existing_indexes() {
     let expected = layout(&path).await;
     let mut db = connect(&path).await;
     sqlx::raw_sql(&format!(
-        "DROP TABLE mcp_sends; PRAGMA user_version={};",
+        "DROP TRIGGER stamp_queued_outbox; ALTER TABLE outbox DROP COLUMN queued_ms; PRAGMA user_version={};",
         schema::LATEST - 1
     ))
     .execute(&mut db)
@@ -896,6 +896,7 @@ async fn version_7_gains_native_images_without_changing_rows() {
          DROP TABLE relocations;
          DROP TABLE shakes;
          DROP TABLE mcp_sends;
+         ALTER TABLE outbox DROP COLUMN queued_ms;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=7;",
     )
@@ -981,6 +982,7 @@ async fn version_8_gains_an_empty_relocation_table() {
         "DROP TABLE relocations;
          DROP TABLE shakes;
          DROP TABLE mcp_sends;
+         ALTER TABLE outbox DROP COLUMN queued_ms;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=8;",
     )
@@ -1021,6 +1023,7 @@ async fn version_9_gains_an_empty_shake_table() {
     sqlx::raw_sql(
         "DROP TABLE shakes;
          DROP TABLE mcp_sends;
+         ALTER TABLE outbox DROP COLUMN queued_ms;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=9;",
     )
@@ -1060,6 +1063,7 @@ async fn version_10_gains_an_empty_mcp_send_table() {
     }
     sqlx::raw_sql(
         "DROP TABLE mcp_sends;
+         ALTER TABLE outbox DROP COLUMN queued_ms;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=10;",
     )

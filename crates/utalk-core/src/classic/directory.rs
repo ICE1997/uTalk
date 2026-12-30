@@ -254,14 +254,21 @@ impl Worker {
         }
         self.queue(Command::Group(ip, uid.into(), frames))
     }
-    pub fn message(&self, ip: Ipv4Addr, uid: &str, id: u64, text: &str) -> Result<String> {
+    pub fn message(
+        &self,
+        ip: Ipv4Addr,
+        uid: &str,
+        id: u64,
+        text: &str,
+        queued: Option<u64>,
+    ) -> Result<String> {
         let doc = uuid::Uuid::new_v4().simple().to_string();
         self.send(
             ip,
             uid,
             Some(id),
             false,
-            codec::direct_document(id, codec::text_parts(text), &doc),
+            codec::direct_document(id, codec::text_parts(text), &doc, queued),
         )?;
         Ok(doc)
     }

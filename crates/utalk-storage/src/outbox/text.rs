@@ -94,6 +94,17 @@ impl History {
         self.claim_text_row(key, peer, selected, mode).await
     }
 
+    /// When a row was queued (Unix milliseconds); older rows have none.
+    pub async fn queued_ms(&self, id: i64) -> Result<Option<i64>> {
+        Ok(
+            sqlx::query_scalar::<_, Option<i64>>("SELECT queued_ms FROM outbox WHERE id=?")
+                .bind(id)
+                .fetch_optional(&self.0)
+                .await?
+                .flatten(),
+        )
+    }
+
     /// 自动投递只能认领刚检查过的任务。期间取消、改为手动或进入失败状态都要停下。
     pub async fn claim_waiting_text(
         &self,

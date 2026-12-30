@@ -8,11 +8,23 @@ pub struct DirectText<'a> {
     peer: &'a Peer,
     text: String,
     quote: Option<Quote>,
+    queued: Option<u64>,
 }
 
 impl<'a> DirectText<'a> {
     pub fn new(peer: &'a Peer, text: String, quote: Option<Quote>) -> Self {
-        Self { peer, text, quote }
+        Self {
+            peer,
+            text,
+            quote,
+            queued: None,
+        }
+    }
+
+    /// The text waited for its recipient since then (Unix seconds).
+    pub fn queued(mut self, at: Option<u64>) -> Self {
+        self.queued = at;
+        self
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -28,7 +40,14 @@ impl<'a> DirectText<'a> {
     /// Confirmation here is local handoff. The journal tracks delivery.
     pub async fn submit(self, handle: &Handle) -> Result<(), Error> {
         self.check()?;
-        handle.text_for(self.peer, self.text, self.quote).await
+        match self.queued {
+            Some(at) => {
+                handle
+                    .queued_text_for(self.peer, self.text, self.quote, at)
+                    .await
+            }
+            None => handle.text_for(self.peer, self.text, self.quote).await,
+        }
     }
 
     #[cfg(feature = "history")]

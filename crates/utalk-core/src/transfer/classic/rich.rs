@@ -136,7 +136,7 @@ impl Engine {
                     }
                 }
             }
-            let frame = codec::direct_document(id, serde_json::Value::Array(dt), &doc);
+            let frame = codec::direct_document(id, serde_json::Value::Array(dt), &doc, None);
             self.native_route(addr, &device)?
                 .0
                 .file(*addr.ip(), &device, Some(id), frame)

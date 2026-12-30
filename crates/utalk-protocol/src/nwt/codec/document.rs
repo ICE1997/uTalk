@@ -27,18 +27,22 @@ pub(super) fn rich_text(part: Value, document: &str) -> String {
     escape(&content.to_string()).replace(' ', "&nbsp;")
 }
 pub fn message(id: u64, part: Value) -> Vec<u8> {
-    direct_document(id, part, &Uuid::new_v4().simple().to_string())
+    direct_document(id, part, &Uuid::new_v4().simple().to_string(), None)
 }
 pub fn retrieve(target: &str) -> Value {
     // 3.4.3055 accepts the v field alone. Do not echo the optional original message (m).
     json!([{"txt":{"t":"compatible","v":"请使用新版客户端查看撤回提示"}},{"retrieve":{"v":target}}])
 }
-pub fn direct_document(id: u64, part: Value, document: &str) -> Vec<u8> {
+/// `queued` is when a message waited for its recipient (Unix seconds). It
+/// goes out like a 内网通 replay of its own queue: OFFLINE 1 with the
+/// original MSG_TIME (3.4.3055 FUN_005bc200), and the receiver shows that time.
+pub fn direct_document(id: u64, part: Value, document: &str, queued: Option<u64>) -> Vec<u8> {
     let body = rich_text(part, document);
+    let (time, offline) = queued.map_or((0, 0), |t| (t, 1));
     encode(
         1004,
         format!(
-            "<MSG_ID>{id}</MSG_ID><RECEIPT>0</RECEIPT><MSG>{body}</MSG><MSG_TIME>0</MSG_TIME><OFFLINE>0</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>"
+            "<MSG_ID>{id}</MSG_ID><RECEIPT>0</RECEIPT><MSG>{body}</MSG><MSG_TIME>{time}</MSG_TIME><OFFLINE>{offline}</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>"
         ),
     )
 }
