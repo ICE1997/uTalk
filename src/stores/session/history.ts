@@ -63,11 +63,14 @@ export function historyActions(
       // 密聊 messages last until their conversation is left.
       const left = get().selected;
       if (left && left !== key)
-        setSession((s) =>
-          s.secrets[left]?.length
+        setSession((s) => ({
+          ...(s.secrets[left]?.length
             ? { secrets: { ...s.secrets, [left]: [] } }
-            : {},
-        );
+            : {}),
+          ...(s.secretOn[left]
+            ? { secretOn: { ...s.secretOn, [left]: false } }
+            : {}),
+        }));
       set({
         selected: key,
         anchor: 0,

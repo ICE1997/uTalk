@@ -152,6 +152,7 @@ impl Session {
                     };
                     self.chat = supported("MSG");
                     self.info.groups = supported("QGROUP") && supported("QGROUP_MSG");
+                    self.info.hide_record = supported("HIDE_RECORD");
                     self.info.folder_port = child(root, "NET")
                         .and_then(|n| field(n, "FOLDER_TRAN_TCP_PORT"))
                         .and_then(|s| s.parse::<u16>().ok())

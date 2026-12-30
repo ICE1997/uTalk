@@ -255,6 +255,31 @@ impl Handle {
             .text(peer.addr, route, text, quote, tracking, queued)
             .await
     }
+    /// Send a 密聊 message to a connected 内网通 contact. The channel gets a
+    /// value once it arrives and closes without one on timeout.
+    pub async fn secret_text_for(
+        &self,
+        peer: &Peer,
+        text: String,
+    ) -> Result<oneshot::Receiver<()>> {
+        let device = Route::of(peer)
+            .classic()
+            .and_then(ClassicRoute::chat_uid)
+            .ok_or(Error::Offline)??
+            .to_owned();
+        let (receipt, rx) = oneshot::channel();
+        self.expecting(peer.fingerprint.clone())
+            .direct(
+                peer.addr,
+                Direct::Secret {
+                    device,
+                    text,
+                    receipt,
+                },
+            )
+            .await?;
+        Ok(rx)
+    }
     /// 振屏 a connected 内网通 contact. Other clients have no such command.
     pub async fn shake_for(&self, peer: &Peer) -> Result<()> {
         let device = Route::of(peer)

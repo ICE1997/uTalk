@@ -40,6 +40,10 @@ pub struct NativeInfo {
     /// (1010/1014 OP 2) without asking. Never restored from a cache.
     #[serde(skip_deserializing)]
     pub active_send: bool,
+    /// `HIDE_RECORD` from the live card: the peer takes 密聊 messages.
+    /// Never restored from a cache.
+    #[serde(skip_deserializing)]
+    pub hide_record: bool,
     #[serde(skip)]
     pub avatar: Option<(u64, [u8; 16])>,
     /// Where the peer accepts a stream it asked us to dial (X_REVERSE_FILE_REQ).

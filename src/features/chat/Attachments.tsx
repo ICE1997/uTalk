@@ -6,6 +6,7 @@ import { MemberPicker } from "@/features/groups/RoomActions";
 import { Phrases } from "./Phrases";
 import { Emoji } from "./Emoji";
 import { ShakeButton } from "./ShakeButton";
+import { SecretButton } from "./SecretButton";
 import type { Contact } from "@/types/session";
 import { canText, displayName } from "@/stores/session";
 import "@/styles/features/outbox.css";
@@ -152,7 +153,10 @@ export default function Composer({
             </Button>
           )}
           {!contact.seat && contact.client === "内网通" && (
-            <ShakeButton contact={contact} fail={setShakeError} />
+            <>
+              <SecretButton contact={contact} />
+              <ShakeButton contact={contact} fail={setShakeError} />
+            </>
           )}
         </div>
 

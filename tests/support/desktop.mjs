@@ -1602,6 +1602,10 @@ export function desktop() {
           keepShake(key, true);
           return;
         }
+        case "send_secret":
+          if (!args.peer.native_info?.hide_record)
+            throw rejection("invalid", "对方不支持密聊");
+          return !window.secretLost;
         case "shake_window":
           return !!window.windowMoves;
         case "native_typing":

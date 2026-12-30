@@ -4,10 +4,10 @@
 
 ## 1.9.2 变更
 
-- 内网通（3.4.3055 静态分析，见[互通记录](docs/compatibility.md)）：接收密聊（`HIDE_RECORD`，不入库，只发 `Notice::Secret`）、离线消息（`OFFLINE`+`MSG_TIME`，按原时间保存，文档 UUID 去重）、单聊离线文件和文件夹（`file2`，经单聊端点 5004/5006）。名片声明 `OFFLINE_MSG`、`OFFLINE_FILE`、`HIDE_RECORD`。回应跨网段扫描（9011 类型 5 回类型 6）。内网通发现运行时上线包以 `1@shiyeline` 开头，经典版不再列出飞鸽条目。排队 30 秒以上的文字和图文以 `OFFLINE` 1 和排队时间发出（schema v12 `outbox.queued_ms`）。密聊、离线消息、离线文件和文件夹、飞鸽条目已在 WSL NAT 实验端点实测，扫描未测。
+- 内网通（3.4.3055 静态分析，见[互通记录](docs/compatibility.md)）：收发密聊（`HIDE_RECORD`，不入库，只发 `Notice::Secret`；发送仅限文字，需对方名片声明 `HIDE_RECORD`，切换会话后关闭）、离线消息（`OFFLINE`+`MSG_TIME`，按原时间保存，文档 UUID 去重）、单聊离线文件和文件夹（`file2`，经单聊端点 5004/5006）。名片声明 `OFFLINE_MSG`、`OFFLINE_FILE`、`HIDE_RECORD`。回应跨网段扫描（9011 类型 5 回类型 6）。内网通发现运行时上线包以 `1@shiyeline` 开头，经典版不再列出飞鸽条目。排队 30 秒以上的文字和图文以 `OFFLINE` 1 和排队时间发出（schema v12 `outbox.queued_ms`）。接收密聊、离线消息、离线文件和文件夹、飞鸽条目已在 WSL NAT 实验端点实测；发送密聊和排队原时间待测，扫描未测。
 - 原生会话：已建立的会话接受对方重连；关闭日志记录存活时采样的 RTT、丢包和最后收到时间；IPMsg 介绍期间保持在线。
 - MCP：发送记录（schema v11 `mcp_sends`）带消息和传输，重启后可查；`wait_for_send`；调用日志。存储升级只重建变更的对象，关闭前完成 checkpoint。
-- Rust 测试 493 项；`pnpm test:ui` Chrome 177 项。
+- Rust 测试 494 项；`pnpm test:ui` Chrome 178 项。
 
 ## 1.9.1 变更
 

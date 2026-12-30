@@ -6,6 +6,7 @@ import { messageActions } from "./session/messages";
 import { settingsActions } from "./session/settings";
 import { acceptNotice } from "./session/notices";
 import { shakeActions } from "./session/shakes";
+import { secretActions } from "./session/secrets";
 import { initialize, reload } from "./session/lifecycle";
 import { relocate } from "./session/relocation";
 import type { Relocated } from "@/types/generated";
@@ -65,12 +66,14 @@ export const useSession = create<Session>(() => ({
   customNick: localStorage.getItem("utalk.nick") || null,
   shakes: {},
   secrets: {},
+  secretOn: {},
 
   ...connectionActions(access, requests, () => ready),
   ...readAction(access),
   ...messageActions(access),
   ...settingsActions(access),
   ...shakeActions(access),
+  ...secretActions(access),
   accept: (event) => acceptNotice(access, event),
 }));
 

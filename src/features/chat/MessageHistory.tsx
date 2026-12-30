@@ -83,11 +83,15 @@ function SearchBar({
 function Moves({ moves }: { moves: TimelineMark[] }) {
   return moves.map((m) =>
     "secret" in m ? (
-      <div key={"secret" + m.at + m.secret} className="line secret-line">
+      <div
+        key={"secret" + m.at + m.secret}
+        className="line secret-line"
+        data-mine={!!m.mine}
+      >
         <div className="bubble">{m.secret}</div>
         <small title="此条消息不保存">
           <time>{messageTime.format(m.at)}</time>
-          不保存
+          {m.lost ? "未确认送达" : "不保存"}
         </small>
       </div>
     ) : "mine" in m ? (

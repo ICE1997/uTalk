@@ -17,4 +17,9 @@ export type NativeInfo = {
    * (1010/1014 OP 2) without asking. Never restored from a cache.
    */
   active_send: boolean;
+  /**
+   * `HIDE_RECORD` from the live card: the peer takes 密聊 messages.
+   * Never restored from a cache.
+   */
+  hide_record: boolean;
 };

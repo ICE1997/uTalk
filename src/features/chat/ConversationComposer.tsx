@@ -199,6 +199,11 @@ export function ConversationComposer({
       localTyping(contact);
   }, [contact, text, online]);
   const waiting = !online && canWait;
+  const secretOn = useSession((s) => !!s.secretOn[contact.key]);
+  const secret =
+    secretOn && online && !contact.seat && !!contact.native_info?.hide_record;
+  const secretError =
+    secret && (draft?.parts || reply) ? "密聊只发文字，不能引用" : "";
   const legacy = online && !contact.native_chat && contact.charset === "Gbk";
   const checkText = legacy ? (reply?.excerpt || "") + text : "";
   const incompatible = useEncodingCheck(checkText);
@@ -209,6 +214,7 @@ export function ConversationComposer({
     !!(text.trim() || draft?.parts) &&
     !incompatible &&
     !tooLong &&
+    !secretError &&
     (online || waiting) &&
     !(waiting && contact.key === "local:echo" && draft?.parts) &&
     !contact.changed &&
@@ -230,7 +236,9 @@ export function ConversationComposer({
     submitting.add(contact.key);
     setSending(true);
     try {
-      if (waiting) {
+      if (secret) {
+        await useSession.getState().sendSecret(contact.key, text);
+      } else if (waiting) {
         const recipient = { key: contact.key, peer: peerInfo(contact) };
         if (reply) {
           await outboxApi.enqueueComposition({
@@ -341,6 +349,11 @@ export function ConversationComposer({
         )}
         {reply && online && !contact.replies && (
           <p className="hint">对方不支持引用，将转为文字</p>
+        )}
+        {secretError && (
+          <p role="status" className="file-error">
+            {secretError}
+          </p>
         )}
         {tooLong && (
           <p role="status" className="file-error">

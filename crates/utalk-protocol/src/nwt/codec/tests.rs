@@ -732,3 +732,20 @@ fn a_queued_text_is_received_as_a_replay_at_its_time() {
         [Payload::Message { .. }]
     ));
 }
+
+#[test]
+fn a_sent_secret_is_received_as_one() {
+    let mut s = Session {
+        chat: true,
+        sent: true,
+        ..Default::default()
+    };
+    let frame = secret_document(9, text_parts("只看一次"), &"f".repeat(32));
+    assert_eq!(
+        s.receive("", frame).unwrap(),
+        [Payload::Secret {
+            message: 9,
+            parts: vec![Part::Text("只看一次".into())],
+        }]
+    );
+}

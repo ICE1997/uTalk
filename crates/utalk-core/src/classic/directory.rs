@@ -272,6 +272,16 @@ impl Worker {
         )?;
         Ok(doc)
     }
+    pub fn secret(&self, ip: Ipv4Addr, uid: &str, id: u64, text: &str) -> Result<()> {
+        let doc = uuid::Uuid::new_v4().simple().to_string();
+        self.send(
+            ip,
+            uid,
+            Some(id),
+            false,
+            codec::secret_document(id, codec::text_parts(text), &doc),
+        )
+    }
     pub fn ack(&self, ip: Ipv4Addr, uid: &str, id: u64) {
         let _ = self.send(ip, uid, None, false, codec::receipt(id));
     }

@@ -52,23 +52,7 @@ impl Engine {
         batch_item: Option<String>,
         queued: Option<u64>,
     ) -> Result<u64> {
-        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
-        if !peer.native_chat || peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
-            return Err(Error::Offline);
-        }
-        if peer.changed || self.security.policy.changed(peer) || self.security.policy.blocked(peer)
-        {
-            return Err(Error::Identity);
-        }
-        let service = self
-            .discovery
-            .native
-            .as_ref()
-            .and_then(|n| n.service(*addr.ip(), uid))
-            .ok_or(Error::Offline)?;
-        if self.messaging.receipts.full() {
-            return Err(Error::Full);
-        }
+        let service = self.chat_service(addr, uid)?;
         let body = quote.as_ref().map(|q| q.plain(&text));
         let content = body.as_deref().unwrap_or(&text);
         if text.trim().is_empty() || !valid_text(content) {
@@ -99,6 +83,57 @@ impl Engine {
             }
         });
         Ok(id)
+    }
+
+    /// The live session with this device, if uTalk may chat on it now.
+    fn chat_service(&self, addr: Addr, uid: &str) -> Result<&crate::classic::directory::Worker> {
+        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
+        if !peer.native_chat || peer.client != Client::Nwt || peer.nwt_uid.as_deref() != Some(uid) {
+            return Err(Error::Offline);
+        }
+        if peer.changed || self.security.policy.changed(peer) || self.security.policy.blocked(peer)
+        {
+            return Err(Error::Identity);
+        }
+        let service = self
+            .discovery
+            .native
+            .as_ref()
+            .and_then(|n| n.service(*addr.ip(), uid))
+            .ok_or(Error::Offline)?;
+        if self.messaging.receipts.full() {
+            return Err(Error::Full);
+        }
+        Ok(service)
+    }
+
+    /// A 密聊 message (HIDE_RECORD 1). Nothing the journal would store is
+    /// emitted; only `receipt` learns that it arrived.
+    pub(crate) fn send_secret(
+        &mut self,
+        addr: Addr,
+        uid: &str,
+        text: String,
+        receipt: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<()> {
+        if !self
+            .peers
+            .get(&addr)
+            .is_some_and(|(p, _)| p.native_info.hide_record)
+        {
+            return Err(Error::Room("对方不支持密聊"));
+        }
+        let service = self.chat_service(addr, uid)?;
+        if text.trim().is_empty() || !valid_text(&text) {
+            return Err(Error::Room(
+                "原生文字须为 1 至 4096 个字符，不能包含无效控制字符",
+            ));
+        }
+        let id = (Uuid::new_v4().as_u128() as u64 & ((1 << 61) - 1)) | (1 << 61);
+        service.secret(*addr.ip(), uid, id, &text)?;
+        self.messaging.receipts.native(addr, id);
+        self.messaging.receipts.track(addr, id, receipt);
+        Ok(())
     }
 
     pub(crate) fn native_receipt(&mut self, addr: Addr, id: u64, delivered: bool) {

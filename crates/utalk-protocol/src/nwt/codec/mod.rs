@@ -286,6 +286,7 @@ pub fn heartbeat() -> Vec<u8> {
 
 pub use document::{
     complete, direct_document, message, offer, operation, receipt, retrieve, reverse_file,
+    secret_document,
 };
 pub use folder::{folder_offer, folder_op, reverse_folder};
 pub use profile::{capability_versions, changed_card, hello, hello_card};

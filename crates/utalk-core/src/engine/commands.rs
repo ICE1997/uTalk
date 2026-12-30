@@ -60,6 +60,12 @@ pub(crate) enum Direct {
         /// When it was queued (Unix seconds): a 内网通 shows that time.
         queued: Option<u64>,
     },
+    /// 密聊: shown once, stored by neither side.
+    Secret {
+        device: String,
+        text: String,
+        receipt: oneshot::Sender<()>,
+    },
     NativeRich {
         device: String,
         parts: Vec<transfer::classic::Prepared>,
@@ -259,6 +265,11 @@ impl Engine {
                 parts,
                 queued,
             } => self.send_rich(to, device, parts, queued),
+            Direct::Secret {
+                device,
+                text,
+                receipt,
+            } => self.send_secret(to, &device, text, receipt),
             Direct::Shake { device } => self.send_shake(to, &device),
             Direct::OfferFolder {
                 device,

@@ -35,7 +35,13 @@ export type Mode = "local" | "lan";
 /** A 振屏 sent or received; kept in the thread. */
 export type Shake = { at: number; mine: boolean };
 /** A 内网通 密聊 message: shown until the conversation is left, never stored. */
-export type Secret = { at: number; secret: string };
+/** A 密聊 message; `lost` when mine went unconfirmed. */
+export type Secret = {
+  at: number;
+  secret: string;
+  mine?: boolean;
+  lost?: boolean;
+};
 /** A line between messages, placed by time. */
 export type TimelineMark = Relocation | Shake | Secret;
 
@@ -128,6 +134,10 @@ export type Session = {
   shake: (key: string) => Promise<void>;
   /** 密聊 messages per thread, oldest first. */
   secrets: Record<string, Secret[]>;
+  /** Threads where sending is 密聊, until the thread is left. */
+  secretOn: Record<string, boolean>;
+  secretMode: (key: string, on: boolean) => void;
+  sendSecret: (key: string, text: string) => Promise<void>;
 };
 
 /** What the window shows: the list tab and the open conversation's window. */

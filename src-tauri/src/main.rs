@@ -21,6 +21,7 @@ mod protection;
 mod relocation;
 mod room_text;
 mod rooms;
+mod secret;
 mod security;
 mod selection;
 mod session;
@@ -206,6 +207,7 @@ fn main() {
             relocation::merge_native,
             chat::send_message,
             shake::send_shake,
+            secret::send_secret,
             shake::shake_window,
             chat::native_typing,
             rooms::room_list,

@@ -142,6 +142,44 @@ test("振屏：提示行保存在聊天记录里，切换会话或重新打开�
   );
 });
 
+test("密聊：支持时可开启，发出的文字不入记录，离开会话后关闭", async (t) => {
+  const { page } = await screen(t);
+  await openNative(page);
+  // The card did not declare HIDE_RECORD: no toggle.
+  assert.equal(await page.getByRole("button", { name: "密聊" }).count(), 0);
+  await page.evaluate(() =>
+    window.presence("chat", {
+      hide_record: true,
+      groups: false,
+      status: null,
+      signature: "",
+      custom_avatar: false,
+    }),
+  );
+  const toggle = page.getByRole("button", { name: "密聊" });
+  await toggle.click();
+  assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+  const input = page.getByLabel("输入消息");
+  await input.fill("看完即焚");
+  await input.press("Enter");
+  const line = page.locator('.secret-line[data-mine="true"]');
+  await line.getByText("看完即焚", { exact: true }).waitFor();
+  await line.getByText("不保存").waitFor();
+  assert.equal(
+    await page.locator(".messages .line:not(.secret-line)").count(),
+    0,
+  );
+  await page.evaluate(() => (window.secretLost = true));
+  await input.fill("没收到");
+  await input.press("Enter");
+  await line.getByText("未确认送达").waitFor();
+  await page.getByLabel("联系人列表").getByText("林清").click();
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByLabel("输入消息").waitFor();
+  assert.equal(await line.count(), 0);
+  assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+});
+
 test("密聊：内网通密聊消息显示为不保存，离开会话后消失", async (t) => {
   const { page } = await screen(t);
   await openNative(page);

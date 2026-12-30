@@ -37,12 +37,27 @@ pub fn retrieve(target: &str) -> Value {
 /// goes out like a 内网通 replay of its own queue: OFFLINE 1 with the
 /// original MSG_TIME (3.4.3055 FUN_005bc200), and the receiver shows that time.
 pub fn direct_document(id: u64, part: Value, document: &str, queued: Option<u64>) -> Vec<u8> {
+    document_frame(id, part, document, queued, false)
+}
+/// A 密聊 message: HIDE_RECORD 1, so 内网通 shows 此条消息不保存 and keeps
+/// no record of it.
+pub fn secret_document(id: u64, part: Value, document: &str) -> Vec<u8> {
+    document_frame(id, part, document, None, true)
+}
+fn document_frame(
+    id: u64,
+    part: Value,
+    document: &str,
+    queued: Option<u64>,
+    secret: bool,
+) -> Vec<u8> {
     let body = rich_text(part, document);
     let (time, offline) = queued.map_or((0, 0), |t| (t, 1));
+    let hidden = u8::from(secret);
     encode(
         1004,
         format!(
-            "<MSG_ID>{id}</MSG_ID><RECEIPT>0</RECEIPT><MSG>{body}</MSG><MSG_TIME>{time}</MSG_TIME><OFFLINE>{offline}</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>"
+            "<MSG_ID>{id}</MSG_ID><RECEIPT>0</RECEIPT><MSG>{body}</MSG><MSG_TIME>{time}</MSG_TIME><OFFLINE>{offline}</OFFLINE><HIDE_RECORD>{hidden}</HIDE_RECORD>"
         ),
     )
 }

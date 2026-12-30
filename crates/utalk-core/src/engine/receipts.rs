@@ -69,7 +69,7 @@ impl Receipts {
         self.insert(addr, id, delivery);
     }
 
-    pub(super) fn track(&mut self, addr: Addr, id: u64, receipt: oneshot::Sender<()>) {
+    pub(crate) fn track(&mut self, addr: Addr, id: u64, receipt: oneshot::Sender<()>) {
         if let Some(p) = self.entries.get_mut(&(addr, id)) {
             p.receipt = Some(receipt);
         }
