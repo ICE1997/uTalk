@@ -64,6 +64,7 @@ export const useSession = create<Session>(() => ({
   deviceNick: "uTalk",
   customNick: localStorage.getItem("utalk.nick") || null,
   shakes: {},
+  secrets: {},
 
   ...connectionActions(access, requests, () => ready),
   ...readAction(access),

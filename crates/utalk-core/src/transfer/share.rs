@@ -359,6 +359,43 @@ impl Engine {
         room: &str,
         post: &str,
     ) -> Transfer {
+        let mut item = self.share_invitation(addr, &offer);
+        self.attach_share(&mut item, device, port, offer.id, room, post);
+        item
+    }
+
+    /// A 内网通 离线文件: the group attachment card, sent in a direct chat.
+    /// It is pulled with 5004/5006 like one, over the direct endpoint.
+    pub(crate) fn incoming_offline(
+        &mut self,
+        addr: Addr,
+        device: String,
+        port: u16,
+        offer: Attachment,
+    ) -> Transfer {
+        let item = self.share_invitation(addr, &offer);
+        if let Some(service) = self
+            .discovery
+            .native
+            .as_ref()
+            .and_then(|w| w.service(*addr.ip(), &device))
+        {
+            service.hold(*addr.ip(), true);
+        }
+        let a = self.pool.active.get_mut(&item.uid).unwrap();
+        a.native = Some(classic::Native {
+            retry: false,
+            share: Some(offer.id),
+            device,
+            port,
+            digest: None,
+            fid: 0,
+            folder: item.folder.then(|| Uuid::new_v4().simple().to_string()),
+        });
+        item
+    }
+
+    fn share_invitation(&mut self, addr: Addr, offer: &Attachment) -> Transfer {
         // Classic echoes REQ_ID as a small positive integer.
         let request = loop {
             let id = u64::from(Uuid::new_v4().as_fields().0 & 0x7fff_ffff);
@@ -366,12 +403,12 @@ impl Engine {
                 break id;
             }
         };
-        let mut item = self.invite(addr, request, offer.meta(), None, None);
+        let item = self.invite(addr, request, offer.meta(), None, None);
         if offer.folder {
-            item = self.mark_folder(item, None);
+            self.mark_folder(item, None)
+        } else {
+            item
         }
-        self.attach_share(&mut item, device, port, offer.id, room, post);
-        item
     }
 
     pub(crate) fn share_control(&mut self, addr: Addr, device: &str, control: Control) {
@@ -394,24 +431,27 @@ impl Engine {
         {
             return;
         }
-        let Ok((service, port)) = self.group_file_endpoint(addr, device, folder) else {
-            return;
-        };
+        let group = self.group_file_endpoint(addr, device, folder).ok();
+        // Only a 离线文件 download has no room; uTalk never offers one.
+        let direct = (!matches!(control, Control::Request { .. }))
+            .then(|| self.native_endpoint(addr, device, folder).ok())
+            .flatten();
         let Some(a) = self.pool.active.values().find(|a| {
-            if a.item.folder != folder
-                || a.item.addr != addr
-                || a.detached
-                || !self.groups.files.contains_key(&a.item.uid)
-            {
+            if a.item.folder != folder || a.item.addr != addr || a.detached {
                 return false;
             }
+            let endpoint = if self.groups.files.contains_key(&a.item.uid) {
+                &group
+            } else {
+                &direct
+            };
             let Some(n) = &a.native else {
                 return false;
             };
             let Some(share) = &n.share else {
                 return false;
             };
-            if n.device != device || n.port != port {
+            if n.device != device || endpoint.as_ref().is_none_or(|(_, port)| n.port != *port) {
                 return false;
             }
             match &control {
@@ -450,6 +490,9 @@ impl Engine {
                     Some(task) => share::folder_reply(request, task),
                     None => share::file_reply(request, fid, &a.item.file),
                 };
+                let Some((service, _)) = &group else {
+                    return;
+                };
                 if service.file(*addr.ip(), device, None, response).is_err() {
                     return;
                 }
@@ -487,11 +530,14 @@ impl Engine {
             // The sender can open the data channel before its 5007 arrives.
             Control::Folder { channel, .. }
                 if a.native.as_ref().unwrap().folder.as_ref() == Some(&channel) => {}
-            _ => self.end(
-                &uid,
-                Stage::Failed,
-                Some("群附件已失效或下载信息不匹配".into()),
-            ),
+            _ => {
+                let why = if self.groups.files.contains_key(&uid) {
+                    "群附件已失效或下载信息不匹配"
+                } else {
+                    "离线文件已失效，或对方已取消"
+                };
+                self.end(&uid, Stage::Failed, Some(why.into()))
+            }
         }
     }
 }

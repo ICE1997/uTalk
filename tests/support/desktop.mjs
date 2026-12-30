@@ -668,6 +668,9 @@ export function desktop() {
     keepShake(key, false);
     announce({ type: "shake", key });
   };
+  // As the journal: a 内网通 密聊 message is announced, never stored.
+  window.receiveSecret = (text, key = "192.0.2.13:2425") =>
+    announce({ type: "secret", key, text, at: Date.now() });
   // Files chosen with pick_pending wait here until enqueue_files takes them.
   const pendingChoices = new Map();
   window.ageMessage = (key, id, days) => {

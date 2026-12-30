@@ -106,8 +106,40 @@ pub(super) fn link(mut value: &Value) -> Option<&str> {
         && !s.chars().any(|c| c.is_whitespace() || c.is_control()))
     .then_some(s)
 }
+/// How 3.4.3055 delivered a direct 1004. A 密聊 message (HIDE_RECORD) is
+/// marked 此条消息不保存 and kept out of the record. The offline queue
+/// (FUN_004d6df0) resends a stored message with a new MSG_ID, OFFLINE 1 and
+/// its original MSG_TIME, which live messages leave at 0.
+pub(super) fn delivered(root: Node, payload: Payload) -> Payload {
+    let Payload::Message {
+        message,
+        document,
+        parts,
+    } = payload
+    else {
+        return payload;
+    };
+    let flag = |name| field(root, name).unwrap_or("0").trim() != "0";
+    let sent_at = field(root, "MSG_TIME")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&t| t > 0 && flag("OFFLINE"));
+    match sent_at {
+        _ if flag("HIDE_RECORD") => Payload::Secret { message, parts },
+        Some(sent_at) => Payload::Replay {
+            message,
+            document,
+            parts,
+            sent_at,
+        },
+        None => Payload::Message {
+            message,
+            document,
+            parts,
+        },
+    }
+}
 pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
-    if field(root, "HIDE_RECORD").unwrap_or("0") != "0" {
+    if group && field(root, "HIDE_RECORD").unwrap_or("0") != "0" {
         return None;
     }
     let body: Value = serde_json::from_str(field(root, "MSG")?).ok()?;
@@ -187,7 +219,8 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
     let links = ["lnk", "link", "href", "url", "hyperlink"];
     let mut shares = std::collections::HashSet::new();
     for (index, part) in parts.iter().enumerate() {
-        if group && part.get("file2").is_some() {
+        // A group attachment, or a direct 离线文件 (the same card).
+        if part.get("file2").is_some() {
             let offer = share::attachment(part)?;
             if !shares.insert(offer.id.clone()) || shares.len() > 32 {
                 return None;
@@ -197,8 +230,7 @@ pub(super) fn content(root: Node, id: u64, group: bool) -> Option<Payload> {
             continue;
         }
         // Only suppress an upgrade hint adjacent to the card it describes.
-        if group
-            && part.as_object()?.len() == 1
+        if part.as_object()?.len() == 1
             && part["txt"]["t"] == "compatible"
             && parts
                 .get(index + 1)

@@ -76,6 +76,10 @@ fn report(event: &Event) {
             ..
         } => println!("REPLY {addr} #{id} {:?}", quote.plain(text)),
         Event::Incoming { addr, id, text, .. } => println!("IN {addr} #{id} {text:?}"),
+        Event::Replayed {
+            addr, id, text, at, ..
+        } => println!("IN {addr} #{id} {text:?} (offline, {at})"),
+        Event::Secret { addr, text } => println!("SECRET {addr} {text:?}"),
         Event::Outgoing { addr, id, .. } => println!("OUT {addr} #{id}"),
         Event::Delivered { addr, id } => println!("ACK {addr} #{id}"),
         Event::Timeout { addr, id } => println!("TIMEOUT {addr} #{id}"),

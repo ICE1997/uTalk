@@ -414,3 +414,8 @@
 .conversation .file-top strong {
   font-weight: 500;
 }
+/* 内网通 密聊: shown once, never stored. */
+.conversation .secret-line .bubble {
+  outline: 1px dashed var(--hint);
+  outline-offset: -1px;
+}

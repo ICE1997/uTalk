@@ -140,7 +140,20 @@ impl Engine {
                 message,
                 parts,
                 document,
-            } if peer.native_chat => self.receive_native(addr, &uid, message, document, parts),
+            } if peer.native_chat => {
+                self.receive_native(addr, &uid, message, document, parts, None)
+            }
+            Payload::Replay {
+                message,
+                document,
+                parts,
+                sent_at,
+            } if peer.native_chat => {
+                self.receive_native(addr, &uid, message, document, parts, replayed_at(sent_at))
+            }
+            Payload::Secret { message, parts } if peer.native_chat => {
+                self.receive_secret(addr, &uid, message, parts)
+            }
             Payload::Retrieve { message, target }
                 if peer.native_chat && !peer.changed && peer.fingerprint.is_none() =>
             {
@@ -197,5 +210,42 @@ impl Engine {
             ),
             _ => {}
         }
+    }
+}
+
+/// The original time of an offline message in Unix ms. 3.4.3055 writes
+/// `__time64` seconds; take milliseconds too, but never a future time or one
+/// older than 30 days, which then shows as received now.
+fn replayed_at(sent_at: u64) -> Option<i64> {
+    let ms = if sent_at < 100_000_000_000 {
+        sent_at.checked_mul(1000)?
+    } else {
+        sent_at
+    };
+    let ms = i64::try_from(ms).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as i64;
+    (now - 30 * 86_400_000..=now).contains(&ms).then_some(ms)
+}
+
+#[cfg(test)]
+mod replay_tests {
+    #[test]
+    fn an_offline_time_is_kept_only_when_plausible() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let hour_ago = now - 3600;
+        assert_eq!(super::replayed_at(hour_ago), Some(hour_ago as i64 * 1000));
+        assert_eq!(
+            super::replayed_at(hour_ago * 1000),
+            Some(hour_ago as i64 * 1000)
+        );
+        assert_eq!(super::replayed_at(now + 3600), None);
+        assert_eq!(super::replayed_at(now - 31 * 86_400), None);
+        assert_eq!(super::replayed_at(u64::MAX), None);
     }
 }

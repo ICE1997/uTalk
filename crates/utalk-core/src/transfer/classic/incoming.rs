@@ -29,14 +29,28 @@ impl Engine {
         id: u64,
         document: Option<String>,
         parts: Vec<codec::Part>,
+        at: Option<i64>,
     ) {
         use codec::Part;
         let mut images = 0;
         let mut conflict = false;
+        let mut shares = vec![];
         for part in &parts {
-            if let Part::Image(offer) = part {
-                images += 1;
-                conflict |= self.active_native_id(addr, offer);
+            match part {
+                Part::Image(offer) => {
+                    images += 1;
+                    conflict |= self.active_native_id(addr, offer);
+                }
+                // A 离线文件 is pulled from the file or folder endpoint.
+                Part::Share(offer) => {
+                    conflict |= !self.can_receive_share(addr, offer);
+                    shares.push(
+                        self.native_endpoint(addr, device, offer.folder)
+                            .ok()
+                            .map(|(_, p)| p),
+                    );
+                }
+                Part::Text(_) => {}
             }
         }
         let port = if images > 0 {
@@ -44,14 +58,19 @@ impl Engine {
         } else {
             None
         };
-        let admissible =
-            images == 0 || (!conflict && port.is_some() && self.pool.has_capacity(images));
+        let files = images + shares.len();
+        let admissible = files == 0
+            || (!conflict
+                && (images == 0 || port.is_some())
+                && shares.iter().all(Option::is_some)
+                && self.pool.has_capacity(files));
+        let mut shares = shares.into_iter().flatten();
         let Some(native) = self.discovery.native.as_mut() else {
             return;
         };
         // Image retransmissions can regenerate the JSON UUID while reusing
         // the transfer IDs. Keep the existing whole-offer receipt identity.
-        let admitted = if let Some(doc) = document.as_ref().filter(|_| images == 0) {
+        let admitted = if let Some(doc) = document.as_ref().filter(|_| files == 0) {
             native.recent.accept(device, 0, doc, admissible)
         } else {
             native.recent.accept(device, id, &parts, admissible)
@@ -63,13 +82,30 @@ impl Engine {
         if first {
             for (index, part) in parts.into_iter().enumerate() {
                 match part {
-                    Part::Share(_) => return,
-                    Part::Text(text) => (self.emit)(Event::Incoming {
-                        addr,
-                        id,
-                        text,
-                        segment: index as u16,
-                        document: document.clone(),
+                    Part::Share(offer) => {
+                        let port = shares.next().expect("preflighted share");
+                        let mut item = self.incoming_offline(addr, device.to_owned(), port, offer);
+                        if let Some(doc) = &document {
+                            self.bind_classic_document(&mut item, doc);
+                        }
+                        (self.emit)(Event::Transfer { item });
+                    }
+                    Part::Text(text) => (self.emit)(match at {
+                        Some(at) => Event::Replayed {
+                            addr,
+                            id,
+                            text,
+                            segment: index as u16,
+                            document: document.clone(),
+                            at,
+                        },
+                        None => Event::Incoming {
+                            addr,
+                            id,
+                            text,
+                            segment: index as u16,
+                            document: document.clone(),
+                        },
                     }),
                     Part::Image(offer) => {
                         let image = offer.digest.map(|d| NativeImage::new(device, offer.fid, d));
@@ -105,6 +141,36 @@ impl Engine {
             .as_ref()
             .and_then(|n| n.service(*addr.ip(), device))
         {
+            w.ack(*addr.ip(), device, id);
+        }
+    }
+
+    /// A 密聊 message is shown once and never stored, so its pictures are
+    /// not fetched: each shows as [图片].
+    pub(crate) fn receive_secret(
+        &mut self,
+        addr: Addr,
+        device: &str,
+        id: u64,
+        parts: Vec<codec::Part>,
+    ) {
+        use codec::Part;
+        let Some(native) = self.discovery.native.as_mut() else {
+            return;
+        };
+        let first = native.recent.accept(device, id, &parts, true) == Some(true);
+        let text: String = parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Text(text) => Some(text.as_str()),
+                Part::Image(_) => Some("[图片]"),
+                _ => None,
+            })
+            .collect();
+        if first && !text.trim().is_empty() {
+            (self.emit)(Event::Secret { addr, text });
+        }
+        if let Some(w) = native.service(*addr.ip(), device) {
             w.ack(*addr.ip(), device, id);
         }
     }

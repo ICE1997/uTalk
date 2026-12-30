@@ -180,7 +180,7 @@ mod tests {
     const ID: &str = "0123456789abcdef0123456789abcdef";
 
     #[test]
-    fn classic_group_share_is_one_card_and_never_a_direct_offer() {
+    fn classic_group_share_is_one_card_and_a_direct_one_is_an_offline_file() {
         let mut session = Session {
             sent: true,
             chat: true,
@@ -205,7 +205,10 @@ mod tests {
             );
         }
         assert!(!card.part().to_string().contains("私有目录"));
-        assert!(read(message(4, part.clone())).is_empty());
+        // The same card in a direct chat is a 离线文件, never a direct offer.
+        assert!(
+            matches!(read(message(4, part.clone())).as_slice(), [Payload::Message { parts, .. }] if parts == &[Part::Share(card.clone())])
+        );
         for (key, bad) in [
             ("i", "1234"),
             ("i", "00000000000000000000000000000000"),

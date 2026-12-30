@@ -9,7 +9,11 @@ use super::{History, Message, Result};
 use direct::Direction;
 use receipts::{PendingText, Recipient, Route};
 use serde::Serialize;
-use std::{collections::HashMap, net::SocketAddrV4};
+use std::{
+    collections::HashMap,
+    net::SocketAddrV4,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use utalk_domain::{Client, Event, Peer, Seat, Transfer};
 
 pub const ECHO_KEY: &str = "local:echo";
@@ -78,6 +82,12 @@ pub enum Notice {
     Typing {
         key: String,
     },
+    /// A 内网通 密聊 message (此条消息不保存). Not stored.
+    Secret {
+        key: String,
+        text: String,
+        at: i64,
+    },
 }
 
 pub struct Journal {
@@ -119,6 +129,37 @@ impl Journal {
                 self.direct(addr, id, text, document, Direction::Incoming(segment), None)
                     .await
             }
+            Event::Replayed {
+                addr,
+                id,
+                text,
+                document,
+                segment,
+                at,
+            } => {
+                self.direct(
+                    addr,
+                    id,
+                    text,
+                    document,
+                    Direction::Replayed(segment, at),
+                    None,
+                )
+                .await
+            }
+            // Shown once by the desktop, never stored or passed to MCP.
+            Event::Secret { addr, text } => Ok(self
+                .live
+                .get(&addr)
+                .filter(|_| self.echo.is_none())
+                .map(|(key, _)| Notice::Secret {
+                    key: key.clone(),
+                    text,
+                    at: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as i64,
+                })),
             Event::Outgoing {
                 addr,
                 id,

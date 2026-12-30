@@ -5,6 +5,8 @@ use utalk_domain::{DocumentId, Quote};
 
 pub(super) enum Direction {
     Incoming(u16),
+    /// An offline message at its original time (Unix ms).
+    Replayed(u16, i64),
     Outgoing(Option<String>),
 }
 
@@ -22,9 +24,10 @@ impl Journal {
             return Ok(None);
         }
         let (key, peer) = self.live.get(&addr).ok_or(Error::NoPeer)?;
-        let (outgoing, segment, batch_item) = match direction {
-            Direction::Outgoing(batch_item) => (true, 0, batch_item),
-            Direction::Incoming(segment) => (false, segment, None),
+        let (outgoing, segment, batch_item, at) = match direction {
+            Direction::Outgoing(batch_item) => (true, 0, batch_item, None),
+            Direction::Incoming(segment) => (false, segment, None, None),
+            Direction::Replayed(segment, at) => (false, segment, None, Some(at)),
         };
 
         // Wire packets can repeat. The durable segment ID is the replay key,
@@ -45,7 +48,7 @@ impl Journal {
 
         let message = self
             .db
-            .append(key, peer, packet, text, outgoing, extra)
+            .append_at(key, peer, packet, text, outgoing, extra, at)
             .await?;
         if outgoing {
             self.pending

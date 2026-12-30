@@ -39,8 +39,14 @@ pub(super) async fn incoming(
     use tauri::Manager;
     use utalk_storage::History;
 
-    let super::Notice::Message { key, message } = notice else {
-        return;
+    let (key, message) = match notice {
+        super::Notice::Message { key, message } => (key, message),
+        // 密聊 text never reaches a notification preview.
+        super::Notice::Secret { key, .. } => {
+            let muted = app.state::<History>().is_muted(key).await.unwrap_or(true);
+            return tray::notify(app, !muted, None).await;
+        }
+        _ => return,
     };
     if message.status.is_some() {
         return;

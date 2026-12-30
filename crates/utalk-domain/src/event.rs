@@ -25,6 +25,21 @@ pub enum Event {
         id: u64,
         text: String,
     },
+    /// A 内网通 offline message, kept at its original time (Unix ms).
+    Replayed {
+        #[serde(skip)]
+        segment: u16,
+        document: Option<String>,
+        addr: Addr,
+        id: u64,
+        text: String,
+        at: i64,
+    },
+    /// A 内网通 密聊 message: shown once, never stored.
+    Secret {
+        addr: Addr,
+        text: String,
+    },
     Reply {
         /// Classic direct document UUID, independent of the receipt counter.
         document: Option<String>,

@@ -295,3 +295,53 @@ async fn typing_names_the_live_thread_and_stores_nothing() {
     assert!(matches!(notice, Some(Notice::Typing { key: k }) if k == key));
     assert!(db.page(&key, None, "").await.unwrap().messages.is_empty());
 }
+
+#[tokio::test]
+async fn a_secret_is_announced_but_never_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("secret.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(4, &"d".repeat(32));
+    let (addr, key) = (a.addr, peer_key(&a).unwrap());
+    let secret = || Event::Secret {
+        addr,
+        text: "密".into(),
+    };
+    assert!(journal.push(secret()).await.unwrap().is_none());
+    journal.push(Event::Online { peer: a }).await.unwrap();
+    let notice = journal.push(secret()).await.unwrap();
+    assert!(
+        matches!(notice, Some(Notice::Secret { key: ref k, ref text, at }) if *k == key && text == "密" && at > 0)
+    );
+    assert!(db.page(&key, None, "").await.unwrap().messages.is_empty());
+    assert_eq!(db.unread_total().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_replayed_message_keeps_its_time_and_is_stored_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("replay.db")).await.unwrap();
+    let mut journal = Journal::new(db.clone(), None);
+    let a = peer(5, &"e".repeat(32));
+    let (addr, key) = (a.addr, peer_key(&a).unwrap());
+    journal.push(Event::Online { peer: a }).await.unwrap();
+    let at = 1_767_000_000_000;
+    let replay = |id| Event::Replayed {
+        addr,
+        id,
+        text: "离线".into(),
+        document: Some("f".repeat(32)),
+        segment: 0,
+        at,
+    };
+    let Some(Notice::Message { message, .. }) = journal.push(replay(3)).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!((message.at, message.status), (at, None));
+    // An unconfirmed queue is sent again with new MSG_IDs.
+    assert!(journal.push(replay(9)).await.unwrap().is_none());
+    let messages = db.page(&key, None, "").await.unwrap().messages;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].at, at);
+    assert_eq!(db.unread_total().await.unwrap(), 1);
+}

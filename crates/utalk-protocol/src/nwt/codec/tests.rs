@@ -272,19 +272,78 @@ fn profile_updates_and_disabled_features() {
 }
 
 #[test]
-fn reject_hidden_messages_and_protected_files() {
+fn secret_and_replayed_messages_keep_their_delivery() {
+    let mut s = Session {
+        chat: true,
+        sent: true,
+        ..Default::default()
+    };
+    let json = escape(
+        &json!({"app":"shiyeline","type":"0","id":"d".repeat(32),"dt":[{"txt":"hello"}]})
+            .to_string(),
+    );
+    let send = |tail: &str| encode(1004, format!("<MSG_ID>8</MSG_ID><MSG>{json}</MSG>{tail}"));
+    let hello = || vec![Part::Text("hello".into())];
+    let document = Some("d".repeat(32));
+    assert_eq!(
+        s.receive("", send("<HIDE_RECORD>1</HIDE_RECORD>")).unwrap(),
+        [Payload::Secret {
+            message: 8,
+            parts: hello()
+        }]
+    );
+    // A queued 密聊 message is still 密聊.
+    assert_eq!(
+        s.receive(
+            "",
+            send("<MSG_TIME>1767000000</MSG_TIME><OFFLINE>1</OFFLINE><HIDE_RECORD>1</HIDE_RECORD>")
+        )
+        .unwrap(),
+        [Payload::Secret {
+            message: 8,
+            parts: hello()
+        }]
+    );
+    assert_eq!(
+        s.receive(
+            "",
+            send("<MSG_TIME>1767000000</MSG_TIME><OFFLINE>1</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>")
+        )
+        .unwrap(),
+        [Payload::Replay {
+            message: 8,
+            document: document.clone(),
+            parts: hello(),
+            sent_at: 1767000000
+        }]
+    );
+    // A live message, or a replay without a time, is an ordinary message.
+    for tail in [
+        "<MSG_TIME>0</MSG_TIME><OFFLINE>1</OFFLINE>",
+        "<MSG_TIME>1767000000</MSG_TIME><OFFLINE>0</OFFLINE>",
+        "<MSG_TIME>x</MSG_TIME><OFFLINE>1</OFFLINE>",
+        "",
+    ] {
+        assert_eq!(
+            s.receive("", send(tail)).unwrap(),
+            [Payload::Message {
+                message: 8,
+                document: document.clone(),
+                parts: hello()
+            }],
+            "{tail}"
+        );
+    }
+}
+
+#[test]
+fn reject_protected_files() {
     let mut s = Session {
         chat: true,
         sent: true,
         port: Some(43333),
         ..Default::default()
     };
-    let json = escape(&json!({"app":"shiyeline","type":"0","dt":[{"txt":"hello"}]}).to_string());
-    let private = encode(
-        1004,
-        format!("<MSG_ID>8</MSG_ID><MSG>{json}</MSG><HIDE_RECORD>1</HIDE_RECORD>"),
-    );
-    assert!(s.receive("", private).unwrap().is_empty());
     for extra in ["<PWD>locked</PWD>", "<OFFLINE>1</OFFLINE>"] {
         let packet = encode(
             1009,
@@ -598,4 +657,53 @@ fn faces_parse_and_encode() {
         &s.receive("", frame).unwrap()[..],
         [Payload::Message { parts, .. }] if parts == &[Part::Text(text.clone())]
     ));
+}
+
+#[test]
+fn a_direct_offline_file_is_a_share_without_its_upgrade_hint() {
+    let mut s = Session {
+        chat: true,
+        sent: true,
+        ..Default::default()
+    };
+    let id = "0123456789abcdef0123456789abcdef";
+    let card = |kind: &str, size: &str| {
+        let dt = json!([
+            {"txt":{"t":"compatible","v":"对方给您发送了一个离线文件，当前版本不支持。"}},
+            {"file2":{"a":"false","i":id,"s":size,"t":kind,"v":"C:\\资料\\报告.docx"}}
+        ]);
+        encode(
+            1004,
+            format!(
+                "<MSG_ID>5</MSG_ID><MSG>{}</MSG><HIDE_RECORD>0</HIDE_RECORD>",
+                escape(&json!({"app":"shiyeline","type":1,"dt":dt}).to_string())
+            ),
+        )
+    };
+    let share = |folder, size| {
+        vec![Payload::Message {
+            message: 5,
+            document: None,
+            parts: vec![Part::Share(share::Attachment {
+                id: id.into(),
+                name: "报告.docx".into(),
+                size,
+                folder,
+            })],
+        }]
+    };
+    assert_eq!(
+        s.receive("", card("offline_file", "2048")).unwrap(),
+        share(false, 2048)
+    );
+    assert_eq!(
+        s.receive("", card("offline_folder", "0")).unwrap(),
+        share(true, 0)
+    );
+    // Any other card still drops the whole message.
+    assert!(
+        s.receive("", card("online_file", "2048"))
+            .unwrap()
+            .is_empty()
+    );
 }

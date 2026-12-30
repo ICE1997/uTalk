@@ -36,6 +36,19 @@ pub enum Payload {
         document: Option<String>,
         parts: Vec<Part>,
     },
+    /// A 1004 replayed from the sender's offline queue (OFFLINE 1), with its
+    /// original MSG_TIME in seconds.
+    Replay {
+        message: u64,
+        document: Option<String>,
+        parts: Vec<Part>,
+        sent_at: u64,
+    },
+    /// A 1004 sent in 密聊 mode (HIDE_RECORD 1): shown, never stored.
+    Secret {
+        message: u64,
+        parts: Vec<Part>,
+    },
     Ack {
         ack: u64,
     },
@@ -279,7 +292,7 @@ pub use profile::{capability_versions, changed_card, hello, hello_card};
 pub use session::Session;
 pub use shake::shake;
 
-use document::{content, file, rich_text};
+use document::{content, delivered, file, rich_text};
 use folder::parse_folder;
 use profile::{sanitize_company_id, status};
 

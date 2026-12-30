@@ -223,7 +223,10 @@ impl Session {
                 if code == 1005 {
                     return Ok(vec![Payload::Ack { ack: id }]);
                 }
-                let mut events: Vec<_> = content(root, id, false).into_iter().collect();
+                let mut events: Vec<_> = content(root, id, false)
+                    .map(|p| delivered(root, p))
+                    .into_iter()
+                    .collect();
                 if !events.is_empty() && cues::wants_receipt(root) {
                     events.push(Payload::Cue(cues::Cue::ReceiptWanted { message: id }));
                 }

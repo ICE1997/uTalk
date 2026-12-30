@@ -137,5 +137,16 @@ export function acceptNotice(access: SessionAccess, event: Notice) {
       );
     case "shake":
       return void receiveShake(access, key);
+    case "secret":
+      peerStopped(key);
+      return set((s) => ({
+        secrets: {
+          ...s.secrets,
+          [key]: [
+            ...(s.secrets[key] ?? []),
+            { at: event.at, secret: event.text },
+          ].slice(-100),
+        },
+      }));
   }
 }

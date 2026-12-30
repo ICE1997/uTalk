@@ -34,8 +34,10 @@ export type Mode = "local" | "lan";
 
 /** A 振屏 sent or received; kept in the thread. */
 export type Shake = { at: number; mine: boolean };
+/** A 内网通 密聊 message: shown until the conversation is left, never stored. */
+export type Secret = { at: number; secret: string };
 /** A line between messages, placed by time. */
-export type TimelineMark = Relocation | Shake;
+export type TimelineMark = Relocation | Shake | Secret;
 
 /** Peer fields the desktop fills with a default when they are left out (serde(default)). */
 type DefaultedPeerField =
@@ -124,6 +126,8 @@ export type Session = {
   /** 振屏 this session, per thread, oldest first. */
   shakes: Record<string, Shake[]>;
   shake: (key: string) => Promise<void>;
+  /** 密聊 messages per thread, oldest first. */
+  secrets: Record<string, Secret[]>;
 };
 
 /** What the window shows: the list tab and the open conversation's window. */

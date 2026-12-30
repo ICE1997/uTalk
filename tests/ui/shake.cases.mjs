@@ -141,3 +141,21 @@ test("振屏：提示行保存在聊天记录里，切换会话或重新打开�
     2,
   );
 });
+
+test("密聊：内网通密聊消息显示为不保存，离开会话后消失", async (t) => {
+  const { page } = await screen(t);
+  await openNative(page);
+  await page.evaluate(() => window.receiveSecret("只看一次"));
+  const line = page.locator(".secret-line");
+  await line.getByText("只看一次", { exact: true }).waitFor();
+  await line.getByText("不保存").waitFor();
+  // Not a message: no menu, no unread, nothing stored.
+  assert.equal(
+    await page.locator(".messages .line:not(.secret-line)").count(),
+    0,
+  );
+  await page.getByLabel("联系人列表").getByText("林清").click();
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByLabel("输入消息").waitFor();
+  assert.equal(await line.count(), 0);
+});

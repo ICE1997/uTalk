@@ -191,11 +191,29 @@ impl History {
         mine: bool,
         extra: Option<Extra>,
     ) -> Result<Message> {
+        self.append_at(key, peer, packet, text, mine, extra, None)
+            .await
+    }
+
+    /// `at` keeps an offline message's original time (Unix ms).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn append_at(
+        &self,
+        key: &str,
+        peer: &Peer,
+        packet: u64,
+        text: String,
+        mine: bool,
+        extra: Option<Extra>,
+        at: Option<i64>,
+    ) -> Result<Message> {
         let mut content = Content::prepare(peer, text, extra)?;
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
+        let at = at.unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64
+        });
         if !mine && content.transfer.is_none() && content.reference.is_none() {
             content.infer_quote(self, key, peer.native_chat).await?;
         }

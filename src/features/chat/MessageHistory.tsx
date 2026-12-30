@@ -82,7 +82,15 @@ function SearchBar({
 
 function Moves({ moves }: { moves: TimelineMark[] }) {
   return moves.map((m) =>
-    "mine" in m ? (
+    "secret" in m ? (
+      <div key={"secret" + m.at + m.secret} className="line secret-line">
+        <div className="bubble">{m.secret}</div>
+        <small title="此条消息不保存">
+          <time>{messageTime.format(m.at)}</time>
+          不保存
+        </small>
+      </div>
+    ) : "mine" in m ? (
       <div key={"shake" + m.at} className="relocation-line shake-line">
         {m.mine ? "你发送了一个振屏" : "对方发送了一个振屏"}
       </div>
@@ -95,6 +103,7 @@ function Moves({ moves }: { moves: TimelineMark[] }) {
 }
 
 const noShakes: never[] = [];
+const noSecrets: never[] = [];
 
 export function MessageHistory({
   contact,
@@ -129,12 +138,13 @@ export function MessageHistory({
   const filtering = !!query;
   const relocations = useView((s) => s.moves);
   const shakes = useSession((s) => s.shakes[contact.key] ?? noShakes);
+  const secrets = useSession((s) => s.secrets[contact.key] ?? noSecrets);
   const allMoves = useMemo(
     () =>
-      shakes.length
-        ? [...relocations, ...shakes].sort((a, b) => a.at - b.at)
+      shakes.length || secrets.length
+        ? [...relocations, ...shakes, ...secrets].sort((a, b) => a.at - b.at)
         : relocations,
-    [relocations, shakes],
+    [relocations, shakes, secrets],
   );
   const newest = contact.last?.id ?? 0;
   // Only moves inside the loaded range: older ones wait for their page.
