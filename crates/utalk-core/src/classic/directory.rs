@@ -720,23 +720,25 @@ impl Directory {
         let uid = contact.uid.clone();
         match event {
             EventNoRef::Connect { .. } => {
-                // Deterministic tie-break if both endpoints dialed simultaneously.
                 if let Some(conn) = self.sessions.get(&ip)
                     && conn.peer != id
                 {
-                    if conn.state.ready || self.uid < uid {
-                        if conn.state.ready {
-                            log::info!(
-                                "native session {ip}: refused a new dial, kept the ready one ({}s, last use {}s ago)",
-                                conn.since.elapsed().as_secs(),
-                                conn.last.elapsed().as_secs(),
-                            );
-                        }
+                    if conn.state.sent {
+                        // A peer that dials after the handshake has lost its
+                        // end, e.g. in a network drop. Ours is stale: waiting
+                        // for it to time out would refuse every redial
+                        // meanwhile. Swap without reporting a loss; sends fail
+                        // until the new handshake.
+                        log::info!(
+                            "native session {ip}: the peer dialed again, replaced the established one ({}s, last heard {}s ago)",
+                            conn.since.elapsed().as_secs(),
+                            conn.heard.elapsed().as_secs(),
+                        );
+                    } else if self.uid < uid {
+                        // Deterministic tie-break if both endpoints dialed
+                        // simultaneously.
                         self.host.peer_mut(id).reset();
                         return;
-                    }
-                    if conn.state.sent {
-                        log::info!("native session {ip}: replaced by the peer's simultaneous dial");
                     }
                     self.host.peer_mut(conn.peer).reset();
                 }

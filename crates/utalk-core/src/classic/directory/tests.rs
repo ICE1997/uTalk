@@ -1225,3 +1225,58 @@ fn oversized_datagrams_keep_the_native_service() {
     let code = 90;
     assert!(datagram_dropped(&io::Error::from_raw_os_error(code)));
 }
+
+/// The peer loses its end without a word, e.g. a network drop or a restart,
+/// and dials again. Swap in its new session at once: no loss is reported and
+/// no timeout is waited for.
+#[tokio::test]
+#[ignore = "requires loopback UDP 9012"]
+async fn directory_loopback_peer_redial_replaces_a_ready_session() {
+    let a = Ipv4Addr::LOCALHOST;
+    let b = Ipv4Addr::new(127, 0, 0, 2);
+    let init = |ip, id: &str, name: &str| Settings {
+        diagnostics: Default::default(),
+        bind: ip,
+        device: id.repeat(32).as_bytes().try_into().unwrap(),
+        instance: id.repeat(16).as_bytes().try_into().unwrap(),
+        name: name.into(),
+        department: "总部".into(),
+        port: 0,
+    };
+    let mut first = Worker::start(init(a, "a", "甲")).await.unwrap();
+    let second = Worker::start(init(b, "b", "乙")).await.unwrap();
+    let subnet = Ipv4Addr::new(127, 255, 255, 255);
+    first.observe(b, &"b".repeat(32), subnet);
+    second.observe(a, &"a".repeat(32), subnet);
+    ready(&mut first, "first").await;
+    // Drop every session silently: the first endpoint still holds a ready one.
+    assert!(second.reset());
+    // Hold ENet's freed slots (both dials of the first handshake) with dials
+    // nobody answers, so the redial gets a new one, as on a real network: on
+    // loopback a reused slot lets the stale session's packets reach it.
+    for (last, id) in [(3, "c"), (4, "d")] {
+        second.observe(Ipv4Addr::new(127, 0, 0, last), &id.repeat(32), subnet);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    second.observe(a, &"a".repeat(32), subnet);
+    // Before the fix the redial was refused until the stale session timed out.
+    ready(&mut first, "redial").await;
+    first.shutdown().await;
+    second.shutdown().await;
+}
+
+/// The next session handshake, failing on a reported loss or after 5 s.
+async fn ready(worker: &mut Worker, step: &str) {
+    let next = async {
+        loop {
+            match receive_event(worker).await {
+                Payload::Profile { .. } => break,
+                Payload::Lost => panic!("the session was reported lost"),
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), next)
+        .await
+        .unwrap_or_else(|_| panic!("no {step} handshake within 5 s"));
+}
