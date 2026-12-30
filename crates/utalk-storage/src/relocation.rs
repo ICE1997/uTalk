@@ -194,6 +194,11 @@ impl History {
             .bind(&from)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("UPDATE mcp_sends SET thread=? WHERE thread=?")
+            .bind(&to)
+            .bind(&from)
+            .execute(&mut *tx)
+            .await?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

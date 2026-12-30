@@ -152,6 +152,9 @@ struct Live {
     clients: HashMap<String, Vec<pipe::Client>>,
     online: HashMap<String, Peer>,
     warning: Option<String>,
+    /// What each kept send record last held, to write only what changed.
+    saved_sends: HashMap<String, drafts::Saved>,
+    sends_pruned_at: i64,
 }
 
 struct Store {
@@ -169,6 +172,8 @@ struct Store {
     live: Mutex<Live>,
     draft_signal: tokio::sync::Notify,
     changes: tokio::sync::Mutex<()>,
+    /// Records left by the previous run are settled once, before any use.
+    sends_settled: tokio::sync::OnceCell<()>,
 }
 pub struct Bridge {
     store: Arc<Store>,

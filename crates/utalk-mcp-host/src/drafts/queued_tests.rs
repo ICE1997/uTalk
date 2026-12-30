@@ -354,3 +354,64 @@ async fn revocation_during_handoff_stops_an_already_claimed_text() {
     .await;
     f.finish().await;
 }
+
+/// A restart forgets every in-memory record. The kept ones must still answer
+/// a send_id and a repeated request_id without sending anything again.
+#[tokio::test]
+async fn send_records_and_request_ids_survive_a_restart() {
+    let f = Offline::new().await;
+    let queued = f.send("restart-queued").await;
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["kind"], "text");
+    let db = f.bridge.store.db.clone();
+    f.bridge.store.sync_sends().await;
+    // Wait for the listener to release the socket, as a quit would.
+    f.bridge.toggle(false).await.unwrap();
+    f.bridge.shutdown();
+
+    let b = Bridge::load(
+        f._dir.path(),
+        db.clone(),
+        std::env::current_exe().unwrap(),
+        || Some((0, Policy::default())),
+    );
+    b.toggle(true).await.unwrap();
+    b.bind_handle(f.sender.clone());
+    let id = queued["send_id"].as_str().unwrap();
+    // The previous run's wait ended with it: nothing is left to send.
+    let status = call(&b, &f.token, "get_send_status", json!({"send_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(status["status"], "cancelled", "{status}");
+    assert_eq!(status["conversation_id"], f.scope);
+    let request =
+        json!({"conversation_id":f.scope,"request_id":"restart-queued","text":"restart-queued"});
+    let again = call(&b, &f.token, "send_message", request).await.unwrap();
+    assert_eq!(again["send_id"], id);
+    assert!(
+        b.store.live.lock().unwrap().drafts.is_empty(),
+        "nothing was sent again"
+    );
+    let other = json!({"conversation_id":f.scope,"request_id":"restart-queued","text":"changed"});
+    let conflict = call(&b, &f.token, "send_message", other).await.unwrap_err();
+    assert!(conflict.contains("request_id"), "{conflict}");
+    let list = call(&b, &f.token, "list_sends", json!({})).await.unwrap();
+    assert_eq!(list["items"][0]["send_id"], id, "{list}");
+    assert!(
+        db.queued_texts(&f.key)
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| !r.mcp || r.body != "restart-queued" || r.state != "queued")
+    );
+
+    // A revoked client can no longer read its records.
+    let client = b.store.authenticate(&f.token).unwrap().0;
+    b.revoke(&client.id).unwrap();
+    assert!(
+        call(&b, &f.token, "get_send_status", json!({"send_id":id}))
+            .await
+            .is_err()
+    );
+    b.shutdown();
+}

@@ -134,6 +134,7 @@ impl Bridge {
                 exe,
                 live: Mutex::default(),
                 draft_signal: Default::default(),
+                sends_settled: Default::default(),
                 changes: Default::default(),
             }),
             listener: Mutex::default(),

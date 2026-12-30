@@ -68,6 +68,7 @@ impl ServerHandler for Bridge {
                 "send_attachment 和 get_send_status 返回附件的 message_reference 和 transfer，无需翻聊天记录。message_reference 也可传给 get_transfer_status。",
                 "建议为每次新操作提供唯一 request_id。保留返回的 send_id。结果不明时先用 list_sends 或 get_send_status 核对，切勿自动重发。重试同一请求须复用原 request_id。",
                 "sending 表示发送中，sent 表示已发出，只有 delivered 表示已送达。partial、failed、cancelled、expired 分别表示部分成功、失败、取消、过期。",
+                "发送记录和 request_id 在 uTalk 重启后保留 24 小时。unknown 表示 uTalk 重启时结果未确认，请先核对会话，切勿重发。",
                 "群聊用 get_send_status 查看 deliveries。仅在用户明确要求补发时，用 retry_send 指定原 send_id 和失败、离线或中断的成员 member_id。"
             ))
     }

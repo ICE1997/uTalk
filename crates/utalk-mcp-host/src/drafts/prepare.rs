@@ -2,6 +2,7 @@
 //! every preparation, then register or reuse a send ID under the same lock.
 use super::{
     Draft, Group, INVALID, PERMISSION, Progress, Status, Work, proposal::Proposal, recipient,
+    stored,
 };
 use crate::{
     BAD_QUERY, DENIED, Grant, Live, Scope, Store, attachments::Attachment, identifier, now, query,
@@ -13,7 +14,7 @@ use utalk_mcp_contract::args::{Arguments, RetrySend, SendStatus};
 
 const MAX_PENDING_PER_CLIENT: usize = 8;
 const MAX_PENDING_TOTAL: usize = 32;
-const HISTORY_PER_CLIENT: usize = 50;
+pub(super) const HISTORY_PER_CLIENT: usize = 50;
 
 enum Destination {
     Direct,
@@ -52,6 +53,25 @@ impl Store {
             | "create_action" => Some(self.resolve_creation(client, req, epoch, version).await?),
             _ => None,
         };
+        // A request_id this run does not hold may belong to an earlier run.
+        if let Some(c) = &creation
+            && let Some(request) = c.proposal.request_id.as_deref()
+            && !self
+                .live
+                .lock()
+                .unwrap()
+                .drafts
+                .iter()
+                .any(|d| d.owner == client.id && d.request.as_deref() == Some(request))
+        {
+            let action = req.tool == "create_action";
+            let content = c.proposal.digest(c.attachment.as_ref(), action);
+            let source = c.quote.as_ref().and_then(|q| q.local);
+            let digest = stored::request_digest(&content, &c.scope.key, source);
+            if let Some(reply) = self.stored_request(client, request, digest).await? {
+                return Ok(Work::Reply(reply));
+            }
+        }
         let mut live = self.live.lock().unwrap();
         let policy = self.draft_policy(&live, epoch, version)?;
         if live.prune() {

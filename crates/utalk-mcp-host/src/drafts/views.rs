@@ -5,7 +5,7 @@ use crate::{Bridge, DENIED, Grant, Store, query::Request};
 use serde_json::{Value, json};
 
 /// Where the message of a sent attachment can be found.
-enum SentFile {
+pub(super) enum SentFile {
     Transfer(String),
     Row(i64),
 }
@@ -35,11 +35,7 @@ impl Draft {
             "send_id": self.id, "conversation_id": self.scope.id, "status": self.status,
             "created_at": self.created_at, "expires_at": self.expires()
         });
-        data["kind"] = json!(match &self.attachment {
-            _ if self.action => "action",
-            Some(a) => a.kind.as_str(),
-            None => "text",
-        });
+        data["kind"] = json!(self.kind());
         if let Some(id) = self.source() {
             data["reference"] = json!(format!("utalk:{}:{id}", self.scope.id));
         }
@@ -49,7 +45,15 @@ impl Draft {
         data
     }
 
-    fn sent_file(&self) -> Option<SentFile> {
+    pub(super) fn kind(&self) -> &str {
+        match &self.attachment {
+            _ if self.action => "action",
+            Some(a) => a.kind.as_str(),
+            None => "text",
+        }
+    }
+
+    pub(super) fn sent_file(&self) -> Option<SentFile> {
         if self.action || self.attachment.is_none() {
             return None;
         }
@@ -125,6 +129,21 @@ impl Store {
         let Some((conversation, key, file)) = found else {
             return;
         };
+        self.attach_transfer(client, data, &conversation, &key, file)
+            .await;
+    }
+
+    pub(super) async fn attach_transfer(
+        &self,
+        client: &Grant,
+        data: &mut Value,
+        conversation: &str,
+        key: &str,
+        file: Option<SentFile>,
+    ) {
+        if !client.allows("get_transfer_status") {
+            return;
+        }
         // Known once the transport has recorded the message.
         data["message_reference"] = Value::Null;
         let Some(file) = file else {
@@ -134,7 +153,7 @@ impl Store {
             SentFile::Row(row) => Some(row),
             SentFile::Transfer(uid) => self
                 .db
-                .outgoing_transfer_message(&key, &uid)
+                .outgoing_transfer_message(key, &uid)
                 .await
                 .ok()
                 .flatten(),

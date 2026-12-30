@@ -25,6 +25,7 @@ pub mod group_jobs;
 pub mod journal;
 pub mod mcp;
 mod mcp_peers;
+pub mod mcp_sends;
 pub mod outbox;
 pub mod personal;
 mod preferences;

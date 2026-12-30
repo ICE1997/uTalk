@@ -848,7 +848,7 @@ async fn a_table_only_step_keeps_existing_indexes() {
     let expected = layout(&path).await;
     let mut db = connect(&path).await;
     sqlx::raw_sql(&format!(
-        "DROP TABLE shakes; PRAGMA user_version={};",
+        "DROP TABLE mcp_sends; PRAGMA user_version={};",
         schema::LATEST - 1
     ))
     .execute(&mut db)
@@ -895,6 +895,7 @@ async fn version_7_gains_native_images_without_changing_rows() {
         "ALTER TABLE attachments DROP COLUMN native_image;
          DROP TABLE relocations;
          DROP TABLE shakes;
+         DROP TABLE mcp_sends;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=7;",
     )
@@ -979,6 +980,7 @@ async fn version_8_gains_an_empty_relocation_table() {
     sqlx::raw_sql(
         "DROP TABLE relocations;
          DROP TABLE shakes;
+         DROP TABLE mcp_sends;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=8;",
     )
@@ -1018,6 +1020,7 @@ async fn version_9_gains_an_empty_shake_table() {
     }
     sqlx::raw_sql(
         "DROP TABLE shakes;
+         DROP TABLE mcp_sends;
          DELETE FROM schema_meta WHERE key='objects';
          PRAGMA user_version=9;",
     )
@@ -1032,4 +1035,43 @@ async fn version_9_gains_an_empty_shake_table() {
     history.close().await;
     assert_eq!(layout(&path).await, expected);
     assert_eq!(count(&path, "shakes").await, 0);
+}
+
+#[tokio::test]
+async fn version_10_gains_an_empty_mcp_send_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("history.sqlite3");
+    std::fs::copy(fixture("v1.8.0"), &path).unwrap();
+    History::open(&path).await.unwrap().close().await;
+    let expected = layout(&path).await;
+    let mut db = connect(&path).await;
+    let objects: Vec<(String, String)> = sqlx::query_as(
+        "SELECT type,name FROM sqlite_master WHERE type IN ('trigger','view','index')
+         AND sql IS NOT NULL ORDER BY CASE type WHEN 'trigger' THEN 0 WHEN 'view' THEN 1 ELSE 2 END",
+    )
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    for (kind, name) in objects {
+        sqlx::raw_sql(&format!("DROP {kind} IF EXISTS \"{name}\""))
+            .execute(&mut db)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        "DROP TABLE mcp_sends;
+         DELETE FROM schema_meta WHERE key='objects';
+         PRAGMA user_version=10;",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    assert_eq!(cookie(&path).await.0, 10);
+
+    let history = History::open(&path).await.unwrap();
+    check_data(&history, "v10").await;
+    history.close().await;
+    assert_eq!(layout(&path).await, expected);
+    assert_eq!(count(&path, "mcp_sends").await, 0);
 }

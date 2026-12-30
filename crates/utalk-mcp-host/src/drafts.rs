@@ -31,12 +31,14 @@ mod proposal;
 mod queued;
 mod send;
 mod sources;
+mod stored;
 mod submit;
 mod views;
 use attachments::Attachment;
 use group::{Group, PERMISSION, ROOM_CHANGED};
 use progress::Progress;
 use proposal::validate;
+pub(crate) use stored::Saved;
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod attachment_tests;
@@ -221,16 +223,44 @@ impl Store {
         epoch: u64,
         version: u64,
     ) -> Result<Value, String> {
-        let (id, selection) = match self.prepare(client, req, epoch, version).await? {
+        self.settle_sends().await;
+        let work = match self.prepare(client, req, epoch, version).await {
+            // Not held in memory: an earlier run may have kept it.
+            Err(e) if e == INVALID && req.tool == "get_send_status" => {
+                let id = req.args["send_id"].as_str().unwrap_or_default();
+                if self.live.lock().unwrap().drafts.iter().any(|d| d.id == id) {
+                    return Err(e);
+                }
+                return self.stored_send(client, id).await?.ok_or(e);
+            }
+            other => other?,
+        };
+        let (id, selection) = match work {
             Work::Reply(mut v) => {
-                if req.tool == "get_send_status" {
-                    self.with_transfer(client, &mut v).await;
+                match req.tool.as_str() {
+                    "get_send_status" => self.with_transfer(client, &mut v).await,
+                    "list_sends" => {
+                        self.with_stored_sends(client, &mut v, prepare::HISTORY_PER_CLIENT)
+                            .await
+                    }
+                    _ => {}
                 }
                 return Ok(v);
             }
             Work::Submit(id) => (id, None),
             Work::Retry(id, ids) => (id, Some(ids)),
         };
+        // Keep a new send before it can reach the network: a restart must
+        // never forget a request_id it may already have sent.
+        if selection.is_none()
+            && let Err(e) = self.save_send(&id).await
+        {
+            if let Ok(d) = self.live.lock().unwrap().find_draft(&id) {
+                d.cancel("无法保存发送记录");
+            }
+            self.draft_signal.notify_one();
+            return Err(e);
+        }
         let mut guard = InFlight {
             owner: self,
             id: &id,
@@ -244,13 +274,16 @@ impl Store {
             self.submit(&id, selection, epoch, version).await
         };
         if let Err(e) = result {
-            let mut l = self.live.lock().unwrap();
-            let d = l.find_draft(&id)?;
-            if d.status == Status::Preparing {
-                d.status = Status::Failed;
-                d.record("未提交");
+            {
+                let mut l = self.live.lock().unwrap();
+                let d = l.find_draft(&id)?;
+                if d.status == Status::Preparing {
+                    d.status = Status::Failed;
+                    d.record("未提交");
+                }
             }
             guard.armed = false;
+            let _ = self.save_send(&id).await;
             if matches!(
                 e.as_str(),
                 DENIED
@@ -267,6 +300,7 @@ impl Store {
             return Err("提交失败，请查询发送记录并核实接收方、原消息或附件".into());
         }
         guard.armed = false;
+        let _ = self.save_send(&id).await;
         let mut summary = self.live.lock().unwrap().find_draft(&id)?.summary();
         self.with_transfer(client, &mut summary).await;
         Ok(summary)
@@ -312,6 +346,8 @@ impl Bridge {
                     .is_ok();
             self.store.run_rules().await;
             self.store.flush_offline().await;
+            self.store.settle_sends().await;
+            self.store.sync_sends().await;
             let (changed, actions) = {
                 let mut l = self.store.live.lock().unwrap();
                 (l.prune(), std::mem::take(&mut l.actions_changed))
