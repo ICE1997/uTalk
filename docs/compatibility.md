@@ -48,7 +48,7 @@ uTalk 通过局域网公告和在线名片更新通讯录。升级保留已保�
 
 ## 2026-12-30 内网通离线消息、密聊与跨网段扫描
 
-对经典版 3.4.3055（`BCC48A1B`）的只读静态分析，地址仅对应该样本。2026-12-30 在 WSL NAT 实验端点上对本机经典版实测了密聊、离线消息和离线文件（复测第 2、3 步和第 4 步的文件部分），均符合预期；文件夹和扫描未测。界面文字取自安装目录 `res/ShiYeLine/value/string.xml`。
+对经典版 3.4.3055（`BCC48A1B`）的只读静态分析，地址仅对应该样本。2026-12-30 在 WSL NAT 实验端点上对本机经典版实测了密聊、离线消息和离线文件（复测第 2、3 步和第 4 步的文件部分），均符合预期；离线文件夹也已实测。把 IPMsg 版本字段改成 `1@shiyeline` 后，经典版只列原生的 uTalk。扫描未测：经典版的扫描会探测所有私有网段，包括办公网。界面文字取自安装目录 `res/ShiYeLine/value/string.xml`。
 
 **离线消息。** 对方离线时，发送方把消息存入本机的 `OfflineChatRecord`，每条 0x88 字节。对方上线后，`FUN_0060bfd0` 先用 `FUN_005b8f50` 读对方名片 `OFFLINE_MSG` 列表的第一项，非 0 才重放。槽 `FUN_004d6df0` 逐条调用 `FUN_005bc200(对端, 正文, 原时间, OFFLINE=1, 密聊标志)`：每条分配新的 `MSG_ID`，`MSG_TIME` 写入原发送时间（`__time64`，秒），正文是保存的原始 JSON，文档 `id` 不变。全部发完后发 1022，收到 1023 才删除队列，否则下次上线整批重发。普通发送（`FUN_004b9320`）的 `MSG_TIME` 和 `OFFLINE` 都是 0。界面提示为「【内网通】支持发送离线消息和离线文件/文件夹，但只有你在线的时候，对方才能收到您的信息。」
 
@@ -58,8 +58,11 @@ uTalk 通过局域网公告和在线名片更新通讯录。升级保留已保�
 
 **跨网段扫描。** `FUN_005fec00` 从一个临时端口向私有网段的每个地址发 9011 类型 5，每批 20 个，间隔 100 ms，最后等 2 秒。收到类型 5 的一方（`FUN_006585e0` 要求至少 304 字节）由 `FUN_00658ef0` 回一个 304 字节的**类型 6**（`FUN_00659050` 的类型参数为 6），发往探测的来源地址和端口，不记录对方。扫描方只核对网络标识，记下有回复的 `/24` 网段（`FUN_005fe0d0`），之后再在这些网段里发现联系人。
 
+**飞鸽条目。** 经典版自己的 IPMsg 包版本字段为 `1@shiyeline`（`FUN_005b0940`，`"%u@shiyeline:%u:%s:%s:%u:%s"`）。解析 IPMsg 包的 `FUN_005b30b0` 找到版本字段的第一个 `@`，其后正好是 `@shiyeline` 就直接丢弃整个包。两个经典版因此互不出现在对方的飞鸽列表里，只走原生通道。飞鸽客户端把版本读成数字 1，照常接收。uTalk 以前发普通的 `1:`，经典版就在原生联系人之外再列一个飞鸽条目；对飞鸽条目开启密聊会被拒绝，消息也走 IPMsg。
+
 **uTalk 的处理。**
 
+- 内网通发现运行时，uTalk 的上线、应答和下线包也以 `1@shiyeline` 开头，经典版只列原生联系人。文字、文件、回执等其他 IPMsg 包仍是 `1:`：它们只发给正在用 IPMsg 通信的对端，包括原生聊天不通、退回 IPMsg 的经典版，这些包不能被丢弃。收到 `1@shiyeline` 的上线包时，尾部是 uTalk 扩展行（以换行开头）的仍按 uTalk 处理，是 32 位设备标识的按经典版处理。1.9.1 及更早的 uTalk 会把这样标记的 uTalk 当成经典版，需要两端同时升级。
 - 名片声明 `OFFLINE_MSG`、`OFFLINE_FILE`、`HIDE_RECORD`，均为 1。
 - `OFFLINE` 为 1 且 `MSG_TIME` 非 0 的单聊消息按原时间保存。`MSG_TIME` 按秒读取，大于 10<sup>11</sup> 时按毫秒；晚于当前时间或早于 30 天时按收到时间保存。重放的整批靠文档 UUID 去重，只存一次。uTalk 自己的离线发送仍是排队，等对方上线后用普通 1004 发出。
 - `HIDE_RECORD` 为 1 的单聊消息不写入数据库，只通知桌面：显示在会话里，带虚线边框和「不保存」，离开该会话后消失。不计未读，不进搜索、导出和 MCP；系统通知不显示内容。其中的图片不下载，显示为 [图片]。uTalk 不提供密聊开关，发出的消息 `HIDE_RECORD` 仍为 0。群聊的密聊消息仍忽略。
@@ -68,9 +71,9 @@ uTalk 通过局域网公告和在线名片更新通讯录。升级保留已保�
 
 **复测。**
 
-1. `cargo test --locked -p utalk-protocol --lib secret_and_replayed scan_probe direct_offline_file`、`cargo test --locked -p utalk-core --lib scan_probe offline_time`、`cargo test --locked -p utalk-storage --test journal secret replayed`。
+1. `cargo test --locked -p utalk-protocol --lib secret_and_replayed scan_probe direct_offline_file`、`cargo test --locked -p utalk-protocol --test compat marked_like_nwt`、`cargo test --locked -p utalk-core --lib scan_probe offline_time`、`cargo test --locked -p utalk-storage --test journal secret replayed`。
 2. 离线消息：uTalk 退出，经典版给它发两条文字，uTalk 启动。预期两条按原时间出现，经典版随后发 1022、uTalk 回 1023；再重启 uTalk 不再重复。
-3. 密聊：经典版对 uTalk 开启密聊，不再提示版本太低。uTalk 同时以 IPMsg 在线时，经典版联系人里会多一个飞鸽条目，对它开启密聊会提示「暂时不支持与飞鸽、飞秋等软件用户开启密聊模式」，要选部门下的原生条目。发一条文字，uTalk 显示「不保存」，切换会话后消失，聊天记录里没有。
+3. 密聊：经典版对 uTalk 开启密聊，不再提示版本太低。经典版联系人里只应有部门下的一个 uTalk，没有飞鸽条目。发一条文字，uTalk 显示「不保存」，切换会话后消失，聊天记录里没有。
 4. 离线文件：uTalk 退出，经典版发文件给它并点「离线发送」，再启动 uTalk。预期出现待接收的文件，接收后内容一致；文件夹同样。经典版退出后再接收，显示失效。
 5. 扫描：经典版在另一网段执行扫描，抓包可见 uTalk 回类型 6，长度 304。
 

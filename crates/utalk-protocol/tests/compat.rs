@@ -150,3 +150,64 @@ fn vendor_uid_is_only_read_from_a_valid_presence() {
         assert_eq!(packet.nwt_uid, accept.then(|| uid.to_lowercase()));
     }
 }
+
+#[test]
+fn a_utalk_marked_like_nwt_is_still_a_utalk() {
+    let codec = IpMsg::new("utalk", "pc")
+        .unwrap()
+        .with_node(Some("0123456789abcdef0123456789abcdef".into()))
+        .unwrap()
+        .with_key([7; 32])
+        .enable_transfers();
+    let online = Body::Online {
+        kind: Presence::Entry,
+        nick: "测试".into(),
+        group: "实验室".into(),
+    };
+    let plain = codec
+        .decode(&codec.encode(1, &online, Charset::Gbk).unwrap())
+        .unwrap();
+    let raw = ipmsg::shiyeline(codec.encode(1, &online, Charset::Gbk).unwrap()).unwrap();
+    assert!(raw.starts_with(b"1@shiyeline:1:utalk:pc:"));
+    let tagged = codec.decode(&raw).unwrap();
+    // Its extension lines, not the mark, decide what it is.
+    assert_eq!(tagged.client, Client::IpMsg);
+    assert!(tagged.fingerprint.is_some() && tagged.replies);
+    assert_eq!(
+        (
+            tagged.body,
+            tagged.fingerprint,
+            tagged.node,
+            tagged.replies,
+            tagged.folders
+        ),
+        (
+            plain.body,
+            plain.fingerprint,
+            plain.node,
+            plain.replies,
+            plain.folders
+        )
+    );
+    // A reply keeps its quote.
+    let reply = Body::Reply {
+        content: "好".into(),
+        quote: Quote {
+            packet: 9,
+            mine: false,
+            excerpt: "早".into(),
+            local: None,
+        },
+        receipt: true,
+    };
+    let raw = ipmsg::shiyeline(codec.encode(2, &reply, Charset::Utf8).unwrap()).unwrap();
+    assert!(matches!(
+        codec.decode(&raw).unwrap().body,
+        Body::Reply { .. }
+    ));
+    // Only a plain packet can be marked, and never past the size limit.
+    assert!(ipmsg::shiyeline(b"2:1:a:b:1:".to_vec()).is_err());
+    let mut full = b"1:".to_vec();
+    full.resize(MAX_PACKET, b'x');
+    assert_eq!(ipmsg::shiyeline(full), Err(Error::TooLong));
+}

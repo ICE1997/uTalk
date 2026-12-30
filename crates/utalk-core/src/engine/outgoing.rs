@@ -19,7 +19,15 @@ impl Engine {
     }
     pub(crate) fn packet(&mut self, body: &Body, charset: Charset) -> Result<(u64, Vec<u8>)> {
         let id = self.messaging.next_packet_id();
-        Ok((id, self.codec.encode(id, body, charset)?))
+        let bytes = self.codec.encode(id, body, charset)?;
+        // While 内网通 discovery runs, mark presence so 内网通 lists only the
+        // native contact, never a second, 飞鸽 one. Other packets go only to
+        // a peer uTalk talks IPMsg with, a 内网通 whose native chat is down
+        // included: those stay plain, or 内网通 would drop them.
+        if self.discovery.native.is_some() && matches!(body, Body::Online { .. } | Body::Exit) {
+            return Ok((id, utalk_protocol::ipmsg::shiyeline(bytes)?));
+        }
+        Ok((id, bytes))
     }
     pub(crate) fn ipmsg(&self) -> Result<&UdpSocket> {
         self.socket.as_ref().ok_or(Error::Inactive)

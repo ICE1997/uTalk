@@ -13,6 +13,25 @@ const ATTACH: u32 = 0x0020_0000;
 const CLIPBOARD: u32 = 0x0800_0000;
 const SECRET: u32 = 0x200;
 
+/// 内网通 3.4.3055 (FUN_005b30b0) drops every IPMsg packet whose version
+/// field reads `@shiyeline` from its first `@`: that keeps another 内网通
+/// off its 飞鸽 list, so the two talk natively only. 飞鸽 reads the version
+/// as the number 1. See docs/compatibility.md.
+const SHIYELINE: &[u8] = b"1@shiyeline";
+
+/// Mark an encoded packet the way 内网通 marks its own.
+pub fn shiyeline(packet: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let rest = packet.strip_prefix(b"1:").ok_or(Error::Invalid)?;
+    let mut tagged = Vec::with_capacity(SHIYELINE.len() + 1 + rest.len());
+    tagged.extend_from_slice(SHIYELINE);
+    tagged.push(b':');
+    tagged.extend_from_slice(rest);
+    if tagged.len() > MAX_PACKET {
+        return Err(Error::TooLong);
+    }
+    Ok(tagged)
+}
+
 pub fn encodable(text: &str, charset: Charset) -> bool {
     !text.contains('\0') && (charset == Charset::Utf8 || legacy(text).is_ok())
 }
@@ -110,11 +129,14 @@ impl Codec for IpMsg {
         }
         let mut parts = bytes.splitn(6, |b| *b == b':');
         let mut next = || parts.next().ok_or(Error::Invalid);
-        let client = match next()? {
-            b"1" => Client::IpMsg,
-            tag if tag.eq_ignore_ascii_case(b"1@shiyeline") => Client::Nwt,
+        // uTalk marks its packets like 内网通 does while it runs 内网通
+        // discovery. Only a 内网通 presence then names a 内网通 client.
+        let tagged = match next()? {
+            b"1" => false,
+            tag if tag.eq_ignore_ascii_case(SHIYELINE) => true,
             _ => return Err(Error::Unsupported),
         };
+        let mut client = if tagged { Client::Nwt } else { Client::IpMsg };
         let id = number(next()?)?;
         let user_bytes = next()?;
         let host_bytes = next()?;
@@ -149,6 +171,10 @@ impl Codec for IpMsg {
                 let mut group = decode_text(extra.next().unwrap_or_default(), encoding)?;
                 // Only the device ID has a defined meaning here. Ignore any further vendor fields.
                 let tail = extra.next();
+                // 内网通 puts its device ID here; uTalk its extension lines.
+                if tagged && tail.is_some_and(|t| t.starts_with(b"\n")) {
+                    client = Client::IpMsg;
+                }
                 if client == Client::Nwt && matches!(mode, 1 | 3) {
                     nwt_uid = tail.and_then(nwt::device_id);
                 }
@@ -194,7 +220,7 @@ impl Codec for IpMsg {
                 Body::Online { kind, nick, group }
             }
             2 => Body::Exit,
-            246 if client == Client::IpMsg && cmd == (246 | UTF8 | SEND_CHECK) => {
+            246 if (client == Client::IpMsg || tagged) && cmd == (246 | UTF8 | SEND_CHECK) => {
                 let data = decode_text(
                     first.strip_prefix(b"UT8:").ok_or(Error::Invalid)?,
                     Charset::Utf8,
@@ -215,7 +241,7 @@ impl Codec for IpMsg {
                 let content = decode_text(first, encoding)?.replace("\r\n", "\n");
                 let receipt = cmd & SEND_CHECK != 0;
                 // Unknown extensions leave an ordinary, readable message.
-                if client == Client::IpMsg
+                if (client == Client::IpMsg || tagged)
                     && encoding == Charset::Utf8
                     && let Some(suffix) = extra.next().and_then(|b| b.strip_prefix(b"UTR1:"))
                     && let [direction, b':', seq @ ..] = suffix
@@ -255,7 +281,7 @@ impl Codec for IpMsg {
                 }
             }
             97 => Body::Release(number(first)?),
-            230 if cmd == 230 && client == Client::IpMsg => {
+            230 if cmd == 230 && (client == Client::IpMsg || tagged) => {
                 let (packet, file) = files::rejection(data)?;
                 Body::RejectFile { packet, file }
             }
