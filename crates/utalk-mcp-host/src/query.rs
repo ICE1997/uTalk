@@ -61,7 +61,7 @@ impl Request {
         // Local files up to 1 GiB must be read in full before transmission.
         if matches!(self.tool.as_str(), ATTACHMENT | "retry_send") {
             Duration::from_secs(45)
-        } else if self.tool == WAIT {
+        } else if matches!(self.tool.as_str(), WAIT | contract::WAIT_SEND) {
             Duration::from_secs(21)
         } else {
             QUERY_TIMEOUT
@@ -375,6 +375,21 @@ impl Store {
                 _ => "参数或访问范围不符",
             }),
         });
+        if let Some(entry) = l.logs.front() {
+            // Never the arguments, content or raw error: only what was called
+            // and how it went, so a client's report can be checked later.
+            log::info!(
+                "mcp {} {} {} {}ms{}",
+                entry.name,
+                entry.tool,
+                if entry.ok { "ok" } else { "failed" },
+                entry.elapsed_ms,
+                match entry.error {
+                    Some(e) => format!(" ({e})"),
+                    None => format!(" ({} items)", entry.count),
+                },
+            );
+        }
         l.logs.truncate(100);
         answer
     }

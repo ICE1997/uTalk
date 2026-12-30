@@ -7,6 +7,7 @@ pub const WAIT: &str = "wait_for_events";
 pub const ATTACHMENT: &str = "send_attachment";
 pub const RETRY: &str = "retry_send";
 pub const ACTION: &str = "create_action";
+pub const WAIT_SEND: &str = "wait_for_send";
 
 /// The groups of `tests/fixtures/mcp-tools.json`, shared with the settings page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +118,7 @@ pub const ALL: &[Definition] = &[
     opt_in(tool::<args::WaitForEvents>(
         WAIT,
         Read,
-        "等待授权范围内的事件或超时。只返回 cursor、events 种类、reset 和 timed_out，不含消息正文。醒来后用 get_new_messages 等查询变化，传回 cursor 继续等待。",
+        "等待授权范围内的事件或超时。只返回 cursor、events 种类、reset 和 timed_out，不含消息正文。醒来后用 get_new_messages 等查询变化，传回 cursor 继续等待。reset 为 true 时先全面核对进度。",
     )),
     tool::<args::GroupMembers>(
         "list_group_members",
@@ -132,7 +133,7 @@ pub const ALL: &[Definition] = &[
     tool::<args::SendMessage>(
         "send_message",
         Send,
-        "向授权单聊发送文字。仅在用户明确要求时使用，核对接收者和正文。已知可靠身份的离线联系人可排队，queued 表示等待上线，尚未发出。请保留 send_id 查询状态，不要重复提交。对方上线且身份匹配时自动提交一次。本次 uTalk 运行期间最多等待 24 小时，退出、撤销或变更授权会取消等待。",
+        "向授权单聊发送文字。仅在用户明确要求时使用，核对接收者和正文。对方离线但身份可靠时返回 queued，表示等待上线，上线后自动提交一次，切勿重复提交。",
     ),
     tool::<args::SendGroupMessage>(
         "send_group_message",
@@ -152,17 +153,22 @@ pub const ALL: &[Definition] = &[
     opt_in(tool::<args::CreateAction>(
         ACTION,
         LocalAction,
-        "仅在用户明确要求时，依据一条授权消息立即创建本地待办。不会发送消息或执行脚本。",
+        "仅在用户明确要求时，依据一条授权消息立即创建本地待办。不会发送消息或执行外部脚本。",
     )),
     tool::<args::SendStatus>(
         "get_send_status",
         SendHistory,
-        "根据 send_id 查询本客户端的操作状态。queued 表示等待上线，尚未发出，请勿重复发送。sending 表示发送中，sent 表示已发出，只有 delivered 表示已送达。cancelled 和 expired 表示取消和过期。unknown 表示 uTalk 重启时结果未确认，请核对，切勿重发。accepted 表示已创建本地待办。群聊可查看 deliveries 中各成员的投递状态。附件另有 message_reference 和 transfer（status、size、done、progress），message_reference 为 null 表示尚未入库，稍后再查。只有 transfer.status 为 completed 才表示文件已接收。",
+        "按 send_id 查询本客户端的发送状态。queued 表示等待上线，sending 发送中，sent 已发出，delivered 已送达，partial、failed、cancelled、expired 分别为部分成功、失败、取消、过期，unknown 表示 uTalk 重启时结果未确认，请核对、切勿重发，accepted 表示已创建待办。群聊见 deliveries。附件另有 message_reference 和 transfer（status、size、done、progress），message_reference 为 null 表示尚未入库。",
+    ),
+    tool::<args::WaitForSend>(
+        WAIT_SEND,
+        SendHistory,
+        "等待一条发送有结果或超时，免去反复查询。附件等到接收完成，文字等到送达，群聊等到各成员不再进行中，失败或取消时立即返回。返回同 get_send_status，另有 settled，false 表示超时，可再次等待。",
     ),
     tool::<args::Empty>(
         "list_sends",
         SendHistory,
-        "列出本客户端最近 50 条发送及创建待办记录的标识和状态信息，不返回正文。queued 表示等待上线，可用 send_id 查询后续状态。",
+        "列出本客户端最近 50 条发送和待办记录的标识与状态，不含正文。queued 表示等待上线。",
     ),
     tool::<args::RetrySend>(
         RETRY,

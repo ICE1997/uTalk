@@ -34,6 +34,7 @@ const sections = [
       send_reply: "引用回复",
       send_attachment: "发送图片或文件",
       get_send_status: "查询发送状态",
+      wait_for_send: "等待发送结果",
       list_sends: "查看发送记录",
       retry_send: "重试群聊发送",
     },

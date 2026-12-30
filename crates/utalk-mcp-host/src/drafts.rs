@@ -12,6 +12,7 @@ use std::{
 #[cfg(all(test, any(windows, target_os = "macos")))]
 use utalk_core::Handle;
 use utalk_core::{Peer, Quote, secure::Policy};
+use utalk_mcp_contract::{args::Arguments, tools::WAIT_SEND};
 #[cfg(all(test, any(windows, target_os = "macos")))]
 use utalk_storage::journal::Notice;
 
@@ -50,13 +51,14 @@ mod queued_tests;
 mod tests;
 
 const TTL: Duration = Duration::from_secs(15 * 60);
+const POLL: Duration = Duration::from_millis(500);
 const INVALID: &str = "发送记录不存在、已处理或已失效";
 const RECIPIENT: &str = "仅支持已授权的在线 uTalk 安全单聊和内网通原生单聊，请核实接收人";
 const PENDING: &str = "此会话还有待发消息，引用和附件请稍后再发";
 const SOURCE: &str = "原消息已变化、不可引用或超出授权范围";
 /// Tools served by the sending pipeline: writes, send records and the
 /// group and attachment lookups that share its write-scope resolution.
-pub(super) const TOOLS: [&str; 10] = [
+pub(super) const TOOLS: [&str; 11] = [
     "create_action",
     "list_group_members",
     "send_group_message",
@@ -65,6 +67,7 @@ pub(super) const TOOLS: [&str; 10] = [
     "send_message",
     "send_reply",
     "get_send_status",
+    "wait_for_send",
     "list_sends",
     "retry_send",
 ];
@@ -224,6 +227,9 @@ impl Store {
         version: u64,
     ) -> Result<Value, String> {
         self.settle_sends().await;
+        if req.tool == WAIT_SEND {
+            return self.wait_for_send(client, req, epoch, version).await;
+        }
         let work = match self.prepare(client, req, epoch, version).await {
             // Not held in memory: an earlier run may have kept it.
             Err(e) if e == INVALID && req.tool == "get_send_status" => {
@@ -304,6 +310,49 @@ impl Store {
         let mut summary = self.live.lock().unwrap().find_draft(&id)?.summary();
         self.with_transfer(client, &mut summary).await;
         Ok(summary)
+    }
+
+    /// Poll the status of one send until it settles or the wait ends. The
+    /// draft signal belongs to the monitor; never consume it here.
+    async fn wait_for_send(
+        self: &Arc<Self>,
+        client: &Grant,
+        req: &query::Request,
+        epoch: u64,
+        version: u64,
+    ) -> Result<Value, String> {
+        let wait =
+            utalk_mcp_contract::args::WaitForSend::parse(req.args.as_object().ok_or(BAD_QUERY)?)
+                .ok_or(BAD_QUERY)?;
+        let timeout = wait.timeout_ms.map_or(10_000, |t| t.0);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout);
+        let status = query::Request {
+            token: String::new(),
+            tool: "get_send_status".into(),
+            args: json!({ "send_id": wait.send_id.as_str() }),
+        };
+        loop {
+            let mut data = Box::pin(self.send_command(client, &status, epoch, version)).await?;
+            let settled = self.settled(wait.send_id.as_str(), &data);
+            if settled || tokio::time::Instant::now() >= deadline {
+                data["settled"] = json!(settled);
+                return Ok(data);
+            }
+            tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + POLL)).await;
+        }
+    }
+
+    /// Nothing more will happen to a send without a new request.
+    fn settled(&self, id: &str, data: &Value) -> bool {
+        if let Ok(d) = self.live.lock().unwrap().find_draft(id) {
+            return !d.active();
+        }
+        // Kept from an earlier run: only a transfer can still move.
+        !matches!(data["status"].as_str(), Some("queued" | "sending"))
+            && !matches!(
+                data["transfer"]["stage"].as_str(),
+                Some("queued" | "waiting" | "transferring")
+            )
     }
 
     /// The grant registry and effective desktop policy can change during any

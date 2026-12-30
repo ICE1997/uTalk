@@ -5,7 +5,7 @@
     "list_group_members", "list_transfers", "get_transfer_status", "list_attachment_roots",
     "list_pending_actions", "wait_for_events"
   ],
-  "sendHistory": ["get_send_status", "list_sends"],
+  "sendHistory": ["get_send_status", "wait_for_send", "list_sends"],
   "send": ["send_message", "send_group_message", "send_reply", "send_attachment", "retry_send"],
   "localAction": ["create_action"],
   "disabledByDefault": ["list_pending_actions", "create_action", "wait_for_events"]

@@ -291,8 +291,8 @@ test("MCP 工具白名单、临时有效期和自定义续期，旧授权保留�
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   assert.equal(await period.inputValue(), "permanent");
   await tools.locator("summary").click();
-  assert.equal(await tools.getByRole("checkbox").count(), 22);
-  assert.equal(await tools.locator("input:checked").count(), 19);
+  assert.equal(await tools.getByRole("checkbox").count(), 23);
+  assert.equal(await tools.locator("input:checked").count(), 20);
   const tool = (name) =>
     tools.getByRole("checkbox", { name: new RegExp(name) });
   for (const key of [
@@ -329,7 +329,7 @@ test("MCP 工具白名单、临时有效期和自定义续期，旧授权保留�
     created.expires_at >= start + 3600000 &&
       created.expires_at <= (await page.evaluate(() => Date.now() + 3600000)),
   );
-  await modal.getByText(/自定义工具 2\/22/).waitFor();
+  await modal.getByText(/自定义工具 2\/23/).waitFor();
   await click("编辑授权");
   assert.equal(await period.inputValue(), "custom");
   const save = modal.getByRole("button", { name: "保存授权" });

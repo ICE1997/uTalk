@@ -89,7 +89,7 @@ impl Client {
 
 fn check_tools(reply: Value) {
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 23);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert!(!name.contains("draft"));
@@ -111,6 +111,21 @@ fn check_tools(reply: Value) {
             }
             _ => {}
         }
+    }
+    // Each tool's own rules live in its description, not the instructions.
+    let descriptions: String = tools
+        .iter()
+        .map(|t| t["description"].as_str().unwrap())
+        .collect();
+    for phrase in [
+        "补发",
+        "deliveries",
+        "accepted",
+        "外部脚本",
+        "settled",
+        "message_reference",
+    ] {
+        assert!(descriptions.contains(phrase), "{phrase}");
     }
     for name in [
         "list_contacts",
@@ -277,18 +292,11 @@ async fn initialized() -> Client {
         "send_group_message",
         "send_reply",
         "send_id",
-        "retry_send",
         "切勿自动重发",
-        "list_group_members",
-        "list_attachment_roots",
-        "deliveries",
-        "wait_for_events",
         "get_new_messages",
-        "create_action",
-        "accepted",
-        "外部脚本",
+        "wait_for_send",
     ] {
-        assert!(instructions.contains(phrase));
+        assert!(instructions.contains(phrase), "{phrase}");
     }
     c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
         .await;
@@ -816,7 +824,7 @@ async fn repeated_tool_discovery_stays_responsive() {
     timeout(TIMEOUT, async {
         for id in 2..102 {
             let result = c.request(id, "tools/list", json!({})).await;
-            assert_eq!(result["result"]["tools"].as_array().unwrap().len(), 22);
+            assert_eq!(result["result"]["tools"].as_array().unwrap().len(), 23);
         }
     })
     .await

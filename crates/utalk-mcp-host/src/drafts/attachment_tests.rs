@@ -274,6 +274,18 @@ async fn run() {
             references.insert(reference.clone()),
             "each send has its own message"
         );
+        let started = std::time::Instant::now();
+        let pending = call(
+            &b,
+            token,
+            "wait_for_send",
+            json!({"send_id":id,"timeout_ms":600}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending["settled"], false, "{pending}");
+        assert!(started.elapsed() >= Duration::from_millis(600));
+        assert_eq!(pending["transfer"]["stage"], "waiting");
         assert_eq!(item.file.name, name);
         assert_eq!(item.file.image, kind == "image");
         // The transfer queue must still own a read-only handle after submission.
@@ -302,6 +314,21 @@ async fn run() {
         assert_eq!(done["transfer"]["status"], "completed");
         assert_eq!(done["transfer"]["done"], bytes.len());
         assert_eq!(done["transfer"]["progress"], 100);
+        let started = std::time::Instant::now();
+        let settled = call(
+            &b,
+            token,
+            "wait_for_send",
+            json!({"send_id":id,"timeout_ms":20000}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(settled["settled"], true, "{settled}");
+        assert_eq!(settled["status"], "delivered");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "returns at once when settled"
+        );
         let lookup = call(
             &b,
             token,

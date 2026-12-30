@@ -7,6 +7,7 @@ publish.workspace = true
 # The desktop side of local MCP: grants, the per-user endpoint, queries and
 # sends. Runs inside the desktop process but never depends on its UI toolkit.
 [dependencies]
+log = "0.4"
 utalk-core.workspace = true
 utalk-domain.workspace = true
 utalk-mcp-contract.workspace = true

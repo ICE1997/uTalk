@@ -1,6 +1,6 @@
 //! One authenticated request per connection. Opening the database here would bypass
 //! the desktop lock, permission checks and revocation.
-use crate::tools::{WAIT, is_hex, valid_event_cursor, writes};
+use crate::tools::{WAIT, WAIT_SEND, is_hex, valid_event_cursor, writes};
 use rmcp::model::JsonObject;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -57,7 +57,7 @@ fn call_timeout(tool: &str) -> Duration {
         // The desktop allows 45 s for file verification plus 3 s for pipe I/O.
         ATTACHMENT | RETRY => 55,
         // Up to 20 s of polling, plus connection and desktop IPC overhead.
-        WAIT => 30,
+        WAIT | WAIT_SEND => 30,
         _ => 10,
     })
 }
@@ -87,7 +87,7 @@ impl Bridge {
             let connection = connect(&self.pipe, tool != SESSION);
             // Leave the full desktop deadline available after connecting. Once
             // submitted a request is never replayed, even on a broken pipe.
-            let stream = if matches!(tool, ATTACHMENT | RETRY | WAIT) {
+            let stream = if matches!(tool, ATTACHMENT | RETRY | WAIT | WAIT_SEND) {
                 tokio::time::timeout(Duration::from_secs(5), connection)
                     .await
                     .map_err(|_| "uTalk 连接繁忙，请求尚未提交")??
@@ -104,6 +104,7 @@ impl Bridge {
         .await
         .map_err(|_| match tool {
             WAIT => "uTalk 事件连接超时，请核对最新消息后继续等待",
+            WAIT_SEND => "uTalk 等待超时，请用 get_send_status 查询后再等待",
             _ if writes(tool) => UNKNOWN,
             _ => "uTalk 查询超时，请稍后重试",
         })?
@@ -300,7 +301,7 @@ mod tests {
         for tool in crate::tools::ALL {
             let seconds = match tool.name {
                 "send_attachment" | "retry_send" => 55,
-                "wait_for_events" => 30,
+                "wait_for_events" | "wait_for_send" => 30,
                 _ => 10,
             };
             assert_eq!(call_timeout(tool.name), Duration::from_secs(seconds));

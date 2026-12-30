@@ -206,7 +206,7 @@ text!(Reference, valid_reference,
 text!(
     /// Its syntax depends on `root_id`. See [`SendAttachment::consistent`].
     AttachmentPath, |s| s.chars().count() <= MAX_PATH_CHARS,
-    {"type":"string","minLength":1,"maxLength":MAX_PATH_CHARS,"description":"any_file 模式传本机绝对路径，如 D:/资料/样例.pdf。指定 root_id 时只能传该目录内的相对路径。不可使用网络路径、链接、凭据文件或 . 和 .. 路径段。"});
+    {"type":"string","minLength":1,"maxLength":MAX_PATH_CHARS,"description":"any_file 模式传本机绝对路径，如 Windows 上的 D:/资料/样例.pdf 或 macOS 上的 /Users/me/样例.pdf。指定 root_id 时只能传该目录内的相对路径。不可使用网络路径、链接、凭据文件或 . 和 .. 路径段。"});
 text!(Kind, |s| ATTACHMENT_KINDS.contains(&s),
     {"type":"string","enum":ATTACHMENT_KINDS,"description":"image 表示图片，file 表示文件"});
 text!(RequestId, |s| (1..=64).contains(&s.len())
@@ -361,6 +361,7 @@ arguments!(CreateAction {
     optional: [due_at: DueAt, request_id: RequestId],
 });
 arguments!(SendStatus { required: [send_id: SendId], optional: [] });
+arguments!(WaitForSend { required: [send_id: SendId], optional: [timeout_ms: TimeoutMs] });
 arguments!(RetrySend { required: [send_id: SendId, members: Members], optional: [] });
 
 #[cfg(test)]

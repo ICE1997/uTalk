@@ -4,7 +4,7 @@ use rmcp::model::{Tool, ToolAnnotations};
 use utalk_mcp_contract::tools::Category;
 pub use utalk_mcp_contract::{
     args::{is_hex, valid_event_cursor},
-    tools::{ALL, Definition, WAIT, find, writes},
+    tools::{ALL, Definition, WAIT, WAIT_SEND, find, writes},
 };
 
 pub fn describe(tool: &Definition) -> Tool {
