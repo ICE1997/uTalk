@@ -157,7 +157,7 @@ pub const ALL: &[Definition] = &[
     tool::<args::SendStatus>(
         "get_send_status",
         SendHistory,
-        "根据 send_id 查询本客户端的操作状态。queued 表示等待上线，尚未发出，请勿重复发送。sending 表示发送中，sent 表示已发出，只有 delivered 表示已送达。cancelled 和 expired 表示取消和过期。accepted 表示已创建本地待办。群聊可查看 deliveries 中各成员的投递状态。",
+        "根据 send_id 查询本客户端的操作状态。queued 表示等待上线，尚未发出，请勿重复发送。sending 表示发送中，sent 表示已发出，只有 delivered 表示已送达。cancelled 和 expired 表示取消和过期。accepted 表示已创建本地待办。群聊可查看 deliveries 中各成员的投递状态。附件另有 message_reference 和 transfer（status、size、done、progress），message_reference 为 null 表示尚未入库，稍后再查。只有 transfer.status 为 completed 才表示文件已接收。",
     ),
     tool::<args::Empty>(
         "list_sends",

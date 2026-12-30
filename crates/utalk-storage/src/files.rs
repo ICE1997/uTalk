@@ -270,4 +270,16 @@ impl History {
             .await?;
         Ok(serde_json::from_str(row.try_get("data")?)?)
     }
+
+    /// The message row of an outgoing transfer in this conversation.
+    pub async fn outgoing_transfer_message(&self, thread: &str, uid: &str) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT a.message_id FROM attachments a JOIN messages m ON m.id=a.message_id
+             WHERE a.uid=? AND a.outgoing=1 AND m.thread=?",
+        )
+        .bind(uid)
+        .bind(thread)
+        .fetch_optional(&self.0)
+        .await?)
+    }
 }

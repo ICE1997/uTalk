@@ -66,6 +66,8 @@ pub(super) struct Progress {
     pub card: Option<String>,
     pub stale: bool,
     pub busy: bool,
+    /// The first message row of an own group file post, seen in a notice.
+    pub file_row: Option<i64>,
 }
 pub(super) struct Batch {
     pub body_id: String,
@@ -75,6 +77,10 @@ pub(super) struct Batch {
     pub retries: Vec<Recipient>,
 }
 impl Progress {
+    /// The transfer UUID of a direct attachment.
+    pub(super) fn direct_file(&self) -> Option<&str> {
+        self.rows.first()?.file.as_ref().map(|f| f.post.as_str())
+    }
     pub(super) fn visible(&self, desktop: bool) -> Vec<Value> {
         self.rows.iter().map(|r| if desktop {
             json!({"id":r.member.alias,"name":r.member.name,"status":r.status(),"retryable":!self.busy&&!self.stale&&r.retryable()})
@@ -326,6 +332,9 @@ impl Progress {
                 .iter()
                 .find(|d| d.member.id == row.member.id)
             {
+                if msg.transfer.is_some() && self.file_row.is_none() {
+                    self.file_row = Some(msg.id);
+                }
                 if let Some(file) = &msg.transfer
                     && file.group_share.as_ref().is_some_and(|link| link.durable)
                 {

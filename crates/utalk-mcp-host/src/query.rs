@@ -208,7 +208,7 @@ impl Store {
             .ok_or(DENIED)?;
         Ok((client.clone(), l.version))
     }
-    async fn query(&self, grant: &mut Grant, req: &Request) -> Result<Value, String> {
+    pub(super) async fn query(&self, grant: &mut Grant, req: &Request) -> Result<Value, String> {
         let directory = if grant.rights.all_conversations {
             let all = self.all_directory().await?;
             grant.resolve(all.keys().cloned());

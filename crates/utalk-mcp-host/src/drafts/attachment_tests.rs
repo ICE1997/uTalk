@@ -206,6 +206,7 @@ async fn run() {
                 .is_err()
         );
     }
+    let mut references = std::collections::HashSet::new();
     for (name, kind, bytes, any) in [
         ("private-sample.bin", "file", vec![0x6d; 300_123], false),
         (
@@ -253,6 +254,26 @@ async fn run() {
 
         assert_eq!(status(&b, token, id).await, "sent");
         let item = incoming(&mut receiver, Stage::Waiting).await;
+        loop {
+            if let Notice::Message { message, .. } =
+                next_notice(&b, &mut journal, &mut sender).await
+                && message.transfer.is_some()
+            {
+                break;
+            }
+        }
+        let waiting = call(&b, token, "get_send_status", json!({"send_id":id}))
+            .await
+            .unwrap();
+        assert_eq!(waiting["kind"], kind);
+        assert_eq!(waiting["transfer"]["stage"], "waiting");
+        assert_eq!(waiting["transfer"]["size"], bytes.len());
+        let reference = waiting["message_reference"].as_str().unwrap().to_owned();
+        assert_eq!(waiting["transfer"]["reference"], reference);
+        assert!(
+            references.insert(reference.clone()),
+            "each send has its own message"
+        );
         assert_eq!(item.file.name, name);
         assert_eq!(item.file.image, kind == "image");
         // The transfer queue must still own a read-only handle after submission.
@@ -274,6 +295,22 @@ async fn run() {
             }
         }
         assert_eq!(status(&b, token, id).await, "delivered");
+        let done = call(&b, token, "get_send_status", json!({"send_id":id}))
+            .await
+            .unwrap();
+        assert_eq!(done["message_reference"], reference);
+        assert_eq!(done["transfer"]["status"], "completed");
+        assert_eq!(done["transfer"]["done"], bytes.len());
+        assert_eq!(done["transfer"]["progress"], 100);
+        let lookup = call(
+            &b,
+            token,
+            "get_transfer_status",
+            json!({"reference":reference}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(lookup["items"][0]["message_id"], done["message_id"]);
         assert_eq!(
             call(&b, token, "send_attachment", request_args)
                 .await

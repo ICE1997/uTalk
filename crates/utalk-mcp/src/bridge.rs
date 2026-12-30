@@ -45,6 +45,11 @@ const RETRY: &str = "retry_send";
 const UNKNOWN: &str = "操作结果未知，请先用 list_sends 或 get_send_status 核对，切勿自动重发";
 const INVALID: &str = "uTalk 返回的数据无效";
 const OFFLINE: &str = "无法连接桌面端，请确认 uTalk 已启动并开启 MCP 服务";
+/// The usual cause is an MCP config that still names an older copy.
+#[cfg(windows)]
+const MISMATCH: &str = "运行中的 uTalk 与本 utalk-mcp.exe 不在同一目录。升级或移动后，请把 MCP 配置的启动路径改为当前 uTalk 安装目录下的 utalk-mcp.exe，再重新加载 MCP";
+#[cfg(target_os = "macos")]
+const MISMATCH: &str = "运行中的 uTalk 与本 utalk-mcp 不在同一目录。升级或移动后，请把 MCP 配置的启动路径改为当前 uTalk.app/Contents/MacOS 下的 utalk-mcp，再重新加载 MCP";
 
 fn call_timeout(tool: &str) -> Duration {
     Duration::from_secs(match tool {
@@ -162,7 +167,7 @@ async fn connect(
         match options.open(name) {
             Ok(pipe) => {
                 if !same_installation(&pipe) {
-                    return Err("无法验证桌面端，请确保 utalk-mcp.exe 与 uTalk.exe 位于同一目录");
+                    return Err(MISMATCH);
                 }
                 return Ok(pipe);
             }
@@ -241,7 +246,7 @@ async fn connect(path: &str, _wait_busy: bool) -> Result<tokio::net::UnixStream,
         .await
         .map_err(|_| OFFLINE)?;
     if !same_installation(&stream) {
-        return Err("无法验证桌面端，请确保 utalk-mcp 与 uTalk 位于同一目录");
+        return Err(MISMATCH);
     }
     Ok(stream)
 }
@@ -463,7 +468,7 @@ mod tests {
             server.connect().await.unwrap();
             server.read(&mut [0; 1]).await
         });
-        assert!(result.unwrap_err().contains("无法验证桌面端"));
+        assert_eq!(result.unwrap_err(), MISMATCH);
         assert!(!matches!(read, Ok(n) if n>0));
     }
 
@@ -484,7 +489,7 @@ mod tests {
             stream.read(&mut [0; 1]).await
         });
         let _ = std::fs::remove_file(&client.pipe);
-        assert!(result.unwrap_err().contains("无法验证桌面端"));
+        assert_eq!(result.unwrap_err(), MISMATCH);
         assert!(!matches!(read, Ok(n) if n>0));
     }
 }

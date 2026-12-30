@@ -65,6 +65,7 @@ impl ServerHandler for Bridge {
                 "list_group_members 省略 conversation_id 可查授权群聊，指定群聊后可按权限查成员。仅群聊可使用本群 member_id 提及成员。",
                 "send_attachment 每次仅发送用户明确指定的一个附件。list_attachment_roots 返回 any_file=true 时传", absolute_path!(), "，省略 root_id。限定目录时传 root_id 和相对路径。",
                 "create_action 基于消息引用创建本地待办。accepted 表示已创建，可用 list_pending_actions 查询。不能执行外部脚本。",
+                "send_attachment 和 get_send_status 返回附件的 message_reference 和 transfer，无需翻聊天记录。message_reference 也可传给 get_transfer_status。",
                 "建议为每次新操作提供唯一 request_id。保留返回的 send_id。结果不明时先用 list_sends 或 get_send_status 核对，切勿自动重发。重试同一请求须复用原 request_id。",
                 "sending 表示发送中，sent 表示已发出，只有 delivered 表示已送达。partial、failed、cancelled、expired 分别表示部分成功、失败、取消、过期。",
                 "群聊用 get_send_status 查看 deliveries。仅在用户明确要求补发时，用 retry_send 指定原 send_id 和失败、离线或中断的成员 member_id。"

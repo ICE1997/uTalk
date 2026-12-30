@@ -318,6 +318,7 @@ async fn exercise_group() {
         .find(|d| d.member.id == seat.room.members[1].id)
         .unwrap();
     delivery.status = "changed".into();
+    let row = revised.id;
     b.store.retry_notice(Notice::Revised {
         key: seat.key(),
         message: revised,
@@ -326,6 +327,11 @@ async fn exercise_group() {
         .await
         .unwrap();
     assert_eq!(result["deliveries"][0]["status"], "changed", "{result}");
+    assert_eq!(result["kind"], "file");
+    let reference = format!("utalk:{}:{row}", group.as_str().unwrap());
+    assert_eq!(result["message_reference"], reference, "{result}");
+    assert_eq!(result["transfer"]["reference"], reference, "{result}");
+    assert!(result["transfer"]["recipients"].is_object(), "{result}");
     // Dropping a request after transport admission must not leave a busy
     // record or allow a second attempt when the original outcome is unknown.
     {

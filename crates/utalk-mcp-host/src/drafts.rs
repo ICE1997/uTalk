@@ -222,7 +222,12 @@ impl Store {
         version: u64,
     ) -> Result<Value, String> {
         let (id, selection) = match self.prepare(client, req, epoch, version).await? {
-            Work::Reply(v) => return Ok(v),
+            Work::Reply(mut v) => {
+                if req.tool == "get_send_status" {
+                    self.with_transfer(client, &mut v).await;
+                }
+                return Ok(v);
+            }
             Work::Submit(id) => (id, None),
             Work::Retry(id, ids) => (id, Some(ids)),
         };
@@ -262,8 +267,9 @@ impl Store {
             return Err("提交失败，请查询发送记录并核实接收方、原消息或附件".into());
         }
         guard.armed = false;
-        let mut l = self.live.lock().unwrap();
-        Ok(l.find_draft(&id)?.summary())
+        let mut summary = self.live.lock().unwrap().find_draft(&id)?.summary();
+        self.with_transfer(client, &mut summary).await;
+        Ok(summary)
     }
 
     /// The grant registry and effective desktop policy can change during any
