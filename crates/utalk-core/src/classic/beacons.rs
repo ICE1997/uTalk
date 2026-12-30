@@ -13,6 +13,22 @@ struct Candidate {
 }
 
 impl Engine {
+    /// A 内网通 in another network scans private ranges for type 6 answers.
+    /// Answer from a private address only; the probe proves nothing else.
+    async fn answer_scan(&mut self, from: Addr) {
+        let ip = *from.ip();
+        if self.security.policy.require_secure
+            || !ip.is_private()
+            || from.port() == 0
+            || self.discovery.local_addresses().any(|a| a.ip() == &ip)
+        {
+            return;
+        }
+        if let Some(n) = &mut self.discovery.native {
+            n.answer_scan(from).await;
+        }
+    }
+
     fn beacon_candidate(&self, from: Addr, data: &[u8]) -> Option<Candidate> {
         if self.security.policy.require_secure {
             return None;
@@ -74,6 +90,10 @@ impl Engine {
     }
 
     pub(crate) async fn observe_nwt(&mut self, from: Addr, data: &[u8]) {
+        if wire::probe(data) {
+            self.answer_scan(from).await;
+            return;
+        }
         let Some(Candidate {
             peer,
             beacon,

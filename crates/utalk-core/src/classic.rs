@@ -107,6 +107,8 @@ pub(super) struct Discovery {
     seen: HashMap<Ipv4Addr, Observation>,
     // Only explicit addresses that have yet to answer this discovery cycle.
     directed: HashMap<Ipv4Addr, (Instant, u8)>,
+    // When each scanning address was last answered.
+    scans: HashMap<Ipv4Addr, Instant>,
     pub recent: RecentMessages,
     pub offers: RecentMessages,
     pub(crate) cues: cues::Cues,

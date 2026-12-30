@@ -13,6 +13,8 @@ const MARKER: &[u8] = b"uTalk/1";
 pub enum Presence {
     Entry,
     Answer,
+    /// Type 6: the answer to a type 5 scan probe (FUN_00658ef0).
+    Found,
 }
 
 pub fn encode(
@@ -26,6 +28,7 @@ pub fn encode(
     bytes[7] = match kind {
         Presence::Entry => 1,
         Presence::Answer => 2,
+        Presence::Found => 6,
     };
     bytes[11] = 1;
     bytes[12..16].copy_from_slice(&KEY);
@@ -86,19 +89,27 @@ const KEY: [u8; 4] = 0x5fc1d8ec_u32.to_be_bytes();
 /// Largest announcement we read. 3.4.3055 receives into 16 KiB.
 pub const MAX_SIZE: usize = 4096;
 
+/// A type 5 scan probe. 3.4.3055 (FUN_005fec00) sends one to each address
+/// of a private range from a temporary port, 20 at a time, and keeps the
+/// /24 networks whose type 6 answers carry the default key. It records no
+/// peer from either: the probe needs only a valid length, key and type.
+pub fn probe(bytes: &[u8]) -> bool {
+    valid(bytes) && bytes[4..8] == [0, 0, 0, 5]
+}
+fn valid(bytes: &[u8]) -> bool {
+    (SIZE..=MAX_SIZE).contains(&bytes.len())
+        && bytes[..4] == (bytes.len() as u32).to_be_bytes()
+        && std::iter::once(12)
+            .chain((0..9).map(|k| 169 + 4 * k))
+            .any(|at| bytes[at..at + 4] == KEY)
+}
 /// What 3.4.3055 (FUN_006585e0) checks before it records a peer: the
 /// length field equals the datagram length, at least 304 bytes for an
 /// entry or answer, and one of the ten key slots is a local key. It never
 /// reads the constant 1 at offset 8 and replaces the UDP port at 24 by the
 /// sender's source port. Older or larger variants are accepted the same way.
 fn parse_announcement(bytes: &[u8]) -> Option<Announcement> {
-    if !(SIZE..=MAX_SIZE).contains(&bytes.len())
-        || bytes[..4] != (bytes.len() as u32).to_be_bytes()
-        || !std::iter::once(12)
-            .chain((0..9).map(|k| 169 + 4 * k))
-            .any(|at| bytes[at..at + 4] == KEY)
-        || bytes[62] != 0
-    {
+    if !valid(bytes) || bytes[62] != 0 {
         return None;
     }
     let presence = match bytes[4..8] {
@@ -115,6 +126,33 @@ fn parse_announcement(bytes: &[u8]) -> Option<Announcement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_scan_probe_is_recognised_and_answered_with_type_6() {
+        let mut probe = encode(
+            Presence::Entry,
+            Ipv4Addr::BROADCAST,
+            &[b'c'; 32],
+            &[b'1'; 16],
+        );
+        probe[7] = 5;
+        assert!(super::probe(&probe));
+        // No device is needed, and a probe is never a contact.
+        probe[30..62].fill(0);
+        assert!(super::probe(&probe));
+        assert!(parse(&probe).is_none());
+        let mut bad = probe;
+        bad[12..16].fill(0);
+        assert!(!super::probe(&bad));
+        assert!(!super::probe(&probe[..SIZE - 1]));
+        let found = encode(
+            Presence::Found,
+            Ipv4Addr::BROADCAST,
+            &[b'c'; 32],
+            &[b'1'; 16],
+        );
+        assert_eq!(found[4..8], [0, 0, 0, 6]);
+        assert!(!super::probe(&found) && parse(&found).is_none());
+    }
     #[test]
     fn group_transport_does_not_advertise_a_standalone_contact() {
         let mut data = encode(

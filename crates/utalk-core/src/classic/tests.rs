@@ -139,3 +139,30 @@ async fn directed_peers_across_subnets_do_not_expand_to_unrelated_hosts() {
     assert!(d.targeted(peer, &targets));
     assert!(!d.targeted(Ipv4Addr::new(192, 0, 2, 65), &targets));
 }
+
+#[tokio::test]
+async fn a_scan_probe_gets_one_type_6_answer_a_second_at_its_own_port() {
+    let mut d = Discovery::bind(Ipv4Addr::LOCALHOST, 0, None, Role::Standalone)
+        .await
+        .unwrap();
+    let scanner = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let Ok(std::net::SocketAddr::V4(from)) = scanner.local_addr() else {
+        panic!()
+    };
+    d.answer_scan(from).await;
+    d.answer_scan(from).await;
+    let mut buf = [0; 1024];
+    let (n, _) = tokio::time::timeout(Duration::from_secs(1), scanner.recv_from(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, utalk_protocol::nwt::SIZE);
+    assert_eq!(buf[4..8], [0, 0, 0, 6]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), scanner.recv_from(&mut buf))
+            .await
+            .is_err()
+    );
+}

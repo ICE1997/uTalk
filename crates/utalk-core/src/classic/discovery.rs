@@ -44,6 +44,7 @@ impl Discovery {
             networks,
             seen: HashMap::new(),
             directed: HashMap::new(),
+            scans: HashMap::new(),
             recent: RecentMessages::default(),
             offers: RecentMessages::default(),
             cues: Default::default(),
@@ -147,6 +148,33 @@ impl Discovery {
             .unwrap_or(Ipv4Addr::BROADCAST)
     }
     pub(super) async fn send(&self, ip: Ipv4Addr, kind: Beacon) -> io::Result<()> {
+        self.socket
+            .send_to(&self.packet(ip, kind), Addr::new(ip, wire::PORT))
+            .await?;
+        Ok(())
+    }
+    /// Answer a type 5 scan probe at its temporary port, once a second per
+    /// address. The answer is no larger than the probe.
+    pub(super) async fn answer_scan(&mut self, from: Addr) {
+        let now = Instant::now();
+        if self
+            .scans
+            .get(from.ip())
+            .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(1))
+        {
+            return;
+        }
+        if self.scans.len() >= 256 {
+            self.scans
+                .retain(|_, at| now.duration_since(*at) < Duration::from_secs(1));
+        }
+        self.scans.insert(*from.ip(), now);
+        let _ = self
+            .socket
+            .send_to(&self.packet(*from.ip(), Beacon::Found), from)
+            .await;
+    }
+    fn packet(&self, ip: Ipv4Addr, kind: Beacon) -> [u8; wire::SIZE] {
         let mut packet = wire::encode(kind, self.network(ip), &self.device, &self.session);
         match self.role {
             Role::Standalone => wire::mark_standalone(&mut packet),
@@ -155,10 +183,7 @@ impl Discovery {
             Role::ClassicFixture => packet[280..].fill(0),
             _ => {}
         }
-        self.socket
-            .send_to(&packet, Addr::new(ip, wire::PORT))
-            .await?;
-        Ok(())
+        packet
     }
     pub async fn announce(&mut self, targets: &[Addr]) -> io::Result<()> {
         self.schedule_directed(targets, Instant::now());
