@@ -188,13 +188,11 @@ impl Peers {
 
     fn replaced(&self, peer: &Peer) -> bool {
         self.entries.get(&peer.addr).is_some_and(|(old, _)| {
-            // An IPMsg introduction can add files to an existing ENet chat.
-            // Do not terminate pending native receipts on this same-device upgrade.
-            let upgrade = old.discovery_only
-                && old.native_chat
-                && peer.native_chat
-                && old.nwt_uid.is_some()
-                && old.nwt_uid == peer.nwt_uid;
+            // An IPMsg introduction names the device found on 9011, before
+            // or after its ENet chat is up. Replacing it would end pending
+            // native receipts and flash the contact offline at every start.
+            let upgrade =
+                old.discovery_only && old.nwt_uid.is_some() && old.nwt_uid == peer.nwt_uid;
             (!upgrade && (old.user != peer.user || old.host != peer.host))
                 || (old.nwt_uid.is_some() && peer.nwt_uid.is_some() && old.nwt_uid != peer.nwt_uid)
                 || old.node != peer.node
@@ -278,16 +276,20 @@ mod tests {
 
     #[test]
     fn classic_upgrade_is_continuous_but_a_device_swap_replaces_the_session() {
-        let mut peers = Peers::default();
-        let mut peer = Peer::nwt_device("127.0.0.1:2425".parse().unwrap());
-        peer.nwt_uid = Some("a".repeat(32));
-        peer.native_chat = true;
-        peers.observe(peer.clone(), Instant::now());
-        peer.discovery_only = false;
-        peer.user = "login".into();
-        assert!(!peers.replaced(&peer));
-        peer.nwt_uid = Some("b".repeat(32));
-        assert!(peers.replaced(&peer));
+        // Before the ENet handshake, as at start, and after it.
+        for chat in [false, true] {
+            let mut peers = Peers::default();
+            let mut peer = Peer::nwt_device("127.0.0.1:2425".parse().unwrap());
+            peer.nwt_uid = Some("a".repeat(32));
+            peer.native_chat = chat;
+            peers.observe(peer.clone(), Instant::now());
+            peer.discovery_only = false;
+            peer.user = "login".into();
+            peer.host = "pc".into();
+            assert!(!peers.replaced(&peer), "chat {chat}");
+            peer.nwt_uid = Some("b".repeat(32));
+            assert!(peers.replaced(&peer), "chat {chat}");
+        }
     }
 
     fn endpoint(n: u16) -> Addr {
