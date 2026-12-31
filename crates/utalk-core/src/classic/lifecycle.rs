@@ -116,9 +116,7 @@ impl Engine {
                 Err(e) => {
                     self.diagnostics.record(Signal::DiscoveryUnavailable);
                     if !retry {
-                        (self.emit)(Event::Warning {
-                            detail: format!("内网通发现端口 UDP 9011 不可用，将自动重试。{e}"),
-                        })
+                        self.port_warning(port_warning("UDP 9011", &e));
                     }
                     self.discovery.recovery.failed();
                     return false;
@@ -139,11 +137,7 @@ impl Engine {
             {
                 self.diagnostics.record(Signal::SessionUnavailable);
                 if !retry {
-                    (self.emit)(Event::Warning {
-                        detail: format!(
-                            "内网通原生服务不可用，请检查 UDP 9012 端口，将自动重试。{e}"
-                        ),
-                    })
+                    self.port_warning(port_warning("UDP 9012", &e));
                 }
                 self.discovery.recovery.failed();
                 return restored;
@@ -153,8 +147,16 @@ impl Engine {
         if restored && retry {
             self.diagnostics.record(Signal::ListenerRestored);
         }
+        if let Some(detail) = self.discovery.recovery.warned.take() {
+            (self.emit)(Event::Resolved { detail });
+        }
         self.discovery.recovery.attempts = 0;
         restored
+    }
+
+    fn port_warning(&mut self, detail: String) {
+        self.discovery.recovery.warned = Some(detail.clone());
+        (self.emit)(Event::Warning { detail });
     }
 
     pub(crate) fn discovery_failed(&mut self) {
@@ -189,4 +191,31 @@ impl Engine {
             }
         }
     }
+}
+
+/// The usual cause on one machine is 内网通 itself, which holds the same ports.
+/// Windows reports a socket bound with SO_EXCLUSIVEADDRUSE as access denied.
+fn port_warning(port: &str, e: &io::Error) -> String {
+    let taken = e.kind() == io::ErrorKind::AddrInUse
+        || (cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied);
+    if taken {
+        format!("{port} 已被占用，可能是本机的内网通在运行，退出它后自动恢复")
+    } else {
+        format!("内网通端口 {port} 不可用，将自动重试。{e}")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_taken_port_names_the_likely_holder() {
+    let taken = io::Error::from(io::ErrorKind::AddrInUse);
+    assert_eq!(
+        port_warning("UDP 9011", &taken),
+        "UDP 9011 已被占用，可能是本机的内网通在运行，退出它后自动恢复"
+    );
+    let other = io::Error::other("网卡已禁用");
+    assert_eq!(
+        port_warning("UDP 9012", &other),
+        "内网通端口 UDP 9012 不可用，将自动重试。网卡已禁用"
+    );
 }

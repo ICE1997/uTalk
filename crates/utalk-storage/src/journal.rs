@@ -74,6 +74,9 @@ pub enum Notice {
     Warning {
         detail: String,
     },
+    Resolved {
+        detail: String,
+    },
     /// A live 内网通 contact shook the window. Kept as a timeline line.
     Shake {
         key: String,
@@ -197,6 +200,7 @@ impl Journal {
             Event::Timeout { addr, id } => self.receipt((addr, id), false).await,
             Event::Transfer { item } => self.transfer(item).await,
             Event::Warning { detail } => Ok(Some(Notice::Warning { detail })),
+            Event::Resolved { detail } => Ok(Some(Notice::Resolved { detail })),
             // Kept as a timeline line, not a message: no unread, no search.
             Event::Shake { addr } => match self.live.get(&addr).cloned() {
                 Some((key, peer)) => {

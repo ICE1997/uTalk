@@ -77,6 +77,10 @@ pub enum Event {
     Warning {
         detail: String,
     },
+    /// A warning that no longer holds, with its exact text.
+    Resolved {
+        detail: String,
+    },
     /// A 内网通 peer shook our window (振屏). Nothing is recorded.
     Shake {
         addr: Addr,

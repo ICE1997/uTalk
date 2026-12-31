@@ -84,6 +84,7 @@ export function desktop() {
   window.openUnread = () => handlers["utalk-unread"]();
   window.queueChanged = (key = "a") => handlers["utalk-outbox"](key);
   window.peerOffline = (key = "a") => announce({ type: "offline", key });
+  window.notice = announce;
   window.peerOnline = (key = "a") =>
     announce({ type: "online", key, peer: peers[key] });
   // The live 内网通 card says whether the peer takes pushed files.

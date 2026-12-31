@@ -55,6 +55,8 @@ pub(super) struct Recovery {
     attempts: u32,
     node: Option<String>,
     role: Role,
+    /// The port warning shown, withdrawn once the ports are back.
+    warned: Option<String>,
 }
 impl Recovery {
     pub fn new(node: Option<String>, role: Role) -> Self {
@@ -65,6 +67,7 @@ impl Recovery {
             next: None,
             attempts: 0,
             node,
+            warned: None,
         }
     }
     fn failed(&mut self) {

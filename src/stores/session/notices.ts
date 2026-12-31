@@ -78,6 +78,10 @@ export function acceptNotice(access: SessionAccess, event: Notice) {
     set((s) => ({ error: event.detail, log: addLog(s.log, event.detail) }));
     return;
   }
+  if (event.type === "resolved") {
+    set((s) => (s.error === event.detail ? { error: "" } : {}));
+    return;
+  }
   if (event.type === "room") {
     const key = "room:" + event.seat.room.id;
     set((s) => ({

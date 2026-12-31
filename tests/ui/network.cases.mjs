@@ -215,3 +215,29 @@ test("启动后自动发现局域网，不停在连接页", async (t) => {
     0,
   );
 });
+
+test("本机端口被占用时提示，恢复后自动收起，不收走其他提示", async (t) => {
+  const { page } = await screen(t);
+  const alert = page.getByRole("alert");
+  const taken = "UDP 9011 已被占用，可能是本机的内网通在运行，退出它后自动恢复";
+  await page.evaluate(
+    (detail) => window.notice({ type: "warning", detail }),
+    taken,
+  );
+  await alert.getByText(taken).waitFor();
+  await page.evaluate(
+    (detail) => window.notice({ type: "resolved", detail }),
+    taken,
+  );
+  await alert.waitFor({ state: "detached" });
+  // A later, different warning stays when an older one is resolved.
+  await page.evaluate(() =>
+    window.notice({ type: "warning", detail: "签名校验失败" }),
+  );
+  await page.evaluate(
+    (detail) => window.notice({ type: "resolved", detail }),
+    taken,
+  );
+  await alert.getByText("签名校验失败").waitFor();
+  assert.equal(await alert.count(), 1);
+});

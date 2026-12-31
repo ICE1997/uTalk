@@ -85,6 +85,7 @@ fn report(event: &Event) {
         Event::Timeout { addr, id } => println!("TIMEOUT {addr} #{id}"),
         Event::Transfer { item } => println!("FILE {} {:?}", item.uid, item.stage),
         Event::Warning { detail } => eprintln!("WARN {detail}"),
+        Event::Resolved { detail } => eprintln!("RESOLVED {detail}"),
         Event::Shake { addr } => println!("SHAKE {addr}"),
         Event::Typing { addr } => println!("TYPING {addr}"),
     }
