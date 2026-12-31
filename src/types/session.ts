@@ -59,6 +59,7 @@ type DefaultedPeerField =
   | "folders"
   | "resume"
   | "reverse"
+  | "room_folders"
   | "node"
   | "fingerprint"
   | "changed";

@@ -104,6 +104,9 @@ pub struct Peer {
     /// Asks us to dial back when it cannot reach our port (uTalk only).
     #[serde(default)]
     pub reverse: bool,
+    /// Takes folders in uTalk groups (uTalk only).
+    #[serde(default)]
+    pub room_folders: bool,
     #[serde(default)]
     pub node: Option<String>,
     #[serde(default)]
@@ -152,6 +155,7 @@ impl Peer {
             folders: false,
             resume: false,
             reverse: false,
+            room_folders: false,
             node: None,
             fingerprint: None,
             changed: false,

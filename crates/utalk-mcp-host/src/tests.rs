@@ -24,6 +24,7 @@ fn peer(port: u16, name: &str) -> Peer {
         folders: false,
         resume: false,
         reverse: false,
+        room_folders: false,
         node: None,
         fingerprint: Some(format!("{port:064x}")),
         changed: false,

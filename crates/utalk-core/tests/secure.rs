@@ -410,3 +410,137 @@ async fn folder_over_secure_channel_preserves_tree_and_never_merges() {
     a.stop().await.unwrap();
     b.stop().await.unwrap();
 }
+
+fn roster(e: Event, version: u32, state: utalk_core::rooms::State) -> Option<()> {
+    match e {
+        Event::Space(u) => match *u {
+            utalk_core::rooms::Update::Roster(s)
+                if s.room.version == version && s.state == state =>
+            {
+                Some(())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// A uTalk group folder goes to each member on its own, as a folder. A
+// member without encryption cannot take one and is reported as failed.
+#[tokio::test]
+async fn a_utalk_group_folder_reaches_members_that_take_folders() {
+    use utalk_core::rooms::{Edit, Post, State, Update};
+    let (b_book, c_book) = (book(), book());
+    let (b_id, c_id) = (b_book.me.clone(), c_book.me.clone());
+    let (b, mut rb) = launch(
+        Config::local("乙".into()),
+        b_book,
+        Identity::generate().unwrap(),
+        Policy::default(),
+    )
+    .await;
+    let (tx, mut rc) = mpsc::unbounded_channel();
+    let c = utalk_core::rooms::start(Config::local("丙".into()), c_book, move |e| {
+        let _ = tx.send(e);
+    })
+    .await
+    .unwrap();
+    let mut cfg = Config::local("甲".into());
+    cfg.targets = vec![b.addr(), c.addr()];
+    let (a, mut ra) = launch(
+        cfg,
+        book(),
+        Identity::generate().unwrap(),
+        Policy::default(),
+    )
+    .await;
+    a.discover().await.unwrap();
+    let grouped = |e| match e {
+        Event::Online { peer } if peer.node.is_some() => Some(peer),
+        _ => None,
+    };
+    let mut seen = [next(&mut ra, grouped).await, next(&mut ra, grouped).await];
+    seen.sort_by_key(|p| p.fingerprint.is_none());
+    assert!(seen[0].room_folders && !seen[1].room_folders);
+    assert!(next(&mut rb, grouped).await.room_folders);
+    next(&mut rc, grouped).await;
+
+    let room = new_id();
+    a.edit_room(Edit::Save {
+        id: room.clone(),
+        version: 0,
+        name: "设计组".into(),
+        members: vec![b_id.clone(), c_id.clone()],
+        announcement: String::new(),
+    })
+    .await
+    .unwrap();
+    next(&mut rb, |e| roster(e, 1, State::Invited)).await;
+    next(&mut rc, |e| roster(e, 1, State::Invited)).await;
+    b.edit_room(Edit::Join { id: room.clone() }).await.unwrap();
+    next(&mut rb, |e| roster(e, 2, State::Active)).await;
+    c.edit_room(Edit::Join { id: room.clone() }).await.unwrap();
+    for rx in [&mut ra, &mut rb, &mut rc] {
+        next(rx, |e| roster(e, 3, State::Active)).await;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("设计资料");
+    fs::create_dir_all(input.join("图/空")).unwrap();
+    fs::write(input.join("图/a.png"), vec![7; 50000]).unwrap();
+    fs::write(input.join("说明.txt"), "中文").unwrap();
+    let tree = utalk_core::Folder::inspect(input).await.unwrap();
+    let post = Post {
+        room: room.clone(),
+        version: 3,
+        id: new_id(),
+        text: "文件夹".into(),
+        reply: None,
+        mentions: vec![],
+    };
+    a.post_folder(post, tree).await.unwrap();
+    let message = |e| match e {
+        Event::Space(u) => match *u {
+            Update::Message {
+                text,
+                details,
+                file: Some(file),
+                ..
+            } => Some((text, details, file)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (text, details, sent) = next(&mut ra, message).await;
+    assert_eq!(text, "[文件夹] 设计资料");
+    assert!(sent.folder && sent.outgoing);
+    let status = |id: &str| {
+        details
+            .deliveries
+            .iter()
+            .find(|d| d.member.id == id)
+            .unwrap()
+            .status
+            .clone()
+    };
+    assert_eq!(
+        (status(&b_id), status(&c_id)),
+        ("pending".into(), "failed".into())
+    );
+
+    let (text, _, offer) = next(&mut rb, message).await;
+    assert_eq!(text, "[文件夹] 设计资料");
+    assert!(offer.folder && !offer.outgoing);
+    assert_eq!(offer.file.size, 50000 + "中文".len() as u64);
+    let dst = tmp.path().join("收到");
+    b.accept(offer.uid, dst.clone()).await.unwrap();
+    let saved = stage(&mut rb, Stage::Completed).await;
+    let path = saved.path.unwrap();
+    assert_eq!(path, dst.join("设计资料"));
+    assert_eq!(fs::read(path.join("图/a.png")).unwrap(), vec![7; 50000]);
+    assert_eq!(fs::read_to_string(path.join("说明.txt")).unwrap(), "中文");
+    assert!(path.join("图/空").is_dir());
+    for h in [a, b, c] {
+        h.stop().await.unwrap();
+    }
+}

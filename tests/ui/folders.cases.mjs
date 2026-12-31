@@ -348,3 +348,60 @@ test("群发和转发文件夹只发给能接收文件夹的联系人", async (t
   );
   assert.deepEqual(plan.items, [{ ids: [90], text: undefined }]);
 });
+
+test("uTalk 群可发送文件夹，收到的文件夹可转发到群", async (t) => {
+  const { page, click, menu, entry } = await screen(t);
+  const button = page.getByRole("button", { name: "选择文件夹", exact: true });
+  await page.evaluate(() => window.invite());
+  await click("群聊");
+  await page.getByText("绘图小组").click();
+  assert.equal(await button.count(), 0);
+  await click("查看邀请");
+  await click("接受邀请");
+  await page.getByLabel("输入消息").waitFor();
+  await button.click();
+  await page.getByText(/18 项/).waitFor();
+  await click("发送");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "send_composition"),
+  );
+  const draft = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "send_composition").args.draft,
+  );
+  assert.ok(draft.room?.id);
+  assert.deepEqual(
+    draft.parts.map((p) => p.token),
+    ["folder-token"],
+  );
+
+  await click("会话");
+  await page.getByText("林清", { exact: true }).first().click();
+  await page.evaluate(() =>
+    window.mockTransfer({
+      id: 91,
+      item: {
+        uid: "folder-in",
+        folder: true,
+        file: { name: "收到的资料", size: 4096, image: false },
+        stage: "completed",
+        done: 4096,
+        outgoing: false,
+        path: "D:/Files/收到的资料",
+      },
+    }),
+  );
+  await page.locator('.line[data-id="91"]').getByText("收到的资料").waitFor();
+  await menu(91);
+  await entry("转发");
+  const forward = page.getByRole("dialog");
+  await forward.getByText("绘图小组").click();
+  await click("确认转发");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "forward_file"),
+  );
+  const call = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "forward_file").args,
+  );
+  assert.equal(call.id, 91);
+  assert.ok(call.room?.id);
+});

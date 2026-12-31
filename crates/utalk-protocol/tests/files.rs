@@ -173,6 +173,15 @@ fn reverse_requests_are_utalk_only_and_announced_with_secure_transfers() {
         .decode(&secure.encode(1, &online, Charset::Utf8).unwrap())
         .unwrap();
     assert!(peer.reverse && peer.resume && peer.folders);
+    // Group folders also need groups.
+    assert!(!peer.room_folders);
+    let grouped = secure
+        .with_node(Some("0123456789abcdef0123456789abcdef".into()))
+        .unwrap();
+    let member = codec
+        .decode(&grouped.encode(1, &online, Charset::Utf8).unwrap())
+        .unwrap();
+    assert!(member.room_folders && member.node.is_some());
     let plain = codec
         .decode(&codec.encode(1, &online, Charset::Utf8).unwrap())
         .unwrap();

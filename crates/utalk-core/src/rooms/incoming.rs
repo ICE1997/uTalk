@@ -43,7 +43,7 @@ impl Engine {
         body: Wire,
         file: Option<FileMeta>,
     ) -> Result<()> {
-        check(file.is_none() || matches!(body, Wire::Post(_)))?;
+        check(file.is_none() || matches!(body, Wire::Post(_) | Wire::Folder(_)))?;
         match body {
             Wire::Roster(room) => self.on_roster(from, room).await,
 
@@ -57,7 +57,18 @@ impl Engine {
             }
             Wire::Sync(id) => self.reply_to_sync(from, id).await,
             Wire::Removed { id, version } => self.remove_membership(from, &id, version),
-            Wire::Post(post) => self.receive_post(addr, packet, from, post, file),
+            Wire::Post(post) => self.receive_post(addr, packet, from, post, file, false),
+            // Folders only come over a secure channel from a peer that
+            // announced them; the pull needs that channel too.
+            Wire::Folder(post) => {
+                check(
+                    file.as_ref().is_some_and(|f| !f.image) && {
+                        let peer = &self.peers[&addr].0;
+                        peer.fingerprint.is_some() && peer.folders && peer.room_folders
+                    },
+                )?;
+                self.receive_post(addr, packet, from, post, file, true)
+            }
             Wire::Recall { room, target } => self.receive_recall(addr, from, room, target),
         }
     }
@@ -69,6 +80,7 @@ impl Engine {
         from: &str,
         post: Post,
         file: Option<FileMeta>,
+        folder: bool,
     ) -> Result<()> {
         let seat = self.seat(&post.room)?;
         check(seat.state == State::Active && seat.room.joined(from) && post.valid(&seat.room))?;
@@ -80,12 +92,16 @@ impl Engine {
         let mut text = post.text;
         let file = if let Some(metadata) = file {
             check(self.pool.can_add(1) && metadata.size > 0)?;
-            text = format!(
-                "[{}] {}",
-                if metadata.image { "图片" } else { "文件" },
-                metadata.name
-            );
-            let item = self.invite(addr, packet, metadata, None, None);
+            let kind = match (folder, metadata.image) {
+                (true, _) => "文件夹",
+                (false, true) => "图片",
+                (false, false) => "文件",
+            };
+            text = format!("[{kind}] {}", metadata.name);
+            let mut item = self.invite(addr, packet, metadata, None, None);
+            if folder {
+                item = self.mark_folder(item, None);
+            }
             self.groups
                 .files
                 .insert(item.uid.clone(), (seat.room.id.clone(), from.to_owned()));

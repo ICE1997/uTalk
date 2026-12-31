@@ -19,6 +19,9 @@ pub enum Wire {
     Leave(String),
     Sync(String),
     Post(Post),
+    /// A post whose attachment is a folder. Its own variant, so a client
+    /// that predates it rejects the envelope instead of taking a file.
+    Folder(Post),
     Recall {
         room: Option<String>,
         target: String,
@@ -49,5 +52,25 @@ mod tests {
         assert_eq!(envelope.encode().unwrap(), data);
         envelope.body = Wire::Join("群".repeat(MAX_PACKET / 2));
         assert_eq!(envelope.encode(), Err(Error::TooLong));
+    }
+
+    #[test]
+    fn a_folder_post_is_a_variant_older_clients_reject() {
+        let data = r#"{"from":"a","to":"b","body":{"Folder":{"room":"r","version":1,"id":"p","text":"[文件夹] 资料","reply":null,"mentions":[]}}}"#;
+        let envelope = Envelope::decode(data).unwrap();
+        assert!(matches!(&envelope.body, Wire::Folder(post) if post.text == "[文件夹] 资料"));
+        assert_eq!(envelope.encode().unwrap(), data);
+        // What a client without the variant sees: an unknown one, not a post.
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        enum Before {
+            Post(Post),
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Old {
+            body: Before,
+        }
+        assert!(serde_json::from_str::<Old>(data).is_err());
     }
 }

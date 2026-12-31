@@ -159,6 +159,7 @@ impl Codec for IpMsg {
         let mut folders = false;
         let mut resume = false;
         let mut reverse = false;
+        let mut room_folders = false;
         let mut node = None;
         let mut secure = false;
         let mut fingerprint = None;
@@ -201,6 +202,7 @@ impl Codec for IpMsg {
                                     replies = value.split(',').any(|v| v == "reply/1");
                                     resume = value.split(',').any(|v| v == "resume/1");
                                     reverse = value.split(',').any(|v| v == "reverse/1");
+                                    room_folders = value.split(',').any(|v| v == "room-folder/1");
                                     folders = value.split(',').any(|v| v == "folder/1");
                                     secure = value.split(',').any(|v| v == "secure/1");
                                     spaces = value.split(',').any(|v| v == "room/1");
@@ -327,6 +329,7 @@ impl Codec for IpMsg {
             folders: folders && secure && cmd & ATTACH != 0,
             resume: resume && secure && cmd & ATTACH != 0,
             reverse: reverse && secure && cmd & ATTACH != 0,
+            room_folders: room_folders && spaces && secure && cmd & ATTACH != 0,
             fingerprint: if secure {
                 Some(fingerprint.ok_or(Error::Invalid)?)
             } else {
@@ -358,7 +361,7 @@ impl Codec for IpMsg {
                     .as_ref()
                     .map(|k| {
                         let folder = if self.transfers {
-                            ",folder/1,resume/1,reverse/1"
+                            ",folder/1,resume/1,reverse/1,room-folder/1"
                         } else {
                             ""
                         };

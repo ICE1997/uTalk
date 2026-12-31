@@ -99,6 +99,8 @@ pub struct Packet {
     pub resume: bool,
     /// Takes [`Body::Reverse`] for its downloads (uTalk `reverse/1`).
     pub reverse: bool,
+    /// Takes folders in uTalk groups (`Wire::Folder`, uTalk `room-folder/1`).
+    pub room_folders: bool,
     pub node: Option<String>,
     pub fingerprint: Option<String>,
 }

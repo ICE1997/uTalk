@@ -294,13 +294,19 @@ pub async fn forward(
     }
     let item = message.transfer.ok_or(Error::Invalid("没有可转发的文件"))?;
     if item.folder {
-        if room.is_some() {
-            return Err(Error::Invalid("文件夹只能转发给联系人"));
-        }
         let path = completed_folder(db, &item.uid).await?;
         let checked = CheckedOffer::inspect(&path).await?;
         let tree = checked.folder().ok_or(Error::FileChanged)?;
-        handle.offer_folder_for(peer, tree.clone()).await?;
+        match room {
+            Some(room) => {
+                handle
+                    .post_folder(room.clone().post(), tree.clone())
+                    .await?
+            }
+            None => {
+                handle.offer_folder_for(peer, tree.clone()).await?;
+            }
+        }
         return Ok(());
     }
     let (path, meta) = completed(db, &item.uid, false).await?;

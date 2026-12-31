@@ -132,6 +132,33 @@ impl Engine {
         Ok(())
     }
 
+    /// Offer `folder` to one uTalk group member: a Space post whose file is
+    /// the folder. The member pulls it as it would a folder sent to it
+    /// directly. `data` must hold a `Wire::Folder` envelope.
+    pub(crate) async fn offer_room_folder(
+        &mut self,
+        addr: Addr,
+        data: String,
+        folder: &Folder,
+    ) -> Result<Transfer> {
+        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
+        if self.route(addr)?.is_none() || !peer.folders || !peer.room_folders {
+            return Err(Error::Folder("对方的 uTalk 版本不能接收群文件夹"));
+        }
+        if !self.pool.has_capacity(1) || !self.pool.can_add(1) {
+            return Err(Error::Capacity);
+        }
+        let mut meta = folder.meta.clone();
+        meta.id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
+        let msg = Body::Space {
+            data,
+            file: Some(meta.clone()),
+        };
+        let packet = self.send_packet(addr, &msg, Charset::Utf8).await?;
+        let item = self.invite_with_id(Uuid::new_v4(), addr, packet, meta, None, None);
+        Ok(self.mark_folder(item, Some(folder.clone())))
+    }
+
     pub(super) fn queue_native_folder(
         &mut self,
         addr: Addr,

@@ -1,36 +1,60 @@
 //! 普通 uTalk 群的即时投递与撤回。需要补发记录的纯文字由 text.rs 处理。
 use super::{Delivery, Details, GroupFile, Member, Post, State, Update, Wire, check};
-use crate::{Addr, Body, Charset, Engine, Error, Peer, Result, Transfer};
+use crate::{Addr, Body, Charset, Engine, Error, Folder, Peer, Result, Transfer};
 use std::net::Ipv4Addr;
+
+/// What a post carries besides its text.
+pub(in crate::rooms) enum Shared {
+    File(GroupFile),
+    /// Offered to each member on its own; see `Engine::offer_room_folder`.
+    Folder(Box<Folder>),
+}
 
 impl Engine {
     pub(super) async fn publish(
         &mut self,
         mut post: Post,
-        file: Option<GroupFile>,
+        file: Option<Shared>,
         recipients: Option<&[String]>,
     ) -> Result<()> {
         let seat = self.seat(&post.room)?;
         let author = seat.room.member(&seat.me).cloned().ok_or(Error::Offline)?;
         check(seat.state == State::Active && author.joined)?;
-        if let Some(file) = &file {
-            let name = file
-                .path()
-                .file_name()
-                .and_then(|v| v.to_str())
-                .ok_or(Error::File)?;
-            post.text = format!("[{}] {name}", if file.image() { "图片" } else { "文件" });
+        match &file {
+            Some(Shared::File(file)) => {
+                let name = file
+                    .path()
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .ok_or(Error::File)?;
+                post.text = format!("[{}] {name}", if file.image() { "图片" } else { "文件" });
+            }
+            Some(Shared::Folder(tree)) => post.text = format!("[文件夹] {}", tree.meta.name),
+            None => {}
         }
         check(post.valid(&seat.room))?;
+        let folder = matches!(file, Some(Shared::Folder(_)));
 
         let mut deliveries = vec![];
         let mut first_transfer = None;
         let mut first_packet = None;
+        let mut unsupported = 0;
         for member in seat.recipients(recipients)? {
             // 离线成员也要验证信封大小，避免把无效内容误报为离线。
-            let data = self.payload(&member.id, Wire::Post(post.clone()))?;
+            let wire = if folder {
+                Wire::Folder(post.clone())
+            } else {
+                Wire::Post(post.clone())
+            };
+            let data = self.payload(&member.id, wire)?;
             let mut delivery = offline_delivery(member);
             if let Ok(peer) = self.endpoint(&member.id) {
+                if folder && !(peer.folders && peer.room_folders && peer.fingerprint.is_some()) {
+                    unsupported += 1;
+                    delivery.status = "failed".into();
+                    deliveries.push(delivery);
+                    continue;
+                }
                 match self
                     .deliver_post(peer, &post.room, data, file.as_ref(), &mut delivery)
                     .await
@@ -47,8 +71,11 @@ impl Engine {
             }
             deliveries.push(delivery);
         }
-        let packet =
-            first_packet.ok_or(Error::Room("没有可接收的在线群成员，或当前发送队列已满"))?;
+        let packet = first_packet.ok_or(if unsupported > 0 {
+            Error::Folder("在线成员的 uTalk 版本不能接收文件夹")
+        } else {
+            Error::Room("没有可接收的在线群成员，或当前发送队列已满")
+        })?;
         let details = Details {
             document: None,
             id: post.id,
@@ -72,15 +99,19 @@ impl Engine {
         peer: Peer,
         room: &str,
         data: String,
-        file: Option<&GroupFile>,
+        file: Option<&Shared>,
         delivery: &mut Delivery,
     ) -> Result<Submitted> {
         let addr = peer.addr;
         let scope = (room.to_owned(), delivery.member.id.clone());
         let submitted = if let Some(file) = file {
-            let transfer = self
-                .offer(addr, peer.user, peer.host, file.for_member(), Some(data))
-                .await?;
+            let transfer = match file {
+                Shared::File(file) => {
+                    self.offer(addr, peer.user, peer.host, file.for_member(), Some(data))
+                        .await?
+                }
+                Shared::Folder(tree) => self.offer_room_folder(addr, data, tree).await?,
+            };
             self.groups.files.insert(transfer.uid.clone(), scope);
             delivery.uid = Some(transfer.uid.clone());
             Submitted {

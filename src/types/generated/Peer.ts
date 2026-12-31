@@ -38,6 +38,10 @@ export type Peer = {
    * Asks us to dial back when it cannot reach our port (uTalk only).
    */
   reverse: boolean;
+  /**
+   * Takes folders in uTalk groups (uTalk only).
+   */
+  room_folders: boolean;
   node: string | null;
   fingerprint: string | null;
   changed: boolean;

@@ -21,6 +21,7 @@ impl Command {
             Self::Rich(post, ..)
             | Self::Send(post, ..)
             | Self::Bundle(post, _)
+            | Self::Folder(post, _)
             | Self::Text(post, ..) => &post.room,
             Self::ClassicDirect { .. } => return true,
             Self::Recall { room, .. } => {
@@ -63,6 +64,8 @@ impl Engine {
                 self.publish_classic(post, Content::Rich(parts), recipients.as_deref())
             }
             Command::Bundle(post, files) => self.publish_classic(post, Content::Cards(files), None),
+            // Native group folders travel as a bundle, see `post_folder`.
+            Command::Folder(..) => Err(Error::Inactive),
             Command::ClassicDirect { addr, uid, target } => self.recall_direct(addr, uid, target),
             Command::Recall {
                 room,

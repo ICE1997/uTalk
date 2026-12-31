@@ -11,7 +11,12 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import type { Contact, Message } from "@/types/session";
-import { displayName, takesFolders, useSession } from "@/stores/session";
+import {
+  canFolders,
+  displayName,
+  takesFolders,
+  useSession,
+} from "@/stores/session";
 import { groupType } from "@/lib/rooms";
 import { useContactSearch } from "@/lib/contactSearch";
 import { TranscriptRows } from "./TranscriptCard";
@@ -65,7 +70,7 @@ export function ForwardDialog({
     [entries, merged],
   );
   const files = ordered.filter((m) => m.transfer).length;
-  // Folders go one by one to contacts that take them, never to a group.
+  // Folders go to contacts that take them and to groups that can post one.
   const folders = ordered.some((m) => m.transfer?.folder);
   const match = useContactSearch(query);
   const candidates = useMemo(
@@ -74,7 +79,7 @@ export function ForwardDialog({
         (p) =>
           p.key !== person.key &&
           eligible(p, files > 0) &&
-          (!folders || takesFolders(p)),
+          (!folders || (p.seat ? canFolders(p) : takesFolders(p))),
       ),
     [peers, person.key, files, folders],
   );

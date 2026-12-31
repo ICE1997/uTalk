@@ -24,7 +24,11 @@ impl Handle {
     }
 
     pub async fn post_folder(&self, post: Post, tree: Folder) -> Result<()> {
-        self.post_bundle(post, vec![Attachment::Folder(tree)]).await
+        if post.room.starts_with("nwt:") {
+            return self.post_bundle(post, vec![Attachment::Folder(tree)]).await;
+        }
+        tree.verify().await?;
+        self.space(Command::Folder(post, Box::new(tree))).await
     }
 
     pub async fn post_rich(&self, post: Post, parts: Vec<Inline>) -> Result<()> {

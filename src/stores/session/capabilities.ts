@@ -108,8 +108,12 @@ export function canFiles(peer: Peer) {
 }
 export function canFolders(peer: Contact) {
   if (!peer.online || peer.changed) return false;
+  // A uTalk group sends to each member that takes folders and reports the rest.
   if (peer.seat)
-    return peer.seat.state === "active" && !!peer.seat.native?.synced;
+    return (
+      peer.seat.state === "active" &&
+      (!peer.seat.native || !!peer.seat.native.synced)
+    );
   return peer.fingerprint
     ? !!peer.folders
     : !!(peer.nwt_uid && peer.native_profile && peer.native_info?.folder_port);

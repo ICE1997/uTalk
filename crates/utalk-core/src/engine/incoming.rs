@@ -113,6 +113,7 @@ impl Engine {
             folders: self.security.identity.is_some() && p.folders,
             resume: self.security.identity.is_some() && p.resume,
             reverse: self.security.identity.is_some() && p.reverse,
+            room_folders: self.security.identity.is_some() && p.room_folders,
             node: p.node,
             fingerprint: if self.security.identity.is_some() {
                 p.fingerprint
@@ -174,6 +175,7 @@ impl Engine {
                 folders: false,
                 resume: false,
                 reverse: false,
+                room_folders: false,
                 node: None,
                 fingerprint: None,
                 changed: false,

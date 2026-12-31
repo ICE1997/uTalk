@@ -4,6 +4,7 @@ mod classic;
 mod edits;
 mod incoming;
 mod publish;
+use publish::Shared;
 mod roster;
 mod submission;
 mod text;
@@ -84,6 +85,8 @@ pub(super) enum Command {
     Edit(Edit),
     Send(Post, Option<GroupFile>, Option<Vec<String>>),
     Bundle(Post, Vec<Attachment<GroupFile>>),
+    /// A folder for every joined uTalk member that takes one.
+    Folder(Post, Box<Folder>),
     ClassicDirect {
         addr: Addr,
         uid: String,
@@ -118,7 +121,11 @@ impl Engine {
             Command::Edit(edit) => self.edit_utalk_room(edit).await,
             Command::Text(post, attempt) => self.room_text(post, attempt).await,
             Command::Send(post, file, recipients) => {
-                self.publish(post, file, recipients.as_deref()).await
+                self.publish(post, file.map(Shared::File), recipients.as_deref())
+                    .await
+            }
+            Command::Folder(post, tree) => {
+                self.publish(post, Some(Shared::Folder(tree)), None).await
             }
             Command::Recall {
                 room,
@@ -127,7 +134,7 @@ impl Engine {
             } => self.send_recall(room, target, peers).await,
             Command::ClassicDirect { .. } => Err(Error::Inactive),
             Command::Rich(..) => Err(Error::Room("图文消息仅支持内网通原生群")),
-            Command::Bundle(..) => Err(Error::Folder("群文件夹仅支持内网通原生群")),
+            Command::Bundle(..) => Err(Error::Folder("uTalk 群每次只能发一个文件夹")),
         }
     }
 

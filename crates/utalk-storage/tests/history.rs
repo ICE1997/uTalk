@@ -54,6 +54,7 @@ fn peer(port: u16) -> Peer {
         folders: false,
         resume: false,
         reverse: false,
+        room_folders: false,
         node: None,
         fingerprint: None,
         changed: false,
