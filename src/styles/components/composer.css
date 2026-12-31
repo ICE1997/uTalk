@@ -368,6 +368,12 @@
   background: var(--surface-hover);
   color: var(--color-foreground);
 }
+/* 密聊 stays lit while it is on. */
+.composer .file-tools button.secret-toggle[aria-pressed="true"],
+.composer .file-tools button.secret-toggle[aria-pressed="true"]:hover {
+  background: var(--tint);
+  color: var(--accent-ink);
+}
 .composer .file-tools [data-slot="button"] svg {
   width: 18px;
   height: 18px;

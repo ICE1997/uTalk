@@ -350,6 +350,19 @@ export function ConversationComposer({
         {reply && online && !contact.replies && (
           <p className="hint">对方不支持引用，将转为文字</p>
         )}
+        {secret && (
+          <section className="reply-draft secret-draft">
+            <p>密聊中，双方都不保存</p>
+            <button
+              aria-label="关闭密聊"
+              onClick={() =>
+                useSession.getState().secretMode(contact.key, false)
+              }
+            >
+              <X className="size-4" />
+            </button>
+          </section>
+        )}
         {secretError && (
           <p role="status" className="file-error">
             {secretError}

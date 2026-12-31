@@ -20,9 +20,8 @@ pub async fn send_secret(
     if peer.client != Client::Nwt || !peer.native_chat || peer.nwt_uid.is_none() {
         return Err(CommandError::offline("对方不在线，密聊消息不能排队"));
     }
-    if !peer.native_info.hide_record {
-        return Err(CommandError::invalid("对方不支持密聊"));
-    }
+    // The window's copy never carries HIDE_RECORD (it is not deserialized);
+    // the engine checks it on its own live card.
     let node = {
         let slot = state.lock().await;
         let session = slot

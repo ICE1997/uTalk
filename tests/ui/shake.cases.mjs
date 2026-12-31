@@ -143,7 +143,7 @@ test("振屏：提示行保存在聊天记录里，切换会话或重新打开�
 });
 
 test("密聊：支持时可开启，发出的文字不入记录，离开会话后关闭", async (t) => {
-  const { page } = await screen(t);
+  const { page, shot } = await screen(t);
   await openNative(page);
   // The card did not declare HIDE_RECORD: no toggle.
   assert.equal(await page.getByRole("button", { name: "密聊" }).count(), 0);
@@ -156,9 +156,17 @@ test("密聊：支持时可开启，发出的文字不入记录，离开会话�
       custom_avatar: false,
     }),
   );
-  const toggle = page.getByRole("button", { name: "密聊" });
+  const toggle = page.getByRole("button", { name: "密聊", exact: true });
   await toggle.click();
   assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+  const banner = page.locator(".secret-draft");
+  await banner.getByText("密聊中，双方都不保存").waitFor();
+  await shot("secret-on");
+  // The banner closes it too.
+  await page.getByRole("button", { name: "关闭密聊" }).click();
+  assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(await banner.count(), 0);
+  await toggle.click();
   const input = page.getByLabel("输入消息");
   await input.fill("看完即焚");
   await input.press("Enter");

@@ -15,7 +15,8 @@ export function SecretButton({ contact }: { contact: Contact }) {
   return (
     <Button
       size="icon"
-      variant={on ? "secondary" : "ghost"}
+      variant="ghost"
+      className="secret-toggle"
       title={on ? "关闭密聊" : "密聊：消息不保存"}
       aria-label="密聊"
       aria-pressed={on}

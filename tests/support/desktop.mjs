@@ -1602,8 +1602,9 @@ export function desktop() {
           keepShake(key, true);
           return;
         }
+        // Like the desktop: the window's peer never carries hide_record.
         case "send_secret":
-          if (!args.peer.native_info?.hide_record)
+          if (window.secretUnsupported)
             throw rejection("invalid", "对方不支持密聊");
           return !window.secretLost;
         case "shake_window":
