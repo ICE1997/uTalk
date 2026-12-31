@@ -49,7 +49,7 @@
 
 ## 仍待处理
 
-- T01、T04、T05 和 E01 已完成（见下表）。T02、T03、T06 按实测影响选择，避免为改结构重新立项。
+- T01 至 T05 和 E01 已完成（见下表）。T06 随修复按场景拆夹具，不单独立项。
 - V01 实体双机 8 小时、V02 真实经典版三端互通仍缺实机证据。E02 飞秋保持暂缓。下一版未排期。
 
 ## 1.6.0 审计基线与复现方法
@@ -136,8 +136,8 @@
 | 编号 | 证据与风险 | 最小验证或交付条件 |
 | --- | --- | --- |
 | T01 · 已解决 | **不同入口的发送顺序**。`3598f98`、`1b6e488`（2026-12-27）起，桌面发送、编辑框提交、转发和群发、单文件重发、待发队列和 MCP 待发都先取同一会话的 `Handoffs::direct`，在锁内用 `has_pending` 检查。该检查也计入 MCP 行，有排队时新消息入队或拒绝，不越序 | `delivery_tests.rs` 的 `desktop_retry_and_broker_respect_a_folder_waiting_for_its_channel` 覆盖文件夹在队首等通道时的重发、MCP 文字、桌面新消息、取消后依次放行和重复上线；`live_text_joins_the_backlog_but_forwarding_and_other_peers_do_not` 覆盖群发、转发和桌面发送的先后。撤权见 `utalk-mcp-host` 的 `isolation_revoke_reopen_and_remove_grants_before_restore` |
-| T02 · P2 | **传输分类与性能**。[SQL](crates/utalk-storage/src/files/scope.rs) 在分页前解析群成员 JSON，[前端](src/features/transfers/useTransferArchive.ts)合并、分类并排序。跨语言规则可能漂移。原有十万消息测试不能说明群文件页的耗时 | 用同一组输入核对两端分类，包括部分失败、等待接收、自动重邀过期、图片回执、托管中断。用一万条合成群附件、稀疏待处理和连续进度事件测首屏、翻页、输入响应，再决定是否调整索引和渲染 |
-| T03 · P2 | **MCP 工具定义分散**。[桥接进程](crates/utalk-mcp/src/tools.rs)、[桌面查询](src-tauri/src/mcp/query.rs)与[发送](src-tauri/src/mcp/drafts.rs)、[授权界面](src/features/mcp/McpTools.tsx)当前对照为 22 个工具。前端架构检查不等于工具权限契约测试 | 自动比较工具名、读写属性、默认禁用项和迁移后的可见范围。保证旧授权不会增加发送能力，撤权后等待项不可投递 |
+| T02 · 已解决 | **传输分类与性能**。`e5d642e`（2026-12-27）起前后端读同一份 `tests/fixtures/file-status.json` 核对分类（含部分失败、等待接收、自动重邀过期、图片回执、托管中断），成员进度与卡片列表分开渲染 | 2026-12-31 在 Mac 复测：1 万条 8 人群附件，SQL 首页 3 ms、翻页 3 ms、稀疏「需处理」首页 145 ms、空的「进行中」184 ms、搜索 21 ms；前端首屏 235 ms、翻页 197 ms，进度连续变化时每帧 16.7 ms，输入 29 ms。复现：`group_file_pages_benchmark`（`--ignored`）和 `tests/performance/group-files.mjs` |
+| T03 · 已解决 | **MCP 工具定义分散**。`839d882`（2026-12-28）起工具定义集中在 `utalk-mcp-contract`，桥接进程和桌面端都从这里取；架构检查限制它不依赖运行时 crate | `categories_and_defaults_match_the_settings_contract` 和授权界面的 `mcp-tools.cases.mjs` 都读 `tests/fixtures/mcp-tools.json`，核对工具名、分类和默认禁用项；`schema_and_parser_agree` 核对参数。撤权后等待项不投递见 T01 |
 | T04 · 已解决 | **大库备份与还原**。桌面端分块流式备份（每块约 1 MiB），无总量上限。2026-12-31 用 25 万条中文消息（库 721 MiB、备份 235 MiB）实测：备份 3.5–6 秒、峰值内存 25 MiB；还原原需 166–214 秒、峰值内存 553–1443 MiB，原因是逐行维护三字片段索引，以及单条 `DELETE FROM messages` 把所有被删行留在内存里。改为清空并一次重建索引、分批删除后，还原约 90 秒、峰值内存 71 MiB。空间预检原按「当前库 + 备份 × 2」，新装机还原时实际峰值达备份的 5.9 倍，已改为 × 10 | `src-tauri` 的 `large_history_round_trip`（手动运行，分 fill/backup/restore/fresh 阶段）复现上述数字；`restore_rebuilds_search_once_and_keeps_it_on_failure` 验证还原后搜索正确、中途失败时索引和触发器不变。磁盘写满时事务整体回滚，不替换现有记录 |
 | T05 · 已解决 | **发布可追溯性**。`1b6e488` 起发布脚本记录提交号、工作区是否有未提交改动和逐文件校验值，拒绝未提交的工作区；GitHub Release 每个包附带 `.sha256` 和 `release.json` | 便携版与安装版的 MCP 可用性未单独复核 |
 | T06 · P2 | **测试和维护成本**。[群协议回环用例](crates/utalk-core/src/nwt_directory/groups.rs)、[历史集成测试](crates/utalk-storage/tests/history.rs)和[模拟桌面](tests/support/desktop.mjs)集中承载多种场景。模拟事件不能证明真实 Tauri 序列化与回执时序 | A01、A03 已补真实存储和事件顺序测试。后续随修复按场景拆夹具，保留现有统一测试入口。没有证据支持再做一次全项目重构 |
