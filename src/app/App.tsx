@@ -12,6 +12,7 @@ import { useSession, useView } from "@/stores/session";
 
 import { SelfCard } from "./SelfCard";
 import { Welcome } from "./Welcome";
+import { UpdateBanner, useStartupUpdateCheck } from "./UpdateBanner";
 import { SideTabs, SideTools, type ListTab } from "./SideNav";
 
 const Conversation = preloadable(
@@ -62,6 +63,7 @@ export function App() {
   const error = useSession((s) => s.error);
   // Fetch dialogs and pages after the first screen, so first opens are instant.
   useEffect(preloadSplitModules, []);
+  useStartupUpdateCheck();
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -168,6 +170,7 @@ export function App() {
               </Button>
             </div>
           )}
+          <UpdateBanner />
         </main>
         <Dialog
           open={!!modal}

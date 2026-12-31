@@ -14,11 +14,13 @@ import {
 } from "@/stores/appearance";
 import { ProfileSettings, type ProfileDraft } from "./ProfileSettings";
 import { isTauri } from "@tauri-apps/api/core";
+import { useUpdate } from "@/stores/update";
 import { Switch } from "@base-ui/react/switch";
 import {
   PlugZap,
   ShieldCheck,
   Bell,
+  RefreshCw,
   Monitor,
   PanelBottomClose,
   UserRound,
@@ -75,6 +77,12 @@ const options = [
     icon: Monitor,
     name: "开机自启动",
     hint: "自动上线在网络设置中开启",
+  },
+  {
+    id: "checkUpdates",
+    icon: RefreshCw,
+    name: "自动检查更新",
+    hint: "",
   },
 ] as const;
 type Option = (typeof options)[number]["id"];
@@ -153,6 +161,58 @@ function DesktopOptions() {
         <p role="status">{tray}不可用，关闭窗口即退出</p>
       )}
       {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function UpdateRow() {
+  const {
+    current,
+    version,
+    checked,
+    checking,
+    percent,
+    error,
+    check,
+    install,
+  } = useUpdate();
+  const busy = checking || percent !== null;
+  return (
+    <section className="desktop-options" aria-label="版本">
+      <div className="preference">
+        <RefreshCw aria-hidden />
+        <div>
+          <span className="preference-name">
+            uTalk{current ? " " + current : ""}
+          </span>
+          <small className="preference-value" aria-live="polite">
+            {percent !== null
+              ? "正在下载 " + percent + "%"
+              : error ||
+                (checking
+                  ? "检查中…"
+                  : version
+                    ? "可更新到 " + version
+                    : checked
+                      ? "已是最新"
+                      : "")}
+          </small>
+        </div>
+        {version ? (
+          <Button size="sm" disabled={busy} onClick={() => void install()}>
+            更新
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || !isTauri()}
+            onClick={() => void check()}
+          >
+            检查更新
+          </Button>
+        )}
+      </div>
     </section>
   );
 }
@@ -426,6 +486,7 @@ export function Preferences({
         ) : page === "desktop" ? (
           <SettingsPage title="桌面与文件">
             <DesktopOptions />
+            <UpdateRow />
             <Separator />
             <DownloadFolder />
           </SettingsPage>

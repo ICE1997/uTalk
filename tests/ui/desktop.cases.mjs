@@ -160,3 +160,32 @@ for (const platform of ["windows", "mac"]) {
     await page.getByText(windows ? /Windows 账户/ : /macOS 账户/).waitFor();
   });
 }
+
+test("检查更新：离线时说明原因，有新版本时设置页和主界面都可更新", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await click("设置");
+  await click("桌面与文件");
+  const auto = page.getByRole("switch", { name: "自动检查更新" });
+  assert.equal(await auto.getAttribute("aria-checked"), "true");
+  await page.evaluate(() => (window.updateOffline = true));
+  await click("检查更新");
+  await page.getByText(/检查更新失败/).waitFor();
+  await page.evaluate(() => {
+    window.updateOffline = false;
+    window.updateVersion = null;
+  });
+  await click("检查更新");
+  await page.getByText("已是最新").waitFor();
+  await page.getByText("uTalk 1.9.2").waitFor();
+  await page.evaluate(() => (window.updateVersion = "1.9.3"));
+  await click("检查更新");
+  await page.getByText("可更新到 1.9.3").waitFor();
+  await shot("update-settings");
+  await click("返回会话");
+  const banner = page.locator(".update-banner");
+  await banner.getByText("uTalk 1.9.3 可更新").waitFor();
+  await shot("update-banner");
+  await banner.getByRole("button", { name: "更新", exact: true }).click();
+  await banner.getByText(/正在下载 uTalk 1\.9\.3… 99%/).waitFor();
+  assert.ok(await page.evaluate(() => window.updateInstalled));
+});

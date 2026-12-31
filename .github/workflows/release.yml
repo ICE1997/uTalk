@@ -79,13 +79,21 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # The updater key signs what in-app updates download. Without the
+      # secrets the packages are built as before and no update is offered.
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: .\scripts\release.ps1 -Installer
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: scripts/release-macos.sh --universal
 
       - uses: actions/upload-artifact@v7
@@ -97,6 +105,8 @@ jobs:
             releases/*.dmg
             releases/*.sha256
             releases/*.release.json
+            releases/*.app.tar.gz
+            releases/*.sig
           if-no-files-found: error
 
   publish:
@@ -127,6 +137,28 @@ jobs:
           fi
           printf '\n---\n未配置签名时，macOS 版为临时签名，首次打开需在「系统设置 → 隐私与安全性」中确认。各文件的 SHA-256 见同名 .sha256。\n' >> notes.md
           cat notes.md
+
+      # The manifest in-app updates read at releases/latest/download/latest.json.
+      # The universal app serves both Mac architectures.
+      - name: Update manifest
+        run: |
+          version=${TAG#v}
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG"
+          win="uTalk-$version-windows-x64-setup.exe"
+          mac="uTalk-$version-macos-universal.app.tar.gz"
+          if [[ ! -f "dist/$win.sig" || ! -f "dist/$mac.sig" ]]; then
+            echo "::warning::No updater signatures; this release offers no in-app update"
+            exit 0
+          fi
+          jq -n --arg v "$version" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --rawfile notes notes.md \
+            --arg wurl "$base/$win" --rawfile wsig "dist/$win.sig" \
+            --arg murl "$base/$mac" --rawfile msig "dist/$mac.sig" \
+            '{version: $v, notes: $notes, pub_date: $date, platforms: {
+               "windows-x86_64": {url: $wurl, signature: ($wsig | rtrimstr("\n"))},
+               "darwin-aarch64": {url: $murl, signature: ($msig | rtrimstr("\n"))},
+               "darwin-x86_64": {url: $murl, signature: ($msig | rtrimstr("\n"))}}}' > dist/latest.json
+          cat dist/latest.json
 
       - name: Draft release
         env:

@@ -658,6 +658,7 @@ export function desktop() {
     closeToTray: true,
     autostart: false,
     acceptShake: true,
+    checkUpdates: true,
   };
   // As src-tauri/src/shake.rs: one 振屏 per thread every 30 s.
   const shakes = new Map();
@@ -893,6 +894,17 @@ export function desktop() {
             );
           desktopSettings[args.setting] = args.enabled;
           return { ...desktopSettings };
+        // window.updateVersion: the newer release a check finds.
+        case "check_update":
+          if (window.updateOffline)
+            throw rejection("internal", "检查更新失败。离线");
+          return { current: "1.9.2", version: window.updateVersion ?? null };
+        case "install_update":
+          if (!window.updateVersion) throw rejection("invalid", "请先检查更新");
+          for (const percent of [0, 40, 99])
+            handlers["utalk-update-progress"]?.({ percent });
+          window.updateInstalled = true;
+          return new Promise(() => {});
         case "set_privacy": {
           const { minutes, days, previews, current, pin } = args;
           if (

@@ -29,6 +29,7 @@ mod settings;
 mod shake;
 mod timeline;
 mod tray;
+mod update;
 
 use session::{Connection, Session, SessionMode, node, shutdown, start_session};
 use std::path::Path;
@@ -112,6 +113,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -128,6 +130,7 @@ fn main() {
         .manage(outbox::Choices::default())
         .manage(relocation::Relocations::default())
         .manage(shake::Shakes::default())
+        .manage(update::Pending::default())
         .on_window_event(|window, event| {
             selection::drag(window, event);
         })
@@ -246,6 +249,8 @@ fn main() {
             timeline::mark_unread,
             timeline::mark_read,
             settings::desktop_settings,
+            update::check_update,
+            update::install_update,
             settings::set_desktop_setting,
             selection::choose_files,
             selection::paste_files,
@@ -304,11 +309,18 @@ fn main() {
                 if !ready {
                     return;
                 }
-                app.state::<mcp::Bridge>().shutdown();
-                tauri::async_runtime::block_on(async {
-                    let _ = shutdown(&app.state::<Connection>()).await;
-                    app.state::<History>().close().await;
-                });
+                tauri::async_runtime::block_on(wind_down(app));
             }
         });
+}
+
+/// What a quit does before the process ends: also run before an update hands
+/// over to an installer that ends the process without an exit event.
+pub(crate) async fn wind_down(app: &tauri::AppHandle) {
+    use tauri_plugin_window_state::AppHandleExt;
+    let _ = app.save_window_state(window_flags());
+    tray::remove(app);
+    app.state::<mcp::Bridge>().shutdown();
+    let _ = shutdown(&app.state::<Connection>()).await;
+    app.state::<History>().close().await;
 }

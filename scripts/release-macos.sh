@@ -73,6 +73,10 @@ fi
 
 # The bundler leaves earlier DMGs in place. Remove them so an old version never ships.
 # utalk-mcp is built, signed and staged by scripts/macos-sidecar.sh (beforeBuildCommand).
+# With the updater key (TAURI_SIGNING_PRIVATE_KEY), also make the signed
+# uTalk.app.tar.gz that in-app updates download.
+updater=()
+[[ -n ${TAURI_SIGNING_PRIVATE_KEY:-} ]] && updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
 if $universal; then
   arch=universal
   for t in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -83,15 +87,15 @@ if $universal; then
   lipo -create -output "$cli" \
     target/aarch64-apple-darwin/release/utalk-cli target/x86_64-apple-darwin/release/utalk-cli
   bundle=target/universal-apple-darwin/release/bundle
-  rm -rf "$bundle/dmg" "$bundle/macos/uTalk.app"
-  pnpm tauri build --target universal-apple-darwin --bundles app,dmg
+  rm -rf "$bundle/dmg" "$bundle/macos/uTalk.app" "$bundle/macos/uTalk.app.tar.gz"*
+  pnpm tauri build --target universal-apple-darwin --bundles app,dmg ${updater[@]+"${updater[@]}"}
 else
   arch=$(uname -m)
   cargo build --locked --release -p utalk-cli
   cli=target/release/utalk-cli
   bundle=target/release/bundle
-  rm -rf "$bundle/dmg" "$bundle/macos/uTalk.app"
-  pnpm tauri build --bundles app,dmg
+  rm -rf "$bundle/dmg" "$bundle/macos/uTalk.app" "$bundle/macos/uTalk.app.tar.gz"*
+  pnpm tauri build --bundles app,dmg ${updater[@]+"${updater[@]}"}
 fi
 
 app="$bundle/macos/uTalk.app"
@@ -135,6 +139,10 @@ mcp=$(entry "$mcp_path" "uTalk.app/Contents/MacOS/utalk-mcp")
 # Archive an explicit list, as release.ps1 does, so stray files never ship.
 (cd "$out" && zip -q -X "../$(basename "$out")-cli.zip" utalk-cli README.md CHANGELOG.md docs/guide.md docs/development.md docs/compatibility.md docs/architecture.md build-info.json)
 cp "${dmgs[0]}" "$out.dmg"
+if [[ ${#updater[@]} -gt 0 ]]; then
+  cp "$app.tar.gz" "$out.app.tar.gz"
+  cp "$app.tar.gz.sig" "$out.app.tar.gz.sig"
+fi
 
 artifacts=()
 for f in "$out.dmg" "$out-cli.zip"; do

@@ -51,3 +51,4 @@ export type { TransferLimits } from "./TransferLimits";
 export type { TransferRecord } from "./TransferRecord";
 export type { TransferStage } from "./TransferStage";
 export type { TransferSummary } from "./TransferSummary";
+export type { UpdateCheck } from "./UpdateCheck";

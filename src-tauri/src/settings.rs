@@ -18,6 +18,7 @@ pub struct Settings {
     tray_available: bool,
     autostart: bool,
     accept_shake: bool,
+    check_updates: bool,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +28,7 @@ pub enum Setting {
     Notifications,
     Autostart,
     AcceptShake,
+    CheckUpdates,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -36,6 +38,8 @@ struct Prefs {
     notifications: bool,
     /// 接受振屏: shake the window when a 内网通 contact sends one.
     accept_shake: bool,
+    /// Look for a new release on GitHub after startup.
+    check_updates: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -43,6 +47,7 @@ impl Default for Prefs {
             close_to_tray: true,
             notifications: true,
             accept_shake: true,
+            check_updates: true,
         }
     }
 }
@@ -218,6 +223,7 @@ fn read(app: &AppHandle) -> CommandResult<Settings> {
         close_to_tray: prefs.close_to_tray,
         notifications: prefs.notifications,
         accept_shake: prefs.accept_shake,
+        check_updates: prefs.check_updates,
         tray_available: app.state::<crate::tray::Tray>().available(),
         autostart: app.autolaunch().is_enabled().map_err(CommandError::text)?,
     })
@@ -237,11 +243,15 @@ fn apply(app: &AppHandle, setting: Setting, enabled: bool) -> CommandResult<Sett
             }
             .map_err(CommandError::text)?;
         }
-        Setting::Notifications | Setting::CloseToTray | Setting::AcceptShake => {
+        Setting::Notifications
+        | Setting::CloseToTray
+        | Setting::AcceptShake
+        | Setting::CheckUpdates => {
             let mut prefs = load(app).map_err(CommandError::from)?.unwrap_or_default();
             match setting {
                 Setting::Notifications => prefs.notifications = enabled,
                 Setting::CloseToTray => prefs.close_to_tray = enabled,
+                Setting::CheckUpdates => prefs.check_updates = enabled,
                 _ => prefs.accept_shake = enabled,
             }
             store(app, prefs).map_err(CommandError::from)?;
@@ -282,6 +292,7 @@ mod tests {
                 close_to_tray: true,
                 notifications: false,
                 accept_shake: true,
+                check_updates: true,
             }
         );
         assert_eq!(

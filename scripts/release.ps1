@@ -134,6 +134,10 @@ try {
                 windows = @{ webviewInstallMode = @{ type = $mode } }
             }
         }
+        # With the updater key (TAURI_SIGNING_PRIVATE_KEY), sign the setup for
+        # in-app updates; without it the installer is built as before.
+        $updater = [bool]$env:TAURI_SIGNING_PRIVATE_KEY
+        if ($updater) { $overlay.bundle.createUpdaterArtifacts = $true }
         $overlayPath = Join-Path (Get-Location) "$build/installer-overlay.json"
         Write-UtalkManifest $overlayPath $overlay
         Invoke-UtalkTool { pnpm tauri bundle --target $target --ci --bundles nsis --config $overlayPath }
@@ -146,6 +150,9 @@ try {
         $setup = "$folder-$suffix.exe"
         Copy-Item -LiteralPath "$build/bundle/nsis/uTalk_$($version)_x64-setup.exe" -Destination $setup
         $artifacts += Write-UtalkChecksum $setup
+        if ($updater) {
+            Copy-Item -LiteralPath "$build/bundle/nsis/uTalk_$($version)_x64-setup.exe.sig" -Destination "$setup.sig"
+        }
     }
     Write-UtalkManifest "$folder.release.json" ($source + @{ artifacts = $artifacts })
 } finally {
