@@ -1,0 +1,141 @@
+# Build the release packages with the repository's own scripts and attach them
+# to a draft GitHub Release. Push a tag vX.Y.Z that matches package.json, or
+# run it by hand for an existing tag. Publishing the draft stays a manual step.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build, e.g. v1.9.2
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # scripts/release.ps1 -Installer: portable ZIP and NSIS setup with
+          # the WebView2 runtime, utalk-mcp next to uTalk.exe.
+          - name: Windows
+            os: windows-latest
+          # scripts/release-macos.sh --universal: DMG with utalk-mcp inside
+          # and a CLI archive, for Apple silicon and Intel. Without signing
+          # secrets the app is ad-hoc signed.
+          - name: macOS
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Tag matches the version
+        shell: bash
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::Tag $TAG does not match package.json version $version"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [[ $RUNNER_OS == macOS ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - name: Strawberry Perl
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perl = 'C:\Strawberry\perl\bin\perl.exe'
+          if (-not (Test-Path $perl)) { choco install strawberryperl -y --no-progress }
+          "OPENSSL_SRC_PERL=$perl" >> $env:GITHUB_ENV
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\release.ps1 -Installer
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/release-macos.sh --universal
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            releases/*.zip
+            releases/*.exe
+            releases/*.dmg
+            releases/*.sha256
+            releases/*.release.json
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version=${TAG#v}
+          awk -v v="$version" '
+            /^## / { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [[ ! -s notes.md ]]; then
+            echo "::error::No section for $version in CHANGELOG.md"
+            exit 1
+          fi
+          printf '\n---\n未配置签名时，macOS 版为临时签名，首次打开需在「系统设置 → 隐私与安全性」中确认。各文件的 SHA-256 见同名 .sha256。\n' >> notes.md
+          cat notes.md
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --draft --verify-tag \
+              --title "uTalk ${TAG#v}" --notes-file notes.md
+          fi
