@@ -60,6 +60,16 @@ jobs:
           if (-not (Test-Path $perl)) { choco install strawberryperl -y --no-progress }
           "OPENSSL_SRC_PERL=$perl" >> $env:GITHUB_ENV
 
+      # The runner's TEMP is an 8.3 alias (C:\Users\RUNNER~1\...). MCP
+      # attachment roots must resolve to the path they were given, so the tests'
+      # temporary folders need a long path.
+      - name: Long temporary path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=${{ runner.temp }}" >> $env:GITHUB_ENV
+          "TMP=${{ runner.temp }}" >> $env:GITHUB_ENV
+
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm exec playwright install --with-deps ${{ matrix.browsers }}
