@@ -18,7 +18,7 @@
 ## 系统要求
 
 - Windows 10/11 x64，需要 WebView2（安装包可内置）。
-- macOS 11 及以上；发布脚本默认构建本机架构，加 `--universal` 同时支持 Apple 芯片和 Intel。
+- macOS 11 及以上。Release 提供 Apple 芯片专用的 arm64 版和同时支持 Intel 的通用版；发布脚本默认构建本机架构，加 `--universal` 构建通用版。
 
 ## 构建
 
