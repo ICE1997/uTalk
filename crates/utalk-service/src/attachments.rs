@@ -249,6 +249,19 @@ async fn completed(db: &History, uid: &str, image: bool) -> Result<(PathBuf, std
     Ok((path, meta))
 }
 
+/// A folder this device received or sent in full, still a folder on disk.
+async fn completed_folder(db: &History, uid: &str) -> Result<PathBuf> {
+    let item = db.transfer(uid).await?;
+    if !item.folder || item.stage != Stage::Completed {
+        return Err(Error::Invalid("文件夹不可用"));
+    }
+    let path = item.path.ok_or(Error::Invalid("没有保存路径"))?;
+    if !tokio::fs::symlink_metadata(&path).await?.is_dir() {
+        return Err(Error::Invalid("文件夹已移动或删除"));
+    }
+    Ok(path)
+}
+
 pub async fn saved(db: &History, uid: &str, image: bool) -> Result<PathBuf> {
     completed(db, uid, image).await.map(|(path, _)| path)
 }
@@ -280,6 +293,16 @@ pub async fn forward(
         return Err(Error::Recalled);
     }
     let item = message.transfer.ok_or(Error::Invalid("没有可转发的文件"))?;
+    if item.folder {
+        if room.is_some() {
+            return Err(Error::Invalid("文件夹只能转发给联系人"));
+        }
+        let path = completed_folder(db, &item.uid).await?;
+        let checked = CheckedOffer::inspect(&path).await?;
+        let tree = checked.folder().ok_or(Error::FileChanged)?;
+        handle.offer_folder_for(peer, tree.clone()).await?;
+        return Ok(());
+    }
     let (path, meta) = completed(db, &item.uid, false).await?;
     if item.outgoing && modified(&meta)? != item.file.modified {
         return Err(Error::FileChanged);

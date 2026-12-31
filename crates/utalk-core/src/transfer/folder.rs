@@ -16,6 +16,17 @@ use uuid::Uuid;
 /// 200,000 items (IDS_FOLDERTRANS_MAX_ITEM_LIMIT_TIP), is above uTalk's own.
 const CLASSIC_MAX_ITEM: u64 = 64 << 30;
 
+/// Whether a folder can be offered to this peer as last seen: a uTalk that
+/// announced folders, or a 内网通 with a device ID. Checked before queuing;
+/// the engine checks its live view again when sending.
+pub fn takes_folders(peer: &Peer) -> bool {
+    match Route::of(peer) {
+        Route::Secure { .. } => peer.folders,
+        Route::Classic(ClassicRoute { uid, .. }) => uid.is_some(),
+        Route::IpMsg => false,
+    }
+}
+
 impl Handle {
     pub async fn offer_folder_for(&self, peer: &Peer, folder: Folder) -> Result<String> {
         let uid = Uuid::new_v4();

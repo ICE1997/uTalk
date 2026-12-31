@@ -1,11 +1,11 @@
 //! User-confirmed broadcasts and forwards share direct ordering. Decide whether
 //! to persist before the first handoff. Never replay an ambiguous live send.
-use super::{Route, Selection, completed, modified};
+use super::{Route, Selection, completed, completed_folder, modified};
 use crate::{Error, Result, routing::DirectText};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
-use utalk_core::{CheckedOffer, Handle, Peer};
+use utalk_core::{CheckedOffer, Handle, Peer, takes_folders};
 use utalk_storage::{
     History,
     journal::{ECHO_KEY, peer_key},
@@ -141,6 +141,9 @@ impl Broadcast {
         cache: &OnceCell<Vec<Entry>>,
     ) -> Result<Report> {
         let key = peer_key(peer)?;
+        if files.iter().any(|f| f.folder.is_some()) && !takes_folders(peer) {
+            return Err(Error::Invalid("对方不能接收文件夹"));
+        }
         let _turn = ctx.handoffs.direct(&key).await;
         if let Some(target) = target {
             if ctx.deferred(peer, target).await? {
@@ -189,8 +192,8 @@ impl Broadcast {
         for (index, file) in files.iter().enumerate() {
             file.check().await?;
             let checked = CheckedOffer::inspect(file.path).await?;
-            if checked.folder().is_some() {
-                return Err(Error::Invalid("群发不支持文件夹"));
+            if checked.folder().is_some() && self.picture(index) {
+                return Err(Error::Invalid("文件夹不能作为图片发送"));
             }
             file.check().await?;
             let snapshot = checked.snapshot().clone();
@@ -277,23 +280,37 @@ impl ForwardPlan {
                 .submit(h)
                 .await?;
         } else {
-            let (path, image) = self.attachment(ctx.db, item.ids[0]).await?;
-            Route::Direct(&self.peer).send(h, path, image).await?;
+            let (path, image, folder) = self.attachment(ctx.db, item.ids[0]).await?;
+            if folder {
+                let checked = CheckedOffer::inspect(&path).await?;
+                let tree = checked.folder().ok_or(Error::FileChanged)?;
+                h.offer_folder_for(&self.peer, tree.clone()).await?;
+            } else {
+                Route::Direct(&self.peer).send(h, path, image).await?;
+            }
         }
         Ok(())
     }
 
-    async fn attachment(&self, db: &History, id: i64) -> Result<(std::path::PathBuf, bool)> {
+    /// The saved path, whether it is an image, and whether it is a folder.
+    async fn attachment(&self, db: &History, id: i64) -> Result<(std::path::PathBuf, bool, bool)> {
         let message = db.get_message(&self.source, id).await?;
         if message.recalled {
             return Err(Error::Recalled);
         }
         let item = message.transfer.ok_or(Error::Unavailable)?;
+        if item.folder {
+            if !takes_folders(&self.peer) {
+                return Err(Error::Invalid("对方不能接收文件夹"));
+            }
+            // The send inspects the folder again; there is no single mtime.
+            return Ok((completed_folder(db, &item.uid).await?, false, true));
+        }
         let (path, meta) = completed(db, &item.uid, item.file.image).await?;
         if item.outgoing && modified(&meta)? != item.file.modified {
             return Err(Error::FileChanged);
         }
-        Ok((path, item.file.image))
+        Ok((path, item.file.image, false))
     }
 
     async fn snapshot(&self, db: &History, item: &ForwardItem) -> Result<Entry> {
@@ -303,9 +320,9 @@ impl ForwardPlan {
                 reply: None,
             });
         }
-        let (path, image) = self.attachment(db, item.ids[0]).await?;
+        let (path, image, folder) = self.attachment(db, item.ids[0]).await?;
         let checked = CheckedOffer::inspect(&path).await?;
-        if checked.folder().is_some() {
+        if checked.folder().is_some() != folder {
             return Err(Error::FileChanged);
         }
         let snapshot = checked.snapshot().clone();

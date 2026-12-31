@@ -278,3 +278,73 @@ test("批量接收文件和文件夹，历史断点提示，跳过发送任务",
     ["pickup1", "pickup2"],
   );
 });
+
+test("群发和转发文件夹只发给能接收文件夹的联系人", async (t) => {
+  const { page, click, listMenu, shot, menu, entry } = await screen(t);
+  await page.evaluate(() => window.presence("media"));
+  await click("群聊");
+  await listMenu();
+  await click("群发消息");
+  const dialog = page.getByRole("dialog");
+  await dialog.locator(".room-row").filter({ hasText: "李川" }).click();
+  await dialog.locator(".room-row").filter({ hasText: "陈松" }).click();
+  await dialog.getByRole("button", { name: "文件夹", exact: true }).click();
+  await dialog.getByRole("button", { name: /设计资料/ }).waitFor();
+  const blocked = dialog.getByText(
+    "部分联系人不能接收文件夹，移除文件夹或取消选择",
+  );
+  await blocked.waitFor();
+  assert.ok(await dialog.getByRole("button", { name: "下一步" }).isDisabled());
+  await shot("batch-folder");
+  await dialog.locator(".room-row").filter({ hasText: "陈松" }).click();
+  await blocked.waitFor({ state: "detached" });
+  await click("下一步");
+  await dialog.getByText(/设计资料 · 18 项/).waitFor();
+  await click("确认群发");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "send_batch"),
+  );
+  const args = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "send_batch").args,
+  );
+  assert.deepEqual(args.tokens, ["folder-token"]);
+  assert.deepEqual(
+    args.peers.map((p) => p.nick),
+    ["李川"],
+  );
+  await click("完成");
+
+  // A received folder can be forwarded, but only to 李川.
+  await click("会话");
+  await page.getByText("林清", { exact: true }).first().click();
+  await page.evaluate(() =>
+    window.mockTransfer({
+      id: 90,
+      item: {
+        uid: "folder-in",
+        folder: true,
+        file: { name: "收到的资料", size: 4096, image: false },
+        stage: "completed",
+        done: 4096,
+        outgoing: false,
+        path: "D:/Files/收到的资料",
+      },
+    }),
+  );
+  await page.locator('.line[data-id="90"]').getByText("收到的资料").waitFor();
+  await menu(90);
+  await entry("转发");
+  const forward = page.getByRole("dialog");
+  await forward.getByText("李川").waitFor();
+  assert.equal(await forward.getByText("陈松").count(), 0);
+  assert.equal(await forward.getByText("绘图小组").count(), 0);
+  await forward.getByText("李川").click();
+  await click("确认转发");
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "forward_direct"),
+  );
+  const plan = await page.evaluate(
+    () => window.calls.find((c) => c.cmd === "forward_direct").args.plan,
+  );
+  assert.deepEqual(plan.items, [{ ids: [90], text: undefined }]);
+});

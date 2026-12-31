@@ -12,6 +12,7 @@ mod counter;
 mod durable;
 mod failure;
 mod folder;
+pub use folder::takes_folders;
 mod group_file;
 mod invitation;
 mod jobs;

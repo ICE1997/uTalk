@@ -611,3 +611,166 @@ async fn round_trip() {
     );
     b.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_batch_sends_or_queues_a_folder_only_for_recipients_that_take_folders() {
+    use crate::attachments::{Broadcast, Destination, Dispatch, Selection};
+    use utalk_core::CheckedOffer;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = History::open(&tmp.path().join("batch-folder.db"))
+            .await
+            .unwrap();
+        let folder = tmp.path().join("资料");
+        fs::create_dir_all(folder.join("子目录")).unwrap();
+        fs::write(folder.join("子目录/a.txt"), b"synthetic").unwrap();
+        let (receiver, _) = launch(
+            Config::local("收件人".into()),
+            Identity::generate().unwrap(),
+        )
+        .await;
+        let (handle, mut events, peer) = connect(&receiver).await;
+        assert!(peer.folders && utalk_core::takes_folders(&peer));
+        let checked = CheckedOffer::inspect(&folder).await.unwrap();
+        let tree = checked.folder().unwrap().clone();
+        let meta = fs::metadata(&folder).unwrap();
+        let files = [Selection {
+            path: &folder,
+            folder: Some(&tree),
+            size: tree.size(),
+            modified: meta.modified().unwrap(),
+        }];
+        let handoffs = Default::default();
+        let dispatch = Dispatch {
+            db: &db,
+            handoffs: &handoffs,
+            handle: Some(&handle),
+            authorize: &|_, _| Ok(()),
+        };
+
+        let mut old = peer.clone();
+        old.folders = false;
+        let refused = Broadcast::new(vec![old], String::new(), true).unwrap();
+        let report = refused.deliver(&dispatch, &files, &[]).await;
+        assert_eq!(report[0].failures, ["对方不能接收文件夹"]);
+
+        let live = Broadcast::new(vec![peer.clone()], String::new(), true).unwrap();
+        let report = live.deliver(&dispatch, &files, &[]).await;
+        assert_eq!(
+            (report[0].submitted.len(), report[0].failures.len()),
+            (1, 0)
+        );
+        loop {
+            if let Event::Transfer { item } = events.recv().await.unwrap()
+                && item.uid == report[0].submitted[0]
+            {
+                assert!(item.folder);
+                break;
+            }
+        }
+
+        let key = peer_key(&peer).unwrap();
+        let queued = Broadcast::new(vec![peer.clone()], "附上资料".into(), true).unwrap();
+        let wait = [Some(Destination {
+            key: key.clone(),
+            wait: true,
+        })];
+        let report = queued.deliver(&dispatch, &files, &wait).await;
+        assert_eq!(report[0].queued, 2);
+        assert!(db.has_pending(&key).await.unwrap());
+        handle.stop().await.unwrap();
+        receiver.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_received_folder_can_be_forwarded_to_another_contact() {
+    use crate::attachments::{Dispatch, ForwardPlan};
+    use utalk_core::CheckedOffer;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = History::open(&tmp.path().join("forward-folder.db"))
+            .await
+            .unwrap();
+        let folder = tmp.path().join("源/资料");
+        fs::create_dir_all(folder.join("子目录")).unwrap();
+        fs::write(folder.join("子目录/a.txt"), b"synthetic").unwrap();
+        let inbox = tmp.path().join("收到");
+        fs::create_dir(&inbox).unwrap();
+
+        // R receives from A and later forwards to C.
+        let (r, mut r_events) = launch(
+            Config::local("转发人".into()),
+            Identity::generate().unwrap(),
+        )
+        .await;
+        let (a, _a_events, r_peer) = connect(&r).await;
+        let (c, mut c_events, _) = connect(&r).await;
+        let mut journal = Journal::new(db.clone(), None);
+        let tree = CheckedOffer::inspect(&folder)
+            .await
+            .unwrap()
+            .folder()
+            .unwrap()
+            .clone();
+        a.offer_folder_for(&r_peer, tree).await.unwrap();
+        let (mut from_a, mut to_c, mut done) = (None, None, None);
+        while done.is_none() || to_c.is_none() {
+            let e = r_events.recv().await.unwrap();
+            match &e {
+                Event::Online { peer } if peer.addr == a.addr() => from_a = Some(peer.clone()),
+                Event::Online { peer } if peer.addr == c.addr() => to_c = Some(peer.clone()),
+                Event::Transfer { item } if item.folder && item.stage == Stage::Waiting => {
+                    r.accept(item.uid.clone(), inbox.clone()).await.unwrap();
+                }
+                Event::Transfer { item } if item.folder && item.stage == Stage::Completed => {
+                    done = Some(item.uid.clone());
+                }
+                _ => {}
+            }
+            journal.push(e).await.unwrap();
+        }
+        journal.finish().await.unwrap();
+        let (from_a, to_c) = (from_a.unwrap(), to_c.unwrap());
+        let source = peer_key(&from_a).unwrap();
+        let page = db.page(&source, None, "").await.unwrap();
+        let id = page
+            .messages
+            .iter()
+            .find(|m| m.transfer.as_ref().is_some_and(|t| t.folder))
+            .unwrap()
+            .id;
+        let plan: ForwardPlan = serde_json::from_value(serde_json::json!({
+            "source": source,
+            "peer": to_c,
+            "target": { "key": peer_key(&to_c).unwrap(), "wait": false },
+            "items": [{ "ids": [id], "text": null }],
+        }))
+        .unwrap();
+        let handoffs = Default::default();
+        let dispatch = Dispatch {
+            db: &db,
+            handoffs: &handoffs,
+            handle: Some(&r),
+            authorize: &|_, _| Ok(()),
+        };
+        let report = plan.deliver(&dispatch).await.unwrap();
+        assert_eq!(report.errors, [None]);
+        loop {
+            if let Event::Transfer { item } = c_events.recv().await.unwrap()
+                && item.stage == Stage::Waiting
+            {
+                assert!(item.folder);
+                assert_eq!(item.file.name, "资料");
+                break;
+            }
+        }
+        for h in [a, c, r] {
+            h.stop().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}

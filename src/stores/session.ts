@@ -19,6 +19,7 @@ export {
   displayName,
   displayEndpoint,
   clientName,
+  takesFolders,
   canText,
   canFiles,
   canFolders,

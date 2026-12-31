@@ -17,7 +17,7 @@ pub use bandwidth::TransferLimits;
 pub use engine::{device_nickname, start, start_native_only, start_with, start_with_files};
 pub use folders::Folder;
 pub use transfer::{
-    CheckedOffer, FileSnapshot, GroupPlan, GroupShare, GroupTarget, Stage, Transfer,
+    CheckedOffer, FileSnapshot, GroupPlan, GroupShare, GroupTarget, Stage, Transfer, takes_folders,
 };
 pub use utalk_domain::{Charset, Client, NativeInfo, NativeStatus, Peer, Quote};
 pub use utalk_protocol::encodable;

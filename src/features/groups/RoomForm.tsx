@@ -1,7 +1,7 @@
 import { transferApi } from "@/api/transfers";
 import { groupApi } from "@/api/groups";
 import { useState } from "react";
-import { Megaphone, UsersRound, FilePlus2, X } from "lucide-react";
+import { Megaphone, UsersRound, FilePlus2, FolderUp, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,7 +14,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import type { Contact } from "@/types/session";
-import { canFiles } from "@/stores/session";
+import { canFiles, takesFolders } from "@/stores/session";
 import { destination } from "@/lib/recipientDelivery";
 import type { Seat } from "@/types/rooms";
 import { waitingForOwner } from "@/lib/rooms";
@@ -77,6 +77,9 @@ export function RoomForm({
     files.length > 0 &&
     chosen.some((x) => x.p && !canFiles(x.p) && !destination(x.p, true));
 
+  const noFolders =
+    files.some((f) => f.items) && chosen.some((x) => x.p && !takesFolders(x.p));
+
   const blockedFiles =
     !!scope &&
     (!files.length || scope.state !== "active" || waitingForOwner(scope));
@@ -87,6 +90,7 @@ export function RoomForm({
     incompatible ||
     duplicate ||
     textOnlyWithFiles ||
+    noFolders ||
     (!mode && (!batch || !!scope)) ||
     (!ids.length && !base) ||
     blockedFiles ||
@@ -101,6 +105,22 @@ export function RoomForm({
         setFiles(picked);
         setPictures(false);
       }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function chooseFolder() {
+    setError("");
+    setBusy(true);
+    try {
+      const picked = await transferApi.chooseFiles({ folder: true });
+      const fresh = picked.filter(
+        (p) => !files.some((f) => f.token === p.token),
+      );
+      if (files.length + fresh.length > 32) setError("每批最多 32 个附件");
+      else setFiles([...files, ...fresh]);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -214,7 +234,8 @@ export function RoomForm({
                 <p>{text || (!batch ? "暂无公告" : "")}</p>
                 {files.map((f) => (
                   <small key={f.token}>
-                    {f.name} · {formatSize(f.size)}
+                    {f.name} · {f.items ? f.items + " 项 · " : ""}
+                    {formatSize(f.size)}
                     {asPictures && pictures.includes(f) && " · 图片"}
                   </small>
                 ))}
@@ -243,6 +264,17 @@ export function RoomForm({
                       <FilePlus2 />
                       选择群发文件
                     </Button>
+                    {!scope && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={chooseFolder}
+                      >
+                        <FolderUp />
+                        文件夹
+                      </Button>
+                    )}
                     {!scope && pictures.length > 0 && (
                       <label className="flex items-center gap-1 text-sm">
                         <input
@@ -271,6 +303,11 @@ export function RoomForm({
         {textOnlyWithFiles && !results.length && (
           <p role="alert" className="file-error">
             部分联系人不支持文件，移除文件或取消选择
+          </p>
+        )}
+        {noFolders && !results.length && (
+          <p role="alert" className="file-error">
+            部分联系人不能接收文件夹，移除文件夹或取消选择
           </p>
         )}
         {incompatible && (

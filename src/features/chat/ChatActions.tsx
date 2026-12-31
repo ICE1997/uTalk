@@ -160,8 +160,7 @@ export function Popup({
             "forward",
             "转发",
             <Forward />,
-            !!m.transfer &&
-              (!!m.transfer.folder || m.transfer.stage !== "completed"),
+            !!m.transfer && m.transfer.stage !== "completed",
           )}
           {m.transfer?.stage === "completed" &&
             isImage(m.transfer) &&

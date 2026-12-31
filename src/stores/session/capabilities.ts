@@ -114,6 +114,12 @@ export function canFolders(peer: Contact) {
     ? !!peer.folders
     : !!(peer.nwt_uid && peer.native_profile && peer.native_info?.folder_port);
 }
+/** Whether a folder can go to this contact, now or from the queue: a uTalk
+ * that announced folders, or a 内网通 with a device ID. */
+export function takesFolders(peer: Contact) {
+  if (peer.seat || peer.changed) return false;
+  return peer.fingerprint ? !!peer.folders : !!peer.nwt_uid;
+}
 export function nativeStatus(peer: Contact) {
   const status = peer.native_info?.status;
   return peer.online && peer.native_profile && status

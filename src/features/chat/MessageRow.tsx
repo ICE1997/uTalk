@@ -155,9 +155,7 @@ function MessageTools({
       >
         <Reply />
       </button>
-      {(!message.transfer ||
-        (!message.transfer.folder &&
-          message.transfer.stage === "completed")) && (
+      {(!message.transfer || message.transfer.stage === "completed") && (
         <button
           aria-label="快捷转发"
           title="转发"
