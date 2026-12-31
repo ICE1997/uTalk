@@ -1,3 +1,4 @@
+import { when } from "@/lib/dateTime";
 import { outboxApi } from "@/api/outbox";
 import { desktopEvents } from "@/api/events";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -177,9 +178,7 @@ export default function Outbox({
                       {describe(person, item)}
                       {item.expires &&
                       ["waiting", "manual", "failed"].includes(item.state)
-                        ? " · " +
-                          new Date(item.expires * 1000).toLocaleString() +
-                          " 到期"
+                        ? " · " + when(item.expires * 1000) + " 到期"
                         : ""}
                     </small>
                   </div>

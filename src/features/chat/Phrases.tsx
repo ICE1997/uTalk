@@ -126,7 +126,7 @@ function PhraseBook({
           </DialogTitle>
           <DialogDescription>
             {!draft
-              ? "在输入框中输入 / 也可查找"
+              ? "输入框键入 / 可快速插入"
               : remove
                 ? "无法恢复"
                 : "分类最多 24 字，正文最多 1000 字"}

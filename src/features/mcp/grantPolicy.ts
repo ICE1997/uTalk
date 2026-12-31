@@ -1,10 +1,11 @@
+import { when } from "@/lib/dateTime";
 import type { Client, Grant } from "@/types/mcp";
 import type { Contact } from "@/types/session";
 import { allowedTools, supportsRule, type Expiry } from "./McpTools";
 import { future } from "./mcpDates";
 
 export function stamp(ms: number) {
-  return new Date(ms).toLocaleString("zh-CN", { hour12: false });
+  return when(ms);
 }
 
 export function expired(c: Client, now: number) {

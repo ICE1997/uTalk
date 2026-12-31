@@ -69,14 +69,7 @@ function summary({ state, native: n }: Report) {
   if (!n.enabled) return "内网通设备发现已关闭";
   if (n.secureOnly) return "仅加密模式已停用原生服务";
   if (n.retrySeconds !== null)
-    return (
-      (n.discovery
-        ? "请检查 UDP 9012 和文件监听端口"
-        : "请检查 UDP 9011 端口占用") +
-      "，约 " +
-      n.retrySeconds +
-      " 秒后重试"
-    );
+    return "端口不可用，约 " + n.retrySeconds + " 秒后重试";
   if (!n.hasTargets) return "请添加定向地址或开启广播发现";
   if (!n.devices) return "尚未发现内网通设备，请检查网卡和发现范围";
   if (!n.sessions) return "已启动发现，原生会话未启用";

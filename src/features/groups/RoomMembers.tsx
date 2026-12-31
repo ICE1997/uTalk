@@ -31,7 +31,7 @@ export function MemberList({
         <Input
           type="search"
           aria-label="搜索群成员"
-          placeholder="搜索昵称或设备编号"
+          placeholder="搜索成员"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />

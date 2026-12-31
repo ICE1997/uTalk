@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { displayName, displayEndpoint } from "@/stores/session";
+import { displayName, clientName } from "@/stores/session";
 import type { useRoomRecipients } from "./roomContacts";
 import { destination } from "@/lib/recipientDelivery";
 
@@ -128,7 +128,7 @@ export function RoomRecipients({
                   <div className="flex-1 min-w-0">
                     <strong className="truncate">{displayName(p)}</strong>
                     <small>
-                      {group(p)} · {displayEndpoint(p)}
+                      {group(p)} · {p.addr.split(":")[0]}
                     </small>
                   </div>
                   <small>
@@ -136,9 +136,7 @@ export function RoomRecipients({
                       ? p.online
                         ? "待发"
                         : "离线"
-                      : p.node
-                        ? "uTalk"
-                        : p.client}
+                      : clientName(p)}
                   </small>
                   <span className="pick-dot">{selected && <Check />}</span>
                 </button>

@@ -137,8 +137,7 @@ function MergeNotice({
           <DialogHeader>
             <DialogTitle>合并内网通会话</DialogTitle>
             <DialogDescription>
-              设备标识由对方上报，先向本人核对。合并后无法拆分，两个地址的 MCP
-              授权将撤销。
+              合并后无法拆分，两个地址的 MCP 授权将撤销。
             </DialogDescription>
           </DialogHeader>
           <div className="move-pair">
@@ -152,7 +151,9 @@ function MergeNotice({
             ))}
             <ArrowRight size={16} />
           </div>
-          <p className="text-sm wrap-anywhere">设备标识 · {dest.nwt_uid}</p>
+          <p className="text-sm wrap-anywhere">
+            向本人核对设备标识 <code>{dest.nwt_uid}</code>
+          </p>
           <p className="text-sm">
             历史、收藏、草稿、待发、备注和免打扰将归入当前会话。
           </p>

@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { Select } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -81,14 +82,13 @@ export function ToolPicker({
     <div>
       <details className="mcp-tools">
         <summary>
+          <ChevronRight aria-hidden />
           工具权限 · {tools ? "自定义" : "默认"} {selected.length}/{totalTools}
         </summary>
         <div className="mcp-tool-content">
+          <p className="mcp-caption">重试群发需保留群聊发送和成员读取</p>
           <p className="mcp-caption">
-            发送和读取群成员需开启对应权限。重试群发需保留群聊发送和成员读取。
-          </p>
-          <p className="mcp-caption">
-            关闭「读取新增消息」「创建本机待办」「订阅事件」任一项会清除待办关键词。
+            关闭读取新增消息、创建待办或订阅事件会清空待办关键词
           </p>
           <div className="mcp-actions">
             <Button
@@ -216,9 +216,9 @@ export function ExpiryEditor({
           )}
         </>
       ) : (
-        <p className="mcp-caption">
-          {value.mode === "permanent" ? "可随时撤销" : "从保存时起计时"}
-        </p>
+        value.mode !== "permanent" && (
+          <p className="mcp-caption">从保存时起计时</p>
+        )
       )}
     </div>
   );

@@ -1,17 +1,84 @@
 [
-  { "stage":"waiting", "outgoing":false, "tab":"attention" },
-  { "stage":"waiting", "outgoing":true, "tab":"active" },
-  { "stage":"waiting", "outgoing":true, "image":true, "ack":true, "tab":"completed" },
-  { "stage":"expired", "outgoing":true, "image":true, "ack":true, "tab":"completed" },
-  { "stage":"cancelled", "outgoing":true, "interrupted":true, "managed":true, "tab":"all" },
-  { "stage":"cancelled", "outgoing":true, "interrupted":true, "tab":"attention" },
-  { "stage":"completed", "outgoing":true, "members":["delivered","sent"], "tab":"completed" },
-  { "stage":"completed", "outgoing":true, "members":["sent","cancelled"], "tab":"all" },
-  { "stage":"completed", "outgoing":true, "members":["rejected","pending"], "tab":"active" },
-  { "stage":"completed", "outgoing":true, "members":["failed","queued"], "tab":"attention" },
-  { "stage":"completed", "outgoing":true, "members":["changed","pending"], "tab":"attention" },
-  { "stage":"failed", "outgoing":true, "members":["interrupted","offline"], "until":4102444800, "tab":"active" },
-  { "stage":"failed", "outgoing":true, "members":["sent","offline"], "until":1, "tab":"attention" },
-  { "stage":"failed", "outgoing":true, "members":["offline","pending"], "until":4102444800, "shared":true, "tab":"attention" },
-  { "stage":"completed", "outgoing":true, "members":[], "tab":"completed" }
+  { "stage": "waiting", "outgoing": false, "tab": "attention" },
+  { "stage": "waiting", "outgoing": true, "tab": "active" },
+  {
+    "stage": "waiting",
+    "outgoing": true,
+    "image": true,
+    "ack": true,
+    "tab": "completed"
+  },
+  {
+    "stage": "expired",
+    "outgoing": true,
+    "image": true,
+    "ack": true,
+    "tab": "completed"
+  },
+  {
+    "stage": "cancelled",
+    "outgoing": true,
+    "interrupted": true,
+    "managed": true,
+    "tab": "all"
+  },
+  {
+    "stage": "cancelled",
+    "outgoing": true,
+    "interrupted": true,
+    "tab": "attention"
+  },
+  {
+    "stage": "completed",
+    "outgoing": true,
+    "members": ["delivered", "sent"],
+    "tab": "completed"
+  },
+  {
+    "stage": "completed",
+    "outgoing": true,
+    "members": ["sent", "cancelled"],
+    "tab": "all"
+  },
+  {
+    "stage": "completed",
+    "outgoing": true,
+    "members": ["rejected", "pending"],
+    "tab": "active"
+  },
+  {
+    "stage": "completed",
+    "outgoing": true,
+    "members": ["failed", "queued"],
+    "tab": "attention"
+  },
+  {
+    "stage": "completed",
+    "outgoing": true,
+    "members": ["changed", "pending"],
+    "tab": "attention"
+  },
+  {
+    "stage": "failed",
+    "outgoing": true,
+    "members": ["interrupted", "offline"],
+    "until": 4102444800,
+    "tab": "active"
+  },
+  {
+    "stage": "failed",
+    "outgoing": true,
+    "members": ["sent", "offline"],
+    "until": 1,
+    "tab": "attention"
+  },
+  {
+    "stage": "failed",
+    "outgoing": true,
+    "members": ["offline", "pending"],
+    "until": 4102444800,
+    "shared": true,
+    "tab": "attention"
+  },
+  { "stage": "completed", "outgoing": true, "members": [], "tab": "completed" }
 ]

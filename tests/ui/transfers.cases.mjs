@@ -582,7 +582,7 @@ test("文件传输四类区分收发、托管中断和已送达图片，筛选�
   await dialog.getByLabel("选择 来件.txt").check();
   await click("批量拒绝");
   await page.getByRole("button", { name: "确认拒绝" }).waitFor();
-  await click("返回");
+  await click("上一步");
   assert.equal(
     await page.evaluate(
       () => window.calls.filter((c) => c.cmd === "cancel_file").length,

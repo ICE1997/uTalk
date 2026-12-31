@@ -112,10 +112,25 @@
     font-size: 0.84rem;
   }
   .mcp-tools summary {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
     font-weight: 600;
     color: var(--accent-ink);
     cursor: pointer;
     padding: 0.62rem 0.75rem;
+    list-style: none;
+  }
+  .mcp-tools summary::-webkit-details-marker {
+    display: none;
+  }
+  .mcp-tools summary svg {
+    width: 0.95rem;
+    height: 0.95rem;
+    transition: transform 0.15s;
+  }
+  .mcp-tools[open] summary svg {
+    transform: rotate(90deg);
   }
   .mcp-tool-content {
     display: grid;

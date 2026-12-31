@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { type Contact } from "@/types/session";
 import {
   charset,
+  clientName,
   displayEndpoint,
   discoveryLabel,
   canText,
@@ -142,7 +143,7 @@ export function ConversationHeader({
                     ? ["内网通", discoveryLabel(contact)]
                         .filter(Boolean)
                         .join(" · ")
-                    : contact.client
+                    : clientName(contact)
                   : "离线"}{" "}
                 ·{" "}
                 {contact.key === "local:echo"

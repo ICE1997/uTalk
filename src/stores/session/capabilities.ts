@@ -82,6 +82,12 @@ export function logPeer(peer: Contact) {
 
 // The address used to key history has a logical IPMsg port even when the
 // network transport is exclusively Classic. Do not present it as a live port.
+/** uTalk devices by name; IPMsg-protocol clients go by 飞鸽, as in settings. */
+export function clientName(peer: Contact) {
+  if (peer.node) return "uTalk";
+  return peer.client === "IPMsg" ? "飞鸽" : peer.client;
+}
+
 export function displayEndpoint(peer: Contact) {
   const ip = peer.addr.split(":")[0];
   if (

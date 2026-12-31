@@ -100,7 +100,7 @@ test("定向地址批量校验、重叠网卡和跨网段提示", async (t) => {
     );
   });
   await click("添加");
-  await page.getByText("多网卡匹配，最长前缀 VPN /26").waitFor();
+  await page.getByText("经 VPN /26").waitFor();
   await page.getByText("同网段 以太网 /24").waitFor();
   await page.getByText("跨网段，请确认双向可达").waitFor();
   await shot("addresses");

@@ -158,7 +158,7 @@ export function GrantEditor({
           />
         </label>
         <label>
-          最近天数
+          可读天数
           <Input
             type="number"
             min={1}
@@ -341,7 +341,6 @@ export function GrantEditor({
           {granted.action && <p>可直接创建待办</p>}
         </div>
       )}
-      <p className="mcp-caption">查询结果可能发送给云端模型</p>
       <div className="mcp-actions">
         <Button
           type="button"

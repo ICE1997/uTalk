@@ -180,7 +180,7 @@ test("个人资料重新连接后仍保留未保存昵称，在线可单独保�
   const modal = page.getByRole("dialog");
   const nick = modal.getByLabel("显示昵称");
   await click("设置");
-  await click("断开连接");
+  await click("断开后修改");
   await nick.fill("新昵称");
   await click("网络与连接");
   await modal.getByRole("button", { name: "开始发现" }).click();
@@ -195,7 +195,7 @@ test("个人资料重新连接后仍保留未保存昵称，在线可单独保�
     await page.evaluate(() => localStorage.getItem("utalk.nick")),
     null,
   );
-  await modal.getByRole("button", { name: "断开连接" }).click();
+  await modal.getByRole("button", { name: "断开后修改" }).click();
   await modal
     .getByRole("textbox", { name: "显示昵称", disabled: false })
     .waitFor();
@@ -227,7 +227,7 @@ test("昵称默认跟随设备名称，保留自定义值，恢复默认后自�
   await click("设置");
   assert.equal(await nick.inputValue(), "DESKTOP-UT01");
   assert(await nick.isDisabled());
-  await click("断开连接");
+  await click("断开后修改");
   await nick.fill("前台小吴");
   await dialog.getByLabel("我的部门").fill("行政部");
   await dialog.getByLabel("个性签名").fill("接待来访");
@@ -250,7 +250,7 @@ test("昵称默认跟随设备名称，保留自定义值，恢复默认后自�
   await page.reload({ waitUntil: "networkidle" });
   assert.equal(await sentName(), "前台小吴");
   await click("设置");
-  await click("断开连接");
+  await click("断开后修改");
   await dialog
     .getByRole("textbox", { name: "显示昵称", disabled: false })
     .waitFor();

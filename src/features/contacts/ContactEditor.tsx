@@ -1,3 +1,4 @@
+import { when } from "@/lib/dateTime";
 import { contactApi } from "@/api/contacts";
 import { useShallow } from "zustand/react/shallow";
 import { memo, useState, type ReactNode } from "react";
@@ -215,11 +216,7 @@ export function ContactEditor({
               {!person.online && !!person.lastSeen && (
                 <>
                   <dt>最近在线</dt>
-                  <dd>
-                    {new Date(person.lastSeen).toLocaleString("zh-CN", {
-                      hour12: false,
-                    })}
-                  </dd>
+                  <dd>{when(person.lastSeen)}</dd>
                 </>
               )}
               <dt>

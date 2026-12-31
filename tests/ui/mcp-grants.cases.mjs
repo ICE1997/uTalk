@@ -213,9 +213,9 @@ test("MCP 管理按需加载、单独授权会话、配置只可复制一次、�
   await search.fill("LQ 设计 pc-a");
   await modal.getByRole("checkbox", { name: /林清/ }).check();
   await search.fill("");
-  await modal.getByLabel("最近天数").fill("91");
+  await modal.getByLabel("可读天数").fill("91");
   assert.ok(await submit.isDisabled());
-  await modal.getByLabel("最近天数").fill("30");
+  await modal.getByLabel("可读天数").fill("30");
   await shot("mcp-add");
   await submit.click();
   await modal.getByText(/含访问密钥，只能复制一种格式/).waitFor();

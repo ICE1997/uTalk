@@ -1,3 +1,4 @@
+import { when } from "@/lib/dateTime";
 import { groupApi, type RoomTask } from "@/api/groups";
 import { desktopEvents } from "@/api/events";
 import { useEffect, useState } from "react";
@@ -91,9 +92,7 @@ function RoomTextControls({
               {r.status === "failed"
                 ? "未确认 · 仅手动重试"
                 : r.auto_until > now
-                  ? "等待上线 · " +
-                    new Date(r.auto_until).toLocaleString() +
-                    " 前自动补发"
+                  ? "等待上线 · " + when(r.auto_until) + " 前自动补发"
                   : r.auto_until
                     ? "自动补发已到期"
                     : "离线 · 仅手动补发"}

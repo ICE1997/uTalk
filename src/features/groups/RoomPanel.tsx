@@ -101,8 +101,7 @@ export function RoomPanel({ seat, close }: { seat: Seat; close: () => void }) {
                   {m.id === me ? "（我）" : ""}
                 </strong>
                 <small>
-                  {m.id === room.owner ? "群主" : m.joined ? "成员" : "待加入"}{" "}
-                  · {m.id.slice(-6)}
+                  {m.id === room.owner ? "群主" : m.joined ? "成员" : "待加入"}
                 </small>
               </div>
               <small>{isOnline(m.id) ? "在线" : "离线"}</small>

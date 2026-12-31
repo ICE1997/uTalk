@@ -38,6 +38,7 @@ test("签名单聊切到离线保留完整引用正文，超限时阻止提交�
   await edit.press("Enter");
   assert.equal(await edit.innerText(), full + "末");
   await edit.fill(full);
+  await page.getByText(/离线文字最多 4096/).waitFor({ state: "detached" });
   await click("发送");
   await page.locator(".queued-line").waitFor();
   assert.deepEqual(

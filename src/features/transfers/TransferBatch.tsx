@@ -207,7 +207,7 @@ export function TransferBatch({
                 disabled={busy}
                 onClick={() => review(null)}
               >
-                返回
+                上一步
               </Button>
               <Button
                 variant={

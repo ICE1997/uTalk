@@ -1,3 +1,4 @@
+import { when } from "@/lib/dateTime";
 import { memo } from "react";
 import { flattenFaces } from "@/lib/faces";
 import { preview } from "@/lib/transcript";
@@ -8,6 +9,7 @@ import type { Draft } from "@/stores/drafts";
 import type { Contact, Tab } from "@/types/session";
 import {
   canText,
+  clientName,
   discoveryLabel,
   displayName,
   nativeStatus,
@@ -97,12 +99,7 @@ export const ContactSummary = memo(function ContactSummary({
             <Star className="star-icon" aria-label="已收藏" />
           )}
           {tab === "contacts" && !p.online && !!p.lastSeen && (
-            <time
-              className="seen-at"
-              title={
-                "最近在线 · " + new Date(p.lastSeen).toLocaleString("zh-CN")
-              }
-            >
+            <time className="seen-at" title={"最近在线 · " + when(p.lastSeen)}>
               {stamp(p.lastSeen, today)}
             </time>
           )}
@@ -141,7 +138,7 @@ export const ContactSummary = memo(function ContactSummary({
             (p.online
               ? p.discovery_only || p.native_chat
                 ? discoveryLabel(p) || "内网通"
-                : p.client
+                : clientName(p)
               : "离线") +
             " · " +
             p.addr.split(":")[0]

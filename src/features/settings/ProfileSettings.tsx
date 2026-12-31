@@ -247,7 +247,7 @@ export function ProfileSettings({
                     void disconnect();
                   }}
                 >
-                  断开连接
+                  断开后修改
                 </Button>
               )}
             </div>

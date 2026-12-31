@@ -1,3 +1,4 @@
+import { when } from "@/lib/dateTime";
 import { HistoryDate } from "@/features/history/HistoryDate";
 import { QueuedMessage, type Item } from "./QueuedTexts";
 import { windowHistory } from "@/lib/historyWindow";
@@ -298,12 +299,7 @@ export function MessageHistory({
                     {contact.addr.split(":")[0]}
                   </p>
                   {!contact.online && !!contact.lastSeen && (
-                    <small>
-                      最近在线 ·{" "}
-                      {new Date(contact.lastSeen).toLocaleString("zh-CN", {
-                        hour12: false,
-                      })}
-                    </small>
+                    <small>最近在线 · {when(contact.lastSeen)}</small>
                   )}
                   {contact.online && !contact.native_profile && (
                     <small>未收到名片，检查 UDP 9012</small>

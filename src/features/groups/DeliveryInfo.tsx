@@ -1,3 +1,4 @@
+import { when } from "@/lib/dateTime";
 import { transferApi } from "@/api/transfers";
 import { useState } from "react";
 import { MessageRetries } from "./RoomTextTasks";
@@ -121,7 +122,7 @@ export function DeliveryInfo({
               {!m.transfer
                 ? "可向离线或未确认的成员补发"
                 : until * 1000 > Date.now()
-                  ? "自动补发至 " + new Date(until * 1000).toLocaleString()
+                  ? "自动补发至 " + when(until * 1000)
                   : until
                     ? "自动补发已过期"
                     : "离线成员不补发"}

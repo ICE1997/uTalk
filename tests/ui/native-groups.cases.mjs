@@ -346,7 +346,7 @@ test("仅内网通原生模式显示实际服务端口，可建原生群且保�
   assert.ok(await radio("仅内网通").isChecked());
   const { nwt, nativeOnly } = await savedNetworkPrefs(page);
   assert.deepEqual([nwt, nativeOnly], [true, true]);
-  await modal.getByText(/消息不加密，停用飞鸽/).waitFor();
+  await modal.getByText(/不加密，停用 uTalk 和飞鸽/).waitFor();
   await shot("native-mode");
   await modal.getByRole("button", { name: "开始发现" }).click();
   await modal

@@ -46,7 +46,7 @@ test("清理过期记录只删除保留期之前的消息", async (t) => {
   const { page, click } = await screen(t);
   await page.evaluate(() => window.ageMessage("b", 5, 30));
   await click("设置");
-  await click("断开连接");
+  await click("断开后修改");
   await page
     .getByRole("textbox", { name: "显示昵称", disabled: false })
     .waitFor();

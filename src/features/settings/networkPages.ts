@@ -20,7 +20,7 @@ export const protocols = [
   },
   {
     label: "仅内网通",
-    description: "消息不加密，停用飞鸽和 uTalk 加密聊天、群",
+    description: "不加密，停用 uTalk 和飞鸽",
     nativeOnly: true,
     nwt: true,
   },

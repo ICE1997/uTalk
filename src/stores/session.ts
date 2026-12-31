@@ -18,6 +18,7 @@ export {
   peerInfo,
   displayName,
   displayEndpoint,
+  clientName,
   canText,
   canFiles,
   canFolders,

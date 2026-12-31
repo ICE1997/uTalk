@@ -29,7 +29,7 @@ test("单聊断线重连不重建编辑器，保留焦点、选区、附件和�
   await page.evaluate(() => window.peerOnline());
   await page
     .locator(".peer-security")
-    .getByText(/^IPMsg/)
+    .getByText(/^uTalk/)
     .waitFor();
   assert.deepEqual(await selection(), before);
   await page.keyboard.insertText("新的");

@@ -52,9 +52,7 @@ export function ClientConfig({
       <div className="mcp-ready">
         <KeyRound size={20} />
         <b>{name} 的配置已生成</b>
-        <p>
-          含访问密钥，只能复制一种格式，离开后需重置密钥才能再取。勿提交到代码仓库或发给聊天助手。
-        </p>
+        <p>含访问密钥，只能复制一种格式，离开后无法再取。勿外传。</p>
       </div>
       <p className="mcp-caption">
         Codex：粘贴到 <code>~/.codex/config.toml</code>，已有同名段时替换。

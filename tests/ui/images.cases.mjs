@@ -259,7 +259,23 @@ test("会话增强：连续按方向键看图，双向旋转，切换时复位�
   await page.keyboard.press("Shift+r");
   assert.doesNotMatch(await heading.innerText(), /°/);
   await page.setViewportSize({ width: 390, height: 680 });
-  await click("逆时针旋转");
+  // Narrow: one row, without 1:1 and counter-clockwise (keys still work).
+  const tools = frame.locator(".picture-tools");
+  const rows = await tools.evaluate(
+    (el) =>
+      new Set(
+        [...el.children]
+          .filter((c) => getComputedStyle(c).display !== "none")
+          .map((c) => {
+            const r = c.getBoundingClientRect();
+            return Math.round((r.top + r.bottom) / 2);
+          }),
+      ).size,
+  );
+  assert.equal(rows, 1);
+  await click("旋转");
+  await click("旋转");
+  await click("旋转");
   await heading.getByText(/270°/).waitFor();
   await shot("chat-images");
   assert.ok(await frame.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));

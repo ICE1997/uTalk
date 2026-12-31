@@ -79,7 +79,7 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
   await click("解锁");
   await edit.waitFor();
   await click("设置");
-  await click("断开连接");
+  await click("断开后修改");
   await page
     .getByRole("textbox", { name: "显示昵称", disabled: false })
     .waitFor();
@@ -100,7 +100,7 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
 test("还原后刷新个人标记，已到期的提醒只在列表显示", async (t) => {
   const { page, click } = await screen(t);
   await click("设置");
-  await click("断开连接");
+  await click("断开后修改");
   await page
     .getByRole("textbox", { name: "显示昵称", disabled: false })
     .waitFor();
@@ -146,7 +146,7 @@ test("还原后刷新个人标记，已到期的提醒只在列表显示", async
 test("备份、保护副本和恢复进度分开显示，失败后可重新操作", async (t) => {
   const { page, click } = await screen(t);
   await click("设置");
-  await click("断开连接");
+  await click("断开后修改");
   await page
     .getByRole("textbox", { name: "显示昵称", disabled: false })
     .waitFor();

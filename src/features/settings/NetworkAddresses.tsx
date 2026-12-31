@@ -53,12 +53,7 @@ function subnetHint(addr: string, adapters: Adapter[], selected: string) {
       ? "目标匹配其他网卡，请检查所选网卡"
       : "跨网段，请确认双向可达";
   const overlap = !selected && matches.some((a) => a.id !== match.id);
-  return (
-    (overlap ? "多网卡匹配，最长前缀 " : "同网段 ") +
-    match.name +
-    " /" +
-    match.prefix
-  );
+  return (overlap ? "经 " : "同网段 ") + match.name + " /" + match.prefix;
 }
 
 export function NetworkAddresses({

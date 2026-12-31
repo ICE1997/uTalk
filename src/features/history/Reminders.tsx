@@ -1,3 +1,4 @@
+import { when } from "@/lib/dateTime";
 import { desktopEvents } from "@/api/events";
 import { useEffect, useState } from "react";
 import { Bell, Pin, PinOff, Check, X } from "lucide-react";
@@ -90,9 +91,7 @@ export function Schedule({
         <DialogHeader>
           <DialogTitle>稍后提醒</DialogTitle>
           <DialogDescription>
-            {due
-              ? "将于 " + new Date(due).toLocaleString() + " 提醒"
-              : "仅提醒自己"}
+            {due ? "将于 " + when(due) + " 提醒" : "仅提醒自己"}
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-wrap gap-2">
@@ -240,7 +239,9 @@ export function Reminders({ onJump }: { onJump: () => void }) {
               <DialogTitle>
                 消息提醒{reminders.some((r) => r.action) ? "与待办" : ""}
               </DialogTitle>
-              <DialogDescription>点击定位原消息</DialogDescription>
+              <DialogDescription className="sr-only">
+                点击定位原消息
+              </DialogDescription>
             </DialogHeader>
             <div className="phrase-list">
               {reminders.map((r) => (
@@ -249,10 +250,8 @@ export function Reminders({ onJump }: { onJump: () => void }) {
                     <small>
                       {r.action ? "待办 · " : ""}
                       {r.notified ? "已到期 · " : ""}
-                      {r.due
-                        ? new Date(r.due).toLocaleString()
-                        : "无截止时间"}{" "}
-                      · {peers[r.key] ? displayName(peers[r.key]) : "本地会话"}
+                      {r.due ? when(r.due) : "无截止时间"} ·{" "}
+                      {peers[r.key] ? displayName(peers[r.key]) : "本地会话"}
                     </small>
                     {r.action && <b className="wrap-anywhere">{r.action}</b>}
                     <span>{r.excerpt || "[附件]"}</span>
