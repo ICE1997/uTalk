@@ -53,6 +53,7 @@ fn peer(port: u16) -> Peer {
         replies: false,
         folders: false,
         resume: false,
+        reverse: false,
         node: None,
         fingerprint: None,
         changed: false,

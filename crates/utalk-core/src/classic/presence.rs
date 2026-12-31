@@ -154,6 +154,7 @@ impl Engine {
         peer.replies = false;
         peer.folders = false;
         peer.resume = false;
+        peer.reverse = false;
         peer.user.clear();
         peer.host.clear();
         self.terminate_legacy(|t| t.addr == addr, Stage::Cancelled);

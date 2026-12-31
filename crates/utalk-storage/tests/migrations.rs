@@ -48,6 +48,7 @@ fn direct_peer() -> Peer {
         replies: false,
         folders: false,
         resume: false,
+        reverse: false,
         node: None,
         fingerprint: None,
         changed: false,

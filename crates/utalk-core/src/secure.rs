@@ -357,6 +357,12 @@ impl Engine {
                     self.serve(link, p);
                     return;
                 }
+                if let Body::Reverse { ticket, .. } = p.body {
+                    if let Link::Secure(channel) = link {
+                        self.dialed_back(channel, &p.user, &p.host, ticket);
+                    }
+                    return;
+                }
                 let Link::Secure(mut channel) = link else {
                     return;
                 };

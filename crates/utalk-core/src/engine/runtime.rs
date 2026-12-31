@@ -80,7 +80,7 @@ impl Engine {
                 result = read_udp(native_socket, &mut native_buf, None) => {
                     self.native_datagram(result, &native_buf).await;
                 }
-                result = read_udp(self.socket.as_ref(), &mut buf, retry_at) => {
+                result = read_udp(self.socket.as_deref(), &mut buf, retry_at) => {
                     retry_at = self.ipmsg_datagram(result, &buf).await;
                 }
                 _ = ticker.tick() => self.maintain(&mut next_refresh, &mut next_cleanup).await,
@@ -162,7 +162,7 @@ impl Engine {
         }
         self.messaging
             .receipts
-            .poll(now, self.socket.as_ref(), &self.diagnostics, &self.emit)
+            .poll(now, self.socket.as_deref(), &self.diagnostics, &self.emit)
             .await;
         if Instant::now() >= *next_refresh {
             *next_refresh = Instant::now() + REFRESH;

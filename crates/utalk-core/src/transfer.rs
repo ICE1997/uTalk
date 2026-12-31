@@ -26,6 +26,7 @@ pub(crate) mod reverse;
 #[cfg(test)]
 mod reverse_tests;
 mod scheduler;
+pub(crate) mod secure_reverse;
 mod share;
 mod source;
 mod upload;

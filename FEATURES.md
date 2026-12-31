@@ -83,7 +83,7 @@
 | 编号 | 状态 | 入口、能力与边界 | 证据 |
 | --- | --- | --- | --- |
 | F01 | 已实现 | 图片支持预览、缩放、旋转、切换、复制和另存。内网通原生单聊及群聊可合并连续图文。兼容端可能收到独立邀请。自动接收图片与普通附件接收分开控制 | [查看器](src/components/shared/ImagePreview.tsx) · [图片用例](tests/ui/images.cases.mjs) |
-| F02 | 已实现 | 文件选择、拖入、目录预览、接收目录、同名处理、拒绝、暂停、继续、取消、另存与定位。邀请发出后仍需对方接收 | [桌面文件](src-tauri/src/files.rs) · [传输操作](src/features/transfers/Transfers.tsx) |
+| F02 | 已实现 | 文件选择、拖入、目录预览、接收目录、同名处理、拒绝、暂停、继续、取消、另存与定位。邀请发出后仍需对方接收。连不上发送方时，内网通和双方都支持 `reverse/1` 的 uTalk 改由发送方回连 | [桌面文件](src-tauri/src/files.rs) · [传输操作](src/features/transfers/Transfers.tsx) |
 | F03 | 部分 | 支持具备相应能力的 uTalk 单聊、内网通原生单聊和原生群文件夹。含嵌套目录、空子目录和零字节文件，整批目录需有非空文件。群发和转发可发给能接收文件夹的 uTalk 和内网通联系人。uTalk 群、MCP 不支持文件夹 | [文件夹](crates/utalk-core/src/folders.rs) · [用例](tests/ui/folders.cases.mjs) |
 | F04 | 部分 | 单聊中断后保留部分内容，重新邀请时选择原目录并校验。待发附件失联后可在有效期内再邀请两次。主动取消、强退、断电不保证保存断点。普通 IPMsg、内嵌图片无此自动续传 | [续传](crates/utalk-core/src/resume.rs) · [待发附件](crates/utalk-storage/src/outbox/attachments.rs) |
 | F05 | 部分 | 原生群卡可按成员重试。兼容的经典版群可选「可靠传输」逐人发送单聊邀请，按需自动补发。含 uTalk 成员的互通群走群卡片。两条路径的续传能力见下表 | [群附件](crates/utalk-core/src/transfer/durable.rs) · [持久任务](crates/utalk-storage/src/group_jobs.rs) |

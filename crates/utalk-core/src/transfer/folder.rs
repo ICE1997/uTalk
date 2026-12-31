@@ -3,7 +3,7 @@
 use super::{CheckedOffer, FOLDER_MARKER, Job, Stage, Transfer, classic};
 use crate::{
     Addr, Body, Charset, ClassicRoute, Direct, Engine, Error, Event, Folder, Handle, Peer, Result,
-    Route, resume, secure,
+    Route, resume,
 };
 use crate::{classic::folders as wire, nwt_codec as codec, secure::Link};
 use std::{io, net::SocketAddr, path::PathBuf, time::Duration};
@@ -359,21 +359,22 @@ impl Engine {
             } else {
                 count
             };
+            let file = a.item.file.id;
             let (_, req) = self.packet(
                 &Body::GetFile {
                     packet,
-                    file: a.item.file.id,
+                    file,
                     offset: 0,
                 },
                 Charset::Utf8,
             )?;
+            let fallback = self.secure_fallback(addr, packet, file);
             let bind = *self.cfg.bind.ip();
             self.enqueue(uid.clone(), async move {
                 let result = async {
-                    let stream = secure::connect(bind, addr).await?;
                     let ch = tokio::time::timeout(
                         Duration::from_secs(30),
-                        secure::Channel::request(stream, &identity, &key, &req),
+                        super::secure_reverse::pull(bind, addr, &identity, &key, &req, fallback),
                     )
                     .await??;
                     wire::download(

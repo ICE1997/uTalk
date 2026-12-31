@@ -34,6 +34,10 @@ export type Peer = {
   replies: boolean;
   folders: boolean;
   resume: boolean;
+  /**
+   * Asks us to dial back when it cannot reach our port (uTalk only).
+   */
+  reverse: boolean;
   node: string | null;
   fingerprint: string | null;
   changed: boolean;

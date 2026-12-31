@@ -30,7 +30,7 @@ impl Engine {
         Ok((id, bytes))
     }
     pub(crate) fn ipmsg(&self) -> Result<&UdpSocket> {
-        self.socket.as_ref().ok_or(Error::Inactive)
+        self.socket.as_deref().ok_or(Error::Inactive)
     }
     pub(crate) async fn announce(&mut self, body: Body) -> Result<()> {
         if matches!(

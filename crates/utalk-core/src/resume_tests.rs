@@ -70,6 +70,7 @@ async fn resume_secure_file_checks_the_remote_prefix() {
                 &meta,
                 counter.clone(),
                 Some((local.clone(), key.clone())),
+                None,
             );
             let ((), result) = tokio::join!(server, recv);
             if attempt == 0 {

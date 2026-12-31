@@ -21,6 +21,11 @@ impl Active {
             && self.item.file.id == file
             && offset < self.item.file.size
     }
+
+    /// Still waiting for `remote` to pull `packet`/`file` from the start.
+    pub(super) fn waits_for_pull(&self, remote: Ipv4Addr, packet: u64, file: u32) -> bool {
+        self.matches_pull(remote, packet, file, 0)
+    }
 }
 
 impl Engine {
@@ -68,12 +73,16 @@ impl Engine {
                 )
                 .map_err(io::Error::other)
         };
+        let fallback = match route {
+            Some(_) => self.secure_fallback(addr, packet, file),
+            None => None,
+        };
         self.pool.active.get_mut(&uid).unwrap().save_as = name;
         let bind = *self.cfg.bind.ip();
         self.enqueue(uid.clone(), async move {
             Job::Done(
                 uid,
-                streams::download(bind, addr, request, &dir, &meta, count, route)
+                streams::download(bind, addr, request, &dir, &meta, count, route, fallback)
                     .await
                     .map(Some),
             )

@@ -13,6 +13,11 @@
 //! dial the sender's folder reverse port, send that hello and read the
 //! sender's usual folder hello.
 //!
+//! uTalk peers that announce `reverse/1` use the same tickets for their
+//! pulls. The request travels as a UDP `Body::Reverse`, the dial-back is a
+//! secure connection whose first message repeats it, so `S` is the opened
+//! channel there. See `transfer::secure_reverse`.
+//!
 //! Every ticket is bound to the IP it was issued for.
 use crate::{Addr, Signal, diagnostics::History, secure};
 use std::io;
@@ -55,25 +60,43 @@ pub(crate) enum Key {
     Folder(String),
 }
 
-#[derive(Default)]
-struct Pending {
+struct Pending<S> {
     next: u64,
-    tickets: HashMap<Key, (Ipv4Addr, oneshot::Sender<TcpStream>)>,
+    tickets: HashMap<Key, (Ipv4Addr, oneshot::Sender<S>)>,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct Reverse {
-    pending: Arc<Mutex<Pending>>,
+/// Tickets and dial slots for one kind of stream `S`.
+pub(crate) struct Reverse<S = TcpStream> {
+    pending: Arc<Mutex<Pending<S>>>,
     dials: Arc<AtomicUsize>,
+}
+impl<S> Default for Reverse<S> {
+    fn default() -> Self {
+        Self {
+            pending: Arc::new(Mutex::new(Pending {
+                next: 0,
+                tickets: HashMap::new(),
+            })),
+            dials: Default::default(),
+        }
+    }
+}
+impl<S> Clone for Reverse<S> {
+    fn clone(&self) -> Self {
+        Self {
+            pending: self.pending.clone(),
+            dials: self.dials.clone(),
+        }
+    }
 }
 
 /// Our side of one 1019 or 1020. Dropping it withdraws the key.
-pub(crate) struct Ticket {
+pub(crate) struct Ticket<S = TcpStream> {
     pub key: Key,
-    pub stream: oneshot::Receiver<TcpStream>,
-    pending: Arc<Mutex<Pending>>,
+    pub stream: oneshot::Receiver<S>,
+    pending: Arc<Mutex<Pending<S>>>,
 }
-impl Drop for Ticket {
+impl<S> Drop for Ticket<S> {
     fn drop(&mut self) {
         lock(&self.pending).tickets.remove(&self.key);
     }
@@ -87,14 +110,14 @@ impl Drop for Dial {
     }
 }
 
-fn lock(m: &Mutex<Pending>) -> std::sync::MutexGuard<'_, Pending> {
+fn lock<S>(m: &Mutex<Pending<S>>) -> std::sync::MutexGuard<'_, Pending<S>> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-impl Reverse {
+impl<S> Reverse<S> {
     /// A fresh file task number for `ip`. 内网通 uses a counter. Start from
     /// a random point so a restarted process does not reuse recent numbers.
-    pub(crate) fn ticket(&self, ip: Ipv4Addr) -> Option<Ticket> {
+    pub(crate) fn ticket(&self, ip: Ipv4Addr) -> Option<Ticket<S>> {
         let mut p = lock(&self.pending);
         if p.next == 0 {
             p.next = (uuid::Uuid::new_v4().as_u128() as u64 >> 34).max(1);
@@ -106,11 +129,11 @@ impl Reverse {
     }
 
     /// A ticket for the folder `task` sent to `ip`. One at a time per task.
-    pub(crate) fn folder_ticket(&self, ip: Ipv4Addr, task: &str) -> Option<Ticket> {
+    pub(crate) fn folder_ticket(&self, ip: Ipv4Addr, task: &str) -> Option<Ticket<S>> {
         self.issue(Key::Folder(task.to_owned()), ip)
     }
 
-    fn issue(&self, key: Key, ip: Ipv4Addr) -> Option<Ticket> {
+    fn issue(&self, key: Key, ip: Ipv4Addr) -> Option<Ticket<S>> {
         let mut p = lock(&self.pending);
         if p.tickets.len() >= LIMIT || p.tickets.contains_key(&key) {
             return None;
@@ -131,7 +154,7 @@ impl Reverse {
 
     /// Hand a dialed-back stream to its ticket. Only the IP the ticket was
     /// issued for can claim it, and only once.
-    pub(crate) fn deliver(&self, key: &Key, ip: Ipv4Addr, stream: TcpStream) -> bool {
+    pub(crate) fn deliver(&self, key: &Key, ip: Ipv4Addr, stream: S) -> bool {
         let mut p = lock(&self.pending);
         if !p.tickets.get(key).is_some_and(|(i, _)| *i == ip) {
             return false;
@@ -151,8 +174,8 @@ impl Reverse {
 }
 
 /// What a connecting side needs to ask its peer to dial back.
-pub(crate) struct Fallback {
-    pub reverse: Reverse,
+pub(crate) struct Fallback<S = TcpStream> {
+    pub reverse: Reverse<S>,
     pub ip: Ipv4Addr,
     /// The folder TASK_ID, or None for a file pull with a fresh number.
     pub folder: Option<String>,
@@ -160,9 +183,9 @@ pub(crate) struct Fallback {
     pub ask: Box<dyn FnOnce(&Key) -> bool + Send>,
     pub diagnostics: History,
 }
-impl Fallback {
+impl<S> Fallback<S> {
     /// Take a ticket and queue the request. None if either fails.
-    fn request(self) -> Option<(Ticket, History)> {
+    fn request(self) -> Option<(Ticket<S>, History)> {
         let ticket = match &self.folder {
             Some(task) => self.reverse.folder_ticket(self.ip, task),
             None => self.reverse.ticket(self.ip),
@@ -191,10 +214,12 @@ pub(crate) async fn connect(
     race(secure::connect(bind, addr), fallback).await
 }
 
-async fn race(
-    direct: impl Future<Output = io::Result<TcpStream>>,
-    fallback: Fallback,
-) -> io::Result<TcpStream> {
+/// [`connect`] for any stream: `direct` is the connect attempt and the
+/// ticket yields what the peer's dial-back delivers.
+pub(crate) async fn race<S>(
+    direct: impl Future<Output = io::Result<S>>,
+    fallback: Fallback<S>,
+) -> io::Result<S> {
     let direct = async {
         timeout(DIRECT, direct)
             .await
@@ -265,7 +290,7 @@ mod tests {
 
     #[tokio::test]
     async fn tickets_are_bound_to_one_ip_and_used_once() {
-        let r = Reverse::default();
+        let r: Reverse = Reverse::default();
         let ip = Ipv4Addr::new(192, 0, 2, 7);
         let other = Ipv4Addr::new(192, 0, 2, 8);
         let mut a = r.ticket(ip).unwrap();
@@ -295,7 +320,7 @@ mod tests {
 
     #[test]
     fn pending_tickets_and_dials_are_capped() {
-        let r = Reverse::default();
+        let r: Reverse = Reverse::default();
         let ip = Ipv4Addr::new(192, 0, 2, 7);
         let held: Vec<_> = (0..LIMIT).map(|_| r.ticket(ip).unwrap()).collect();
         assert!(r.ticket(ip).is_none());
@@ -331,7 +356,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_quick_direct_connect_never_asks() {
         let stream = pair().await;
-        let r = Reverse::default();
+        let r: Reverse = Reverse::default();
         let (fallback, mut asked) = asking(&r, Ipv4Addr::LOCALHOST);
         let direct = async {
             sleep(Duration::from_millis(900)).await;
@@ -346,7 +371,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_silent_drop_asks_at_the_hedge_and_the_dial_back_wins() {
         let back = pair().await;
-        let r = Reverse::default();
+        let r: Reverse = Reverse::default();
         let ip = Ipv4Addr::LOCALHOST;
         let (mut fallback, asked) = asking(&r, ip);
         let history = History::default();
@@ -370,7 +395,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_late_direct_connect_still_wins() {
         let stream = pair().await;
-        let r = Reverse::default();
+        let r: Reverse = Reverse::default();
         let ip = Ipv4Addr::LOCALHOST;
         let (mut fallback, asked) = asking(&r, ip);
         let history = History::default();
@@ -392,7 +417,7 @@ mod tests {
     // A refusal asks at once and, with no dial-back, keeps the refusal.
     #[tokio::test(start_paused = true)]
     async fn a_refusal_asks_at_once_and_reports_the_refusal() {
-        let r = Reverse::default();
+        let r: Reverse = Reverse::default();
         let (fallback, asked) = asking(&r, Ipv4Addr::LOCALHOST);
         let start = Instant::now();
         let direct = async { Err(io::ErrorKind::ConnectionRefused.into()) };
@@ -405,7 +430,7 @@ mod tests {
     // Nothing answers: bounded by the longer of the two attempts.
     #[tokio::test(start_paused = true)]
     async fn nothing_answering_is_bounded() {
-        let r = Reverse::default();
+        let r: Reverse = Reverse::default();
         let (fallback, _asked) = asking(&r, Ipv4Addr::LOCALHOST);
         let start = Instant::now();
         let error = race(std::future::pending(), fallback).await.unwrap_err();

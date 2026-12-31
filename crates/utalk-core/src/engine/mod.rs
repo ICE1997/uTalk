@@ -37,7 +37,8 @@ pub(crate) struct Engine {
     pub(crate) security: Security,
     pub(crate) pool: transfer::Pool,
     pub(crate) diagnostics: diagnostics::History,
-    pub(crate) socket: Option<UdpSocket>,
+    /// Shared with the tasks that ask a uTalk sender to dial back.
+    pub(crate) socket: Option<Arc<UdpSocket>>,
     pub(crate) faulty: Arc<AtomicBool>,
     pub(crate) codec: Arc<dyn Codec>,
     pub(crate) cfg: Config,

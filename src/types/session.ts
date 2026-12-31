@@ -58,6 +58,7 @@ type DefaultedPeerField =
   | "replies"
   | "folders"
   | "resume"
+  | "reverse"
   | "node"
   | "fingerprint"
   | "changed";

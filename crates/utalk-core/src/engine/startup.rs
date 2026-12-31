@@ -360,7 +360,7 @@ pub(crate) async fn launch(
         diagnostics: Default::default(),
         faulty: faulty.clone(),
         pool,
-        socket,
+        socket: socket.map(Arc::new),
         codec: codec.into(),
         cfg,
         emit: Box::new(emit),

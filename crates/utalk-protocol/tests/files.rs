@@ -130,3 +130,56 @@ fn nwt_per_file_rejection_has_two_hex_fields() {
         assert!(codec.decode(invalid).is_err())
     }
 }
+
+#[test]
+fn reverse_requests_are_utalk_only_and_announced_with_secure_transfers() {
+    let codec = codec();
+    let request = Body::Reverse {
+        packet: 31,
+        file: 17,
+        ticket: 0xbeef,
+    };
+    let bytes = codec.encode(3, &request, Charset::Utf8).unwrap();
+    assert_eq!(bytes, b"1:3:a:b:8388855:UTV1:1f:11:beef:\0");
+    assert_eq!(codec.decode(&bytes).unwrap().body, request);
+    // 内网通's tag, another flag set or a zero ticket: not ours.
+    for bad in [
+        &b"1@shiyeline:3:a:b:8388855:UTV1:1f:11:beef:\0"[..],
+        b"1:3:a:b:8389111:UTV1:1f:11:beef:\0",
+        b"1:3:a:b:8388855:UTV1:1f:11:0:\0",
+        b"1:3:a:b:8388855:1f:11:beef:\0",
+    ] {
+        assert!(
+            codec.decode(bad).is_err(),
+            "{}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+    let zero = Body::Reverse {
+        packet: 1,
+        file: 1,
+        ticket: 0,
+    };
+    assert!(codec.encode(3, &zero, Charset::Utf8).is_err());
+
+    // Only a secure presence that offers transfers announces it.
+    let online = Body::Online {
+        kind: Presence::Entry,
+        nick: "a".into(),
+        group: String::new(),
+    };
+    let secure = codec.clone().with_key([7; 32]);
+    let peer = codec
+        .decode(&secure.encode(1, &online, Charset::Utf8).unwrap())
+        .unwrap();
+    assert!(peer.reverse && peer.resume && peer.folders);
+    let plain = codec
+        .decode(&codec.encode(1, &online, Charset::Utf8).unwrap())
+        .unwrap();
+    assert!(!plain.reverse);
+    let quiet = IpMsg::new("a", "b").unwrap().with_key([7; 32]);
+    let quiet = codec
+        .decode(&quiet.encode(1, &online, Charset::Utf8).unwrap())
+        .unwrap();
+    assert!(!quiet.reverse);
+}

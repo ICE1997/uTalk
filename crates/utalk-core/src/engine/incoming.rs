@@ -32,6 +32,12 @@ impl Engine {
             }
             Body::Online { .. } => self.introduction(addr, p).await?,
             Body::GetFile { .. } => {}
+            Body::Reverse {
+                packet,
+                file,
+                ticket,
+            } if !authenticated => self.dial_back(addr, &p.user, &p.host, packet, file, ticket),
+            Body::Reverse { .. } => {}
             Body::RejectFile { packet, file } => {
                 if self.peers.get(&addr).is_some_and(|(peer, _)| {
                     peer.client == Client::Nwt && peer.user == p.user && peer.host == p.host
@@ -106,6 +112,7 @@ impl Engine {
             replies: p.replies,
             folders: self.security.identity.is_some() && p.folders,
             resume: self.security.identity.is_some() && p.resume,
+            reverse: self.security.identity.is_some() && p.reverse,
             node: p.node,
             fingerprint: if self.security.identity.is_some() {
                 p.fingerprint
@@ -166,6 +173,7 @@ impl Engine {
                 replies: false,
                 folders: false,
                 resume: false,
+                reverse: false,
                 node: None,
                 fingerprint: None,
                 changed: false,

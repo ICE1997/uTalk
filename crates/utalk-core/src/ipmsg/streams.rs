@@ -1,8 +1,12 @@
 //! Bounded TCP work. Only the actor may publish a finished download.
 use crate::{
     Addr, resume,
-    secure::{self, Channel, Identity, Link},
-    transfer::{Blocks, Counter, IDLE},
+    secure::{self, Identity, Link},
+    transfer::{
+        Blocks, Counter, IDLE,
+        reverse::Fallback,
+        secure_reverse::{Dialed, pull},
+    },
 };
 use std::{io, path::Path, time::Duration};
 use tempfile::{NamedTempFile, TempPath};
@@ -73,6 +77,7 @@ pub async fn upload(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn download(
     bind: std::net::Ipv4Addr,
     addr: Addr,
@@ -81,6 +86,7 @@ pub async fn download(
     meta: &utalk_protocol::FileMeta,
     count: Counter,
     route: Option<(Identity, String)>,
+    fallback: Option<Fallback<Dialed>>,
 ) -> io::Result<TempPath> {
     tokio::fs::create_dir_all(dir).await?;
     let (f, path) = NamedTempFile::new_in(dir)?.into_parts();
@@ -94,9 +100,8 @@ pub async fn download(
     let offset = part.offset();
     let request = request(offset)?;
     let work = async {
-        let mut stream = secure::connect(bind, addr).await?;
         if let Some((id, key)) = route {
-            let mut ch = timeout(IDLE, Channel::request(stream, &id, &key, &request)).await??;
+            let mut ch = timeout(IDLE, pull(bind, addr, &id, &key, &request, fallback)).await??;
             part.verify(&mut ch).await?;
             count.reused(offset);
             let mut blocks = Blocks::new(&count, offset, size);
@@ -109,6 +114,7 @@ pub async fn download(
             }
             file.flush().await?;
         } else {
+            let mut stream = secure::connect(bind, addr).await?;
             timeout(IDLE, stream.write_all(&request)).await??;
             let mut blocks = Blocks::new(&count, 0, size);
             while let Some((_, max)) = blocks.next().await {

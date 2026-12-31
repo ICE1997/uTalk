@@ -12,6 +12,9 @@ const ENCRYPT: u32 = 0x0040_0000;
 const ATTACH: u32 = 0x0020_0000;
 const CLIPBOARD: u32 = 0x0800_0000;
 const SECRET: u32 = 0x200;
+/// uTalk's own commands. Sent only to peers that announced them.
+const SPACE: u32 = 246;
+const REVERSE: u32 = 247;
 
 /// 内网通 3.4.3055 (FUN_005b30b0) drops every IPMsg packet whose version
 /// field reads `@shiyeline` from its first `@`: that keeps another 内网通
@@ -155,6 +158,7 @@ impl Codec for IpMsg {
         let mut replies = false;
         let mut folders = false;
         let mut resume = false;
+        let mut reverse = false;
         let mut node = None;
         let mut secure = false;
         let mut fingerprint = None;
@@ -196,6 +200,7 @@ impl Codec for IpMsg {
                                 "UT" if client == Client::IpMsg => {
                                     replies = value.split(',').any(|v| v == "reply/1");
                                     resume = value.split(',').any(|v| v == "resume/1");
+                                    reverse = value.split(',').any(|v| v == "reverse/1");
                                     folders = value.split(',').any(|v| v == "folder/1");
                                     secure = value.split(',').any(|v| v == "secure/1");
                                     spaces = value.split(',').any(|v| v == "room/1");
@@ -220,7 +225,7 @@ impl Codec for IpMsg {
                 Body::Online { kind, nick, group }
             }
             2 => Body::Exit,
-            246 if client == Client::IpMsg && cmd == (246 | UTF8 | SEND_CHECK) => {
+            SPACE if client == Client::IpMsg && cmd == (SPACE | UTF8 | SEND_CHECK) => {
                 let data = decode_text(
                     first.strip_prefix(b"UT8:").ok_or(Error::Invalid)?,
                     Charset::Utf8,
@@ -280,6 +285,18 @@ impl Codec for IpMsg {
                     offset,
                 }
             }
+            REVERSE if client == Client::IpMsg && cmd == (REVERSE | UTF8) => {
+                let raw = first.strip_prefix(b"UTV1:").ok_or(Error::Invalid)?;
+                let (packet, file, ticket) = files::request(raw)?;
+                if ticket == 0 {
+                    return Err(Error::Invalid);
+                }
+                Body::Reverse {
+                    packet,
+                    file,
+                    ticket,
+                }
+            }
             97 => Body::Release(number(first)?),
             230 if cmd == 230 && client == Client::IpMsg => {
                 let (packet, file) = files::rejection(data)?;
@@ -309,6 +326,7 @@ impl Codec for IpMsg {
             replies,
             folders: folders && secure && cmd & ATTACH != 0,
             resume: resume && secure && cmd & ATTACH != 0,
+            reverse: reverse && secure && cmd & ATTACH != 0,
             fingerprint: if secure {
                 Some(fingerprint.ok_or(Error::Invalid)?)
             } else {
@@ -340,7 +358,7 @@ impl Codec for IpMsg {
                     .as_ref()
                     .map(|k| {
                         let folder = if self.transfers {
-                            ",folder/1,resume/1"
+                            ",folder/1,resume/1,reverse/1"
                         } else {
                             ""
                         };
@@ -396,7 +414,7 @@ impl Codec for IpMsg {
                     buf.push(0);
                     buf.extend(files::encode(f, charset)?);
                 }
-                (246 | UTF8 | SEND_CHECK, buf)
+                (SPACE | UTF8 | SEND_CHECK, buf)
             }
             Body::GetFile {
                 packet,
@@ -406,6 +424,19 @@ impl Codec for IpMsg {
                 96 | if charset == Charset::Utf8 { UTF8 } else { 0 },
                 format!("{packet:x}:{file:x}:{offset:x}:").into_bytes(),
             ),
+            Body::Reverse {
+                packet,
+                file,
+                ticket,
+            } => {
+                if *ticket == 0 {
+                    return Err(Error::Invalid);
+                }
+                (
+                    REVERSE | UTF8,
+                    format!("UTV1:{packet:x}:{file:x}:{ticket:x}:").into_bytes(),
+                )
+            }
             Body::RejectFile { packet, file } => {
                 (230, format!("{packet:x}\0{file:x}").into_bytes())
             }

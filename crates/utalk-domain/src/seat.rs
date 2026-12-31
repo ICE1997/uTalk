@@ -77,6 +77,7 @@ impl Seat {
             replies: true,
             folders: false,
             resume: false,
+            reverse: false,
             node: None,
             fingerprint: None,
             changed: false,

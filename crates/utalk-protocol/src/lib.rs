@@ -73,6 +73,14 @@ pub enum Body {
     },
     Release(u64),
     Ack(u64),
+    /// uTalk only: the receiver of `packet`/`file` cannot reach the sender
+    /// and asks it to dial back. The sender answers on a new secure
+    /// connection whose first message repeats this body.
+    Reverse {
+        packet: u64,
+        file: u32,
+        ticket: u64,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -89,6 +97,8 @@ pub struct Packet {
     pub replies: bool,
     pub folders: bool,
     pub resume: bool,
+    /// Takes [`Body::Reverse`] for its downloads (uTalk `reverse/1`).
+    pub reverse: bool,
     pub node: Option<String>,
     pub fingerprint: Option<String>,
 }
