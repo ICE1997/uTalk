@@ -20,6 +20,31 @@ type TimelineOptions = {
   moves?: TimelineMark[];
 };
 
+/**
+ * Adjacent address changes read as one: the first old address to the last
+ * new one, and nothing when it came back. A shake or 密聊 between them stays.
+ */
+export function collapseMoves(marks: TimelineMark[]): TimelineMark[] {
+  const out: TimelineMark[] = [];
+  let run: { from: string; to: string; at: number } | null = null;
+  const flush = () => {
+    if (run && run.from !== run.to) out.push(run);
+    run = null;
+  };
+  for (const m of marks) {
+    if ("secret" in m || "mine" in m) {
+      flush();
+      out.push(m);
+    } else if (run) {
+      run = { from: run.from, to: m.to, at: m.at };
+    } else {
+      run = { from: m.from, to: m.to, at: m.at };
+    }
+  }
+  flush();
+  return out;
+}
+
 const localDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 const calendar = new Intl.DateTimeFormat("zh-CN");
 

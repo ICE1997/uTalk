@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { groupMessages } from "../src/lib/messageTimeline.ts";
+import { collapseMoves, groupMessages } from "../src/lib/messageTimeline.ts";
 import {
   mergeMessages,
   updateMessages,
@@ -170,4 +170,36 @@ test("不在最近传输缓存的文件仍能在原消息和会话预览中更�
   assert.equal(next.page.messages[0].transfer.done, 512);
   assert.equal(next.peers.a.last, next.page.messages[0]);
   assert.equal(last.transfer.done, 0);
+});
+
+test("相邻的换地址合并成一行，换回原地址时不显示，振屏隔开的各自保留", () => {
+  const move = (from, to, at) => ({ from, to, at });
+  assert.deepEqual(
+    collapseMoves([
+      move("192.0.2.4", "192.0.2.6", 1),
+      move("192.0.2.6", "198.51.100.9", 2),
+      move("198.51.100.9", "192.0.2.6", 3),
+    ]),
+    [move("192.0.2.4", "192.0.2.6", 3)],
+  );
+  assert.deepEqual(
+    collapseMoves([
+      move("192.0.2.6", "198.51.100.9", 1),
+      move("198.51.100.9", "192.0.2.6", 2),
+    ]),
+    [],
+  );
+  const shake = { at: 2, mine: false };
+  assert.deepEqual(
+    collapseMoves([
+      move("192.0.2.4", "192.0.2.6", 1),
+      shake,
+      move("192.0.2.6", "192.0.2.7", 3),
+    ]),
+    [
+      move("192.0.2.4", "192.0.2.6", 1),
+      shake,
+      move("192.0.2.6", "192.0.2.7", 3),
+    ],
+  );
 });

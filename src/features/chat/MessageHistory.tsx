@@ -2,7 +2,11 @@ import { HistoryDate } from "@/features/history/HistoryDate";
 import { QueuedMessage, type Item } from "./QueuedTexts";
 import { windowHistory } from "@/lib/historyWindow";
 import { department } from "@/lib/contactDirectory";
-import { groupMessages, type TimelineRow } from "@/lib/messageTimeline";
+import {
+  collapseMoves,
+  groupMessages,
+  type TimelineRow,
+} from "@/lib/messageTimeline";
 import { ChevronUp, ChevronDown, Monitor } from "lucide-react";
 import { useMemo, Fragment } from "react";
 import { Button } from "@/components/ui/button";
@@ -81,7 +85,7 @@ function SearchBar({
 }
 
 function Moves({ moves }: { moves: TimelineMark[] }) {
-  return moves.map((m) =>
+  return collapseMoves(moves).map((m) =>
     "secret" in m ? (
       <div
         key={"secret" + m.at + m.secret}

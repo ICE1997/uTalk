@@ -1,3 +1,4 @@
+import { flattenFaces } from "@/lib/faces";
 import type { Contact, Message } from "@/types/session";
 
 export type RecordPart = { author: string; time: string; body: string };
@@ -101,4 +102,12 @@ export function parseTranscript(text: string): Transcript | null {
   return entries.length
     ? { part: Number(header[1]), count: Number(header[2]), entries }
     : null;
+}
+
+/** One-line preview: a merged forward, card or the plain text sent to
+ * 内网通 and IPMsg, reads as one item instead of its raw first line. */
+export function preview(text: string) {
+  return /^【(uTalk )?聊天记录 · [1-9]\d{0,2}\/[1-9]\d{0,2}】\n/u.test(text)
+    ? "[聊天记录]"
+    : flattenFaces(text);
 }

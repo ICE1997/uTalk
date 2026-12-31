@@ -45,13 +45,23 @@ test("黑名单、保留期限、锁定解锁及备份确认", async (t) => {
   await page.getByLabel("自动锁定").selectOption("1");
   await page.getByLabel("新 PIN").fill("123456");
   await page.getByLabel("重复 PIN").fill("123456");
+  // Retention applies on its own, once a shorter one is acknowledged, and
+  // leaves the unsaved lock change for its own button.
+  const saved = () =>
+    page.evaluate(() => window.__TAURI_INTERNALS__.invoke("security_info"));
   await page.getByLabel("聊天记录保留").selectOption("30");
-  assert.ok(
-    await page.getByRole("button", { name: "保存", exact: true }).isDisabled(),
-  );
-  await page.getByLabel(/我了解/).check();
+  assert.equal((await saved()).days, 0);
+  // Ticking it applies the change and removes it, so click, not check().
+  await page.getByLabel(/我了解/).click();
+  await page.waitForFunction(async () => {
+    const info = await window.__TAURI_INTERNALS__.invoke("security_info");
+    return info.days === 30;
+  });
+  assert.equal((await saved()).minutes, 0);
+  assert.equal(await page.getByLabel(/我了解/).count(), 0);
   await click("保存");
-  await page.getByText("隐私设置已保存").waitFor();
+  await page.getByText("已保存", { exact: true }).waitFor();
+  assert.equal(await page.getByText("本地数据库仍为明文").count(), 0);
   await shot("privacy");
   await click("立即锁定");
   await page.getByRole("heading", { name: "输入 PIN" }).waitFor();

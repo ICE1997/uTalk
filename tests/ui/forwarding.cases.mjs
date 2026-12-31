@@ -47,6 +47,11 @@ test("合并转发到联系人和原生群，按原顺序预览，仅重试失�
   );
   assert.ok(!text.includes("D:/"));
   await click("完成");
+  // The conversation list shows the forward as one item, not its first line.
+  await click("会话");
+  const preview = page.locator(".person", { hasText: "绘图小组" });
+  await preview.getByText("我：[聊天记录]").waitFor();
+  assert.equal(await preview.getByText(/聊天记录 · /).count(), 0);
 });
 
 test("合并转发给已离线的内网通联系人，同一收件人的记录和附件一起入队", async (t) => {

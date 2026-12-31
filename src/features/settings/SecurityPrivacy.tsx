@@ -16,20 +16,43 @@ export function Privacy({ info }: { info: SecurityInfo }) {
   const [consent, agree] = useState(false);
   const [busy, wait] = useState(false);
   const [status, note] = useState("");
+  const [lockStatus, lockNote] = useState("");
   const changing = minutes !== info.minutes || !!pin;
   const shorter = days > 0 && (!info.days || days < info.days);
-  async function save() {
-    if (pin !== confirm) {
-      note("两次 PIN 输入不一致");
-      return;
-    }
-    wait(true);
+  // Previews and retention need no PIN and apply at once, against the saved
+  // lock settings, like the other settings pages.
+  async function apply(change: { days?: number; previews?: boolean }) {
     note("");
     try {
       const updated = await settingsApi.privacy({
+        minutes: info.minutes,
+        days: change.days ?? info.days,
+        previews: change.previews ?? info.previews,
+        current: "",
+        pin: "",
+      });
+      useSecurity.setState({ info: updated });
+      show(updated.previews);
+      setDays(updated.days);
+      agree(false);
+    } catch (e) {
+      note(String(e));
+      show(info.previews);
+      setDays(info.days);
+    }
+  }
+  async function save() {
+    if (pin !== confirm) {
+      lockNote("两次 PIN 输入不一致");
+      return;
+    }
+    wait(true);
+    lockNote("");
+    try {
+      const updated = await settingsApi.privacy({
         minutes,
-        days,
-        previews,
+        days: info.days,
+        previews: info.previews,
         current,
         pin,
       });
@@ -38,10 +61,9 @@ export function Privacy({ info }: { info: SecurityInfo }) {
       oldPin("");
       newPin("");
       repeat("");
-      agree(false);
-      note("隐私设置已保存");
+      lockNote("已保存");
     } catch (e) {
-      note(String(e));
+      lockNote(String(e));
     } finally {
       wait(false);
     }
@@ -61,7 +83,10 @@ export function Privacy({ info }: { info: SecurityInfo }) {
             type="checkbox"
             checked={!previews || !!minutes}
             disabled={!!minutes}
-            onChange={(e) => show(!e.target.checked)}
+            onChange={(e) => {
+              show(!e.target.checked);
+              void apply({ previews: !e.target.checked });
+            }}
           />
         </label>
         <p>启用应用锁时始终隐藏</p>
@@ -75,7 +100,7 @@ export function Privacy({ info }: { info: SecurityInfo }) {
               setMinutes(Number(e.target.value));
               newPin("");
               repeat("");
-              note("");
+              lockNote("");
             }}
           >
             {[0, 1, 5, 15, 30].map((m) => (
@@ -85,7 +110,6 @@ export function Privacy({ info }: { info: SecurityInfo }) {
             ))}
           </Select>
         </label>
-        <p>本地数据库仍为明文</p>
         {!!info.minutes && (
           <Input
             aria-label="当前 PIN"
@@ -127,6 +151,26 @@ export function Privacy({ info }: { info: SecurityInfo }) {
             />
           </div>
         )}
+        {(!!info.minutes || changing) && (
+          <div className="flex justify-end gap-2">
+            {!!info.minutes && !changing && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void checkLock(false, true)}
+              >
+                <LockKeyhole />
+                立即锁定
+              </Button>
+            )}
+            {changing && (
+              <Button type="submit" disabled={busy}>
+                保存
+              </Button>
+            )}
+          </div>
+        )}
+        {lockStatus && <p role="status">{lockStatus}</p>}
       </section>
       <section className="security-section">
         <label className="security-row">
@@ -134,9 +178,12 @@ export function Privacy({ info }: { info: SecurityInfo }) {
           <Select
             value={days}
             onChange={(e) => {
-              setDays(Number(e.target.value));
+              const next = Number(e.target.value);
+              setDays(next);
               agree(false);
               note("");
+              if (!(next > 0 && (!info.days || next < info.days)))
+                void apply({ days: next });
             }}
           >
             {[0, 7, 30, 90, 365].map((d) => (
@@ -152,28 +199,16 @@ export function Privacy({ info }: { info: SecurityInfo }) {
             <input
               type="checkbox"
               checked={consent}
-              onChange={(e) => agree(e.target.checked)}
+              onChange={(e) => {
+                agree(e.target.checked);
+                if (e.target.checked) void apply({ days });
+              }}
             />
             我了解过期记录将被删除
           </label>
         )}
       </section>
       {status && <p role="status">{status}</p>}
-      <div className="flex justify-end gap-2">
-        {!!info.minutes && (
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void checkLock(false, true)}
-          >
-            <LockKeyhole />
-            立即锁定
-          </Button>
-        )}
-        <Button type="submit" disabled={busy || (shorter && !consent)}>
-          保存
-        </Button>
-      </div>
     </form>
   );
 }

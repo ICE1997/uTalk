@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { flattenFaces } from "@/lib/faces";
+import { preview } from "@/lib/transcript";
 import { BellOff, Monitor, Pin, Star } from "lucide-react";
 import { avatarTone } from "@/stores/appearance";
 import { groupStatus, joined } from "@/lib/rooms";
@@ -135,7 +136,7 @@ export const ContactSummary = memo(function ContactSummary({
                 ? "我："
                 : p.last.details
                   ? p.last.details.author.nick + "："
-                  : "") + flattenFaces(p.last.text)
+                  : "") + preview(p.last.text)
           ) : (
             (p.online
               ? p.discovery_only || p.native_chat

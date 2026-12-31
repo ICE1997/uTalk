@@ -116,7 +116,7 @@ export function ForwardDialog({
               ? "已提交的不会重复提交"
               : merged
                 ? "内网通和旧客户端收到文字记录"
-                : "按时间顺序逐条发送"}
+                : "按原顺序发送"}
           </DialogDescription>
         </DialogHeader>
         {report ? (
@@ -156,11 +156,9 @@ export function ForwardDialog({
               )}
             </div>
             <p className="hint">
-              {ordered.length} 条消息
+              {ordered.length} 条
               {merged ? " · " + chunks.length + " 段记录" : ""}
-              {files > 0
-                ? " · 单独发送 " + files + " 个附件邀请，需对方接收"
-                : ""}
+              {files > 0 ? " · " + files + " 个附件需对方接收" : ""}
             </p>
             <Input
               type="search"
