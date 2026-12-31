@@ -110,7 +110,7 @@ try {
     if ($LASTEXITCODE) { throw 'CLI or MCP build failed' }
 
     New-Item -ItemType Directory -Force -Path "$folder/docs" | Out-Null
-    $names = @('uTalk.exe','utalk-cli.exe','utalk-mcp.exe','README.md','docs/compatibility.md','docs/architecture.md')
+    $names = @('uTalk.exe','utalk-cli.exe','utalk-mcp.exe','README.md','CHANGELOG.md','docs/guide.md','docs/development.md','docs/compatibility.md','docs/architecture.md')
     $files = foreach ($name in $names) {
         $path = if ($name.EndsWith('.exe')) { "$build/$name" } else { $name }
         Copy-Item -LiteralPath $path -Destination "$folder/$name"

@@ -166,7 +166,7 @@
 | `scripts/test-stability.ps1 -Seconds 60` | 本机回环 63 轮，核对 24,641,615 字节 | 短时断开重连和文件核验 |
 | 本轮定向复查 | 5 个界面现象和 3 个存储行为，见 A01–A08 | A03、A04、A06、A07、A08 使用 [Edge 模拟桌面](tests/support/screen.mjs) 与合成事件。A01、A02、A05 在源码临时副本和临时库执行。它们是额外复现，不属于上面的常规通过数 |
 
-Windows PowerShell 下先在仓库根目录执行 `. .\scripts\env.ps1`。基准版本可用 `git show dadb7ca:路径` 查看。完整开发环境和专项测试见 [README](README.md#开发) 及 [互通记录](docs/compatibility.md)。本轮未修改程序行为、发行版本或安装包。
+Windows PowerShell 下先在仓库根目录执行 `. .\scripts\env.ps1`。基准版本可用 `git show dadb7ca:路径` 查看。完整开发环境和专项测试见 [开发与测试](docs/development.md) 及 [互通记录](docs/compatibility.md)。本轮未修改程序行为、发行版本或安装包。
 
 ## 防止重复立项
 

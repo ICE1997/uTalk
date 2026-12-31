@@ -1,6 +1,6 @@
 # uTalk 功能清单
 
-按使用场景查能力和限制，按编号去 [ROADMAP.md](ROADMAP.md) 查缺口、复现步骤和验收标准。日常操作见 [README](README.md)，协议实测见 [互通记录](docs/compatibility.md)，代码分层见 [维护指南](docs/architecture.md)。
+按使用场景查能力和限制，按编号去 [ROADMAP.md](ROADMAP.md) 查缺口、复现步骤和验收标准。日常操作见 [使用说明](docs/guide.md)，协议实测见 [互通记录](docs/compatibility.md)，代码分层见 [维护指南](docs/architecture.md)。
 
 **当前版本**　Windows 桌面版 1.7.0。2026-12-27 的首次审计基线为 `dadb7ca`。本版包括文件传输精简（`4505ae4`、`dadb7ca`）和 A01–A08 的修复，分阶段提交与验证见[路线图](ROADMAP.md)。
 
@@ -109,7 +109,7 @@
 | M02 | 已实现 | 22 个工具覆盖联系人、会话、消息检索、上下文、未读、增量、成员、传输、发送、事件与本机待办。事件仅唤醒，正文需另查。服务经本机 stdio 桥与桌面进程通信 | [工具定义](crates/utalk-mcp/src/tools.rs) · [桌面桥](src-tauri/src/mcp/) · [工具测试](crates/utalk-mcp/tests/stdio.rs) |
 | M03 | 部分 | 授权后直接发单聊、群聊、引用、图片或单文件。支持 `request_id` 去重、`send_id` 查结果、指定群成员重试。普通文件最大 1 GiB，图片最大 16 MiB。MCP 等待、撤权和结果留存与桌面不同 | [发送调度](src-tauri/src/mcp/drafts/) · [发送用例](tests/ui/mcp-actions.cases.mjs) |
 | M04 | 已实现 | 可从授权消息创建本机待办，关键词匹配与工具权限分别控制。`create_action`、`list_pending_actions`、`wait_for_events` 默认关闭 | [权限界面](src/features/mcp/McpTools.tsx) · [待办测试](src-tauri/src/mcp/assistant_tests.rs) |
-| M05 | 已实现 | `utalk-cli` 用于发现、定向收发与回环验证，默认使用 IPMsg。`--secure-test` 使用临时身份。命令行不覆盖完整内网通桌面能力 | [CLI](crates/utalk-cli/src/main.rs) · [命令说明](README.md#命令行) |
+| M05 | 已实现 | `utalk-cli` 用于发现、定向收发与回环验证，默认使用 IPMsg。`--secure-test` 使用临时身份。命令行不覆盖完整内网通桌面能力 | [CLI](crates/utalk-cli/src/main.rs) · [命令说明](docs/development.md#命令行) |
 | M06 | 部分 | Windows x64 便携包包含桌面、CLI、MCP 和说明，另有 SHA-256 校验文件。另有 NSIS 配置，单独安装版未带 MCP 桥。版本与制品追溯见 T05 | [便携打包](scripts/release.ps1) · [安装配置](src-tauri/tauri.conf.json) |
 
 ## 互通证据能说明什么

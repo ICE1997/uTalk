@@ -118,22 +118,22 @@ out="releases/uTalk-$version-macos-$arch"
 rm -rf "$out" "$out".* "$out"-*
 mkdir -p "$out/docs"
 cp "$cli" "$out/utalk-cli"
-cp README.md "$out/"
-cp docs/compatibility.md docs/architecture.md "$out/docs/"
+cp README.md CHANGELOG.md "$out/"
+cp docs/guide.md docs/development.md docs/compatibility.md docs/architecture.md "$out/docs/"
 
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 entry() { printf '{"name":"%s","bytes":%s,"sha256":"%s"}' "$2" "$(stat -f %z "$1")" "$(sha "$1")"; }
 source_json="\"version\":\"$version\",\"commit\":\"$commit\",\"dirty\":$dirty,\"target\":\"macos-$arch\""
 
 files=()
-for name in utalk-cli README.md docs/compatibility.md docs/architecture.md; do
+for name in utalk-cli README.md CHANGELOG.md docs/guide.md docs/development.md docs/compatibility.md docs/architecture.md; do
   files+=("$(entry "$out/$name" "$name")")
 done
 mcp=$(entry "$mcp_path" "uTalk.app/Contents/MacOS/utalk-mcp")
 (IFS=,; echo "{$source_json,\"package\":\"cli\",\"files\":[${files[*]}],\"bridge\":$mcp}") > "$out/build-info.json"
 
 # Archive an explicit list, as release.ps1 does, so stray files never ship.
-(cd "$out" && zip -q -X "../$(basename "$out")-cli.zip" utalk-cli README.md docs/compatibility.md docs/architecture.md build-info.json)
+(cd "$out" && zip -q -X "../$(basename "$out")-cli.zip" utalk-cli README.md CHANGELOG.md docs/guide.md docs/development.md docs/compatibility.md docs/architecture.md build-info.json)
 cp "${dmgs[0]}" "$out.dmg"
 
 artifacts=()
