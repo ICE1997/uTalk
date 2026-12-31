@@ -241,3 +241,51 @@ test("本机端口被占用时提示，恢复后自动收起，不收走其他�
   await alert.getByText("签名校验失败").waitFor();
   assert.equal(await alert.count(), 1);
 });
+
+test("扫描其他网段：显示进度，可停止，找到的网段可添加和移除", async (t) => {
+  const { page, click, shot } = await screen(t);
+  await click("设置");
+  await click("网络与连接");
+  await click("定向地址");
+  const range = page.getByLabel("扫描范围");
+  // The test adapter is not private, so there is no suggestion.
+  assert.equal(await range.inputValue(), "");
+  await range.fill("198.51.100.0/23");
+  await click("扫描");
+  await page.getByText("正在扫描 240/508").waitFor();
+  assert.ok(await range.isDisabled());
+  await page.evaluate(() => {
+    window.scanFound = [
+      { subnet: "198.51.100.0", hosts: ["198.51.100.7", "198.51.100.9"] },
+      { subnet: "198.51.101.0", hosts: ["198.51.101.20"] },
+    ];
+    window.finishScan();
+  });
+  await page.getByText("找到 2 个网段").waitFor();
+  assert.equal(await page.evaluate(() => window.scanRange), "198.51.100.0/23");
+  const row = page.locator(".network-scan .address-row", {
+    hasText: "198.51.100.0/24",
+  });
+  await row.getByText("2 台").waitFor();
+  await shot("network-scan");
+  await row.getByRole("button", { name: "添加", exact: true }).click();
+  await page.getByText("已添加定向网段").waitFor();
+  await row.getByRole("button", { name: "已添加" }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () =>
+        window.calls.findLast((c) => c.cmd === "configure_network").args.prefs
+          .subnets,
+    ),
+    ["198.51.100.0"],
+  );
+  await page.getByText("定向网段 · 1/8").waitFor();
+  await page.getByText("暂无在线").waitFor();
+  await click("移除 198.51.100.0/24");
+  await page.getByText("定向网段 · 0/8").waitFor();
+  await click("扫描");
+  await page.getByText("正在扫描 240/508").waitFor();
+  await page.evaluate(() => (window.scanFound = []));
+  await click("停止");
+  await page.getByText("没有找到其他网段的内网通").waitFor();
+});

@@ -86,7 +86,7 @@ fn defer_change(
         true
     }
 }
-async fn adapters() -> Result<Vec<Interface>, String> {
+pub(crate) async fn adapters() -> Result<Vec<Interface>, String> {
     tokio::task::spawn_blocking(interfaces)
         .await
         .map_err(|e| e.to_string())?

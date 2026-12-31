@@ -84,11 +84,14 @@ export function NetworkHome({
 }: { open: (page: NetworkPage) => void } & NetworkControls) {
   const prefs = useSession((s) => s.network?.prefs);
   const count = prefs?.manual.length ?? 0;
+  const nets = prefs?.subnets.length ?? 0;
   const pages = [
     [
       "addresses",
       ContactRound,
-      count ? count + " 个地址" : "通过 IP 添加联系人",
+      [count && count + " 个地址", nets && nets + " 个网段"]
+        .filter(Boolean)
+        .join(" · ") || "通过 IP 添加联系人",
     ],
     ["advanced", SlidersHorizontal, "网卡与协议"],
     ["logs", Activity, "连接状态与日志"],
@@ -115,7 +118,9 @@ export function NetworkHome({
         <Radio aria-hidden />
         <div>
           <label htmlFor="broadcast">广播发现</label>
-          {prefs?.broadcast !== false && !count && <p>关闭前先添加定向地址</p>}
+          {prefs?.broadcast !== false && !count && !nets && (
+            <p>关闭前先添加定向地址</p>
+          )}
         </div>
         <Switch.Root
           className="setting-switch"

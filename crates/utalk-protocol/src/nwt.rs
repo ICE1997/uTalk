@@ -96,6 +96,17 @@ pub const MAX_SIZE: usize = 4096;
 pub fn probe(bytes: &[u8]) -> bool {
     valid(bytes) && bytes[4..8] == [0, 0, 0, 5]
 }
+/// The probe uTalk sends when it scans: the default key and type 5, with no
+/// device or session, since a probe never makes a contact.
+pub fn probe_packet() -> [u8; SIZE] {
+    let mut bytes = encode(Presence::Entry, Ipv4Addr::BROADCAST, &[0; 32], &[0; 16]);
+    bytes[7] = 5;
+    bytes
+}
+/// A type 6 answer to a scan probe, from a 内网通 or uTalk on the default key.
+pub fn found(bytes: &[u8]) -> bool {
+    valid(bytes) && bytes[4..8] == [0, 0, 0, 6]
+}
 fn valid(bytes: &[u8]) -> bool {
     (SIZE..=MAX_SIZE).contains(&bytes.len())
         && bytes[..4] == (bytes.len() as u32).to_be_bytes()
@@ -152,6 +163,10 @@ mod tests {
         );
         assert_eq!(found[4..8], [0, 0, 0, 6]);
         assert!(!super::probe(&found) && parse(&found).is_none());
+        assert!(super::found(&found) && !super::found(&probe));
+        let ours = probe_packet();
+        assert!(super::probe(&ours) && parse(&ours).is_none());
+        assert!(!super::found(&ours));
     }
     #[test]
     fn group_transport_does_not_advertise_a_standalone_contact() {

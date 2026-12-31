@@ -6,6 +6,11 @@ export type NetworkPrefs = {
   department: string;
   adapter: string;
   manual: Array<string>;
+  /**
+   * Other /24 networks, by network address, found by a scan. Discovery
+   * announces to every host in them, as 内网通 does after its scan.
+   */
+  subnets: Array<string>;
   broadcast: boolean;
   autoConnect: boolean;
 };

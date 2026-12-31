@@ -9,6 +9,7 @@ mod net_errors;
 pub mod network;
 mod resume;
 pub mod rooms;
+pub mod scan;
 pub mod secure;
 mod transfer;
 

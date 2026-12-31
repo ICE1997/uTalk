@@ -99,6 +99,14 @@ fn listen_on(ip: Ipv4Addr, interfaces: &[Interface]) -> (Ipv4Addr, Option<Subnet
 
 pub use utalk_domain::Preferences;
 
+/// Each saved /24 adds 254 discovery targets.
+pub const MAX_SUBNETS: usize = 8;
+
+/// The /24 network an address belongs to.
+pub fn slash24(ip: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) & 0xffff_ff00)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub nwt: bool,
@@ -147,8 +155,23 @@ impl PreferencesExt for Preferences {
         if self.adapter.len() > 512 || self.manual.len() > 32 {
             return Err("最多保存 32 个定向地址".into());
         }
-        if !self.broadcast && self.manual.is_empty() {
+        if !self.broadcast && self.manual.is_empty() && self.subnets.is_empty() {
             return Err("关闭广播前，请至少添加一个定向地址".into());
+        }
+        if self.subnets.len() > MAX_SUBNETS {
+            return Err(format!("最多保存 {MAX_SUBNETS} 个定向网段"));
+        }
+        let mut nets = HashSet::new();
+        for net in &self.subnets {
+            if net.octets()[3] != 0 || !net.is_private() {
+                return Err(format!("{net} 不是私有网段的 /24 网络地址"));
+            }
+            if interfaces.iter().any(|i| slash24(i.ip) == *net) {
+                return Err(format!("{net}/24 是本机所在网段，无需添加"));
+            }
+            if !nets.insert(net) {
+                return Err(format!("网段 {net}/24 已添加"));
+            }
         }
         let mut seen = HashSet::new();
         for ip in &self.manual {
@@ -212,6 +235,15 @@ impl PreferencesExt for Preferences {
             iface.ip
         };
         targets.extend(self.manual.iter().map(|ip| Addr::new(*ip, PORT)));
+        for net in &self.subnets {
+            let base = u32::from(*net);
+            for host in 1..=254 {
+                let addr = Addr::new(Ipv4Addr::from(base + host), PORT);
+                if !targets.contains(&addr) {
+                    targets.push(addr);
+                }
+            }
+        }
         Ok(Plan {
             nwt: self.nwt,
             department: department(&self.department)?,
@@ -384,6 +416,42 @@ mod tests {
         // Automatic mode and loopback fixtures are never rewritten.
         assert_eq!(listen(Ipv4Addr::UNSPECIFIED), (Ipv4Addr::UNSPECIFIED, None));
         assert_eq!(listen(Ipv4Addr::LOCALHOST), (Ipv4Addr::LOCALHOST, None));
+    }
+
+    #[test]
+    fn scanned_subnets_expand_to_their_hosts_and_stay_private() {
+        let interfaces = [iface("wifi", "192.168.40.9")];
+        let net = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let mut prefs = Preferences {
+            broadcast: false,
+            manual: vec![net("192.168.7.20")],
+            subnets: vec![net("192.168.7.0"), net("10.3.4.0")],
+            ..Default::default()
+        };
+        let plan = prefs.plan(&interfaces).unwrap();
+        // The manual address is not repeated; .0 and .255 are never targets.
+        assert_eq!(plan.targets.len(), 1 + 254 * 2 - 1);
+        assert_eq!(plan.targets[0], Addr::new(net("192.168.7.20"), PORT));
+        assert!(plan.targets.contains(&Addr::new(net("10.3.4.254"), PORT)));
+        assert!(
+            !plan
+                .targets
+                .iter()
+                .any(|t| matches!(t.ip().octets()[3], 0 | 255))
+        );
+        // A subnet alone is enough to turn broadcast off.
+        prefs.manual.clear();
+        assert!(prefs.plan(&interfaces).is_ok());
+        for bad in [
+            vec![net("192.168.7.1")],
+            vec![net("8.8.8.0")],
+            vec![net("192.168.40.0")],
+            vec![net("10.3.4.0"), net("10.3.4.0")],
+            (0..9).map(|i| Ipv4Addr::new(10, 9, i, 0)).collect(),
+        ] {
+            prefs.subnets = bad;
+            assert!(prefs.validate(&interfaces).is_err(), "{:?}", prefs.subnets);
+        }
     }
 
     #[test]

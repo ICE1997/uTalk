@@ -21,6 +21,7 @@ mod protection;
 mod relocation;
 mod room_text;
 mod rooms;
+mod scan;
 mod secret;
 mod security;
 mod selection;
@@ -131,6 +132,7 @@ fn main() {
         .manage(relocation::Relocations::default())
         .manage(shake::Shakes::default())
         .manage(update::Pending::default())
+        .manage(scan::Scans::default())
         .on_window_event(|window, event| {
             selection::drag(window, event);
         })
@@ -250,6 +252,8 @@ fn main() {
             timeline::mark_read,
             settings::desktop_settings,
             update::check_update,
+            scan::scan_networks,
+            scan::stop_scan,
             update::install_update,
             settings::set_desktop_setting,
             selection::choose_files,

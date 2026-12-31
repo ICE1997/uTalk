@@ -9,6 +9,7 @@ import {
   discoveryLabel,
 } from "@/stores/session";
 import type { NetworkControls } from "./NetworkPanel";
+import { NetworkScan } from "./NetworkScan";
 
 function validIp(ip: string) {
   const parts = ip.split(".");
@@ -208,6 +209,15 @@ export function NetworkAddresses({
           </div>
         );
       })}
+      {prefs && (
+        <NetworkScan
+          prefs={prefs}
+          adapters={adapters}
+          disabled={disabled}
+          save={save}
+          feedback={feedback}
+        />
+      )}
     </div>
   );
 }

@@ -38,6 +38,7 @@ export type { ReplyRef } from "./ReplyRef";
 export type { ReplySnippet } from "./ReplySnippet";
 export type { Room } from "./Room";
 export type { RoomTextTask } from "./RoomTextTask";
+export type { ScanFound } from "./ScanFound";
 export type { SearchFilter } from "./SearchFilter";
 export type { SearchHit } from "./SearchHit";
 export type { SearchPage } from "./SearchPage";

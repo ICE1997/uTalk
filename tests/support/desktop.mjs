@@ -549,6 +549,7 @@ export function desktop() {
     adapter: "",
     broadcast: true,
     manual: [],
+    subnets: [],
     autoConnect: false,
     nwt: true,
     nativeOnly: false,
@@ -977,6 +978,18 @@ export function desktop() {
             ],
             startup: false,
           };
+        // A scan reports progress, then waits for window.finishScan() or a
+        // stop; window.scanFound is what answered.
+        case "scan_networks":
+          window.scanRange = args.range;
+          handlers["utalk-scan-progress"]?.({ done: 0, total: 508 });
+          handlers["utalk-scan-progress"]?.({ done: 240, total: 508 });
+          return new Promise((resolve) => {
+            window.finishScan = () => resolve(window.scanFound ?? []);
+          });
+        case "stop_scan":
+          window.finishScan?.();
+          return;
         case "trace_native":
           window.tracing = args.enabled;
           return;

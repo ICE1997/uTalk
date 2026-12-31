@@ -12,6 +12,9 @@ pub struct Preferences {
     pub department: String,
     pub adapter: String,
     pub manual: Vec<Ipv4Addr>,
+    /// Other /24 networks, by network address, found by a scan. Discovery
+    /// announces to every host in them, as 内网通 does after its scan.
+    pub subnets: Vec<Ipv4Addr>,
     pub broadcast: bool,
     pub auto_connect: bool,
 }
@@ -24,6 +27,7 @@ impl Default for Preferences {
             department: String::new(),
             adapter: String::new(),
             manual: Vec::new(),
+            subnets: Vec::new(),
             broadcast: true,
             // Discover on launch; the connect page is for after a disconnect.
             auto_connect: true,
