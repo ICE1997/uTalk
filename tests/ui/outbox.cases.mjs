@@ -19,6 +19,8 @@ test("签名单聊切到离线保留完整引用正文，超限时阻止提交�
   await page.getByText(/每段文字最多 4096/).waitFor();
   assert.ok(await send.isDisabled());
   await edit.fill(full);
+  // The limit check settles after the input; isEnabled() does not wait.
+  await page.getByText(/每段文字最多 4096/).waitFor({ state: "detached" });
   await page.evaluate(() => window.mcpMessage(480, "源".repeat(130), false));
   await menu(480);
   await entry("引用");

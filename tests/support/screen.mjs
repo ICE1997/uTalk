@@ -5,14 +5,19 @@ import assert from "node:assert/strict";
 import { chromium, webkit } from "playwright";
 import { createServer } from "vite";
 import { join } from "node:path";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { desktop } from "./desktop.mjs";
 
 // 每个进程只启动一个 Vite 服务和浏览器。每个用例用独立页面和浏览器上下文，结束时一起关闭。
 let server, browser;
+// Test files run as parallel processes. A shared dependency cache would be
+// rebuilt by one server while another serves it (504 Outdated Optimize Dep).
+const cacheDir = join(tmpdir(), "utalk-ui-vite-" + process.pid);
 before(async () => {
   server = await createServer({
     server: { port: 0, host: "127.0.0.1", strictPort: false },
+    cacheDir,
     logLevel: "error",
   });
   await server.listen();
@@ -29,6 +34,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.close();
+  await rm(cacheDir, { recursive: true, force: true });
 });
 
 // A failed case leaves its screen behind: a rerun that passes never

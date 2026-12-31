@@ -1,5 +1,5 @@
-# The same checks as `pnpm check` locally (scripts/check-all.ps1 or .sh):
-# fmt, clippy, Rust tests, frontend checks, IPC types, build and UI tests.
+# The same checks as `pnpm check` locally (scripts/check-all.ps1 or .sh),
+# split into a Rust job and a UI job per system so they run side by side.
 # Tests marked #[ignore] need real network ports and stay local.
 name: CI
 
@@ -17,22 +17,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: ${{ matrix.name }}
+  rust:
+    name: Rust · ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          # UI tests run in Edge, which matches WebView2.
           - name: Windows
             os: windows-latest
-            browsers: chromium
-          # UI tests run in Chromium and WebKit, which matches WKWebView.
           - name: macOS
             os: macos-latest
-            browsers: chromium webkit
     steps:
       - uses: actions/checkout@v7
 
@@ -72,9 +68,46 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm exec playwright install --with-deps ${{ matrix.browsers }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: pnpm check:types
 
-      - run: pnpm check
+  ui:
+    name: UI · ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Edge, already on the runner, matches WebView2.
+          - name: Windows
+            os: windows-latest
+          # WebKit matches WKWebView; Edge on Windows covers Chromium.
+          - name: macOS
+            os: macos-latest
+            browser: webkit
+    env:
+      UTALK_BROWSER: ${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - if: matrix.browser
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+
+      - run: pnpm check:frontend
+      - run: pnpm build
+      - run: pnpm test:ui
 
       # A failed UI case keeps its screenshot, DOM and desktop calls here.
       - uses: actions/upload-artifact@v7
