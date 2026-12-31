@@ -220,8 +220,41 @@ impl History {
         {
             return Err(Error::PendingGroup);
         }
+        // One trigram delete and insert per row costs far more time, WAL and
+        // memory than clearing the search index once and rebuilding it at the
+        // end. The triggers come back from their own SQL in this transaction.
+        let search: Vec<String> = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type='trigger'
+             AND name IN ('search_insert','search_delete') ORDER BY name",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        if !search.is_empty() {
+            sqlx::query("DROP TRIGGER IF EXISTS search_insert")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DROP TRIGGER IF EXISTS search_delete")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO message_fts(message_fts) VALUES('delete-all')")
+                .execute(&mut *tx)
+                .await?;
+        }
         let included = archive.blocks.len();
         for Table { name, .. } in TABLES[..included.max(HISTORY)].iter().rev() {
+            if *name == "messages" {
+                // Its delete triggers and cascades make SQLite delete row by
+                // row and keep every row of one statement in memory, about
+                // 350 MiB for 250k messages. Batches keep that flat.
+                while sqlx::query(
+                    "DELETE FROM messages WHERE id IN (SELECT id FROM messages ORDER BY id LIMIT 5000)",
+                )
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                    > 0
+                {}
+            }
             sqlx::query(&format!("DELETE FROM {name}"))
                 .execute(&mut *tx)
                 .await?;
@@ -263,6 +296,14 @@ impl History {
         }
         if remaining != 0 {
             return Err(Error::Archive);
+        }
+        if !search.is_empty() {
+            sqlx::query("INSERT INTO message_fts(message_fts) VALUES('rebuild')")
+                .execute(&mut *tx)
+                .await?;
+            for sql in &search {
+                sqlx::query(sql).execute(&mut *tx).await?;
+            }
         }
         // Keep overdue reminders visible, but never dispatch a historical
         // notification a second time. Future reminders keep their saved state.

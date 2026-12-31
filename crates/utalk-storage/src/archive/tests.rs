@@ -344,3 +344,84 @@ async fn another_installation_restores_only_into_an_empty_one() -> Result<()> {
     assert_eq!(fresh.marks().await?.len(), 6);
     Ok(())
 }
+
+async fn found(db: &History, text: &str) -> Result<Vec<i64>> {
+    Ok(
+        sqlx::query_scalar(
+            "SELECT rowid FROM message_fts WHERE message_fts MATCH ? ORDER BY rowid",
+        )
+        .bind(format!("\"{text}\""))
+        .fetch_all(&db.0)
+        .await?,
+    )
+}
+
+async fn search_triggers(db: &History) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type='trigger'
+         AND name IN ('search_insert','search_delete')",
+    )
+    .fetch_one(&db.0)
+    .await?)
+}
+
+#[tokio::test]
+async fn restore_rebuilds_search_once_and_keeps_it_on_failure() -> Result<()> {
+    let (_tmp, db) = sample().await?;
+    let mut header = None;
+    let mut blocks = Vec::new();
+    db.backup_blocks(|block| {
+        match block {
+            ArchiveBlock::Manifest(m) => header = Some(m.clone()),
+            ArchiveBlock::Rows { json, .. } => blocks.push(json.to_owned()),
+        }
+        Ok(())
+    })
+    .await?;
+    let header = header.unwrap();
+    sqlx::raw_sql(
+        "UPDATE messages SET body='replaced text' WHERE id=1;
+         INSERT INTO messages(id,thread,packet,body,sent_at) VALUES(9,'a','9','only local',9);",
+    )
+    .execute(&db.0)
+    .await?;
+
+    // A source failing halfway rolls back the cleared index and triggers too.
+    let mut left = blocks.len() / 2;
+    let mut feed = blocks.iter();
+    let failed = db
+        .restore_blocks(&header, || {
+            if left == 0 {
+                return Err(Error::Archive);
+            }
+            left -= 1;
+            Ok(feed.next().unwrap().as_bytes())
+        })
+        .await;
+    assert!(failed.is_err());
+    assert_eq!(search_triggers(&db).await?, 2);
+    assert_eq!(found(&db, "only local").await?, [9]);
+    assert_eq!(found(&db, "replaced").await?, [1]);
+
+    let mut feed = blocks.iter();
+    db.restore_blocks(&header, || Ok(feed.next().unwrap().as_bytes()))
+        .await?;
+    assert_eq!(search_triggers(&db).await?, 2);
+    assert_eq!(found(&db, "past").await?, [1]);
+    assert_eq!(found(&db, "future").await?, [2]);
+    assert!(found(&db, "only local").await?.is_empty());
+    assert!(found(&db, "replaced").await?.is_empty());
+    // New messages after the restore are indexed and removable again.
+    sqlx::raw_sql(
+        "INSERT INTO messages(id,thread,packet,body,sent_at) VALUES(10,'a','10','after restore',10);
+         DELETE FROM messages WHERE id=2;",
+    )
+    .execute(&db.0)
+    .await?;
+    assert_eq!(found(&db, "after restore").await?, [10]);
+    assert!(found(&db, "future").await?.is_empty());
+    sqlx::query("INSERT INTO message_fts(message_fts) VALUES('integrity-check')")
+        .execute(&db.0)
+        .await?;
+    Ok(())
+}

@@ -66,10 +66,13 @@ pub(super) fn restore(dir: &Path, bytes: u64, free: u64) -> io::Result<()> {
         Err(e) => Err(e),
     };
     // Replacing a large current history with a small one can still grow the
-    // WAL significantly. Include space for rebuilding indexes and search.
+    // WAL significantly. The rebuilt search index makes the restored database
+    // 3.4 (Chinese) to 5.2 (ASCII) times the archive, and at commit the WAL
+    // and the database each hold a full copy (measured by
+    // large_history_round_trip: a 235 MiB archive peaked at 1379 MiB).
     let current = size("history.sqlite3")?.saturating_add(size("history.sqlite3-wal")?);
     let needed = current
-        .saturating_add(bytes.saturating_mul(2))
+        .saturating_add(bytes.saturating_mul(10))
         .saturating_add(MIB);
     require("聊天记录所在", free, needed)
 }
