@@ -8,7 +8,7 @@ import { Emoji } from "./Emoji";
 import { ShakeButton } from "./ShakeButton";
 import { SecretButton } from "./SecretButton";
 import type { Contact } from "@/types/session";
-import { canText, displayName } from "@/stores/session";
+import { canText, displayName, useSession } from "@/stores/session";
 import "@/styles/features/outbox.css";
 import { useComposition } from "./attachments/useComposition";
 import { useAttachmentSelection } from "./attachments/useAttachmentSelection";
@@ -34,6 +34,14 @@ export default function Composer({
   jump: () => void;
   queueSlots?: number;
 }) {
+  // Same condition as the send path in ConversationComposer.
+  const secret = useSession(
+    (s) =>
+      !!s.secretOn[contact.key] &&
+      contact.online &&
+      !contact.seat &&
+      !!contact.native_info?.hide_record,
+  );
   const composition = useComposition({
     contact,
     canSend,
@@ -100,7 +108,9 @@ export default function Composer({
         change={change}
         paste={paste}
         submit={() => void request()}
-        placeholder={"发消息给 " + displayName(contact)}
+        placeholder={
+          (secret ? "发密聊给 " : "发消息给 ") + displayName(contact)
+        }
       />
       <div className="compose-toolbar">
         <div className="file-tools">

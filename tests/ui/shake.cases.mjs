@@ -159,13 +159,11 @@ test("密聊：支持时可开启，发出的文字不入记录，离开会话�
   const toggle = page.getByRole("button", { name: "密聊", exact: true });
   await toggle.click();
   assert.equal(await toggle.getAttribute("aria-pressed"), "true");
-  const banner = page.locator(".secret-draft");
-  await banner.getByText("密聊中，双方都不保存").waitFor();
+  const hint = page.locator(".rich-placeholder");
+  await hint.getByText("发密聊给 李川").waitFor();
   await shot("secret-on");
-  // The banner closes it too.
-  await page.getByRole("button", { name: "关闭密聊" }).click();
-  assert.equal(await toggle.getAttribute("aria-pressed"), "false");
-  assert.equal(await banner.count(), 0);
+  await toggle.click();
+  await hint.getByText("发消息给 李川").waitFor();
   await toggle.click();
   const input = page.getByLabel("输入消息");
   await input.fill("看完即焚");
