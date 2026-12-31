@@ -58,6 +58,16 @@ const PENDING: &str = "此会话还有待发消息，引用和附件请稍后再
 const SOURCE: &str = "原消息已变化、不可引用或超出授权范围";
 /// Tools served by the sending pipeline: writes, send records and the
 /// group and attachment lookups that share its write-scope resolution.
+/// The draft tools that can put a message on the network.
+pub(super) const SUBMITS: [&str; 6] = [
+    "create_action",
+    "send_group_message",
+    "send_attachment",
+    "send_message",
+    "send_reply",
+    "retry_send",
+];
+
 pub(super) const TOOLS: [&str; 11] = [
     "create_action",
     "list_group_members",

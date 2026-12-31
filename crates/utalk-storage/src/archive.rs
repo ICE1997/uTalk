@@ -30,10 +30,12 @@ const fn table(name: &'static str, columns: &'static str) -> Table {
 }
 
 // Append only. Old archives use a prefix of the current table list.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// The chat history tables. A restore always replaces them; the settings
 /// tables after them only when the archive contains them.
 const HISTORY: usize = 13;
+/// Through the settings tables: legacy version 4 and stream version 5.
+const SETTINGS: usize = 20;
 pub(super) const TABLES: &[Table] = &[
     table("conversations", "thread,peer_json,read_through"),
     Table {
@@ -80,6 +82,10 @@ pub(super) const TABLES: &[Table] = &[
     table("transfer_limits", "id,data"),
     table("network_preferences", "id,data"),
     table("downloads", "id,directory"),
+    // History lines, archived since legacy version 5 and stream version 6.
+    // Older archives lose them with their conversations, as before.
+    table("relocations", "thread,from_ip,to_ip,at"),
+    table("shakes", "thread,mine,at"),
 ];
 
 /// Tables in an archive of the given format, by version.
@@ -88,6 +94,7 @@ pub(super) fn tables_in(version: u32, stream: bool) -> Option<usize> {
         (false, 1) => Some(10), // before the address book
         (false, 2) => Some(11), // before personal marks and tasks
         (false, 3) | (true, 4) => Some(HISTORY),
+        (false, 4) | (true, 5) => Some(SETTINGS),
         (false, VERSION) | (true, blocks::STREAM_VERSION) => Some(TABLES.len()),
         _ => None,
     }

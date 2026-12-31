@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { networkApi } from "@/api/network";
 import type { Adapter, NetworkPrefs } from "@/types/session";
-import type { ScanFound } from "@/types/generated/ScanFound";
+import { useScan } from "@/stores/scan";
 import { useSession } from "@/stores/session";
 import type { NetworkControls } from "./NetworkPanel";
 
@@ -36,8 +36,7 @@ export function NetworkScan({
 }) {
   const peers = useSession((s) => s.peers);
   const [range, setRange] = useState(() => suggestion(adapters, prefs.adapter));
-  const [progress, setProgress] = useState<[number, number] | null>(null);
-  const [found, setFound] = useState<ScanFound[] | null>(null);
+  const { progress, found } = useScan();
   const online = useMemo(() => {
     const count = new Map<string, number>();
     for (const p of Object.values(peers)) {
@@ -49,20 +48,9 @@ export function NetworkScan({
   }, [peers]);
 
   async function scan() {
-    setFound(null);
-    setProgress([0, 0]);
     feedback("");
-    const stop = await networkApi.scanProgress((e) =>
-      setProgress([e.payload.done, e.payload.total]),
-    );
-    try {
-      setFound(await networkApi.scan({ range: range.trim() }));
-    } catch (e) {
-      feedback(String(e), true);
-    } finally {
-      stop();
-      setProgress(null);
-    }
+    const error = await useScan.getState().scan(range.trim());
+    if (error) feedback(error, true);
   }
   function add(subnet: string) {
     if (prefs.subnets.length >= MAX_SUBNETS) {

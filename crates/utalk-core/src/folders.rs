@@ -92,7 +92,8 @@ fn peer_name(name: &str) -> String {
 /// name the peer will see.
 fn child_name(p: &Path) -> io::Result<Option<String>> {
     let name = p.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?;
-    if metadata_entry(name) {
+    // Resume checkpoints stay behind, like Finder metadata.
+    if metadata_entry(name) || utalk_protocol::FileMeta::reserved(name) {
         return Ok(None);
     }
     let mapped = peer_name(name);
@@ -148,9 +149,6 @@ impl Folder {
                     continue;
                 };
                 let stat = check_type(&child)?;
-                if stat.is_file() && crate::resume::checkpoint_name(&name).is_some() {
-                    continue;
-                }
                 let path = format!("{prefix}{name}");
                 let directory = stat.is_dir();
                 if directory {

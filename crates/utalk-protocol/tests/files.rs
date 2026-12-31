@@ -88,6 +88,8 @@ fn rejects_unsafe_names_unsupported_types_and_ambiguous_offers() {
         "bad\nfile",
         "..",
         "X | Y",
+        ".utalk-0123456789abcdef0123456789abcdef-x.part",
+        ".UTALK-A.PART",
     ] {
         assert!(
             codec()

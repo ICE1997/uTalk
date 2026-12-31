@@ -1,5 +1,5 @@
 use super::{Journal, Notice};
-use crate::{Result, rooms::MemberStatus};
+use crate::{Error, Result, rooms::MemberStatus};
 use std::net::SocketAddrV4;
 
 pub(super) type Route = (SocketAddrV4, u64);
@@ -81,20 +81,60 @@ impl Journal {
     }
 
     pub async fn finish(self) -> Result<()> {
+        // Settle everything: one failure must not leave the rest pending.
+        let mut first = Ok(());
         for Recipient { key, row, index } in self
             .receipts
             .into_values()
             .chain(self.uploads.into_values())
         {
-            self.db
+            match self
+                .db
                 .delivered_to(&key, row, index, MemberStatus::Failed, None)
-                .await?;
+                .await
+            {
+                // Recalled or deleted since: nothing left to mark.
+                Err(Error::Missing) => {}
+                result => first = first.and(result.map(drop)),
+            }
         }
         for text in self.pending.into_values() {
             for id in text.rows {
-                self.db.finish(id, false).await?
+                first = first.and(self.db.finish(id, false).await);
             }
         }
-        Ok(())
+        first
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_vanished_group_receipt_still_times_out_direct_texts() -> Result<()> {
+    use crate::{History, journal::peer_key};
+    use utalk_domain::{Event, Peer};
+    let dir = tempfile::tempdir().unwrap();
+    let db = History::open(&dir.path().join("receipts.db")).await?;
+    let mut journal = Journal::new(db.clone(), None);
+    let mut peer = Peer::nwt_device("192.0.2.4:2425".parse().unwrap());
+    peer.nwt_uid = Some("a".repeat(32));
+    peer.native_chat = true;
+    let (addr, key) = (peer.addr, peer_key(&peer)?);
+    journal.push(Event::Online { peer }).await?;
+    journal
+        .push(Event::Outgoing {
+            batch_item: None,
+            document: None,
+            addr,
+            id: 7,
+            text: "hi".into(),
+        })
+        .await?;
+    // A group post recalled (or deleted) while a member receipt was due.
+    journal
+        .receipts
+        .insert((addr, 8), Recipient::new("room:nwt:gone", i64::MAX, 0));
+    journal.finish().await?;
+    let messages = db.page(&key, None, "").await?.messages;
+    assert_eq!(messages[0].status.as_deref(), Some("timeout"));
+    Ok(())
 }

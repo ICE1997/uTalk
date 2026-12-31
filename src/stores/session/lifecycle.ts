@@ -7,7 +7,7 @@ import type { LinkStatus } from "@/types/session";
 import { addLog, update, type SessionAccess } from "./access";
 import { loadPeers, preferredTab } from "./directory";
 import { offline } from "./connection";
-import { useDrafts } from "../drafts";
+import { mayLeave } from "../drafts";
 import type { PageRequests } from "./paging";
 import { offlineFlags } from "./presence";
 import { relocate } from "./relocation";
@@ -52,11 +52,7 @@ function openUnread({ get, view }: SessionAccess) {
   const state = view.get();
   view.set({ tab: "recent" });
   // 通知不能覆盖编辑中的草稿或关闭未处理的文件弹窗。
-  if (
-    document.querySelector('[role="dialog"]') ||
-    useDrafts.getState().entries[state.selected]
-  )
-    return;
+  if (!mayLeave(state.selected)) return;
   state.select(target.key);
   if (state.selected === target.key && (state.query || state.anchor))
     void state.load("");

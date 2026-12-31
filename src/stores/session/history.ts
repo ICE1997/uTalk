@@ -3,6 +3,7 @@ import type { Session, TimelineMark, View } from "@/types/session";
 import { mergeMessages } from "@/stores/session/messageUpdates";
 import type { SessionAccess } from "./access";
 import { emptyPage, type PageRequests } from "./paging";
+import { discardDraft, secretDraft } from "../drafts";
 
 type Actions = Pick<View, "locate" | "select" | "load" | "later">;
 
@@ -19,7 +20,7 @@ async function relocations(key: string): Promise<TimelineMark[]> {
 
 /** The open conversation's window: which thread, which page, and where. */
 export function historyActions(
-  { set: setSession, view: { set, get } }: SessionAccess,
+  { set: setSession, get: getSession, view: { set, get } }: SessionAccess,
   requests: PageRequests,
 ): Actions {
   // The stored 振屏 now include those shown live this run.
@@ -62,6 +63,12 @@ export function historyActions(
       requests.invalidate();
       // 密聊 messages last until their conversation is left.
       const left = get().selected;
+      // 密聊 text typed for the left thread must not go out as a normal
+      // message when it is opened again.
+      if (left && left !== key && getSession().secretOn[left]) {
+        secretDraft(left, false);
+        discardDraft(left);
+      }
       if (left && left !== key)
         setSession((s) => ({
           ...(s.secrets[left]?.length

@@ -24,6 +24,13 @@ pub struct FileMeta {
 }
 
 impl FileMeta {
+    /// uTalk keeps resume checkpoints in the download folder under this
+    /// pattern and trusts them by name: never sent, never received.
+    pub fn reserved(name: &str) -> bool {
+        let lower = name.to_lowercase();
+        lower.starts_with(".utalk-") && lower.ends_with(".part")
+    }
+
     pub fn validate(&self) -> Result<(), InvalidFileName> {
         let name = &self.name;
         let stem = name
@@ -41,6 +48,7 @@ impl FileMeta {
             })
         });
         if name.trim().is_empty()
+            || Self::reserved(name)
             || name.ends_with([' ', '.'])
             || name.encode_utf16().count() > 240
             || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])

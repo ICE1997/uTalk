@@ -2,12 +2,14 @@ import { secretApi } from "@/api/secret";
 import type { Session } from "@/types/session";
 import type { SessionAccess } from "./access";
 import { peerInfo } from "./capabilities";
+import { secretDraft } from "../drafts";
 
 export function secretActions(
   access: SessionAccess,
 ): Pick<Session, "secretMode" | "sendSecret"> {
   return {
     secretMode(key, on) {
+      secretDraft(key, on);
       access.set((s) => ({ secretOn: { ...s.secretOn, [key]: on } }));
     },
     async sendSecret(key, text) {

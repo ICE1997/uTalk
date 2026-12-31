@@ -66,7 +66,7 @@ pub(super) async fn record(
             // Pin the last unambiguous address (including any established
             // fingerprint). Multiple historical endpoints require manual review.
             let candidates: Vec<String> = sqlx::query_scalar(if key.starts_with("room:nwt:") {
-                "SELECT peer_json FROM nwt_contacts WHERE nwt_uid=?1
+                "SELECT peer_json FROM nwt_contacts WHERE nwt_uid=?1 AND addr NOT LIKE 'offline:%'
                  UNION ALL
                  SELECT DISTINCT peer_json FROM conversations WHERE node=?1
                  LIMIT 2"

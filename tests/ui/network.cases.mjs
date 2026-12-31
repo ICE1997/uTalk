@@ -285,6 +285,11 @@ test("扫描其他网段：显示进度，可停止，找到的网段可添加�
   await page.getByText("定向网段 · 0/8").waitFor();
   await click("扫描");
   await page.getByText("正在扫描 240/508").waitFor();
+  // Leaving the page keeps the scan in view and stoppable.
+  await click("桌面与文件");
+  await click("网络与连接");
+  await click("定向地址");
+  await page.getByText("正在扫描 240/508").waitFor();
   await page.evaluate(() => (window.scanFound = []));
   await click("停止");
   await page.getByText("没有找到其他网段的内网通").waitFor();

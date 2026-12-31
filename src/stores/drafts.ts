@@ -32,6 +32,37 @@ export type Draft = {
   at: number;
 };
 const prefix = "utalk.draft.";
+/** 密聊 conversations: their drafts stay in memory, never in localStorage. */
+const secret = new Set<string>();
+export function secretDraft(key: string, on: boolean) {
+  if (!on) return void secret.delete(key);
+  secret.add(key);
+  try {
+    localStorage.removeItem(prefix + key);
+  } catch {
+    /* Nothing was written either. */
+  }
+}
+/** Drop a conversation's draft, e.g. 密聊 text when the thread is left. */
+export function discardDraft(key: string) {
+  useDrafts.setState((s) => {
+    const { [key]: _, ...entries } = s.entries;
+    return { entries };
+  });
+  try {
+    localStorage.removeItem(prefix + key);
+  } catch {
+    /* Nothing to remove. */
+  }
+}
+/** Whether a notification may switch away from `selected`: never over a
+ * draft being written or an open dialog. */
+export function mayLeave(selected: string) {
+  return (
+    !document.querySelector('[role="dialog"]') &&
+    !useDrafts.getState().entries[selected]
+  );
+}
 function restore() {
   const drafts: Record<string, Draft> = {};
   for (const name of Object.keys(localStorage)) {
@@ -102,7 +133,7 @@ export const useDrafts = create<{
         entries[key] = count ? { ...entry, parts } : entry;
       else delete entries[key];
       try {
-        if (entries[key])
+        if (entries[key] && !secret.has(key))
           localStorage.setItem(
             prefix + key,
             JSON.stringify({ ...entry, missing: count || undefined }),

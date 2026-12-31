@@ -123,7 +123,7 @@ pub(crate) async fn pick_pending(
     let paths = pick(
         &window,
         if folder {
-            Picker::Folder
+            Picker::SendFolder
         } else {
             Picker::Files
         },

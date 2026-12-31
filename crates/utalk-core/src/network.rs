@@ -166,53 +166,65 @@ pub trait PreferencesExt {
     fn plan(&self, interfaces: &[Interface]) -> Result<Plan, String>;
 }
 
+/// This machine's own address or adapter broadcast address.
+fn own(ip: Ipv4Addr, interfaces: &[Interface]) -> bool {
+    interfaces
+        .iter()
+        .any(|i| i.ip == ip || i.broadcast() == Some(ip))
+}
+
+/// `saving` also refuses targets on this machine's own networks. A saved
+/// target can become local later (another Wi-Fi, a VPN): the plan then
+/// skips it instead of taking the whole session down.
+fn check(this: &Preferences, interfaces: &[Interface], saving: bool) -> Result<(), String> {
+    if this.native_only && !this.nwt {
+        return Err("仅内网通原生模式需要启用内网通设备发现".into());
+    }
+    department(&this.department)?;
+    if this.adapter.len() > 512 || this.manual.len() > 32 {
+        return Err("最多保存 32 个定向地址".into());
+    }
+    if !this.broadcast && this.manual.is_empty() && this.subnets.is_empty() {
+        return Err("关闭广播前，请至少添加一个定向地址".into());
+    }
+    if this.subnets.len() > MAX_SUBNETS {
+        return Err(format!("最多保存 {MAX_SUBNETS} 个定向网段"));
+    }
+    let mut nets = HashSet::new();
+    for net in &this.subnets {
+        if net.octets()[3] != 0 || !net.is_private() {
+            return Err(format!("{net} 不是私有网段的 /24 网络地址"));
+        }
+        if saving && interfaces.iter().any(|i| slash24(i.ip) == *net) {
+            return Err(format!("{net}/24 是本机所在网段，无需添加"));
+        }
+        if !nets.insert(net) {
+            return Err(format!("网段 {net}/24 已添加"));
+        }
+    }
+    let mut seen = HashSet::new();
+    for ip in &this.manual {
+        if ip.octets()[0] == 0
+            || ip.octets()[0] >= 224
+            || ip.is_loopback()
+            || (saving && own(*ip, interfaces))
+        {
+            return Err(format!("{ip} 不是可用的对端 IPv4 地址"));
+        }
+        if !seen.insert(ip) {
+            return Err(format!("地址 {ip} 已添加"));
+        }
+    }
+    Ok(())
+}
+
 impl PreferencesExt for Preferences {
     fn validate(&self, interfaces: &[Interface]) -> Result<(), String> {
-        if self.native_only && !self.nwt {
-            return Err("仅内网通原生模式需要启用内网通设备发现".into());
-        }
-        department(&self.department)?;
-        if self.adapter.len() > 512 || self.manual.len() > 32 {
-            return Err("最多保存 32 个定向地址".into());
-        }
-        if !self.broadcast && self.manual.is_empty() && self.subnets.is_empty() {
-            return Err("关闭广播前，请至少添加一个定向地址".into());
-        }
-        if self.subnets.len() > MAX_SUBNETS {
-            return Err(format!("最多保存 {MAX_SUBNETS} 个定向网段"));
-        }
-        let mut nets = HashSet::new();
-        for net in &self.subnets {
-            if net.octets()[3] != 0 || !net.is_private() {
-                return Err(format!("{net} 不是私有网段的 /24 网络地址"));
-            }
-            if interfaces.iter().any(|i| slash24(i.ip) == *net) {
-                return Err(format!("{net}/24 是本机所在网段，无需添加"));
-            }
-            if !nets.insert(net) {
-                return Err(format!("网段 {net}/24 已添加"));
-            }
-        }
-        let mut seen = HashSet::new();
-        for ip in &self.manual {
-            if ip.octets()[0] == 0
-                || ip.octets()[0] >= 224
-                || ip.is_loopback()
-                || interfaces
-                    .iter()
-                    .any(|i| i.ip == *ip || i.broadcast() == Some(*ip))
-            {
-                return Err(format!("{ip} 不是可用的对端 IPv4 地址"));
-            }
-            if !seen.insert(ip) {
-                return Err(format!("地址 {ip} 已添加"));
-            }
-        }
-        Ok(())
+        check(self, interfaces, true)
     }
 
     fn plan(&self, interfaces: &[Interface]) -> Result<Plan, String> {
-        self.validate(interfaces)?;
+        check(self, interfaces, false)?;
         let mut local = Vec::new();
         let mut targets = Vec::new();
         let bind = if self.adapter.is_empty() {
@@ -254,13 +266,18 @@ impl PreferencesExt for Preferences {
             }
             iface.ip
         };
-        targets.extend(self.manual.iter().map(|ip| Addr::new(*ip, PORT)));
+        targets.extend(
+            self.manual
+                .iter()
+                .filter(|ip| !own(**ip, interfaces))
+                .map(|ip| Addr::new(*ip, PORT)),
+        );
         let mut seen: HashSet<Addr> = targets.iter().copied().collect();
         for net in &self.subnets {
             let base = u32::from(*net);
             for host in 1..=254 {
                 let addr = Addr::new(Ipv4Addr::from(base + host), PORT);
-                if seen.insert(addr) {
+                if !own(*addr.ip(), interfaces) && seen.insert(addr) {
                     targets.push(addr);
                 }
             }
@@ -476,6 +493,31 @@ mod tests {
     }
 
     #[test]
+    fn saved_targets_that_became_local_are_skipped_not_fatal() {
+        let net = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let prefs = Preferences {
+            manual: vec![net("192.168.7.20"), net("10.3.4.5")],
+            subnets: vec![net("192.168.7.0")],
+            ..Default::default()
+        };
+        let office = [iface("wifi", "192.168.40.9")];
+        assert!(prefs.validate(&office).is_ok());
+        // Later this machine joins 192.168.7.x as .20.
+        let moved = [iface("wifi", "192.168.40.9"), iface("vpn", "192.168.7.20")];
+        assert!(prefs.validate(&moved).is_err());
+        let plan = prefs.plan(&moved).unwrap();
+        assert!(plan.targets.contains(&Addr::new(net("10.3.4.5"), PORT)));
+        assert!(plan.targets.contains(&Addr::new(net("192.168.7.21"), PORT)));
+        // Never ourselves; the adapters' broadcasts are targets by design.
+        assert!(
+            !plan
+                .targets
+                .iter()
+                .any(|t| moved.iter().any(|i| i.ip == *t.ip()))
+        );
+    }
+
+    #[test]
     fn direct_only_never_adds_broadcast_and_validates_targets() {
         let interfaces = [iface("wifi", "10.0.0.1")];
         let mut prefs = Preferences {
@@ -493,8 +535,11 @@ mod tests {
             "10.0.1.255",
         ] {
             prefs.manual = vec![ip.parse().unwrap()];
-            assert!(prefs.plan(&interfaces).is_err());
+            assert!(prefs.validate(&interfaces).is_err(), "{ip}");
         }
+        // Our own address, once saved, is skipped rather than fatal.
+        prefs.manual = vec!["10.0.0.1".parse().unwrap()];
+        assert!(prefs.plan(&interfaces).unwrap().targets.is_empty());
         prefs.manual = vec!["10.1.0.10".parse().unwrap()];
         let plan = prefs.plan(&interfaces).unwrap();
         assert_eq!(plan.targets.len(), 1);

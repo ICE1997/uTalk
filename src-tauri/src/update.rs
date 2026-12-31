@@ -41,15 +41,24 @@ pub async fn check_update(app: AppHandle, pending: State<'_, Pending>) -> Comman
     Ok(found)
 }
 
-/// Download and verify first, then wind down like a quit, then hand over to
-/// the installer. On Windows the installer ends this process itself.
+/// Download and verify first. macOS swaps the app bundle in place, so it
+/// installs before winding down and stays usable if that fails. Windows
+/// hands over to an installer that needs this process gone: it winds down
+/// first, and comes back up if the installer cannot start.
 #[tauri::command]
 pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CommandResult<()> {
+    let exe = std::env::current_exe().map_err(CommandError::text)?;
+    if crate::settings::temporary_location(&exe) {
+        return Err(CommandError::invalid(
+            "请先把 uTalk 移到「应用程序」文件夹再更新",
+        ));
+    }
+    // Kept until the installer takes over, so a failed download can retry.
     let update = pending
         .0
         .lock()
         .unwrap()
-        .take()
+        .clone()
         .ok_or_else(|| CommandError::invalid("请先检查更新"))?;
     let mut done = 0u64;
     let mut last = None;
@@ -68,9 +77,16 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Comm
         )
         .await
         .map_err(|e| CommandError::text(format!("下载更新失败。{e}")))?;
-    crate::wind_down(&app).await;
-    update
-        .install(bytes)
-        .map_err(|e| CommandError::text(format!("安装更新失败，请重启 uTalk 后重试。{e}")))?;
+    if cfg!(target_os = "macos") {
+        update
+            .install(bytes)
+            .map_err(|e| CommandError::text(format!("安装更新失败。{e}")))?;
+        crate::wind_down(&app).await;
+    } else {
+        crate::wind_down(&app).await;
+        if let Err(e) = update.install(bytes) {
+            eprintln!("安装更新失败，重新启动 uTalk。{e}");
+        }
+    }
     app.restart();
 }

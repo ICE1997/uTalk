@@ -63,8 +63,10 @@ pub(super) async fn record(
             Some(addr.to_string())
         } else {
             // Pin the last unambiguous native address when the user is offline.
-            let matches: Vec<String> =
-                sqlx::query_scalar("SELECT addr FROM nwt_contacts WHERE nwt_uid=? LIMIT 2")
+            // A displaced row (`offline:<uid>`) has no address left to pin.
+            let matches: Vec<String> = sqlx::query_scalar(
+                "SELECT addr FROM nwt_contacts WHERE nwt_uid=? AND addr NOT LIKE 'offline:%' LIMIT 2",
+            )
                     .bind(&delivery.member.id)
                     .fetch_all(&mut *tx)
                     .await?;
@@ -183,10 +185,11 @@ impl History {
             {
                 return Err(Error::Missing);
             }
+            // Older versions could pin a displaced `offline:<uid>` row; such a
+            // job is unpinned rather than failing every job listed with it.
             let addr = row
                 .try_get::<Option<String>, _>("addr")?
-                .map(|v| v.parse::<SocketAddrV4>().map_err(|_| Error::Relocation))
-                .transpose()?;
+                .and_then(|v| v.parse::<SocketAddrV4>().ok());
             // 这里只接收 scoped_group_jobs 的各个触发条件允许认领的状态。
             let previous = match row.try_get::<&str, _>("state")? {
                 "queued" => MemberStatus::Queued,
@@ -376,6 +379,13 @@ mod tests {
         journal
             .push(Event::Space(Box::new(Update::Roster(seat.clone()))))
             .await?;
+        // Member 6's last address went to another device: only a displaced
+        // row remains, which must not be pinned as an address.
+        sqlx::query("INSERT INTO nwt_contacts(addr,peer_json) VALUES(?,json_object('nwt_uid',?))")
+            .bind(format!("offline:{}", others[6].id))
+            .bind(&others[6].id)
+            .execute(&db.0)
+            .await?;
         let details = Details {
             id: post,
             author: me,
@@ -413,6 +423,11 @@ mod tests {
             key: Some(key.clone()),
             ..Default::default()
         };
+        let pinned: Option<String> = sqlx::query_scalar("SELECT addr FROM group_jobs WHERE uid=?")
+            .bind(uid(6))
+            .fetch_one(&db.0)
+            .await?;
+        assert_eq!(pinned, None);
         let active = db.file_page(page(FileStatus::Active)).await?;
         assert_eq!(active[0].details.as_ref().unwrap().deliveries.len(), 8);
         assert_eq!(db.file_page(page(FileStatus::Offline)).await?.len(), 1);
@@ -467,6 +482,11 @@ mod tests {
         drop(journal);
         drop(db);
         let db = History::open(&path).await?;
+        // Older versions pinned displaced rows; one must not fail the list.
+        sqlx::query("UPDATE group_jobs SET addr='offline:legacy' WHERE uid=?")
+            .bind(uid(7))
+            .execute(&db.0)
+            .await?;
         // Recipient zero succeeded. The remaining recipients still determine
         // which recovery filters must include this one local card.
         assert!(db.file_page(page(FileStatus::Completed)).await?.is_empty());
@@ -483,13 +503,11 @@ mod tests {
             assert_eq!(rows[0].id, row);
         }
         let states = |jobs: Vec<Job>| jobs.into_iter().map(|j| j.target.uid).collect::<Vec<_>>();
-        assert_eq!(
-            states(
-                db.group_jobs(Trigger::Batch, Some(&card), None, None)
-                    .await?
-            ),
-            [uid(3), uid(4), uid(5), uid(6), uid(7)]
-        );
+        let batch = db
+            .group_jobs(Trigger::Batch, Some(&card), None, None)
+            .await?;
+        assert!(batch[3..].iter().all(|j| j.target.addr.is_none()));
+        assert_eq!(states(batch), [uid(3), uid(4), uid(5), uid(6), uid(7)]);
         let online = db.group_jobs(Trigger::Online, None, None, None).await?;
         assert_eq!(online.len(), 3);
         assert_eq!(

@@ -7,7 +7,7 @@ use sqlx::SqliteConnection;
 pub const MAX_BLOCK: usize = 8 * 1024 * 1024;
 const TARGET_BYTES: usize = 1024 * 1024;
 const TARGET_ROWS: usize = 1024;
-pub(super) const STREAM_VERSION: u32 = 5;
+pub(super) const STREAM_VERSION: u32 = 6;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ArchiveManifest {

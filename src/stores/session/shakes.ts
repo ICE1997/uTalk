@@ -3,6 +3,7 @@ import { settingsApi } from "@/api/settings";
 import type { Session } from "@/types/session";
 import type { SessionAccess } from "./access";
 import { peerInfo } from "./capabilities";
+import { mayLeave } from "../drafts";
 
 // Shown at once; the desktop also keeps it for the timeline (not counted or searched).
 function addShake({ set }: SessionAccess, key: string, mine: boolean) {
@@ -30,7 +31,9 @@ export async function receiveShake(access: SessionAccess, key: string) {
   addShake(access, key, false);
   const settings = await settingsApi.desktop().catch(() => undefined);
   if (settings && !settings.acceptShake) return;
-  if (!document.hasFocus()) access.view.get().select(key);
+  // Like a notification: never over a draft being written or a dialog.
+  const view = access.view.get();
+  if (!document.hasFocus() && mayLeave(view.selected)) view.select(key);
   // Like 内网通: bring the window to the front, then shake it.
   await shakeWindow(true);
 }

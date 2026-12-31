@@ -11,7 +11,9 @@ async fn sample() -> Result<(tempfile::TempDir, History)> {
          INSERT INTO message_marks(id,pinned,due,notified) VALUES
              (1,1,1,0),(2,0,4102444800000,0),(3,0,1,1);
          INSERT INTO message_actions(id,title,due) VALUES
-             (1,'past task',1),(2,'future task',4102444800000),(3,'no due date',NULL);",
+             (1,'past task',1),(2,'future task',4102444800000),(3,'no due date',NULL);
+         INSERT INTO relocations VALUES('a','192.0.2.1','192.0.2.2',5);
+         INSERT INTO shakes VALUES('a',1,6);",
     )
     .execute(&db.0)
     .await?;
@@ -28,6 +30,13 @@ async fn restores_marks_and_tasks_without_replaying_overdue_notifications() -> R
     db.restore(&data).await?;
     db.close().await;
     let db = History::open(&tmp.path().join("archive.db")).await?;
+    // Address changes and 振屏 lines come back with their conversation.
+    for (table, rows) in [("relocations", 1), ("shakes", 1)] {
+        let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&db.0)
+            .await?;
+        assert_eq!(n, rows, "{table}");
+    }
     let marks = db.marks().await?;
     assert_eq!(marks.len(), 6);
     assert!(marks.iter().any(|m| m.pinned && m.id == 1 && m.notified));

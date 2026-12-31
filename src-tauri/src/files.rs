@@ -142,7 +142,7 @@ pub(crate) async fn download_directory(
             .await
             .map_err(CommandError::from)?,
         Some("choose") => {
-            if let Some(path) = pick(&window, Picker::Folder).await?.pop() {
+            if let Some(path) = pick(&window, Picker::DownloadDir).await?.pop() {
                 if !path.is_absolute() || !path.is_dir() {
                     return Err(CommandError::invalid("请选择可用的目录"));
                 }
@@ -353,7 +353,7 @@ pub(crate) async fn accept_file(
         if matches!(policy, Collision::Replace) {
             return Err(CommandError::invalid("不支持覆盖整个文件夹"));
         }
-        let Some(parent) = pick(&window, Picker::Folder).await?.pop() else {
+        let Some(parent) = pick(&window, Picker::SaveFolder).await?.pop() else {
             return Ok(());
         };
         parent

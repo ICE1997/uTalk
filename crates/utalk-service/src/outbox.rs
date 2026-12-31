@@ -357,6 +357,14 @@ async fn dispatch(
     }
     if let Err(e) = checked.submit(&ctx.handle, &peer).await {
         let failure = match e {
+            // Refused before any offer went out: like a text, an automatic
+            // send waits for the peer again.
+            utalk_core::Error::Offline | utalk_core::Error::Identity
+                if mode == SubmissionMode::Automatic =>
+            {
+                ctx.db.release_unsubmitted_attachment(&uid).await?;
+                return Err(e.into());
+            }
             utalk_core::Error::Closed => AttachmentFailure::Unknown,
             _ => AttachmentFailure::Rejected,
         };

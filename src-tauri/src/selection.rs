@@ -139,7 +139,7 @@ pub async fn choose_files(
         pick(
             &window,
             if folder == Some(true) {
-                Picker::Folder
+                Picker::SendFolder
             } else {
                 Picker::Files
             },

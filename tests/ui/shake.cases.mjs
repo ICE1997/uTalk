@@ -83,6 +83,26 @@ test("振屏：收到时显示提示并振动窗口，不计未读", async (t) =
   assert.equal(await page.locator("#root.shaking").count(), 0);
 });
 
+test("振屏：窗口不在前台时切到对方会话，但不打断正在写的草稿", async (t) => {
+  const { page } = await screen(t);
+  await page.evaluate(() => window.presence("chat"));
+  const list = page.getByLabel("联系人列表");
+  await list.getByText("林清").click();
+  const input = page.getByLabel("输入消息");
+  await input.fill("写到一半");
+  await page.evaluate(() => (document.hasFocus = () => false));
+  await page.evaluate(() => window.receiveShake());
+  await page.waitForFunction(() =>
+    window.calls.some((c) => c.cmd === "shake_window"),
+  );
+  const header = page.locator(".conversation > header");
+  await header.getByText("林清").waitFor();
+  assert.equal(await header.getByText("李川").count(), 0);
+  await input.fill("");
+  await page.evaluate(() => window.receiveShake());
+  await header.getByText("李川").waitFor();
+});
+
 test("振屏：关闭接受振屏后只显示提示，不振动", async (t) => {
   const { page, click } = await screen(t);
   await click("设置");
@@ -184,6 +204,37 @@ test("密聊：支持时可开启，发出的文字不入记录，离开会话�
   await page.getByLabel("输入消息").waitFor();
   assert.equal(await line.count(), 0);
   assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+});
+
+test("密聊：对方离线时不改走普通发送，草稿不落盘，离开会话即清除", async (t) => {
+  const { page } = await screen(t);
+  await openNative(page);
+  await page.evaluate(() =>
+    window.presence("chat", {
+      hide_record: true,
+      groups: false,
+      status: null,
+      signature: "",
+      custom_avatar: false,
+    }),
+  );
+  await page.getByRole("button", { name: "密聊", exact: true }).click();
+  const input = page.getByLabel("输入消息");
+  await input.fill("口令 123");
+  const stored = () =>
+    page.evaluate(() =>
+      Object.keys(localStorage).filter((k) => k.startsWith("utalk.draft.")),
+    );
+  assert.deepEqual(await stored(), []);
+  await page.evaluate((key) => window.peerOffline(key), native);
+  await page.getByText("对方离线，无法密聊").waitFor();
+  await input.press("Enter");
+  for (const cmd of ["send_message", "enqueue_text", "send_secret"])
+    assert.deepEqual(await commands(page, cmd), [], cmd);
+  await page.getByLabel("联系人列表").getByText("林清").click();
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  assert.equal(await page.getByLabel("输入消息").textContent(), "");
+  assert.deepEqual(await stored(), []);
 });
 
 test("密聊：内网通密聊消息显示为不保存，离开会话后消失", async (t) => {

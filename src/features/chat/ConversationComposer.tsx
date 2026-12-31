@@ -202,8 +202,13 @@ export function ConversationComposer({
   const secretOn = useSession((s) => !!s.secretOn[contact.key]);
   const secret =
     secretOn && online && !contact.seat && !!contact.native_info?.hide_record;
+  // 密聊 still on but no longer possible: never fall back to a normal send.
   const secretError =
-    secret && (draft?.parts || reply) ? "密聊只发文字，不能引用" : "";
+    secretOn && !secret
+      ? "对方离线，无法密聊"
+      : secret && (draft?.parts || reply)
+        ? "密聊只发文字，不能引用"
+        : "";
   const legacy = online && !contact.native_chat && contact.charset === "Gbk";
   const checkText = legacy ? (reply?.excerpt || "") + text : "";
   const incompatible = useEncodingCheck(checkText);

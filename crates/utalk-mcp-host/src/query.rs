@@ -37,6 +37,22 @@ pub(super) struct Target {
     name: String,
     online: bool,
 }
+/// Whether a finished request's answer is replaced with DENIED. A lock or
+/// revocation withholds everything. A scope change (`changed`) withholds
+/// reads, but not a send that already went out: hiding it would invite the
+/// client to send it again.
+fn withheld(revoked: bool, changed: bool, submitted: bool) -> bool {
+    revoked || (changed && !submitted)
+}
+
+#[test]
+fn a_submitted_send_survives_a_scope_change_but_not_a_lock() {
+    assert!(!withheld(false, true, true));
+    assert!(withheld(false, true, false));
+    assert!(withheld(true, false, true));
+    assert!(!withheld(false, false, false));
+}
+
 fn label(nick: &str) -> String {
     let nick = nick.trim();
     if nick.is_empty()
@@ -336,12 +352,12 @@ impl Store {
         };
         // A query may have crossed an automatic lock or permission change.
         let mut l = self.live.lock().unwrap();
-        let answer = if !client.active()
-            || l.version != version
+        let revoked = !client.active()
             || !l.registry.enabled
             || epoch.is_none()
-            || (self.access)().map(|(epoch, _)| epoch) != epoch
-        {
+            || (self.access)().map(|(epoch, _)| epoch) != epoch;
+        let submitted = drafts::SUBMITS.contains(&request.tool.as_str()) && answer.is_ok();
+        let answer = if withheld(revoked, l.version != version, submitted) {
             Err(DENIED.into())
         } else {
             answer

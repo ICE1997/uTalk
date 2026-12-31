@@ -11,7 +11,11 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 
 pub enum Picker {
     Files,
-    Folder,
+    /// A folder to send.
+    SendFolder,
+    /// Where a received folder goes.
+    SaveFolder,
+    DownloadDir,
     AttachmentRoot,
     Save(String),
     ConfirmSave(String),
@@ -41,7 +45,9 @@ fn show(window: &tauri::Window, kind: Picker) -> CommandResult<Vec<PathBuf>> {
         Picker::ConfirmSave(name) => ("选择接收位置（确认后覆盖同名文件）", Some(name.clone())),
         Picker::Save(name) => ("另存为（同名时自动编号）", Some(name.clone())),
         Picker::Backup => ("创建备份（使用新文件名）", Some("uTalk.utbackup".into())),
-        Picker::Folder => ("选择默认接收目录", None),
+        Picker::SendFolder => ("选择要发送的文件夹", None),
+        Picker::SaveFolder => ("选择接收位置", None),
+        Picker::DownloadDir => ("选择默认接收目录", None),
         Picker::AttachmentRoot => ("选择 MCP 授权目录", None),
         Picker::Restore => ("选择本机的 uTalk 备份", None),
         Picker::Files => ("选择要发送的文件", None),
@@ -53,9 +59,11 @@ fn show(window: &tauri::Window, kind: Picker) -> CommandResult<Vec<PathBuf>> {
         _ if name.is_some() => one(dialog
             .set_file_name(name.unwrap_or_default())
             .blocking_save_file()),
-        Picker::Folder | Picker::AttachmentRoot | Picker::Faces => {
-            one(dialog.blocking_pick_folder())
-        }
+        Picker::SendFolder
+        | Picker::SaveFolder
+        | Picker::DownloadDir
+        | Picker::AttachmentRoot
+        | Picker::Faces => one(dialog.blocking_pick_folder()),
         Picker::Restore => one(dialog.blocking_pick_file()),
         _ => dialog
             .blocking_pick_files()
