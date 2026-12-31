@@ -389,7 +389,9 @@ async fn profile_then_chat() {
             .await
             .is_err()
     );
-    let body = "原生 & <消息> 🐈\n第二行[表情:9192084c38f8edfb1579381efd8ad654]";
+    // No face library names this digest, so 内网通 gets the text 「[表情]」.
+    let body = "原生 & <消息> 🐈\n第二行[表情:00000000000000000000000000000000]";
+    let shown = "原生 & <消息> 🐈\n第二行[表情]";
     handle
         .native_text(addr, selected.clone(), body.into(), None)
         .await
@@ -399,7 +401,7 @@ async fn profile_then_chat() {
     };
     assert_eq!(text, body);
     assert!(
-        matches!(receive_event(&mut other).await,Payload::Message{message,parts,..} if message==id && parts==[codec::Part::Text(body.into())])
+        matches!(receive_event(&mut other).await,Payload::Message{message,parts,..} if message==id && parts==[codec::Part::Text(shown.into())])
     );
     // An IPMsg receipt with the same number must not confirm a native message.
     let forged = format!("1@shiyeline:123:u:pc:33:{id}\0");
