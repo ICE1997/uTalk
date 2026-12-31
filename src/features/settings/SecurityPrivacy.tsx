@@ -18,7 +18,9 @@ export function Privacy({ info }: { info: SecurityInfo }) {
   const [status, note] = useState("");
   const [lockStatus, lockNote] = useState("");
   const changing = minutes !== info.minutes || !!pin;
-  const shorter = days > 0 && (!info.days || days < info.days);
+  // A shorter retention deletes history, so it waits for consent.
+  const shortens = (d: number) => d > 0 && (!info.days || d < info.days);
+  const shorter = shortens(days);
   // Previews and retention need no PIN and apply at once, against the saved
   // lock settings, like the other settings pages.
   async function apply(change: { days?: number; previews?: boolean }) {
@@ -182,8 +184,7 @@ export function Privacy({ info }: { info: SecurityInfo }) {
               setDays(next);
               agree(false);
               note("");
-              if (!(next > 0 && (!info.days || next < info.days)))
-                void apply({ days: next });
+              if (!shortens(next)) void apply({ days: next });
             }}
           >
             {[0, 7, 30, 90, 365].map((d) => (

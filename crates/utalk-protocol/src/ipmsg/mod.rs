@@ -199,13 +199,14 @@ impl Codec for IpMsg {
                                 "NN" => nick = value.into(),
                                 "GN" => group = value.into(),
                                 "UT" if client == Client::IpMsg => {
-                                    replies = value.split(',').any(|v| v == "reply/1");
-                                    resume = value.split(',').any(|v| v == "resume/1");
-                                    reverse = value.split(',').any(|v| v == "reverse/1");
-                                    room_folders = value.split(',').any(|v| v == "room-folder/1");
-                                    folders = value.split(',').any(|v| v == "folder/1");
-                                    secure = value.split(',').any(|v| v == "secure/1");
-                                    spaces = value.split(',').any(|v| v == "room/1");
+                                    let has = |cap| value.split(',').any(|v| v == cap);
+                                    replies = has("reply/1");
+                                    resume = has("resume/1");
+                                    reverse = has("reverse/1");
+                                    room_folders = has("room-folder/1");
+                                    folders = has("folder/1");
+                                    secure = has("secure/1");
+                                    spaces = has("room/1");
                                 }
                                 "UK" if value.len() == 64
                                     && value.bytes().all(|b| b.is_ascii_hexdigit()) =>
@@ -310,6 +311,8 @@ impl Codec for IpMsg {
         if !field(&user) || !field(&host) {
             return Err(Error::Invalid);
         }
+        // Transfer extensions need the secure channel.
+        let transfers = secure && cmd & ATTACH != 0;
         let charset = if cmd & CAP_UTF8 != 0 || encoding == Charset::Utf8 {
             Charset::Utf8
         } else {
@@ -326,10 +329,11 @@ impl Codec for IpMsg {
             files: cmd & ATTACH != 0,
             clipboard: cmd & CLIPBOARD != 0,
             replies,
-            folders: folders && secure && cmd & ATTACH != 0,
-            resume: resume && secure && cmd & ATTACH != 0,
-            reverse: reverse && secure && cmd & ATTACH != 0,
-            room_folders: room_folders && spaces && secure && cmd & ATTACH != 0,
+            folders: folders && transfers,
+            resume: resume && transfers,
+            reverse: reverse && transfers,
+            // Implies `folders`, `secure` and so a key: one flag to check.
+            room_folders: room_folders && folders && spaces && transfers,
             fingerprint: if secure {
                 Some(fingerprint.ok_or(Error::Invalid)?)
             } else {

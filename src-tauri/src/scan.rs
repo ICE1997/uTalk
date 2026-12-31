@@ -6,7 +6,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use tauri::{AppHandle, Emitter, State};
-use utalk_core::scan::{self, Found, Range};
+use utalk_core::{
+    network,
+    scan::{self, Found, Range},
+};
 use utalk_storage::History;
 
 /// The running scan's stop flag; one scan at a time.
@@ -46,12 +49,7 @@ pub async fn scan_networks(
         }
         *slot = Some(stop.clone());
     }
-    // The local networks are found by broadcast already.
-    let local = move |ip: std::net::Ipv4Addr| {
-        interfaces.iter().any(|i| {
-            i.prefix > 0 && (u32::from(ip) ^ u32::from(i.ip)) >> (32 - u32::from(i.prefix)) == 0
-        })
-    };
+    let local = move |ip| network::local_network(ip, &interfaces);
     let result = scan::scan(
         bind,
         range,

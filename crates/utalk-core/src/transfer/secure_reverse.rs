@@ -15,7 +15,7 @@
 //! most [`reverse`]'s dial limit at a time.
 use super::reverse::{self, Fallback, Key};
 use crate::{
-    Addr, Body, Engine, MAX_PACKET, Signal,
+    Addr, Body, Engine, MAX_PACKET, Result, Signal,
     secure::{self, Channel, Identity, Job, Link},
 };
 use std::{io, net::Ipv4Addr};
@@ -33,23 +33,32 @@ pub(crate) enum Dialed {
     Back(Box<Channel>),
 }
 
+/// How to pull from a uTalk sender over the secure channel.
+pub(crate) struct Pull {
+    pub identity: Identity,
+    /// The sender's key, which the channel must present.
+    pub key: String,
+    /// Set when the sender dials back (`reverse/1`).
+    pub fallback: Option<Fallback<Dialed>>,
+}
+
 /// Connect to a uTalk sender and send `request`, or take its dial-back.
 /// Only connect errors ask for one: a key mismatch fails as before.
 pub(crate) async fn pull(
     bind: Ipv4Addr,
     addr: Addr,
-    id: &Identity,
-    key: &str,
     request: &[u8],
-    fallback: Option<Fallback<Dialed>>,
+    pull: Pull,
 ) -> io::Result<Box<Channel>> {
     let direct = async { secure::connect(bind, addr).await.map(Dialed::Direct) };
-    let dialed = match fallback {
+    let dialed = match pull.fallback {
         Some(fallback) => reverse::race(direct, fallback).await?,
         None => direct.await?,
     };
     match dialed {
-        Dialed::Direct(stream) => Channel::request(stream, id, key, request).await,
+        Dialed::Direct(stream) => {
+            Channel::request(stream, &pull.identity, &pull.key, request).await
+        }
         Dialed::Back(mut channel) => {
             channel.send(request).await?;
             Ok(channel)
@@ -58,16 +67,28 @@ pub(crate) async fn pull(
 }
 
 impl Engine {
-    /// What a pull of `packet`/`file` from `addr` needs to ask for a
-    /// dial-back. None unless the sender announced `reverse/1`.
-    pub(crate) fn secure_fallback(
+    /// The secure route for pulling `packet`/`file` from `addr`, or None
+    /// when the peer is not a secure uTalk one.
+    pub(crate) fn secure_pull(
         &mut self,
         addr: Addr,
         packet: u64,
         file: u32,
-    ) -> Option<Fallback<Dialed>> {
-        let peer = &self.peers.get(&addr)?.0;
-        if !peer.reverse || peer.fingerprint.is_none() || peer.changed {
+    ) -> Result<Option<Pull>> {
+        let Some((identity, key)) = self.route(addr)? else {
+            return Ok(None);
+        };
+        Ok(Some(Pull {
+            identity,
+            key,
+            fallback: self.secure_fallback(addr, packet, file),
+        }))
+    }
+
+    /// What a pull needs to ask for a dial-back, if the sender announced
+    /// `reverse/1`. The route itself is checked by [`Self::secure_pull`].
+    fn secure_fallback(&mut self, addr: Addr, packet: u64, file: u32) -> Option<Fallback<Dialed>> {
+        if !self.peers.get(&addr)?.0.reverse {
             return None;
         }
         let socket = self.socket.clone()?;
@@ -119,7 +140,7 @@ impl Engine {
             .pool
             .active
             .values()
-            .any(|a| a.item.addr == addr && a.waits_for_pull(*addr.ip(), packet, file))
+            .any(|a| a.item.addr == addr && a.matches_pull(*addr.ip(), packet, file, 0))
         {
             return;
         }
@@ -174,22 +195,13 @@ impl Engine {
         host: &str,
         ticket: u64,
     ) {
-        let Ok(remote) = channel.stream.peer_addr() else {
+        let Some(ip) = self
+            .channel_peer(&channel, user, host)
+            .filter(|p| p.reverse)
+            .map(|p| *p.addr.ip())
+        else {
             return;
         };
-        let std::net::IpAddr::V4(ip) = remote.ip() else {
-            return;
-        };
-        if !self.peers.values().any(|(p, _)| {
-            p.reverse
-                && !p.changed
-                && *p.addr.ip() == ip
-                && p.fingerprint.as_deref() == Some(channel.key.as_str())
-                && p.user == user
-                && p.host == host
-        }) {
-            return;
-        }
         self.security
             .reverse
             .deliver(&Key::File(ticket), ip, Dialed::Back(channel));

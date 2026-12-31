@@ -249,6 +249,12 @@ async fn completed(db: &History, uid: &str, image: bool) -> Result<(PathBuf, std
     Ok((path, meta))
 }
 
+/// A folder this device received or sent in full, read again for a send,
+/// which checks it once more before offering it.
+async fn saved_folder(db: &History, uid: &str) -> Result<Folder> {
+    Ok(Folder::inspect(completed_folder(db, uid).await?).await?)
+}
+
 /// A folder this device received or sent in full, still a folder on disk.
 async fn completed_folder(db: &History, uid: &str) -> Result<PathBuf> {
     let item = db.transfer(uid).await?;
@@ -294,18 +300,10 @@ pub async fn forward(
     }
     let item = message.transfer.ok_or(Error::Invalid("没有可转发的文件"))?;
     if item.folder {
-        let path = completed_folder(db, &item.uid).await?;
-        let checked = CheckedOffer::inspect(&path).await?;
-        let tree = checked.folder().ok_or(Error::FileChanged)?;
+        let tree = saved_folder(db, &item.uid).await?;
         match room {
-            Some(room) => {
-                handle
-                    .post_folder(room.clone().post(), tree.clone())
-                    .await?
-            }
-            None => {
-                handle.offer_folder_for(peer, tree.clone()).await?;
-            }
+            Some(room) => handle.post_folder(room.clone().post(), tree).await?,
+            None => _ = handle.offer_folder_for(peer, tree).await?,
         }
         return Ok(());
     }

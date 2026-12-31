@@ -166,16 +166,8 @@ function DesktopOptions() {
 }
 
 function UpdateRow() {
-  const {
-    current,
-    version,
-    checked,
-    checking,
-    percent,
-    error,
-    check,
-    install,
-  } = useUpdate();
+  const { current, version, checking, percent, error, check, install } =
+    useUpdate();
   const busy = checking || percent !== null;
   return (
     <section className="desktop-options" aria-label="版本">
@@ -193,7 +185,7 @@ function UpdateRow() {
                   ? "检查中…"
                   : version
                     ? "可更新到 " + version
-                    : checked
+                    : current
                       ? "已是最新"
                       : "")}
           </small>

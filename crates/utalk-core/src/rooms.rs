@@ -85,7 +85,8 @@ pub(super) enum Command {
     Edit(Edit),
     Send(Post, Option<GroupFile>, Option<Vec<String>>),
     Bundle(Post, Vec<Attachment<GroupFile>>),
-    /// A folder for every joined uTalk member that takes one.
+    /// One folder: a card in a native group, an offer to each uTalk member
+    /// that takes one.
     Folder(Post, Box<Folder>),
     ClassicDirect {
         addr: Addr,
@@ -134,7 +135,7 @@ impl Engine {
             } => self.send_recall(room, target, peers).await,
             Command::ClassicDirect { .. } => Err(Error::Inactive),
             Command::Rich(..) => Err(Error::Room("图文消息仅支持内网通原生群")),
-            Command::Bundle(..) => Err(Error::Folder("uTalk 群每次只能发一个文件夹")),
+            Command::Bundle(..) => Err(Error::Room("多个附件仅支持内网通原生群")),
         }
     }
 

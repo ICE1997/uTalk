@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Radar, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,12 +10,8 @@ import type { NetworkControls } from "./NetworkPanel";
 
 const MAX_SUBNETS = 8;
 
-function inSubnet(addr: string, subnet: string) {
-  return (
-    addr.split(".").slice(0, 3).join(".") ===
-    subnet.split(".").slice(0, 3).join(".")
-  );
-}
+/** The /24 network address, as saved subnets are written. */
+const slash24 = (addr: string) => addr.split(".").slice(0, 3).join(".") + ".0";
 
 /** The /16 around the chosen adapter, or the first private one. */
 function suggestion(adapters: Adapter[], selected: string) {
@@ -42,10 +38,15 @@ export function NetworkScan({
   const [range, setRange] = useState(() => suggestion(adapters, prefs.adapter));
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [found, setFound] = useState<ScanFound[] | null>(null);
-  const online = (subnet: string) =>
-    Object.values(peers).filter(
-      (p) => p.online && !p.seat && inSubnet(p.addr, subnet),
-    ).length;
+  const online = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const p of Object.values(peers)) {
+      if (!p.online || p.seat) continue;
+      const net = slash24(p.addr);
+      count.set(net, (count.get(net) ?? 0) + 1);
+    }
+    return count;
+  }, [peers]);
 
   async function scan() {
     setFound(null);
@@ -78,29 +79,30 @@ export function NetworkScan({
           定向网段 · {prefs.subnets.length}/{MAX_SUBNETS}
         </strong>
       </div>
-      {prefs.subnets.map((subnet) => (
-        <div className="network-row address-row" key={subnet}>
-          <i data-active={online(subnet) > 0} />
-          <span className="min-w-0">{subnet}/24</span>
-          <small>
-            {online(subnet) ? online(subnet) + " 人在线" : "暂无在线"}
-          </small>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={"移除 " + subnet + "/24"}
-            disabled={disabled}
-            onClick={() =>
-              void save(
-                { subnets: prefs.subnets.filter((v) => v !== subnet) },
-                "已移除定向网段",
-              )
-            }
-          >
-            <Trash2 />
-          </Button>
-        </div>
-      ))}
+      {prefs.subnets.map((subnet) => {
+        const here = online.get(subnet) ?? 0;
+        return (
+          <div className="network-row address-row" key={subnet}>
+            <i data-active={here > 0} />
+            <span className="min-w-0">{subnet}/24</span>
+            <small>{here ? here + " 人在线" : "暂无在线"}</small>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={"移除 " + subnet + "/24"}
+              disabled={disabled}
+              onClick={() =>
+                void save(
+                  { subnets: prefs.subnets.filter((v) => v !== subnet) },
+                  "已移除定向网段",
+                )
+              }
+            >
+              <Trash2 />
+            </Button>
+          </div>
+        );
+      })}
       <form
         className="flex gap-2 mt-2"
         onSubmit={(e) => {

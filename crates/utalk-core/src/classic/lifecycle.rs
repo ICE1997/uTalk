@@ -116,7 +116,7 @@ impl Engine {
                 Err(e) => {
                     self.diagnostics.record(Signal::DiscoveryUnavailable);
                     if !retry {
-                        self.port_warning(port_warning("UDP 9011", &e));
+                        self.port_warning("UDP 9011", &e);
                     }
                     self.discovery.recovery.failed();
                     return false;
@@ -137,7 +137,7 @@ impl Engine {
             {
                 self.diagnostics.record(Signal::SessionUnavailable);
                 if !retry {
-                    self.port_warning(port_warning("UDP 9012", &e));
+                    self.port_warning("UDP 9012", &e);
                 }
                 self.discovery.recovery.failed();
                 return restored;
@@ -154,7 +154,8 @@ impl Engine {
         restored
     }
 
-    fn port_warning(&mut self, detail: String) {
+    fn port_warning(&mut self, port: &str, e: &io::Error) {
+        let detail = port_warning(port, e);
         self.discovery.recovery.warned = Some(detail.clone());
         (self.emit)(Event::Warning { detail });
     }

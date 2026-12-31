@@ -269,6 +269,19 @@ impl Handle {
     }
 }
 impl Engine {
+    /// The contact an authenticated connection speaks for: its key, source
+    /// IP and names must all be that contact's, and its identity unchanged.
+    pub(crate) fn channel_peer(&self, channel: &Channel, user: &str, host: &str) -> Option<&Peer> {
+        let remote = channel.stream.peer_addr().ok()?;
+        self.peers.values().map(|(peer, _)| peer).find(|peer| {
+            peer.fingerprint.as_deref() == Some(channel.key.as_str())
+                && remote.ip() == *peer.addr.ip()
+                && peer.user == user
+                && peer.host == host
+                && !peer.changed
+        })
+    }
+
     pub(super) fn policy(&mut self, policy: Policy) {
         self.security.policy = policy;
         let peers: Vec<_> = self.peers.values().map(|(p, _)| p.clone()).collect();
@@ -376,17 +389,10 @@ impl Engine {
                 ) {
                     return;
                 }
-                let Ok(remote) = channel.stream.peer_addr() else {
-                    return;
-                };
-                let Some(addr) = self.peers.values().find_map(|(peer, _)| {
-                    (peer.fingerprint.as_ref() == Some(&channel.key)
-                        && remote.ip() == *peer.addr.ip()
-                        && peer.user == p.user
-                        && peer.host == p.host
-                        && !peer.changed)
-                        .then_some(peer.addr)
-                }) else {
+                let Some(addr) = self
+                    .channel_peer(&channel, &p.user, &p.host)
+                    .map(|p| p.addr)
+                else {
                     return;
                 };
                 if self.receive(addr, p, true).await.is_ok() {

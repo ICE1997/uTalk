@@ -1,6 +1,6 @@
 //! User-confirmed broadcasts and forwards share direct ordering. Decide whether
 //! to persist before the first handoff. Never replay an ambiguous live send.
-use super::{Route, Selection, completed, completed_folder, modified};
+use super::{Route, Selection, completed, completed_folder, modified, saved_folder};
 use crate::{Error, Result, routing::DirectText};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -210,6 +210,16 @@ impl Broadcast {
     }
 }
 
+/// A saved attachment that a forward sends.
+enum Saved {
+    /// A received or sent folder, by transfer uid.
+    Folder(String),
+    File {
+        path: std::path::PathBuf,
+        image: bool,
+    },
+}
+
 #[derive(Deserialize)]
 pub struct ForwardPlan {
     pub source: String,
@@ -280,20 +290,20 @@ impl ForwardPlan {
                 .submit(h)
                 .await?;
         } else {
-            let (path, image, folder) = self.attachment(ctx.db, item.ids[0]).await?;
-            if folder {
-                let checked = CheckedOffer::inspect(&path).await?;
-                let tree = checked.folder().ok_or(Error::FileChanged)?;
-                h.offer_folder_for(&self.peer, tree.clone()).await?;
-            } else {
-                Route::Direct(&self.peer).send(h, path, image).await?;
+            match self.attachment(ctx.db, item.ids[0]).await? {
+                Saved::Folder(uid) => {
+                    let tree = saved_folder(ctx.db, &uid).await?;
+                    h.offer_folder_for(&self.peer, tree).await?;
+                }
+                Saved::File { path, image } => {
+                    Route::Direct(&self.peer).send(h, path, image).await?;
+                }
             }
         }
         Ok(())
     }
 
-    /// The saved path, whether it is an image, and whether it is a folder.
-    async fn attachment(&self, db: &History, id: i64) -> Result<(std::path::PathBuf, bool, bool)> {
+    async fn attachment(&self, db: &History, id: i64) -> Result<Saved> {
         let message = db.get_message(&self.source, id).await?;
         if message.recalled {
             return Err(Error::Recalled);
@@ -304,13 +314,16 @@ impl ForwardPlan {
                 return Err(Error::Invalid("对方不能接收文件夹"));
             }
             // The send inspects the folder again; there is no single mtime.
-            return Ok((completed_folder(db, &item.uid).await?, false, true));
+            return Ok(Saved::Folder(item.uid));
         }
         let (path, meta) = completed(db, &item.uid, item.file.image).await?;
         if item.outgoing && modified(&meta)? != item.file.modified {
             return Err(Error::FileChanged);
         }
-        Ok((path, item.file.image, false))
+        Ok(Saved::File {
+            path,
+            image: item.file.image,
+        })
     }
 
     async fn snapshot(&self, db: &History, item: &ForwardItem) -> Result<Entry> {
@@ -320,7 +333,10 @@ impl ForwardPlan {
                 reply: None,
             });
         }
-        let (path, image, folder) = self.attachment(db, item.ids[0]).await?;
+        let (path, image, folder) = match self.attachment(db, item.ids[0]).await? {
+            Saved::Folder(uid) => (completed_folder(db, &uid).await?, false, true),
+            Saved::File { path, image } => (path, image, false),
+        };
         let checked = CheckedOffer::inspect(&path).await?;
         if checked.folder().is_some() != folder {
             return Err(Error::FileChanged);

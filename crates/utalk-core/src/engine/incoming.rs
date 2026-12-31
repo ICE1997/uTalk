@@ -100,6 +100,8 @@ impl Engine {
                     .peers
                     .get(&addr)
                     .is_none_or(|(old, _)| old.node != p.node));
+        // Without our own key, secure extensions are out of reach.
+        let keyed = self.security.identity.is_some();
         let mut peer = Peer {
             addr,
             nick,
@@ -110,16 +112,12 @@ impl Engine {
             charset: p.charset,
             clipboard: p.clipboard,
             replies: p.replies,
-            folders: self.security.identity.is_some() && p.folders,
-            resume: self.security.identity.is_some() && p.resume,
-            reverse: self.security.identity.is_some() && p.reverse,
-            room_folders: self.security.identity.is_some() && p.room_folders,
+            folders: keyed && p.folders,
+            resume: keyed && p.resume,
+            reverse: keyed && p.reverse,
+            room_folders: keyed && p.room_folders,
             node: p.node,
-            fingerprint: if self.security.identity.is_some() {
-                p.fingerprint
-            } else {
-                None
-            },
+            fingerprint: if keyed { p.fingerprint } else { None },
             changed: false,
             discovery_only: false,
             nwt_uid: p.nwt_uid,

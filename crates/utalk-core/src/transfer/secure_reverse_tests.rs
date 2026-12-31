@@ -60,15 +60,20 @@ async fn a_refused_pull_asks_a_utalk_sender_to_dial_back() {
     let mut peer = utalk(addr, "sender", "s-host", &sender);
     peer.reverse = false;
     engine.peers.observe(peer.clone(), Instant::now());
-    assert!(engine.secure_fallback(addr, 31, 1).is_none());
+    assert!(
+        engine
+            .secure_pull(addr, 31, 1)
+            .unwrap()
+            .unwrap()
+            .fallback
+            .is_none()
+    );
     peer.reverse = true;
     engine.peers.observe(peer, Instant::now());
 
-    let fallback = engine.secure_fallback(addr, 31, 1).unwrap();
-    let pulled = tokio::spawn({
-        let (receiver, key) = (receiver.clone(), sender.fingerprint());
-        async move { pull(IP, addr, &receiver, &key, b"GET", Some(fallback)).await }
-    });
+    let route = engine.secure_pull(addr, 31, 1).unwrap().unwrap();
+    assert!(route.fallback.is_some());
+    let pulled = tokio::spawn(async move { pull(IP, addr, b"GET", route).await });
     let mut buf = vec![0; 2048];
     let (n, _) = timeout(Duration::from_secs(5), udp.recv_from(&mut buf))
         .await

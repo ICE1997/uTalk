@@ -3,7 +3,7 @@ use crate::Folder;
 use crate::{
     classic::folders as tree,
     resume::{Cache, Source},
-    transfer::Counter,
+    transfer::{Counter, secure_reverse::Pull},
 };
 use std::fs;
 use std::time::UNIX_EPOCH;
@@ -69,8 +69,11 @@ async fn resume_secure_file_checks_the_remote_prefix() {
                 out.path(),
                 &meta,
                 counter.clone(),
-                Some((local.clone(), key.clone())),
-                None,
+                Some(Pull {
+                    identity: local.clone(),
+                    key: key.clone(),
+                    fallback: None,
+                }),
             );
             let ((), result) = tokio::join!(server, recv);
             if attempt == 0 {

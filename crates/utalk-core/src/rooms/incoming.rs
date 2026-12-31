@@ -61,12 +61,7 @@ impl Engine {
             // Folders only come over a secure channel from a peer that
             // announced them; the pull needs that channel too.
             Wire::Folder(post) => {
-                check(
-                    file.as_ref().is_some_and(|f| !f.image) && {
-                        let peer = &self.peers[&addr].0;
-                        peer.fingerprint.is_some() && peer.folders && peer.room_folders
-                    },
-                )?;
+                check(file.as_ref().is_some_and(|f| !f.image) && self.peers[&addr].0.room_folders)?;
                 self.receive_post(addr, packet, from, post, file, true)
             }
             Wire::Recall { room, target } => self.receive_recall(addr, from, room, target),

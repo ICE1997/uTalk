@@ -111,52 +111,50 @@ impl Engine {
             let item = self.queue_native_folder(addr, device, folder, uid)?;
             (self.emit)(Event::Transfer { item });
         } else {
-            let mut meta = folder.meta.clone();
-            meta.id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
-            if self.route(addr)?.is_none() || !self.peers[&addr].0.folders || !self.pool.can_add(1)
-            {
-                return Err(Error::Folder(
-                    "对方不支持加密文件夹传输，请确认双方均已升级",
-                ));
-            }
-            let msg = Body::Files {
-                content: FOLDER_MARKER.into(),
-                files: vec![meta.clone()],
-                receipt: true,
-            };
-            let packet = self.send_packet(addr, &msg, Charset::Utf8).await?;
-            let item = self.invite_with_id(uid, addr, packet, meta, None, None);
-            let item = self.mark_folder(item, Some(folder));
+            let item = self.offer_secure_folder(addr, folder, uid, None).await?;
             (self.emit)(Event::Transfer { item });
         }
         Ok(())
     }
 
-    /// Offer `folder` to one uTalk group member: a Space post whose file is
-    /// the folder. The member pulls it as it would a folder sent to it
-    /// directly. `data` must hold a `Wire::Folder` envelope.
-    pub(crate) async fn offer_room_folder(
+    /// Offer `folder` to a uTalk peer, which pulls it over the secure
+    /// channel: directly, or with `space` (a `Wire::Folder` envelope) as a
+    /// uTalk group post. Refused with [`Error::Folder`] when the peer does
+    /// not take that kind of folder offer.
+    pub(crate) async fn offer_secure_folder(
         &mut self,
         addr: Addr,
-        data: String,
-        folder: &Folder,
+        folder: Folder,
+        uid: Uuid,
+        space: Option<String>,
     ) -> Result<Transfer> {
-        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
-        if self.route(addr)?.is_none() || !peer.folders || !peer.room_folders {
-            return Err(Error::Folder("对方的 uTalk 版本不能接收群文件夹"));
-        }
-        if !self.pool.has_capacity(1) || !self.pool.can_add(1) {
+        if !self.pool.has_capacity(1) {
             return Err(Error::Capacity);
+        }
+        let peer = &self.peers.get(&addr).ok_or(Error::Offline)?.0;
+        let (takes, refusal) = match space {
+            None => (peer.folders, "对方不支持加密文件夹传输，请确认双方均已升级"),
+            Some(_) => (peer.room_folders, "对方的 uTalk 版本不能接收群文件夹"),
+        };
+        if self.route(addr)?.is_none() || !takes || !self.pool.can_add(1) {
+            return Err(Error::Folder(refusal));
         }
         let mut meta = folder.meta.clone();
         meta.id = Uuid::new_v4().as_fields().0 & 0x7fff_ffff;
-        let msg = Body::Space {
-            data,
-            file: Some(meta.clone()),
+        let msg = match space {
+            None => Body::Files {
+                content: FOLDER_MARKER.into(),
+                files: vec![meta.clone()],
+                receipt: true,
+            },
+            Some(data) => Body::Space {
+                data,
+                file: Some(meta.clone()),
+            },
         };
         let packet = self.send_packet(addr, &msg, Charset::Utf8).await?;
-        let item = self.invite_with_id(Uuid::new_v4(), addr, packet, meta, None, None);
-        Ok(self.mark_folder(item, Some(folder.clone())))
+        let item = self.invite_with_id(uid, addr, packet, meta, None, None);
+        Ok(self.mark_folder(item, Some(folder)))
     }
 
     pub(super) fn queue_native_folder(
@@ -334,7 +332,7 @@ impl Engine {
         let addr = a.item.addr;
         let total = a.item.file.size;
         let count = a.count.clone();
-        let root = &a.item.file.name;
+        let root = a.item.file.name.clone();
         let packet = a.item.packet;
         if let Some(n) = &a.native {
             let task = n.folder.clone().ok_or(Error::Inactive)?;
@@ -378,15 +376,18 @@ impl Engine {
                 Job::FolderDownload(uid, result)
             });
         } else {
-            let (identity, key) = self.route(addr)?.ok_or(Error::Identity)?;
+            let file = a.item.file.id;
+            let route = self
+                .secure_pull(addr, packet, file)?
+                .ok_or(Error::Identity)?;
             let count = if self.peers[&addr].0.resume {
                 count.with_source(resume::Source::Secure(format!(
-                    "folder/{key}\0{root}\0{total}"
+                    "folder/{}\0{root}\0{total}",
+                    route.key
                 )))
             } else {
                 count
             };
-            let file = a.item.file.id;
             let (_, req) = self.packet(
                 &Body::GetFile {
                     packet,
@@ -395,13 +396,12 @@ impl Engine {
                 },
                 Charset::Utf8,
             )?;
-            let fallback = self.secure_fallback(addr, packet, file);
             let bind = *self.cfg.bind.ip();
             self.enqueue(uid.clone(), async move {
                 let result = async {
                     let ch = tokio::time::timeout(
                         Duration::from_secs(30),
-                        super::secure_reverse::pull(bind, addr, &identity, &key, &req, fallback),
+                        super::secure_reverse::pull(bind, addr, &req, route),
                     )
                     .await??;
                     wire::download(

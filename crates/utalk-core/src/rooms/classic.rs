@@ -64,8 +64,10 @@ impl Engine {
                 self.publish_classic(post, Content::Rich(parts), recipients.as_deref())
             }
             Command::Bundle(post, files) => self.publish_classic(post, Content::Cards(files), None),
-            // Native group folders travel as a bundle, see `post_folder`.
-            Command::Folder(..) => Err(Error::Inactive),
+            Command::Folder(post, tree) => {
+                let card = vec![super::Attachment::Folder(*tree)];
+                self.publish_classic(post, Content::Cards(card), None)
+            }
             Command::ClassicDirect { addr, uid, target } => self.recall_direct(addr, uid, target),
             Command::Recall {
                 room,

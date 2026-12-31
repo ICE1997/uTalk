@@ -14,7 +14,19 @@ pub struct Interface {
     pub prefix: u8,
 }
 
+/// Whether `ip` is in the `prefix` network around `net`. Prefix 0 is
+/// every address.
+fn same_network(ip: Ipv4Addr, net: Ipv4Addr, prefix: u8) -> bool {
+    (u32::from(ip) ^ u32::from(net))
+        .checked_shr(32 - u32::from(prefix.min(32)))
+        .is_none_or(|rest| rest == 0)
+}
+
 impl Interface {
+    pub fn contains(&self, ip: Ipv4Addr) -> bool {
+        same_network(ip, self.ip, self.prefix)
+    }
+
     pub(super) fn broadcast(&self) -> Option<Ipv4Addr> {
         (1..=30)
             .contains(&self.prefix)
@@ -58,7 +70,7 @@ pub(crate) struct Subnet {
 
 impl Subnet {
     fn contains(&self, ip: Ipv4Addr) -> bool {
-        self.prefix == 0 || (u32::from(ip) ^ u32::from(self.ip)) >> (32 - self.prefix.min(32)) == 0
+        same_network(ip, self.ip, self.prefix)
     }
     /// Accept senders on the adapter's own subnet and explicit targets only.
     pub(crate) fn admits(&self, sender: Ipv4Addr, targets: &[Addr]) -> bool {
@@ -105,6 +117,14 @@ pub const MAX_SUBNETS: usize = 8;
 /// The /24 network an address belongs to.
 pub fn slash24(ip: Ipv4Addr) -> Ipv4Addr {
     Ipv4Addr::from(u32::from(ip) & 0xffff_ff00)
+}
+
+/// On an adapter's own network, which discovery reaches by broadcast, or in
+/// a /24 that cannot be saved as a 定向网段 for that reason.
+pub fn local_network(ip: Ipv4Addr, interfaces: &[Interface]) -> bool {
+    interfaces
+        .iter()
+        .any(|i| i.contains(ip) || slash24(i.ip) == slash24(ip))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,11 +255,12 @@ impl PreferencesExt for Preferences {
             iface.ip
         };
         targets.extend(self.manual.iter().map(|ip| Addr::new(*ip, PORT)));
+        let mut seen: HashSet<Addr> = targets.iter().copied().collect();
         for net in &self.subnets {
             let base = u32::from(*net);
             for host in 1..=254 {
                 let addr = Addr::new(Ipv4Addr::from(base + host), PORT);
-                if !targets.contains(&addr) {
+                if seen.insert(addr) {
                     targets.push(addr);
                 }
             }

@@ -2,10 +2,10 @@ import { create } from "zustand";
 import { updateApi } from "@/api/update";
 
 type UpdateState = {
+  /** Set by a successful check. */
   current: string;
   /** A newer release from the last check. */
   version: string | null;
-  checked: boolean;
   checking: boolean;
   /** Download progress while installing. */
   percent: number | null;
@@ -18,7 +18,6 @@ type UpdateState = {
 export const useUpdate = create<UpdateState>((set, get) => ({
   current: "",
   version: null,
-  checked: false,
   checking: false,
   percent: null,
   error: "",
@@ -28,7 +27,7 @@ export const useUpdate = create<UpdateState>((set, get) => ({
     set({ checking: true, error: "" });
     try {
       const { current, version } = await updateApi.check();
-      set({ current, version, checked: true, dismissed: false });
+      set({ current, version, dismissed: false });
     } catch (e) {
       // Offline or no release reachable: an automatic check stays silent.
       if (!quiet) set({ error: String(e) });

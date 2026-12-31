@@ -2,11 +2,12 @@
 use super::{Delivery, Details, GroupFile, Member, Post, State, Update, Wire, check};
 use crate::{Addr, Body, Charset, Engine, Error, Folder, Peer, Result, Transfer};
 use std::net::Ipv4Addr;
+use uuid::Uuid;
 
 /// What a post carries besides its text.
 pub(in crate::rooms) enum Shared {
     File(GroupFile),
-    /// Offered to each member on its own; see `Engine::offer_room_folder`.
+    /// Offered to each member on its own; see `Engine::offer_secure_folder`.
     Folder(Box<Folder>),
 }
 
@@ -49,12 +50,6 @@ impl Engine {
             let data = self.payload(&member.id, wire)?;
             let mut delivery = offline_delivery(member);
             if let Ok(peer) = self.endpoint(&member.id) {
-                if folder && !(peer.folders && peer.room_folders && peer.fingerprint.is_some()) {
-                    unsupported += 1;
-                    delivery.status = "failed".into();
-                    deliveries.push(delivery);
-                    continue;
-                }
                 match self
                     .deliver_post(peer, &post.room, data, file.as_ref(), &mut delivery)
                     .await
@@ -66,7 +61,10 @@ impl Engine {
                         }
                         delivery.status = "pending".into();
                     }
-                    Err(_) => delivery.status = "failed".into(),
+                    Err(e) => {
+                        unsupported += usize::from(matches!(e, Error::Folder(_)));
+                        delivery.status = "failed".into();
+                    }
                 }
             }
             deliveries.push(delivery);
@@ -110,7 +108,10 @@ impl Engine {
                     self.offer(addr, peer.user, peer.host, file.for_member(), Some(data))
                         .await?
                 }
-                Shared::Folder(tree) => self.offer_room_folder(addr, data, tree).await?,
+                Shared::Folder(tree) => {
+                    self.offer_secure_folder(addr, (**tree).clone(), Uuid::new_v4(), Some(data))
+                        .await?
+                }
             };
             self.groups.files.insert(transfer.uid.clone(), scope);
             delivery.uid = Some(transfer.uid.clone());

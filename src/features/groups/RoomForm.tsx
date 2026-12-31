@@ -96,37 +96,34 @@ export function RoomForm({
     blockedFiles ||
     emptyContent;
 
-  async function choose() {
+  async function picking(pick: () => Promise<void>) {
     setError("");
     setBusy(true);
     try {
-      const picked = await transferApi.choose();
-      if (picked.length) {
-        setFiles(picked);
-        setPictures(false);
-      }
+      await pick();
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
     }
   }
-  async function chooseFolder() {
-    setError("");
-    setBusy(true);
-    try {
+  const choose = () =>
+    picking(async () => {
+      const picked = await transferApi.choose();
+      if (picked.length) {
+        setFiles(picked);
+        setPictures(false);
+      }
+    });
+  const chooseFolder = () =>
+    picking(async () => {
       const picked = await transferApi.chooseFiles({ folder: true });
       const fresh = picked.filter(
         (p) => !files.some((f) => f.token === p.token),
       );
       if (files.length + fresh.length > 32) setError("每批最多 32 个附件");
       else setFiles([...files, ...fresh]);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+    });
   async function submit() {
     setError("");
     if (disabled || !memberIds.every((id): id is string => !!id)) return;

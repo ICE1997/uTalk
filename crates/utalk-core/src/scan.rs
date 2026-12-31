@@ -20,7 +20,7 @@ const BATCH: usize = 20;
 const PACE: Duration = Duration::from_millis(100);
 const LINGER: Duration = Duration::from_secs(2);
 /// The widest range: a /16 takes about five and a half minutes.
-pub const MIN_PREFIX: u8 = 16;
+const MIN_PREFIX: u8 = 16;
 
 /// A private IPv4 range of at most a /16, written like 192.168.0.0/16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,15 +50,6 @@ impl Range {
             return Err("只能扫描私有网段（10.x、172.16–31.x、192.168.x）".into());
         }
         Ok(Self { base, prefix })
-    }
-
-    /// The suggestion for an adapter address: its /16.
-    pub fn around(ip: Ipv4Addr) -> Option<Self> {
-        Self::parse(&format!("{ip}/{MIN_PREFIX}")).ok()
-    }
-
-    pub fn contains(&self, ip: Ipv4Addr) -> bool {
-        (u32::from(ip) ^ u32::from(self.base)) >> (32 - u32::from(self.prefix)) == 0
     }
 
     /// Host addresses, without the .0 and .255 of each /24 in a wider range.
@@ -190,8 +181,6 @@ mod tests {
         let r = Range::parse("192.168.40.9/16").unwrap();
         assert_eq!(r.to_string(), "192.168.0.0/16");
         assert_eq!(r.hosts().count(), 256 * 254);
-        assert!(r.contains("192.168.255.1".parse().unwrap()));
-        assert!(!r.contains("192.169.0.1".parse().unwrap()));
         let one = Range::parse(" 10.2.3.4 ").unwrap();
         assert_eq!(
             one.hosts().collect::<Vec<_>>(),
@@ -208,13 +197,6 @@ mod tests {
         ] {
             assert!(Range::parse(bad).is_err(), "{bad}");
         }
-        assert_eq!(
-            Range::around("172.16.9.8".parse().unwrap())
-                .unwrap()
-                .to_string(),
-            "172.16.0.0/16"
-        );
-        assert!(Range::around("203.0.113.5".parse().unwrap()).is_none());
     }
 
     async fn answering(reply: Option<[u8; wire::SIZE]>) -> (u16, tokio::task::JoinHandle<usize>) {

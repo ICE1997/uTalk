@@ -6,7 +6,7 @@ import { settingsApi } from "@/api/settings";
 import { useUpdate } from "@/stores/update";
 
 /** Check once, a while after startup, unless turned off in 桌面与文件. */
-export function useStartupUpdateCheck(delay = 10_000) {
+export function useStartupUpdateCheck() {
   useEffect(() => {
     if (!isTauri()) return;
     const timer = setTimeout(() => {
@@ -16,9 +16,9 @@ export function useStartupUpdateCheck(delay = 10_000) {
           if (s.checkUpdates) void useUpdate.getState().check(true);
         })
         .catch(() => {});
-    }, delay);
+    }, 10_000);
     return () => clearTimeout(timer);
-  }, [delay]);
+  }, []);
 }
 
 export function UpdateBanner() {

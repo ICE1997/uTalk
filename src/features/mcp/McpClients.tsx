@@ -2,7 +2,8 @@ import { Check, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Client, Status } from "@/types/mcp";
 import { allowedTools, totalTools } from "./McpTools";
-import { access, expired, stamp } from "./grantPolicy";
+import { when } from "@/lib/dateTime";
+import { access, expired } from "./grantPolicy";
 
 export type ClientAction =
   | { page: "edit"; client?: Client }
@@ -54,7 +55,7 @@ export function McpClients({
             level,
             c.tools &&
               `自定义工具 ${allowedTools(c.tools).length}/${totalTools}`,
-            c.expires_at != null && stamp(c.expires_at) + " 到期",
+            c.expires_at != null && when(c.expires_at) + " 到期",
           ].filter(Boolean);
           return (
             <div key={c.id} className="mcp-client">
@@ -71,7 +72,7 @@ export function McpClients({
                   ) : (
                     <small>
                       {c.last_used
-                        ? "上次调用 " + stamp(c.last_used)
+                        ? "上次调用 " + when(c.last_used)
                         : "尚未调用"}
                     </small>
                   )}

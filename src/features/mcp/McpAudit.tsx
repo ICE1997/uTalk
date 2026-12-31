@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Select } from "@/components/ui/select";
 import type { Status } from "@/types/mcp";
 import { toolNames } from "./McpTools";
-import { stamp } from "./grantPolicy";
+import { when } from "@/lib/dateTime";
 
 const writes = new Set([
   "send_message",
@@ -96,7 +96,7 @@ export function McpAudit({ status }: { status: Status }) {
                 {item.name} · {toolNames[item.tool] ?? item.tool}
               </b>
               <small className="block">
-                {stamp(item.at)}
+                {when(item.at)}
                 {item.elapsed_ms != null && " · " + item.elapsed_ms + " ms"}
               </small>
               {!item.ok && item.error && (
