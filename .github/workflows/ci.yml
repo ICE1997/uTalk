@@ -1,0 +1,75 @@
+# The same checks as `pnpm check` locally (scripts/check-all.ps1 or .sh):
+# fmt, clippy, Rust tests, frontend checks, IPC types, build and UI tests.
+# Tests marked #[ignore] need real network ports and stay local.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # UI tests run in Edge, which matches WebView2.
+          - name: Windows
+            os: windows-latest
+            browsers: chromium
+          # UI tests run in Chromium and WebKit, which matches WKWebView.
+          - name: macOS
+            os: macos-latest
+            browsers: chromium webkit
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # SQLCipher builds a vendored OpenSSL, whose Configure needs a native
+      # Windows perl; Git's MSYS perl is rejected.
+      - name: Strawberry Perl
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perl = 'C:\Strawberry\perl\bin\perl.exe'
+          if (-not (Test-Path $perl)) { choco install strawberryperl -y --no-progress }
+          "OPENSSL_SRC_PERL=$perl" >> $env:GITHUB_ENV
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm exec playwright install --with-deps ${{ matrix.browsers }}
+
+      - run: pnpm check
+
+      # A failed UI case keeps its screenshot, DOM and desktop calls here.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: ui-failures-${{ matrix.name }}
+          path: test-results/ui
+          if-no-files-found: ignore
