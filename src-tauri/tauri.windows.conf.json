@@ -3,7 +3,7 @@
   "app": {
     "windows": [
       {
-        "title": "uTalk 1.9.2",
+        "title": "uTalk 1.10.0",
         "width": 1080,
         "height": 720,
         "minWidth": 760,
