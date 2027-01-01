@@ -458,7 +458,7 @@ mod tests {
 
     #[test]
     fn scanned_subnets_expand_to_their_hosts_and_stay_private() {
-        let interfaces = [iface("wifi", "192.168.40.9")];
+        let interfaces = [iface("wifi", "192.168.50.9")];
         let net = |s: &str| s.parse::<Ipv4Addr>().unwrap();
         let mut prefs = Preferences {
             broadcast: false,
@@ -483,7 +483,7 @@ mod tests {
         for bad in [
             vec![net("192.168.7.1")],
             vec![net("8.8.8.0")],
-            vec![net("192.168.40.0")],
+            vec![net("192.168.50.0")],
             vec![net("10.3.4.0"), net("10.3.4.0")],
             (0..9).map(|i| Ipv4Addr::new(10, 9, i, 0)).collect(),
         ] {
@@ -500,10 +500,10 @@ mod tests {
             subnets: vec![net("192.168.7.0")],
             ..Default::default()
         };
-        let office = [iface("wifi", "192.168.40.9")];
+        let office = [iface("wifi", "192.168.50.9")];
         assert!(prefs.validate(&office).is_ok());
         // Later this machine joins 192.168.7.x as .20.
-        let moved = [iface("wifi", "192.168.40.9"), iface("vpn", "192.168.7.20")];
+        let moved = [iface("wifi", "192.168.50.9"), iface("vpn", "192.168.7.20")];
         assert!(prefs.validate(&moved).is_err());
         let plan = prefs.plan(&moved).unwrap();
         assert!(plan.targets.contains(&Addr::new(net("10.3.4.5"), PORT)));

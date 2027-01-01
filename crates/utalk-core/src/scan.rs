@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn ranges_are_private_and_at_most_a_slash_16() {
-        let r = Range::parse("192.168.40.9/16").unwrap();
+        let r = Range::parse("192.168.50.9/16").unwrap();
         assert_eq!(r.to_string(), "192.168.0.0/16");
         assert_eq!(r.hosts().count(), 256 * 254);
         let one = Range::parse(" 10.2.3.4 ").unwrap();
