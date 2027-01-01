@@ -54,6 +54,17 @@ impl History {
         .await?)
     }
 
+    /// Rows waiting now. Usually within the 32-entry capacity, but a
+    /// relocation merge adds the old thread's rows to the new one.
+    pub async fn waiting_count(&self, key: &str) -> Result<usize> {
+        let n: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM outbox WHERE thread=? AND state='waiting'")
+                .bind(key)
+                .fetch_one(&self.0)
+                .await?;
+        Ok(n as usize)
+    }
+
     /// 两个开关依次允许重邀普通文件、文件夹。只读摘要，不加载图片或完整快照。
     pub async fn next_pending(
         &self,

@@ -351,6 +351,60 @@ async fn live_text_joins_the_backlog_but_forwarding_and_other_peers_do_not() {
 }
 
 #[tokio::test]
+async fn a_queue_merged_past_its_capacity_drains_in_one_wakeup() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("merged.db");
+        let db = History::open(&path).await.unwrap();
+        let (receiver, _) = launch(
+            Config::local("接收方".into()),
+            Identity::generate().unwrap(),
+        )
+        .await;
+        let (handle, mut events, peer) = connect(&receiver).await;
+        let key = peer_key(&peer).unwrap();
+        for i in 0..32 {
+            db.enqueue_text(&key, &peer, &format!("第{i}条")).await.unwrap();
+        }
+        assert!(db.enqueue_text(&key, &peer, "已满").await.is_err());
+        // What a relocation merge leaves behind: the old thread's rows join.
+        let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO outbox(thread,identity,expires_ms,body,state,queued_ms)
+             SELECT thread,identity,expires_ms,body,state,queued_ms FROM outbox ORDER BY id LIMIT 8",
+        )
+        .execute(&raw)
+        .await
+        .unwrap();
+        raw.close().await;
+        let delivery = Delivery::start(
+            db.clone(),
+            handle.clone(),
+            String::new(),
+            Default::default(),
+            Default::default(),
+            Local,
+        );
+        online(&delivery, &key, &peer);
+        delivery.idle().await;
+        assert!(!db.has_pending(&key).await.unwrap());
+        let mut sent = 0;
+        while sent < 40 {
+            if let Event::Outgoing { .. } = events.recv().await.unwrap() {
+                sent += 1;
+            }
+        }
+        delivery.shutdown().await;
+        handle.stop().await.unwrap();
+        receiver.stop().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn desktop_retry_and_broker_respect_a_folder_waiting_for_its_channel() {
     use crate::attachments::retry;
     use utalk_storage::outbox::TextSubmission;

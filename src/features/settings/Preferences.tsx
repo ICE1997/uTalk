@@ -166,7 +166,7 @@ function DesktopOptions() {
 }
 
 function UpdateRow() {
-  const { current, version, checking, percent, error, check, install } =
+  const { current, version, manual, checking, percent, error, check, install } =
     useUpdate();
   const busy = checking || percent !== null;
   return (
@@ -192,7 +192,7 @@ function UpdateRow() {
         </div>
         {version ? (
           <Button size="sm" disabled={busy} onClick={() => void install()}>
-            更新
+            {manual ? "下载" : "更新"}
           </Button>
         ) : (
           <Button

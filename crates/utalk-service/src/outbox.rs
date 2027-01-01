@@ -221,11 +221,13 @@ pub(crate) async fn run(ctx: Arc<Context>, key: String, batch: Batch) {
             let _ = reply.send(manual(&ctx, route, &key, id).await);
         }
     }
-    // The 32-entry capacity also bounds each turn. An insertion carries its own
-    // wakeup. Scanning by ID avoids racing independent text and file drains.
+    // A turn covers what is waiting now, at least the 32-entry capacity: a
+    // relocation merge can leave more. An insertion carries its own wakeup.
+    // Scanning by ID avoids racing independent text and file drains.
     let retries = (batch.files, batch.folders);
+    let turns = ctx.db.waiting_count(&key).await.unwrap_or(0).max(32);
     let mut previous = None;
-    for _ in 0..32 {
+    for _ in 0..turns {
         let _turn = tokio::select! {
             _ = ctx.cancelled() => return,
             turn = ctx.handoffs.direct(&key) => turn,

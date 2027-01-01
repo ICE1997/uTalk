@@ -200,7 +200,12 @@ async fn host_down_keeps_the_checkpoint() {
     let lost = || io::Error::from_raw_os_error(64);
     #[cfg(not(target_os = "macos"))]
     let lost = || io::Error::from(io::ErrorKind::NetworkDown);
-    for (error, kept) in [(lost(), true), (io::ErrorKind::InvalidData.into(), false)] {
+    // A full disk fails the download, not the data saved so far.
+    for (error, kept) in [
+        (lost(), true),
+        (io::ErrorKind::StorageFull.into(), true),
+        (io::ErrorKind::InvalidData.into(), false),
+    ] {
         let out = tempfile::tempdir().unwrap();
         let count = Counter::default().with_source(Source::Secure("peer".into()));
         let mut cache = Cache::new(out.path(), count).await;
@@ -222,4 +227,41 @@ async fn host_down_keeps_the_checkpoint() {
             .count();
         assert_eq!(checkpoints, usize::from(kept));
     }
+}
+
+#[tokio::test]
+async fn stale_and_corrupt_checkpoints_are_removed() {
+    use sha2::{Digest, Sha256};
+    let out = tempfile::tempdir().unwrap();
+    let name =
+        |id: &str, digest: char| format!(".utalk-{id}-{}.part", digest.to_string().repeat(64));
+    let stale = out.path().join(name(&"a".repeat(32), 'b'));
+    let fresh = out.path().join(name(&"c".repeat(32), 'd'));
+    for path in [&stale, &fresh] {
+        fs::write(path, [1; 64]).unwrap();
+    }
+    let week = std::time::Duration::from_secs(8 * 24 * 3600);
+    fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - week)
+        .unwrap();
+    // Named for the download below, but its contents do not match the name.
+    let key = ["secure", "peer", "", "4096", "1700000000"].join("\0");
+    let id = hex::encode(&Sha256::digest(key.as_bytes())[..16]);
+    let corrupt = out.path().join(name(&id, 'e'));
+    fs::write(&corrupt, [2; 100]).unwrap();
+
+    let count = Counter::default().with_source(Source::Secure("peer".into()));
+    let mut cache = Cache::new(out.path(), count).await;
+    assert!(!stale.exists() && fresh.exists() && corrupt.exists());
+    let path = out.path().join("partial");
+    let mut file = File::create_new(&path).await.unwrap();
+    cache
+        .prepare(&path, &mut file, "", 4096, 1_700_000_000)
+        .await
+        .unwrap();
+    assert!(!corrupt.exists());
+    assert_eq!(file.metadata().await.unwrap().len(), 0);
 }

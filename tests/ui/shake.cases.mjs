@@ -254,3 +254,18 @@ test("密聊：内网通密聊消息显示为不保存，离开会话后消失",
   await page.getByLabel("输入消息").waitFor();
   assert.equal(await line.count(), 0);
 });
+
+test("密聊：从搜索结果跳到别的会话，回来后只看一次的消息已消失", async (t) => {
+  const { page } = await screen(t);
+  await openNative(page);
+  await page.evaluate(() => window.receiveSecret("只看一次"));
+  const line = page.locator(".secret-line");
+  await line.getByText("只看一次", { exact: true }).waitFor();
+  await page.keyboard.press("Control+k");
+  await page.getByRole("searchbox", { name: "全局搜索" }).fill("评审");
+  await page.locator(".result-row button").first().click();
+  await page.locator('.located[data-id="5"]').waitFor();
+  await page.getByLabel("联系人列表").getByText("李川").click();
+  await page.getByLabel("输入消息").waitFor();
+  assert.equal(await line.count(), 0);
+});

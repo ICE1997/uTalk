@@ -19,6 +19,9 @@ use tokio::{
 
 const OVERLAP: u64 = 4096;
 const VERIFY: Duration = Duration::from_secs(300);
+/// A checkpoint nobody resumed within a week is removed by the next download
+/// into the same folder. It is hidden and may be gigabytes.
+const STALE: Duration = Duration::from_secs(7 * 24 * 3600);
 const PREFIX: &str = ".utalk-";
 const SUFFIX: &str = ".part";
 
@@ -67,6 +70,15 @@ impl Cache {
             while let Ok(Some(entry)) = files.next_entry().await {
                 let name = entry.file_name();
                 if let Some((id, digest)) = name.to_str().and_then(checkpoint_name) {
+                    if let Ok(meta) = entry.metadata().await
+                        && regular(&meta)
+                        && meta
+                            .modified()
+                            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE))
+                    {
+                        let _ = fs::remove_file(entry.path()).await;
+                        continue;
+                    }
                     candidates.insert(id.to_owned(), digest.to_owned());
                     if candidates.len() >= crate::folders::LIMIT {
                         break;
@@ -116,16 +128,21 @@ impl Cache {
                 // A full entry can be skipped only after proving its contents
                 // over the authenticated folder channel.
                 let max = if relative.is_empty() { size - 1 } else { size };
-                if let Ok((hash, offset, overlap)) =
-                    restore(&old, file, minimum, max, &digest).await
-                {
-                    part.hash = hash;
-                    part.len = offset;
-                    part.overlap = overlap;
-                    part.previous = Some((old, offset + minimum));
-                } else {
-                    file.set_len(0).await?;
-                    file.rewind().await?;
+                match restore(&old, file, minimum, max, &digest).await {
+                    Ok((hash, offset, overlap)) => {
+                        part.hash = hash;
+                        part.len = offset;
+                        part.overlap = overlap;
+                        part.previous = Some((old, offset + minimum));
+                    }
+                    Err(e) => {
+                        // Contents that do not match their name never will.
+                        if e.kind() == io::ErrorKind::InvalidData {
+                            let _ = fs::remove_file(&old).await;
+                        }
+                        file.set_len(0).await?;
+                        file.rewind().await?;
+                    }
                 }
             }
             part.id = Some(id);
@@ -141,7 +158,9 @@ impl Cache {
     // The temporary tree still owns every path. Hard links preserve only the
     // validated payloads without a second full disk copy on interruption.
     pub async fn finish<T>(self, result: io::Result<T>) -> io::Result<T> {
-        let interrupted = result.as_ref().is_err_and(crate::net_errors::is_disconnect);
+        let interrupted = result
+            .as_ref()
+            .is_err_and(|e| crate::net_errors::is_disconnect(e) || local_pause(e));
         for p in self.parts {
             if interrupted {
                 // A second disconnect may occur before the overlap arrives.
@@ -175,6 +194,16 @@ impl Cache {
         }
         result
     }
+}
+
+/// The disk failed, not the data: keep what was saved for 继续 after the
+/// user frees space or fixes the folder.
+fn local_pause(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        StorageFull | QuotaExceeded | FileTooLarge | ReadOnlyFilesystem | PermissionDenied
+    )
 }
 
 fn regular(meta: &std::fs::Metadata) -> bool {

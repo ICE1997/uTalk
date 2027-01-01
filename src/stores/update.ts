@@ -6,6 +6,8 @@ type UpdateState = {
   current: string;
   /** A newer release from the last check. */
   version: string | null;
+  /** A portable copy: install opens the download page instead. */
+  manual: boolean;
   checking: boolean;
   /** Download progress while installing. */
   percent: number | null;
@@ -18,6 +20,7 @@ type UpdateState = {
 export const useUpdate = create<UpdateState>((set, get) => ({
   current: "",
   version: null,
+  manual: false,
   checking: false,
   percent: null,
   error: "",
@@ -26,8 +29,8 @@ export const useUpdate = create<UpdateState>((set, get) => ({
     if (get().checking) return;
     set({ checking: true, error: "" });
     try {
-      const { current, version } = await updateApi.check();
-      set({ current, version, dismissed: false });
+      const { current, version, manual } = await updateApi.check();
+      set({ current, version, manual, dismissed: false });
     } catch (e) {
       // Offline or no release reachable: an automatic check stays silent.
       if (!quiet) set({ error: String(e) });
@@ -37,6 +40,11 @@ export const useUpdate = create<UpdateState>((set, get) => ({
   },
   async install() {
     if (get().percent !== null) return;
+    if (get().manual) {
+      set({ error: "" });
+      await updateApi.install().catch((e) => set({ error: String(e) }));
+      return;
+    }
     set({ percent: 0, error: "" });
     const stop = await updateApi.progress((e) =>
       set({ percent: e.payload.percent }),

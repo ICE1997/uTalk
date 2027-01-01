@@ -4,7 +4,17 @@
 use crate::error::{CommandError, CommandResult};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
+
+const RELEASES: &str = "https://github.com/ICE1997/uTalk/releases/latest";
+
+/// The Windows ZIP has no uninstaller beside it. It is replaced by hand: the
+/// setup would install a second copy and leave this one old.
+fn portable() -> bool {
+    cfg!(windows)
+        && std::env::current_exe().is_ok_and(|exe| !exe.with_file_name("uninstall.exe").exists())
+}
 
 /// The update the last check found, installed only by an explicit request.
 #[derive(Default)]
@@ -18,6 +28,8 @@ pub struct Available {
     pub current: String,
     /// The newer release, if any.
     pub version: Option<String>,
+    /// A portable copy: updating opens the download page.
+    pub manual: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -36,6 +48,7 @@ pub async fn check_update(app: AppHandle, pending: State<'_, Pending>) -> Comman
     let found = Available {
         current: app.package_info().version.to_string(),
         version: update.as_ref().map(|u| u.version.clone()),
+        manual: portable(),
     };
     *pending.0.lock().unwrap() = update;
     Ok(found)
@@ -47,6 +60,12 @@ pub async fn check_update(app: AppHandle, pending: State<'_, Pending>) -> Comman
 /// first, and comes back up if the installer cannot start.
 #[tauri::command]
 pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CommandResult<()> {
+    if portable() {
+        return app
+            .opener()
+            .open_url(RELEASES, None::<&str>)
+            .map_err(CommandError::text);
+    }
     let exe = std::env::current_exe().map_err(CommandError::text)?;
     if crate::settings::temporary_location(&exe) {
         return Err(CommandError::invalid(

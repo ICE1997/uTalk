@@ -22,7 +22,7 @@ export function useStartupUpdateCheck() {
 }
 
 export function UpdateBanner() {
-  const { version, dismissed, percent, error, install } = useUpdate();
+  const { version, manual, dismissed, percent, error, install } = useUpdate();
   if (!version || dismissed) return null;
   return (
     <div className="update-banner" role="status">
@@ -34,7 +34,7 @@ export function UpdateBanner() {
         <>
           <span>{error || "uTalk " + version + " 可更新"}</span>
           <Button size="sm" onClick={() => void install()}>
-            更新
+            {manual ? "下载" : "更新"}
           </Button>
           <Button
             size="icon-sm"

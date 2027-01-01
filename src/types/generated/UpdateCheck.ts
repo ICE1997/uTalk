@@ -9,4 +9,8 @@ export type UpdateCheck = {
    * The newer release, if any.
    */
   version: string | null;
+  /**
+   * A portable copy: updating opens the download page.
+   */
+  manual: boolean;
 };

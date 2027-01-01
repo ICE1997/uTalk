@@ -5,6 +5,7 @@ import { refreshRooms } from "@/lib/rooms";
 import { useDrafts } from "../drafts";
 import { loadPeers, preferredTab } from "./directory";
 import { retainedContacts } from "./presence";
+import { closeSecrets } from "./secrets";
 import {
   addLog,
   commit,
@@ -90,6 +91,7 @@ export function connectionActions(
         }));
       } catch (e) {
         requests.invalidate();
+        closeSecrets(access);
         update(access, (s) => ({
           ...offline(s),
           error: String(e),
@@ -106,6 +108,7 @@ export function connectionActions(
         const peers = await loadPeers();
         // A history search may have started while the bridge was disconnecting.
         requests.invalidate();
+        closeSecrets(access);
         update(access, (s) => ({
           ...offline(s),
           peers,
@@ -114,6 +117,7 @@ export function connectionActions(
         }));
       } catch (e) {
         requests.invalidate();
+        closeSecrets(access);
         update(access, (s) => ({ ...offline(s), error: String(e) }));
       }
     },

@@ -364,7 +364,8 @@ impl History {
 
     /// Delete finished history older than the cutoff in batches of 5000
     /// messages, each in its own write transaction, then give the freed
-    /// pages back to the file system.
+    /// pages back to the file system. Originals that a queued forward or
+    /// quote still needs stay until that row is settled.
     pub async fn expire_before(&self, cutoff_ms: i64) -> Result<u64> {
         const BATCH: usize = 5000;
         let mut total = 0;
@@ -382,6 +383,10 @@ impl History {
                      OR (j.state IN ('offline','interrupted') AND s.auto_until_ms>unixepoch()*1000)))
                  AND NOT EXISTS(SELECT 1 FROM message_deliveries d
                      WHERE d.message_id=m.id AND d.status='pending')
+                 AND NOT EXISTS(SELECT 1 FROM outbox_forwards f JOIN outbox o USING(id)
+                     WHERE f.source=m.id AND o.state IN ('waiting','manual','failed','sending','unknown'))
+                 AND NOT EXISTS(SELECT 1 FROM outbox_content c JOIN outbox o USING(id)
+                     WHERE c.reply=m.id AND o.state IN ('waiting','manual','failed','sending','unknown'))
                  ORDER BY m.id LIMIT ?3",
             )
             .bind(cutoff_ms)

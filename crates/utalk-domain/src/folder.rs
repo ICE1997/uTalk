@@ -12,12 +12,22 @@ pub struct Selection {
     pub entries: Vec<Entry>,
     pub meta: FileMeta,
 }
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Entry {
     pub path: String,
     pub directory: bool,
     pub size: u64,
+    /// Sent to the peer, but a directory's time never decides whether the
+    /// selection changed: Finder and indexers touch it with nothing to send.
     pub modified: SystemTime,
+}
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.directory == other.directory
+            && self.size == other.size
+            && (self.directory || self.modified == other.modified)
+    }
 }
 
 pub fn invalid() -> io::Error {

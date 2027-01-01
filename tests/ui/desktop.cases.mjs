@@ -189,3 +189,21 @@ test("检查更新：离线时说明原因，有新版本时设置页和主界�
   await banner.getByText(/正在下载 uTalk 1\.9\.3… 99%/).waitFor();
   assert.ok(await page.evaluate(() => window.updateInstalled));
 });
+
+test("检查更新：Windows 便携版只打开下载页，不运行安装程序", async (t) => {
+  const { page, click } = await screen(t);
+  await page.evaluate(() => {
+    window.portable = true;
+    window.updateVersion = "1.9.3";
+  });
+  await click("设置");
+  await click("桌面与文件");
+  await click("检查更新");
+  await page.getByText("可更新到 1.9.3").waitFor();
+  await click("返回会话");
+  const banner = page.locator(".update-banner");
+  await banner.getByRole("button", { name: "下载", exact: true }).click();
+  await page.waitForFunction(() => window.releasesOpened);
+  assert.equal(await banner.getByText(/正在下载/).count(), 0);
+  await banner.getByRole("button", { name: "下载", exact: true }).waitFor();
+});

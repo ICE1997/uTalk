@@ -3,7 +3,10 @@ use super::{GroupPlan, Source};
 use crate::{ClassicRoute, Direct, Error, Folder, Handle, Peer, Result, Route};
 use sha2::{Digest, Sha256};
 use std::io;
-use std::{path::Path, time::SystemTime};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use uuid::Uuid;
@@ -74,7 +77,7 @@ impl CheckedOffer {
         if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
             return Err(Error::File);
         }
-        if meta.modified()? != s.modified {
+        if !meta.is_dir() && meta.modified()? != s.modified {
             return Err(Error::File);
         }
         let content = match &plan.tree {
@@ -109,15 +112,25 @@ impl CheckedOffer {
         if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
             return Err(Error::File);
         }
-        let modified = meta.modified()?;
+        // Only file times describe a folder; see `Entry`.
+        let modified = if meta.is_dir() {
+            UNIX_EPOCH
+        } else {
+            meta.modified()?
+        };
         let mut h = Sha256::new();
         let mut buf = vec![0; 256 * 1024];
         let (content, uid, size, items) = if meta.is_dir() {
             let tree = Folder::inspect(path.into()).await?;
             for (i, entry) in tree.entries.iter().enumerate() {
                 // Length-prefix the manifest so a filename cannot change field boundaries.
+                let time = if entry.directory {
+                    UNIX_EPOCH
+                } else {
+                    entry.modified
+                };
                 let description =
-                    serde_json::to_vec(&(&entry.path, entry.directory, entry.size, entry.modified))
+                    serde_json::to_vec(&(&entry.path, entry.directory, entry.size, time))
                         .map_err(io::Error::other)?;
                 h.update((description.len() as u64).to_be_bytes());
                 h.update(description);
@@ -220,6 +233,52 @@ impl CheckedOffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn finder_touching_folders_is_not_a_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("send");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.txt"), "x").unwrap();
+        let offer = CheckedOffer::inspect(&root).await.unwrap();
+        let tree = offer.folder().unwrap().clone();
+        let plan = offer.snapshot().clone();
+        // Finder drops its metadata in browsed folders, which moves their times.
+        std::fs::write(root.join(".DS_Store"), "meta").unwrap();
+        std::fs::write(root.join("sub/.DS_Store"), "meta").unwrap();
+        let day = UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+        #[cfg(unix)]
+        for dir in [root.clone(), root.join("sub")] {
+            File::open(&dir)
+                .await
+                .unwrap()
+                .into_std()
+                .await
+                .set_modified(day)
+                .unwrap();
+        }
+        tree.verify().await.unwrap();
+        let again = CheckedOffer::inspect(&root).await.unwrap();
+        assert_eq!(again.snapshot(), &plan);
+        assert_eq!(again.folder(), Some(&tree));
+        assert!(
+            CheckedOffer::for_invitation(&offer.into_plan())
+                .await
+                .is_ok()
+        );
+        // A file's own time still counts.
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("sub/a.txt"))
+            .unwrap()
+            .set_modified(day)
+            .unwrap();
+        assert!(tree.verify().await.is_err());
+        assert_ne!(
+            CheckedOffer::inspect(&root).await.unwrap().snapshot(),
+            &plan
+        );
+    }
 
     #[tokio::test]
     async fn queued_image_verifies_bytes_even_when_size_and_timestamp_are_unchanged() {

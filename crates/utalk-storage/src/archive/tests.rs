@@ -229,6 +229,34 @@ async fn stream_roundtrip_exceeds_the_legacy_archive_limit() -> Result<()> {
 }
 
 #[tokio::test]
+async fn expiry_keeps_originals_of_queued_forwards_and_quotes() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = History::open(&tmp.path().join("expire.db")).await?;
+    sqlx::raw_sql(
+        "INSERT INTO conversations(thread,peer_json) VALUES('a','{}');
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5)
+         INSERT INTO messages(id,thread,packet,body,sent_at) SELECT i,'a',i,'old',i FROM n;
+         INSERT INTO outbox(id,thread,identity,body,state) VALUES
+             (1,'a','x','','waiting'),(2,'a','x','','manual'),(3,'a','x','','changed');
+         INSERT INTO outbox_forwards(id,source) VALUES(1,1),(3,3);
+         INSERT INTO outbox_content(id,reply,images) VALUES(2,2,0);",
+    )
+    .execute(&db.0)
+    .await?;
+    // 4 and 5 are referenced by nothing; 3 only by a row that will never send.
+    assert_eq!(db.expire_before(100).await?, 3);
+    let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM messages ORDER BY id")
+        .fetch_all(&db.0)
+        .await?;
+    assert_eq!(left, [1, 2]);
+    let states: Vec<String> = sqlx::query_scalar("SELECT state FROM outbox ORDER BY id")
+        .fetch_all(&db.0)
+        .await?;
+    assert_eq!(states, ["waiting", "manual", "changed"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn expiry_runs_in_batches_prunes_seen_posts_and_returns_pages() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let db = History::open(&tmp.path().join("expire.db")).await?;

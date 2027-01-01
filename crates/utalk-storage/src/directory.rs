@@ -99,7 +99,9 @@ impl History {
                 None => old.user != peer.user || old.host != peer.host,
             }
         {
-            sqlx::query("UPDATE nwt_contacts SET addr=? WHERE addr=?")
+            // Upgraded history can seed one device at two addresses. The
+            // newer card wins the single offline slot.
+            sqlx::query("UPDATE OR REPLACE nwt_contacts SET addr=? WHERE addr=?")
                 .bind(format!("offline:{old_uid}"))
                 .bind(&addr)
                 .execute(&mut *tx)
@@ -296,6 +298,36 @@ mod tests {
                 .any(|c| c.peer.addr == moved.addr && c.peer.native_profile)
         );
         db.close().await;
+    }
+
+    #[tokio::test]
+    async fn one_device_seeded_at_two_addresses_can_be_displaced_from_both() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let db = History::open(&dir.path().join("seeded.db")).await?;
+        let mut old = Peer::nwt_device("192.0.2.8:2425".parse().unwrap());
+        old.nwt_uid = Some("b".repeat(32));
+        // What `from_old_chats` inserts for chats with one device at two IPs.
+        for addr in ["192.0.2.8:2425", "192.0.2.9:2425"] {
+            old.addr = addr.parse().unwrap();
+            sqlx::query("INSERT INTO nwt_contacts(addr,peer_json) VALUES(?,?)")
+                .bind(addr)
+                .bind(serde_json::to_string(&old)?)
+                .execute(&db.0)
+                .await?;
+        }
+        for (addr, uid) in [("192.0.2.8:2425", 'c'), ("192.0.2.9:2425", 'd')] {
+            let mut other = Peer::nwt_device(addr.parse().unwrap());
+            other.nwt_uid = Some(uid.to_string().repeat(32));
+            db.remember_nwt(&other).await?;
+        }
+        let offline: Vec<String> = sqlx::query_scalar(
+            "SELECT json_extract(peer_json,'$.addr') FROM nwt_contacts WHERE addr LIKE 'offline:%'",
+        )
+        .fetch_all(&db.0)
+        .await?;
+        assert_eq!(offline, ["192.0.2.9:2425"]);
+        db.close().await;
+        Ok(())
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@ import type { Session, TimelineMark, View } from "@/types/session";
 import { mergeMessages } from "@/stores/session/messageUpdates";
 import type { SessionAccess } from "./access";
 import { emptyPage, type PageRequests } from "./paging";
-import { discardDraft, secretDraft } from "../drafts";
+import { closeSecrets } from "./secrets";
 
 type Actions = Pick<View, "locate" | "select" | "load" | "later">;
 
@@ -23,6 +23,11 @@ export function historyActions(
   { set: setSession, get: getSession, view: { set, get } }: SessionAccess,
   requests: PageRequests,
 ): Actions {
+  const leave = (key: string) => {
+    const left = get().selected;
+    if (left && left !== key)
+      closeSecrets({ get: getSession, set: setSession }, [left]);
+  };
   // The stored 振屏 now include those shown live this run.
   const dropLive = (key: string) =>
     setSession((s) =>
@@ -42,7 +47,10 @@ export function historyActions(
           messageApi.around({ key, id }),
           relocations(key),
         ]);
-        if (current()) dropLive(key);
+        if (current()) {
+          dropLive(key);
+          leave(key);
+        }
         if (current())
           set((s) => ({
             selected: key,
@@ -61,23 +69,7 @@ export function historyActions(
       if (key === get().selected && key && !get().anchor && !get().query)
         return;
       requests.invalidate();
-      // 密聊 messages last until their conversation is left.
-      const left = get().selected;
-      // 密聊 text typed for the left thread must not go out as a normal
-      // message when it is opened again.
-      if (left && left !== key && getSession().secretOn[left]) {
-        secretDraft(left, false);
-        discardDraft(left);
-      }
-      if (left && left !== key)
-        setSession((s) => ({
-          ...(s.secrets[left]?.length
-            ? { secrets: { ...s.secrets, [left]: [] } }
-            : {}),
-          ...(s.secretOn[left]
-            ? { secretOn: { ...s.secretOn, [left]: false } }
-            : {}),
-        }));
+      leave(key);
       set({
         selected: key,
         anchor: 0,

@@ -896,11 +896,20 @@ export function desktop() {
           desktopSettings[args.setting] = args.enabled;
           return { ...desktopSettings };
         // window.updateVersion: the newer release a check finds.
+        // window.portable: a Windows ZIP copy, which only opens the download page.
         case "check_update":
           if (window.updateOffline)
             throw rejection("internal", "检查更新失败。离线");
-          return { current: "1.9.2", version: window.updateVersion ?? null };
+          return {
+            current: "1.9.2",
+            version: window.updateVersion ?? null,
+            manual: !!window.portable,
+          };
         case "install_update":
+          if (window.portable) {
+            window.releasesOpened = true;
+            return;
+          }
           if (!window.updateVersion) throw rejection("invalid", "请先检查更新");
           for (const percent of [0, 40, 99])
             handlers["utalk-update-progress"]?.({ percent });
