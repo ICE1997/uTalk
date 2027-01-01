@@ -85,6 +85,9 @@ export async function screen(
   });
   const errors = [];
   page.setDefaultTimeout(4500);
+  // A reload waits for the network to settle, which a busy CI runner can
+  // take longer than an element to appear.
+  page.setDefaultNavigationTimeout(15_000);
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
     if (m.type() === "error" || m.type() === "warning") errors.push(m.text());

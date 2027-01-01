@@ -99,6 +99,10 @@ test("振屏：窗口不在前台时切到对方会话，但不打断正在写�
   await header.getByText("林清").waitFor();
   assert.equal(await header.getByText("李川").count(), 0);
   await input.fill("");
+  // WebKit applies the edit a moment later: shake once the draft is gone.
+  await page.waitForFunction(
+    () => !Object.keys(localStorage).some((k) => k.startsWith("utalk.draft.")),
+  );
   await page.evaluate(() => window.receiveShake());
   await header.getByText("李川").waitFor();
 });
