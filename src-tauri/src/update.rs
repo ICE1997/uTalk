@@ -39,12 +39,15 @@ struct Progress {
 
 #[tauri::command]
 pub async fn check_update(app: AppHandle, pending: State<'_, Pending>) -> CommandResult<Available> {
-    let update = app
-        .updater()
-        .map_err(CommandError::text)?
-        .check()
-        .await
-        .map_err(|e| CommandError::text(format!("检查更新失败。{e}")))?;
+    use tauri_plugin_updater::Error;
+    let update = match app.updater().map_err(CommandError::text)?.check().await {
+        Ok(update) => update,
+        // GitHub answered, but the latest release offers nothing for this
+        // system (no manifest, as before 1.10.0, or no entry for it).
+        Err(Error::ReleaseNotFound | Error::TargetNotFound(_) | Error::TargetsNotFound(_)) => None,
+        Err(Error::Reqwest(_)) => return Err(CommandError::text("检查更新失败，连不上 GitHub")),
+        Err(e) => return Err(CommandError::text(format!("检查更新失败。{e}"))),
+    };
     let found = Available {
         current: app.package_info().version.to_string(),
         version: update.as_ref().map(|u| u.version.clone()),
