@@ -631,6 +631,22 @@ test("点击会话列表进入聊天时光标直接落在输入框", async (t) =
   );
 });
 
+test("刚进入会话就打开右键菜单，输入框不抢回光标关掉菜单", async (t) => {
+  const { page, click, menu, entry } = await screen(t);
+  await click("联系人");
+  await page.getByLabel("联系人列表").getByText("陈松").click();
+  await page.locator('.line[data-id="6"]').waitFor();
+  await menu(6);
+  const item = page.getByRole("menuitem", { name: "复制", exact: true });
+  await item.waitFor();
+  // WebKit moves focus to <body> while a menu item is pressed.
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.waitForTimeout(400);
+  assert.equal(await item.count(), 1);
+  await entry("复制");
+  await page.waitForFunction(() => window.copied === "收到");
+});
+
 test("资料窗打开时内网通联系人改签名，立即显示新签名", async (t) => {
   const { page, click } = await screen(t);
   const modal = page.getByRole("dialog");
