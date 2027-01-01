@@ -203,6 +203,10 @@ jobs:
           ls -l dist
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
+            # A rebuilt draft takes the current notes; a published one keeps its text.
+            if [[ $(gh release view "$TAG" --json isDraft -q .isDraft) == true ]]; then
+              gh release edit "$TAG" --notes-file notes.md
+            fi
           else
             gh release create "$TAG" dist/* --draft --verify-tag \
               --title "uTalk ${TAG#v}" --notes-file notes.md
